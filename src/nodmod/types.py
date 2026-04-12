@@ -552,9 +552,9 @@ class S3MSample(Sample):
         self.flags = 0
         self.is_16bit = False
         self.is_stereo = False
+        # Instrument-header byte 29 ("dsk" in old docs), preserved as-is.
         self.dsk = 0
         self.sample_offset = 0
-        self._reserved_byte = 0
         self._internal: bytes = b'\x00' * 12
         self._signature = "SCRS"
         self.opl_registers = b''   # Adlib instruments: the 12 OPL2 register bytes
@@ -563,6 +563,15 @@ class S3MSample(Sample):
     def is_adlib(self) -> bool:
         """True for an Adlib (OPL2 FM) instrument, which has no waveform."""
         return 2 <= self.instrument_type <= 7
+
+    @property
+    def _reserved_byte(self) -> int:
+        """Backward-compatible alias for the S3M instrument-header dsk byte."""
+        return self.dsk
+
+    @_reserved_byte.setter
+    def _reserved_byte(self, value: int) -> None:
+        self.dsk = int(value) & 0xFF
 
 
 
