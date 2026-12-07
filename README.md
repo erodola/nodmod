@@ -250,7 +250,12 @@ Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) o
 | `set_filter_cutoff(…, 0-127)`, `set_new_note_action` | IT resonant filter, overlapping notes | — | IT `Zxx`, `S73`-`S76` |
 | `set_sample_offset`, `set_finetune`, `set_vibrato_waveform`, `set_tremolo_waveform` | sample start, tuning, LFO shapes | `9xx`, `E5x`, `E4x`, `E7x` | `Oxx`, `S2x`, `S3x`, `S4x` |
 
-Helpers whose effect a format does not have raise `NotImplementedError`; out-of-range values raise `ValueError`. `nodmod.effects.EFFECT_CODES` lists the command used for every effect name and format. Helper values are plain integers (`set_tempo(..., 150)` writes `T96` in S3M/IT); raw effect text is hexadecimal. A helper overwrites the cell's effect, except a global effect of another kind (speed, tempo, jump, break, loop, delay, global volume), which it refuses to replace.
+Helpers whose effect a format does not have raise `NotImplementedError`; out-of-range values raise `ValueError`. `nodmod.effects.EFFECT_CODES` lists the command used for every effect name and format. Helper values are plain integers (`set_tempo(..., 150)` writes `T96` in S3M/IT); raw effect text is hexadecimal. A helper overwrites the cell's effect, except a global effect of another kind (speed, tempo, jump, break, loop, delay, global volume), which it refuses to replace. In dense songs, `if_occupied=` chooses what happens when the cell already holds an effect: `'raise'`, `'volume_column'` (XM/IT: put it in the volume column when that column has the exact same effect) or `'free_channel'` (speed, tempo, jumps and other global effects: use the nearest channel with a free effect column). Helpers return the channel they wrote to (`None` for the volume column):
+
+```python
+song.set_tempo(0, 0, 0, 140, if_occupied='free_channel')            # -> 2 if channels 0 and 1 are busy
+song.set_volume_slide(0, 3, 8, -4, if_occupied='volume_column')     # XM: d4 next to the cell's effect
+```
 
 The volume column (XM, IT; S3M holds only a volume) is written with `set_volume_column(…, command, value)`, which leaves the effect column alone, so a cell can carry both: for example `song.set_volume_column(0, 0, 8, 'vibrato_depth', 4)` next to a `Jxy` arpeggio. `Song.VOLUME_COLUMN_COMMANDS` lists the commands (`volume`, `panning`, volume slides, portamento, vibrato, panning slides) with each format's range; `None` empties the column.
 

@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - `song.diff(other)` lists what differs between two songs of the same format: song fields, pattern shapes and cells, instrument fields (envelopes included) and samples (sample data: the first differing frame). Each difference is a `SongDifference(section, index, field, a, b)`; `max_differences=1` answers "do they differ?" quickly, `waveforms=False` skips sample data. File-layout details are not compared.
 - MOD and XM `set_channel_enabled(channel, enabled)` / `is_channel_enabled(channel)`, as IT and S3M have: a mute kept in memory (the formats cannot store one) that `render()` honours; saving, timing and analysis still see every note. `mute_channel` (deprecated) now points to it.
+- Effect helpers take `if_occupied='replace' | 'raise' | 'volume_column' | 'free_channel'` for cells that already hold an effect: refuse, move the effect to the volume column when it has an exact equivalent (XM, IT), or move a global effect (speed, tempo, jumps, global volume) to the nearest channel with a free effect column. Helpers now return the channel written to (`None` for the volume column); they used to return `None`.
 
 ## [1.1.0] - 2026-12-07
 

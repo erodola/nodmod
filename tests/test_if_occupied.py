@@ -1,0 +1,76 @@
+"""Effect helpers' if_occupied= option (#72): replace, raise, volume_column, free_channel."""
+from __future__ import annotations
+
+import pytest
+
+from nodmod import ITSong, MODSong, S3MSong, XMSong
+from .test_helpers import assert_raises_msg, assert_true
+
+
+def _cell(song, channel, row=0):
+    return song.get_note_raw(0, row, channel)
+
+
+@pytest.mark.parametrize("cls", [MODSong, XMSong, S3MSong, ITSong])
+def test_replace_is_the_default_and_raise_refuses(cls) -> None:
+    song = cls()
+    song.set_arpeggio(0, 0, 0, 3, 7)
+    assert_true(song.set_vibrato(0, 0, 0, 4, 2) == 0, "returns the channel written")
+    vibrato = _cell(song, 0).effect
+    assert_raises_msg(ValueError, "if_occupied='raise'", song.set_arpeggio, 0, 0, 0, 3, 7, if_occupied='raise')
+    assert_true(_cell(song, 0).effect == vibrato, "unchanged")
+    song.set_vibrato(0, 0, 0, 4, 2, if_occupied='raise')  # the same effect again is fine
+    assert_raises_msg(ValueError, "Invalid if_occupied", song.set_vibrato, 0, 0, 0, 4, 2, if_occupied='later')
+
+
+@pytest.mark.parametrize("cls", [MODSong, XMSong, S3MSong, ITSong])
+def test_free_channel_moves_global_effects_only(cls) -> None:
+    song = cls()
+    song.set_vibrato(0, 1, 0, 4, 2)
+    song.set_vibrato(0, 2, 0, 4, 2)
+    assert_true(song.set_speed(0, 1, 0, 3, if_occupied='free_channel') == 3, "next free channel to the right")
+    assert_true(song.decode_effect(_cell(song, 3).effect).name == 'speed', _cell(song, 3).effect)
+    last = song.n_channels - 1
+    for ch in range(4, last + 1):
+        song.set_vibrato(0, ch, 0, 1, 1)
+    assert_true(song.set_tempo(0, last, 0, 140, if_occupied='free_channel') == 0, "then to the left")
+    assert_raises_msg(ValueError, "acts on its own channel", song.set_arpeggio, 0, 1, 0, 3, 7, if_occupied='free_channel')
+    # Every channel on row 0 now holds an effect.
+    assert_raises_msg(ValueError, "no channel with a free effect column", song.set_tempo, 0, 1, 0, 150,
+                      if_occupied='free_channel')
+    # An empty cell is simply written.
+    assert_true(song.set_speed(0, 0, 1, 4, if_occupied='free_channel') == 0, "free cell")
+
+
+def test_volume_column_xm() -> None:
+    song = XMSong()
+    song.set_arpeggio(0, 0, 0, 3, 7)
+    assert_true(song.set_volume_slide(0, 0, 0, -5, if_occupied='volume_column') is None, "volume column")
+    cell = _cell(song, 0)
+    assert_true((cell.effect, cell.vol_cmd, cell.vol_val) == ('037', 'd', 5), f"{cell!r}")
+    for call, expected in ((lambda: song.set_vibrato(0, 1, 0, 0, 6, if_occupied='volume_column'), ('h', 6)),
+                           (lambda: song.set_tone_portamento(0, 2, 0, 0x30, if_occupied='volume_column'), ('g', 3)),
+                           (lambda: song.set_volume(0, 3, 0, 0, if_occupied='volume_column'), ('v', 0))):
+        channel = len([c for c in range(4) if _cell(song, c).vol_cmd])
+        song.set_arpeggio(0, channel, 0, 1, 2)
+        call()
+        assert_true((_cell(song, channel).vol_cmd, _cell(song, channel).vol_val) == expected, f"{_cell(song, channel)!r}")
+    song.set_arpeggio(0, 4, 0, 1, 2)
+    assert_raises_msg(ValueError, "no exact equivalent", song.set_vibrato, 0, 4, 0, 4, 6, if_occupied='volume_column')
+    assert_raises_msg(ValueError, "no exact equivalent", song.set_volume_slide, 0, 4, 0, 0, if_occupied='volume_column')
+    assert_raises_msg(ValueError, "volume-column command", song.set_volume_slide, 0, 0, 0, 2, if_occupied='volume_column')
+
+
+def test_volume_column_it_and_formats_without_one() -> None:
+    song = ITSong()
+    song.set_arpeggio(0, 0, 0, 3, 7)
+    song.set_portamento(0, 0, 0, 0x10, if_occupied='volume_column')
+    assert_true((_cell(song, 0).vol_cmd, _cell(song, 0).vol_val) == ('f', 4), f"{_cell(song, 0)!r}")
+    song.set_arpeggio(0, 1, 0, 3, 7)
+    song.set_tone_portamento(0, 1, 0, 0x20, if_occupied='volume_column')
+    assert_true((_cell(song, 1).vol_cmd, _cell(song, 1).vol_val) == ('g', 5), f"{_cell(song, 1)!r}")
+    song.set_arpeggio(0, 2, 0, 3, 7)
+    assert_raises_msg(ValueError, "no exact equivalent", song.set_volume_slide, 0, 2, 0, 12, if_occupied='volume_column')
+    mod = MODSong()
+    mod.set_arpeggio(0, 0, 0, 3, 7)
+    assert_raises_msg(ValueError, "MOD has no volume column", mod.set_volume_slide, 0, 0, 0, 2, if_occupied='volume_column')

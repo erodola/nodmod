@@ -33,14 +33,36 @@ _EFFECT_HELPER_ARGS = """
         ``set_note``), ``channel`` and ``row`` are 0-based. Values are plain
         integers (the helper writes the effect's hexadecimal text). The effect
         is written into the stored pattern, so every order position that plays
-        that pattern changes. It replaces the effect already in the cell,
-        except a global effect of another kind (speed, tempo, jump, break,
-        loop, row delay, global volume): that raises ``ValueError`` instead of
-        being lost.
-        Out-of-range values raise ``ValueError``; effects the format lacks
-        raise ``NotImplementedError``.
+        that pattern changes. Out-of-range values raise ``ValueError``; effects
+        the format lacks raise ``NotImplementedError``.
+
+        ``if_occupied`` (keyword only) says what to do when the cell already holds
+        another effect:
+
+        - ``'replace'`` (default): overwrite it, except a global effect of another
+          kind (speed, tempo, jump, break, loop, row delay, global volume), which
+          raises ``ValueError`` instead of being lost.
+        - ``'raise'``: raise ``ValueError``.
+        - ``'volume_column'``: write the effect into the cell's volume column
+          instead (XM, IT), when that column is free and has the exact same
+          effect: volume, volume slides, fine volume slides, panning slides,
+          portamento (IT), tone portamento, and vibrato with speed 0 (depth
+          only). Values of 0 ("repeat the last one") cannot move there, as the
+          volume column does not remember them. Otherwise ``ValueError``.
+        - ``'free_channel'``: write it on the same row of the first channel to
+          the right (then to the left) whose effect column is free. Only for
+          global effects, which work from any channel; others raise ``ValueError``.
+
+        The helpers return the channel written to, or ``None`` when the effect
+        went into the volume column.
         """
 
+
+_IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel')
+_NOT_WRITTEN = object()
+
+# IT volume-column tone portamento: speeds for gx (x = index).
+_IT_VOLUME_TONE_PORTAMENTO = (0, 1, 4, 8, 16, 32, 64, 96, 128, 255)
 
 ORDER_SKIP_MARKER = 0xFE  # S3M/IT "+++": an order entry that is skipped when playing
 ORDER_END_MARKER = 0xFF   # S3M/IT "---": the end of the song
@@ -117,7 +139,9 @@ def _effect_helper(method):
     with a ``DeprecationWarning``.
     """
     @functools.wraps(method)
-    def wrapper(self, *args, **kwargs):
+    def wrapper(self, *args, if_occupied: str = 'replace', **kwargs):
+        if if_occupied not in _IF_OCCUPIED:
+            raise ValueError(f"Invalid if_occupied {if_occupied!r} (expected one of {', '.join(_IF_OCCUPIED)}).")
         if 'pattern' in kwargs:
             if 'sequence_idx' in kwargs:
                 raise TypeError(f"{method.__name__}() got both 'pattern' and 'sequence_idx'.")
@@ -128,7 +152,19 @@ def _effect_helper(method):
                 stacklevel=2,
             )
             kwargs['sequence_idx'] = kwargs.pop('pattern')
-        return method(self, *args, **kwargs)
+        # The policy and the channel written to live on the song while the helper runs
+        # (helpers may call each other, so the caller's values are put back after).
+        saved = {key: self.__dict__[key] for key in ('_if_occupied', '_written_channel') if key in self.__dict__}
+        self._if_occupied = if_occupied
+        self._written_channel = _NOT_WRITTEN
+        try:
+            result = method(self, *args, **kwargs)
+            written = self._written_channel
+        finally:
+            for key in ('_if_occupied', '_written_channel'):
+                self.__dict__.pop(key, None)
+            self.__dict__.update(saved)
+        return result if result is not None or written is _NOT_WRITTEN else written
     wrapper.__doc__ = (method.__doc__ or '').rstrip() + _EFFECT_HELPER_ARGS
     return wrapper
 
@@ -1763,14 +1799,79 @@ class Song(ABC):
         """
         new = format_named_effect(self.file_extension, name, value)
         current = self.get_note_raw(sequence_idx, row, channel).effect
-        current_kind = self._global_effect_kind(current)
-        if current_kind and current_kind != self._global_effect_kind(new):
-            raise ValueError(
-                f"Sequence position {sequence_idx}, channel {channel}, row {row} holds {current}, which affects "
-                f"the whole song; writing {new} there would remove it. Use a free channel, or clear the cell "
-                "with set_effect(..., '') first."
-            )
+        policy = self.__dict__.get('_if_occupied', 'replace')
+        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
+        if current and current != new and policy != 'replace':
+            if policy == 'raise':
+                raise ValueError(f"{where} already holds {current}; not writing {new} (if_occupied='raise').")
+            if policy == 'volume_column':
+                self._write_in_volume_column(sequence_idx, channel, row, name, value, new)
+                self._written_channel = None
+                return
+            channel = self._free_effect_channel(sequence_idx, channel, row, new)
+        else:
+            current_kind = self._global_effect_kind(current)
+            if current_kind and current_kind != self._global_effect_kind(new):
+                raise ValueError(
+                    f"{where} holds {current}, which affects the whole song; writing {new} there would remove it. "
+                    "Use a free channel (if_occupied='free_channel'), or clear the cell with set_effect(..., '') first."
+                )
         self.set_effect(sequence_idx, channel, row, new)
+        self._written_channel = channel
+
+    def _free_effect_channel(self, sequence_idx: int, channel: int, row: int, new: str) -> int:
+        """The nearest channel (right first) whose effect column is free on this row, for a global effect."""
+        if not self._global_effect_kind(new):
+            raise ValueError(f"{new} acts on its own channel's note, so it cannot move to another channel "
+                             "(if_occupied='free_channel' is for speed, tempo, jumps, breaks and global volume).")
+        n = self.n_channels
+        for other in list(range(channel + 1, n)) + list(range(channel - 1, -1, -1)):
+            if not self.get_note_raw(sequence_idx, row, other).effect:
+                return other
+        raise ValueError(f"Sequence position {sequence_idx}, row {row} has no channel with a free effect column for {new}.")
+
+    def _volume_column_equivalent(self, name: str, value: int) -> tuple[str, int] | None:
+        """The ``(VOLUME_COLUMN_COMMANDS name, value)`` that does exactly what effect ``name`` does, or None."""
+        fmt = self.file_extension
+        hi, lo = value >> 4, value & 0x0F
+        if value == 0 and name not in ('tone_portamento', 'volume'):
+            return None  # x00 repeats the last value; the volume column has no such memory
+        if name == 'volume' and value <= 64:
+            return 'volume', value
+        if name == 'volume_slide' and (hi == 0 or lo == 0) and (fmt == 'xm' or (hi, lo) != (0x0F, 0x0F)):
+            if fmt == 'it' and (hi == 0x0F or lo == 0x0F) and value not in (0x0F, 0xF0):
+                return None  # IT DxF / DFx are fine slides
+            return ('volume_slide_up', hi) if hi else ('volume_slide_down', lo)
+        if name in ('fine_volume_slide_up', 'fine_volume_slide_down'):
+            return name, value
+        if name == 'panning_slide' and fmt == 'xm' and (hi == 0 or lo == 0):
+            return ('panning_slide_right', hi) if hi else ('panning_slide_left', lo)
+        if name in ('portamento_up', 'portamento_down') and fmt == 'it' and value % 4 == 0:
+            return name, value // 4  # IT's volume-column portamento moves 4 times as far
+        if name == 'tone_portamento':
+            if fmt == 'xm' and lo == 0:
+                return 'tone_portamento', hi  # FT2: speed x * 16
+            if fmt == 'it' and value in _IT_VOLUME_TONE_PORTAMENTO:
+                return 'tone_portamento', _IT_VOLUME_TONE_PORTAMENTO.index(value)
+        if name == 'vibrato' and hi == 0:
+            return 'vibrato_depth', lo  # the speed is the last one used, as in 40y / H0y
+        return None
+
+    def _write_in_volume_column(self, sequence_idx: int, channel: int, row: int, name: str, value: int,
+                                new: str) -> None:
+        note = self.get_note_raw(sequence_idx, row, channel)
+        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
+        if not hasattr(note, 'vol_cmd'):
+            raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} has no "
+                             f"volume column that can play {new}.")
+        if note.vol_cmd:
+            raise ValueError(f"{where} already holds {note.effect} and a volume-column command; not writing {new}.")
+        equivalent = self._volume_column_equivalent(name, value)
+        if equivalent is None or self.file_extension not in self.VOLUME_COLUMN_COMMANDS[equivalent[0]][1] \
+                or equivalent[1] > self.VOLUME_COLUMN_COMMANDS[equivalent[0]][1][self.file_extension]:
+            raise ValueError(f"{where} already holds {note.effect}, and the {self.file_extension.upper()} volume "
+                             f"column has no exact equivalent of {new}.")
+        self.set_volume_column(sequence_idx, channel, row, *equivalent)
 
     def _supports_effect(self, name: str) -> bool:
         """Return True if this format has the named effect."""
