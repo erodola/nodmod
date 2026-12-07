@@ -23,11 +23,11 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _write_fixture_wav(path: Path) -> None:
+def _write_fixture_wav(path: Path, rate: int = 8000) -> None:
     with wave.open(str(path), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(1)
-        wf.setframerate(8000)
+        wf.setframerate(rate)
         wf.writeframes(bytes([0, 64, 128, 255]))
 
 
@@ -67,9 +67,11 @@ def test_mod_wav_fixture_hash_stability() -> None:
         wav_in = tmp / "fixture_in.wav"
         wav_out = tmp / "mod_out.wav"
 
-        _write_fixture_wav(wav_in)
+        # Written at MOD's C-5 rate, so loading does not resample it.
+        _write_fixture_wav(wav_in, rate=MODSong.NTSC_SR)
         in_params, in_frames = _read_wav(wav_in)
-        assert_true(in_params == EXPECTED_INPUT_PARAMS, "fixture WAV params drifted")
+        assert_true(in_params == EXPECTED_INPUT_PARAMS[:2] + (MODSong.NTSC_SR,) + EXPECTED_INPUT_PARAMS[3:],
+                    "fixture WAV params drifted")
         assert_true(_sha256(in_frames) == EXPECTED_INPUT_FRAMES_HASH, "fixture WAV frame hash drifted")
 
         song = MODSong()

@@ -11,9 +11,15 @@ import sys
 from nodmod import Pattern
 from nodmod import S3MNote
 from nodmod import S3MSample
-from nodmod import Song
+from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
+from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
-from .views import PlaybackRowView
+from .playback import ORDER_SKIP, TimingSetup
+
+__all__ = ['S3MSong']
+
+class _CellError(ValueError):
+    """A cell the S3M writer cannot encode (internal: gets the pattern number added)."""
 
 
 class S3MSong(InstrumentMemoryMixin, Song):
@@ -23,10 +29,52 @@ class S3MSong(InstrumentMemoryMixin, Song):
     packed samples, and stereo samples are detected and rejected explicitly.
     """
 
+    # What a cell can hold (see Song._canonical_note / _canonical_effect).
+    _NOTE_SPECIALS = ('off',)
+    _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    _FIRST_EFFECT_COMMAND = 1  # A = 1
+    _EFFECT_EXAMPLE = 'A06'
+    _UNNAMED_EFFECTS = True
+    _CELL_INSTRUMENT_MAX = 99
+    _CELL_INSTRUMENT_KIND = 'sample'
+
     ROWS = 64
     MAX_CHANNELS = 32
     MAX_SAMPLES = 99
-    PRESERVED_EFFECT_PREFIXES = frozenset({'A', 'B', 'C', 'T'})
+    GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'V'})  # see Song.GLOBAL_EFFECTS
+
+    @staticmethod
+    def get_bpm(note_or_effect) -> int | None:
+        """Return the tempo set by a ``Txx`` effect (``xx`` >= 0x20), or ``None``.
+
+        ``T0x`` / ``T1x`` are tempo slides, not tempo settings, so they return ``None``.
+        """
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'T' and value is not None and value >= 0x20 else None
+
+    @staticmethod
+    def get_ticks_per_row(note_or_effect) -> int | None:
+        """Return the speed (ticks per row) set by an ``Axx`` effect, or ``None`` (``A00`` does nothing)."""
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'A' and value else None
+
+    @property
+    def default_speed(self) -> int:
+        """Ticks per row at the start of the song (stored as ``initial_speed``; XM's name)."""
+        return self.initial_speed
+
+    @default_speed.setter
+    def default_speed(self, value: int) -> None:
+        self.initial_speed = value
+
+    @property
+    def default_tempo(self) -> int:
+        """Tempo (BPM) at the start of the song (stored as ``initial_tempo``; XM's name)."""
+        return self.initial_tempo
+
+    @default_tempo.setter
+    def default_tempo(self, value: int) -> None:
+        self.initial_tempo = value
 
     @property
     def file_extension(self) -> str:
@@ -115,6 +163,14 @@ class S3MSong(InstrumentMemoryMixin, Song):
         pat.data = [[S3MNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
         return pat
 
+    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        raw1, raw2 = self.compact_to_raw_channel[ch1], self.compact_to_raw_channel[ch2]
+        settings = self.channel_settings
+        settings[raw1], settings[raw2] = settings[raw2], settings[raw1]
+        if len(self.default_panning) == 32:
+            pans = self.default_panning
+            pans[raw1], pans[raw2] = pans[raw2], pans[raw1]
+
     def _resize_pattern_channels(self, pat: Pattern, n_channels: int) -> None:
         """Resize a pattern to the requested channel count using blank S3M notes."""
         if pat.n_channels < n_channels:
@@ -164,14 +220,14 @@ class S3MSong(InstrumentMemoryMixin, Song):
         new_song._rebuild_channel_mappings()
         return new_song
 
-    def save(self, fname: str, verbose: bool = True):
+    def save(self, fname: str, verbose: bool = False):
         """Save the song as a standard PCM S3M file."""
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
 
         order_list = self._build_order_list_for_save()
         instrument_count = self._instrument_count_for_save()
-        pattern_count = len(self.patterns)
+        pattern_count = self._stored_pattern_count()
         has_panning = len(self.default_panning) == 32 and self.default_pan_flag == 252
         default_pan_flag = 252 if has_panning else 0
 
@@ -198,10 +254,13 @@ class S3MSong(InstrumentMemoryMixin, Song):
             instrument_header_positions.append(len(payload))
             payload.extend(b'\x00' * 80)
 
-        for pat in self.patterns:
+        for pat_idx, pat in enumerate(self.patterns[:pattern_count]):
             self._align16(payload)
             pattern_parapointers.append(len(payload) >> 4)
-            payload.extend(self._encode_pattern_block(pat))
+            try:
+                payload.extend(self._encode_pattern_block(pat))
+            except _CellError as exc:
+                raise ValueError(f"Pattern {pat_idx}, {exc}") from None
 
         sample_paragraphs: dict[int, int] = {}
         for sample_idx in range(1, instrument_count + 1):
@@ -278,7 +337,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if verbose:
             print('done.')
 
-    def load(self, fname: str, verbose: bool = True):
+    def load(self, fname: str, verbose: bool = False):
         """Load an S3M file, preserving S3M-specific metadata where possible."""
         self._on_mutation()  # loading replaces all pattern data
         if verbose:
@@ -290,7 +349,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if len(data) < 96:
             raise NotImplementedError("Invalid S3M file format (header too short).")
 
-        self.artist = "Unknown Artist"
+        self.artist = ""  # S3M files store no artist
         self.songname = self._decode_text(data[:28])
 
         # Byte 28 is a DOS EOF marker (normally 0x1A). Some real-world modules store
@@ -327,6 +386,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         tempo = data[50]
         if tempo >= 33:
             self.initial_tempo = tempo
+        header_speed, header_tempo = data[49], tempo  # adjusted below, once the tracker is known
         self.master_volume = data[51]
         self.ultra_click_removal = data[52]
         self.default_pan_flag = data[53]
@@ -361,11 +421,18 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.pattern_offsets = [ptr << 4 for ptr in self.pattern_parapointers]
 
         highest_order = max((order for order in self.order_list_raw if order not in {0xFE, 0xFF}), default=-1)
+        stored_count = self.pattern_count
         if highest_order >= self.pattern_count:
             missing = highest_order + 1 - self.pattern_count
             self.pattern_parapointers.extend([0] * missing)
             self.pattern_offsets.extend([0] * missing)
             self.pattern_count = highest_order + 1
+
+        made_with_st3 = self._tracker_rules()[0]
+        if header_speed == 255 and made_with_st3:
+            self.initial_speed = 6        # ST3 fails to load a default speed of 255
+        if header_tempo < 33 and not made_with_st3:
+            self.initial_tempo = 32       # other trackers accept low tempos; ST3 uses 125
 
         self.default_panning = []
         if self.default_pan_flag == 252:
@@ -385,207 +452,92 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]
         self._load_pcm_instruments(data, fname)
         self._load_patterns(data, fname)
+        for pat in self.patterns[stored_count:]:
+            pat._unstored = True  # see _stored_pattern_count
 
         if verbose:
             print('done.')
 
-    def iter_playback_rows(
-        self,
-        *,
-        profile: str | None = None,  # noqa: ARG002
-        exact: bool = True,  # noqa: ARG002
-        max_steps: int = 250_000,
-    ):
-        """Yield visited S3M rows with source coordinates and timing metadata.
+    def _tracker_rules(self) -> tuple[bool, bool]:
+        """Return ``(made_with_st3, st3_channel_rules)`` from the header fields.
 
-        ``profile`` and ``exact`` are reserved compatibility parameters and
-        are currently accepted as explicit no-ops.
+        Follows OpenMPT's fingerprinting of the program that saved the file.
+        ``st3_channel_rules`` is False for files from Impulse Tracker, Schism
+        Tracker, Imago Orpheus and ModPlug Tracker, which play the effects of
+        disabled channels; Scream Tracker 3 (and the others) ignore them.
         """
-        if max_steps <= 0:
-            raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
+        tracker = self.tracker_version >> 12
+        if tracker in (2, 3, 4):          # Imago Orpheus, Impulse Tracker, Schism Tracker
+            return False, False
+        if tracker != 1:                  # OpenMPT, BeRoTracker, Akord, ...
+            return False, True
+        if self.reserved2 == b'SCLUB2.0':  # Sound Club 2
+            return False, True
+        if self.tracker_version == 0x1320 and self.special == 0 and self.ultra_click_removal == 0:
+            canonical = (bool(self.pattern_parapointers) and bool(self.instrument_parapointers)
+                         and self.pattern_parapointers[0] > self.instrument_parapointers[0])
+            if self.order_count % 2 == 0 and self.flags & ~0x50 == 0 and self.default_pan_flag == 252 and canonical:
+                return False, False       # ModPlug Tracker / early OpenMPT, saved as "ST3.20"
+            if self.default_pan_flag != 252 and self.flags in (0, 8):
+                return False, True        # PlayerPRO, Velvet Studio, Impulse Tracker < 1.03
+        return True, True
 
-        speed = self.initial_speed
-        bpm = self.initial_tempo
-        elapsed = 0.0
-        seq_idx = 0
-        start_row = 0
-        self_jump_count = 0
-        self_jump_limit = 5
-        visit_idx = 0
+    def _timing_setup(self) -> TimingSetup:
+        """Describe the song for the playback simulation (Scream Tracker 3 rules).
 
-        while seq_idx < len(self.pattern_seq):
-            pat_idx = self.pattern_seq[seq_idx]
-            if pat_idx < 0 or pat_idx >= len(self.patterns):
-                seq_idx += 1
-                start_row = 0
-                continue
-
-            pat = self.patterns[pat_idx]
-            r = start_row
-            start_row = 0
-
-            while r < pat.n_rows:
-                if visit_idx >= max_steps:
-                    raise RuntimeError(
-                        f"iter_playback_rows exceeded max_steps={max_steps}; possible runaway playback loop."
-                    )
-
-                pending_jump_seq = None
-                pending_break_row = None
-                row_delay = 0
-
-                for channel in range(pat.n_channels):
-                    effect = self._effect_text(pat.data[channel][r].effect)
-                    if effect == '':
-                        continue
-                    if effect.startswith('A') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value != 0:
-                            speed = value
-                    elif effect.startswith('T') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value >= 33:
-                            bpm = value
-                    elif effect.startswith('B') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value < len(self.pattern_seq):
-                            pending_jump_seq = value
-                    elif effect.startswith('C') and len(effect) == 3:
-                        hi = int(effect[1], 16)
-                        lo = int(effect[2], 16)
-                        row_target = hi * 10 + lo
-                        if row_target < pat.n_rows:
-                            pending_break_row = row_target
-                    elif effect.startswith('SE') and len(effect) == 3:
-                        row_delay = max(row_delay, int(effect[2], 16))
-
-                start_sec = elapsed
-                row_duration = (1 + row_delay) * self.get_tick_duration(bpm) * speed
-                elapsed += row_duration
-                yield PlaybackRowView(
-                    visit_idx=visit_idx,
-                    sequence_idx=seq_idx,
-                    pattern_idx=pat_idx,
-                    row=r,
-                    start_sec=start_sec,
-                    end_sec=elapsed,
-                    speed=speed,
-                    tempo=bpm,
-                )
-                visit_idx += 1
-
-                if pending_jump_seq is not None or pending_break_row is not None:
-                    if pending_jump_seq is not None:
-                        if pending_jump_seq < seq_idx:
-                            # Backward jump: the song loops; treat it as the end (same as MOD/XM).
-                            return
-                        if pending_jump_seq == seq_idx:
-                            self_jump_count += 1
-                            if self_jump_count > self_jump_limit:
-                                return
-                        else:
-                            self_jump_count = 0
-                    if pending_break_row is not None:
-                        start_row = pending_break_row
-                        seq_idx = pending_jump_seq if pending_jump_seq is not None else seq_idx + 1
-                    else:
-                        start_row = 0
-                        seq_idx = pending_jump_seq
-                    break
-
-                r += 1
-            else:
-                seq_idx += 1
-
-    def timestamp(self) -> list[list[tuple[float, int, int]]]:
+        The order list ends at its first ``---`` (255); ``+++`` (254) entries and
+        orders naming a pattern the file does not store are skipped. Effects on
+        disabled channels are ignored, as in ST3 (see :meth:`_tracker_rules`).
         """
-        Compute S3M row-end timestamps, speeds, and BPM values.
+        orders = self._build_order_list_for_save()
+        if 0xFF in orders:
+            orders = orders[:orders.index(0xFF)]
+        disabled: set[int] = set()
+        if self._tracker_rules()[1]:
+            disabled = {compact for compact, raw in enumerate(self.compact_to_raw_channel)
+                        if self.channel_settings[raw] & 0x80}
 
-        Each tuple stores the cumulative end time after the row has finished
-        playing (including ``SEx`` pattern delay), matching MOD and XM.
+        def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
+            out = []
+            for channel in range(pat.n_channels):
+                if channel in disabled:
+                    continue
+                effect = pat.data[channel][row].effect
+                if len(effect) != 3:
+                    continue
+                # The letter OpenMPT acts on: commands past Z act as `command | 0x40` (lowercase: none).
+                parsed = self._timing_effect(_played_effect_letter(effect) + effect[1:], upper=False)
+                if parsed:
+                    out.append((channel, *parsed))
+            return out
 
-        :return: A list of visited sequence entries, each containing
-                 ``(end_time_seconds, speed, bpm)`` tuples.
+        n_stored = self._stored_pattern_count()
+        patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
+        return TimingSetup(
+            family='s3m',
+            orders=[ORDER_SKIP if order == 0xFE else order for order in orders],
+            patterns=patterns,
+            commands=commands, tick_duration=self.get_tick_duration,
+            speed=self.initial_speed,
+            tempo=self.initial_tempo,
+            tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
+        )
+
+    def _stored_pattern_count(self) -> int:
+        """Number of patterns to store: all but trailing placeholders still blank.
+
+        When the order list names patterns past the ones a file stores, the
+        loader adds blank placeholder patterns so they can be edited. Players
+        skip those orders, so a placeholder counts as unstored (skipped by
+        playback, not saved) until something is written into it, or until a
+        pattern is stored after it: the file then has to store it too, and
+        players play it as an empty 64-row pattern (as OpenMPT does).
         """
-        timestamps: list[list[tuple[float, int, int]]] = []
-        speed = self.initial_speed
-        bpm = self.initial_tempo
-        elapsed = 0.0
-        seq_idx = 0
-        start_row = 0
-        self_jump_count = 0
-        self_jump_limit = 5
-
-        while seq_idx < len(self.pattern_seq):
-            pat_idx = self.pattern_seq[seq_idx]
-            if pat_idx < 0 or pat_idx >= len(self.patterns):
-                seq_idx += 1
-                start_row = 0
-                continue
-
-            pat = self.patterns[pat_idx]
-            pat_rows: list[tuple[float, int, int]] = []
-            r = start_row
-            start_row = 0
-
-            while r < pat.n_rows:
-                pending_jump_seq = None
-                pending_break_row = None
-                row_delay = 0
-
-                for channel in range(pat.n_channels):
-                    effect = self._effect_text(pat.data[channel][r].effect)
-                    if effect == '':
-                        continue
-                    if effect.startswith('A') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value != 0:
-                            speed = value
-                    elif effect.startswith('T') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value >= 33:
-                            bpm = value
-                    elif effect.startswith('B') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value < len(self.pattern_seq):
-                            pending_jump_seq = value
-                    elif effect.startswith('C') and len(effect) == 3:
-                        hi = int(effect[1], 16)
-                        lo = int(effect[2], 16)
-                        row_target = hi * 10 + lo
-                        if row_target < pat.n_rows:
-                            pending_break_row = row_target
-                    elif effect.startswith('SE') and len(effect) == 3:
-                        row_delay = max(row_delay, int(effect[2], 16))
-
-                elapsed += (1 + row_delay) * self.get_tick_duration(bpm) * speed
-                pat_rows.append((elapsed, speed, bpm))
-
-                if pending_jump_seq is not None or pending_break_row is not None:
-                    timestamps.append(pat_rows)
-                    if pending_jump_seq is not None:
-                        if pending_jump_seq < seq_idx:
-                            # Backward jump: the song loops; treat it as the end (same as MOD/XM).
-                            return timestamps
-                        if pending_jump_seq == seq_idx:
-                            self_jump_count += 1
-                            if self_jump_count > self_jump_limit:
-                                return timestamps
-                        else:
-                            self_jump_count = 0
-                    if pending_break_row is not None:
-                        start_row = pending_break_row
-                        seq_idx = pending_jump_seq if pending_jump_seq is not None else seq_idx + 1
-                    else:
-                        start_row = 0
-                        seq_idx = pending_jump_seq
-                    break
-
-                r += 1
-            else:
-                timestamps.append(pat_rows)
-                seq_idx += 1
-        return timestamps
+        count = len(self.patterns)
+        while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
+                cell.is_empty() for column in self.patterns[count - 1].data for cell in column):
+            count -= 1
+        return count
 
     def get_effective_row_count(self, sequence_idx: int) -> int:
         """Return the played row count for a sequence position, including row delays."""
@@ -638,6 +590,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.patterns.append(self._new_pattern())
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)
+        self._sequence_changed()
         self._on_mutation()
         return pat_idx
 
@@ -688,13 +641,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
         row: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         volume: int | None = None,
     ) -> None:
         """Write a note into a pattern slot.
 
-        If ``effect`` is omitted, only structural S3M effects such as tempo,
-        order jumps, and pattern breaks are preserved from the existing note.
+        Without ``effect`` the cell keeps its current effect.
         If ``volume`` is ``None``, the existing S3M volume-column value is kept.
 
         :param sequence_idx: The 0-based sequence index to modify.
@@ -702,19 +654,26 @@ class S3MSong(InstrumentMemoryMixin, Song):
         :param row: The 0-based row index to modify.
         :param instrument_idx: The 1-based sample index to write, or 0 for none.
         :param period: Note text such as ``C-5`` or ``off``.
-        :param effect: S3M effect text, or ``''`` to preserve only structural effects.
+        :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
         :param volume: S3M volume-column value in ``0..64``, or ``None`` to preserve it.
+        :raises ValueError: S3M cannot store the note, effect, sample number or volume.
         """
+        period = self._canonical_note(period)
+        self._check_cell_instrument(instrument_idx)
+        if effect is not None:
+            effect = self._canonical_effect(effect)
+        if volume is not None and not -1 <= volume <= 64:
+            raise ValueError(f"Invalid S3M volume {volume} (expected 0-64, or -1 for none).")
         pat = self._get_sequence_pattern(sequence_idx)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
-        if instrument_idx < 0 or instrument_idx > self.MAX_SAMPLES:
-            raise IndexError(f"Invalid sample index {instrument_idx} (expected 0-{self.MAX_SAMPLES}).")
         cur_note = pat.data[channel][row]
-        if effect == '':
-            effect = self._preserved_effect(cur_note.effect)
+        if effect is None:
+            effect = cur_note.effect  # not given: the cell keeps its effect
+        elif effect == '':
+            effect = self._preserved_effect(cur_note.effect)  # keep only global effects
         new_note = S3MNote(
             instrument_idx=instrument_idx,
             period=period,
@@ -731,23 +690,18 @@ class S3MSong(InstrumentMemoryMixin, Song):
         channel: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         volume: int | None = None,
     ) -> None:
         """Write an S3M note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
 
-    def set_bpm(self, pattern: int, channel: int, row: int, bpm: int):
-        """Write an S3M tempo command at the requested pattern location."""
-        if bpm < 32 or bpm > 255:
-            raise ValueError(f"Invalid tempo {bpm} (expected 32-255).")
-        self.set_effect(pattern, channel, row, f"T{bpm:02X}")
-
-    def set_ticks_per_row(self, pattern: int, channel: int, row: int, ticks: int):
-        """Write an S3M speed command at the requested pattern location."""
-        if ticks < 1 or ticks > 31:
-            raise ValueError(f"Invalid ticks per row {ticks} (expected 1-31).")
-        self.set_effect(pattern, channel, row, f"A{ticks:02X}")
+    @_effect_helper
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+        """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
+        self._check_range("volume", volume, 0, 64)
+        self.get_note_raw(sequence_idx, row, channel).volume = volume
+        self._on_mutation()
 
     def add_channel(self, count: int = 1) -> None:
         """Append one or more channels, allocating real S3M raw channel slots.
@@ -802,21 +756,40 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 pat.data[channel][row] = S3MNote()
         self._on_mutation()
 
-    def mute_channel(self, channel: int) -> None:
-        """Silence a channel while preserving structural effects such as jumps and tempo changes.
+    def set_channel_enabled(self, channel: int, enabled: bool) -> None:
+        """Enable or disable (mute) a channel at playback, keeping its notes.
 
-        :param channel: 0-based compact channel index to mute.
+        Sets bit 7 of the channel's setting byte. Scream Tracker 3 does not
+        process any effect on a disabled channel, so disabling a channel that
+        holds speed, tempo, jump or loop effects changes the song's timing too.
+        """
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
+        raw = self.compact_to_raw_channel[channel]
+        value = self.channel_settings[raw]
+        self.channel_settings[raw] = (value & 0x7F) if enabled else (value | 0x80)
+        self._on_mutation()
+
+    def is_channel_enabled(self, channel: int) -> bool:
+        """Return False if the channel is disabled (muted) in the channel settings."""
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
+        return not self.channel_settings[self.compact_to_raw_channel[channel]] & 0x80
+
+    def clear_channel_notes(self, channel: int) -> None:
+        """Remove a channel's notes, instruments and channel effects in every pattern.
+
+        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
+        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
+        unchanged. This edits the patterns; it is not a reversible mute. To silence a channel without editing
+        patterns, use :meth:`set_channel_enabled`.
+
+        :param channel: 0-based channel index.
         """
         if channel < 0 or channel >= self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
         for pat in self.patterns:
-            for row in range(pat.n_rows):
-                note = pat.data[channel][row]
-                preserved = self._preserved_effect(note.effect)
-                new_note = S3MNote()
-                if preserved:
-                    new_note.effect = preserved
-                pat.data[channel][row] = new_note
+            pat.data[channel] = [S3MNote(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
         self._on_mutation()
 
     def copy_sample_from(self, src: 'S3MSong', src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
@@ -829,6 +802,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         :param dst_sample_idx: Optional 1-based destination sample index.
         :return: The 1-based destination sample index.
         """
+        self._check_same_format(src, 'copy_sample_from')
         if src_sample_idx <= 0 or src_sample_idx > src.MAX_SAMPLES:
             raise IndexError(f"Invalid source sample index {src_sample_idx} (expected 1-{src.MAX_SAMPLES}).")
         if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > self.MAX_SAMPLES):
@@ -993,13 +967,10 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 raise NotImplementedError(
                     f"Invalid S3M pattern pointer for pattern {pat_idx} in {os.path.basename(fname)}."
                 )
-            packed_len = struct.unpack_from('<H', data, pat_offset)[0]
-            if packed_len < 2 or pat_offset + packed_len > len(data):
-                raise NotImplementedError(
-                    f"Invalid S3M packed pattern length for pattern {pat_idx} in {os.path.basename(fname)}."
-                )
-            packed_data = data[pat_offset + 2:pat_offset + packed_len]
-            self._decode_pattern_data(self.patterns[pat_idx], packed_data)
+            # The pattern starts with its packed length, which trackers write
+            # inconsistently (with or without the two length bytes, or wrong).
+            # Like Scream Tracker and OpenMPT, ignore it and read until 64 rows end.
+            self._decode_pattern_data(self.patterns[pat_idx], data[pat_offset + 2:])
 
     def _decode_pattern_data(self, pat: Pattern, packed_data: bytes) -> None:
         """Decode one packed S3M pattern block into note objects."""
@@ -1039,7 +1010,9 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 info = packed_data[pos + 1]
                 pos += 2
                 if command != 0:
-                    effect = f"{chr(ord('A') + command - 1)}{info:02X}"
+                    # A = 1 ... Z = 26; later commands have no letter and are kept as is
+                    letter = chr(ord('A') + command - 1) if command <= 26 else chr(_UNNAMED_EFFECT_BASE + command)
+                    effect = f"{letter}{info:02X}"
 
             compact_channel = self.raw_to_compact_channel.get(raw_channel)
             if compact_channel is None:
@@ -1062,12 +1035,9 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     def _build_order_list_for_save(self) -> list[int]:
         """Build the raw order list to serialize, preserving explicit S3M markers when possible."""
-        raw = list(self.order_list_raw)
-        if raw and self._normalized_order_list(raw) == self.pattern_seq:
-            return raw
-        order_list = list(self.pattern_seq)
-        if not order_list or order_list[-1] != 0xFF:
-            order_list.append(0xFF)
+        order_list = _rebuild_order_list(self.order_list_raw, self.pattern_seq)
+        if ORDER_END_MARKER not in order_list:
+            order_list.append(ORDER_END_MARKER)
         if len(order_list) > 256:
             raise ValueError(f"Pattern sequence too long ({len(order_list)}). S3M supports up to 256 orders.")
         return order_list
@@ -1095,8 +1065,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
     @staticmethod
     def _encode_text(text: str, length: int) -> bytes:
         """Encode fixed-width S3M text fields using latin-1 with NUL padding."""
-        raw = text.encode('latin-1', errors='replace')[:length]
-        return raw.ljust(length, b'\x00')
+        return _encode_name(text, length)
 
     def _sample_slot_used(self, sample: S3MSample) -> bool:
         """Return True if a sample slot contains any serializable S3M content."""
@@ -1196,48 +1165,43 @@ class S3MSong(InstrumentMemoryMixin, Song):
                     what |= 0x40
                 if have_effect:
                     what |= 0x80
+                try:
+                    note_value = self._encode_note_value(note.period) if have_note_inst else 0
+                    command, info = self._encode_effect(note.effect) if have_effect else (0, 0)
+                    if not 0 <= note.instrument_idx <= 255:
+                        raise ValueError(f"Invalid S3M sample number {note.instrument_idx}.")
+                except ValueError as exc:
+                    raise _CellError(f"row {row}, channel {channel}: {exc}") from None
                 packed_data.append(what)
                 if have_note_inst:
-                    packed_data.append(self._encode_note_value(note.period))
+                    packed_data.append(note_value)
                     packed_data.append(note.instrument_idx)
                 if have_volume:
                     packed_data.append(note.volume)
                 if have_effect:
-                    command, info = self._encode_effect(note.effect)
                     packed_data.append(command)
                     packed_data.append(info)
             packed_data.append(0)
         return struct.pack('<H', len(packed_data) + 2) + packed_data
 
-    @staticmethod
-    def _encode_note_value(period: str) -> int:
-        """Convert a note string such as 'C-5' or 'off' into an S3M note byte."""
-        period = period.strip().upper()
-        if period == '':
+    def _encode_note_value(self, period: str) -> int:
+        """Return the S3M note byte of a cell's note: octave in the high nibble, semitone in the low one; 254 off, 255 none."""
+        text = self._canonical_note(period)
+        if text == '':
             return 255
-        if period == 'OFF':
+        if text == 'off':
             return 254
-        if len(period) != 3 or period[1] not in {'-', '#'}:
-            raise ValueError(f"Invalid S3M note format {period!r}.")
-        pitch = period[:2]
-        octave = int(period[2])
-        if octave < 0 or octave > 15:
-            raise ValueError(f"Invalid S3M note octave {period!r}.")
-        semitone = Song.PERIOD_SEQ.index(pitch)
-        return (octave << 4) | semitone
+        return (int(text[2]) << 4) | Song.PERIOD_SEQ.index(text[:2])
 
-    @staticmethod
-    def _encode_effect(effect: str) -> tuple[int, int]:
-        """Convert a textual S3M effect into command and info bytes."""
-        effect = effect.strip().upper()
-        if effect == '':
+    def _encode_effect(self, effect: str) -> tuple[int, int]:
+        """Return the S3M ``(command, info)`` bytes of a cell's effect (A = 1, ..., Z = 26)."""
+        text = self._canonical_effect(effect)
+        if text == '':
             return 0, 0
-        if len(effect) != 3:
-            raise ValueError(f"Invalid S3M effect format {effect!r}.")
-        command = ord(effect[0]) - ord('A') + 1
-        if command < 1 or command > 26:
-            raise ValueError(f"Invalid S3M effect command {effect!r}.")
-        return command, int(effect[1:], 16)
+        command = _unnamed_effect_command(text[0])
+        if command is None:
+            command = ord(text[0]) - ord('A') + 1
+        return command, int(text[1:], 16)
 
     @staticmethod
     def _decode_note_value(note_value: int) -> str:
@@ -1246,24 +1210,15 @@ class S3MSong(InstrumentMemoryMixin, Song):
             return ''
         if note_value == 254:
             return 'off'
-        semitone = note_value & 0x0F
-        octave = (note_value >> 4) & 0x0F
-        if semitone > 11:
-            raise NotImplementedError(f"Unsupported S3M note value {note_value}.")
-        return f"{Song.PERIOD_SEQ[semitone]}{octave}"
+        if note_value >= 0xF0:
+            return ''  # other values from 0xF0 up mean no note (OpenMPT)
+        # Octave in the high nibble, semitone in the low one. Semitones 12-15 carry
+        # into the next octave, as OpenMPT reads them; the top is B-9.
+        index = min((note_value >> 4) * 12 + (note_value & 0x0F), 119)
+        return f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"
 
     @staticmethod
     def _decode_text(raw: bytes) -> str:
         """Decode an S3M fixed-width text field."""
         return raw.split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
 
-    def _preserved_effect(self, effect: str) -> str:
-        """Return only the structural effects that must survive destructive edits."""
-        effect = self._effect_text(effect)
-        if effect == '':
-            return ''
-        if effect[0] in {'A', 'B', 'C', 'T'}:
-            return effect
-        if effect.startswith('SB') or effect.startswith('SE'):
-            return effect
-        return ''

@@ -4,6 +4,59 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- IT editing API on `ITSong`: channels (`add_channel`, `remove_channel`, `clear_channel`, `set_channel_enabled`, `set_default_channel_panning`, `set_default_channel_volume`, `set_channel_name`), patterns (`resize_pattern`, `clear_pattern`), song settings (`set_default_speed`, `set_default_tempo`, `set_linear_slides`, `set_instrument_mode`), samples (`load_sample` / `save_sample` for WAV files with stereo and sample rate, `load_sample_from_raw`, `new_sample`, `duplicate_sample`, `copy_sample_from`, loops, sustain loops, volume, panning, C-5 rate, auto-vibrato) and instruments (`new_instrument`, `duplicate_instrument`, `copy_instrument_from`, keyboard maps, volume / panning / pitch envelopes, new note action, fadeout, filter, random variation).
+- Named effect helpers on every song (`set_vibrato`, `set_volume_slide`, `set_portamento`, `set_reverb`, `set_surround`, `set_filter_cutoff`, `set_new_note_action`, `set_channel_volume`, `set_panbrello`, ...) that write the right command for the song's format, check their arguments, and raise `NotImplementedError` when the format lacks the effect. `nodmod.effects.EFFECT_CODES` and `format_named_effect()` expose the per-format command table.
+- S3M and IT `get_bpm()` / `get_ticks_per_row()` read `Txx` / `Axx`.
+- `clear_channel_notes(channel)` on every format: removes a channel's notes and channel effects, keeping global effects (speed, tempo, jumps, breaks, loops, delays, global volume) so the timing does not change. S3M gets `set_channel_enabled` / `is_channel_enabled` (IT gets `is_channel_enabled`) for a reversible mute.
+- `set_speed` / `set_tempo` as the names of the speed and tempo helpers (`set_ticks_per_row` / `set_bpm` remain as aliases); `default_speed` / `default_tempo` properties on IT and S3M (XM's names).
+- Every effect helper's `help()` describes its arguments; README sections "Indices and coordinates" (octave numbers and sample tuning per format, direct `pattern.data` edits, what the iterators visit) and "Playback Timing"; docstrings for the XM instrument and sample setters.
+- `decode_effect(effect, fmt)` decodes an effect of any format (command, argument, nibbles, extended sub-command); `is_speed_effect` / `is_tempo_effect` take a `fmt` argument, and every song has `is_speed_effect(effect)` / `is_tempo_effect(effect)` for its own format.
+
+### Changed
+
+- The effect helpers' first parameter is now called `sequence_idx` (it is an order-list position, as in `set_note`); `pattern=` still works with a `DeprecationWarning`.
+- `mute_channel` is deprecated (it deletes notes): use `clear_channel_notes`, or `set_channel_enabled` for a reversible mute on IT and S3M.
+- `set_note` without an `effect` now keeps the cell's effect (it used to keep only some effects, differently per format); `effect=''` clears channel effects and keeps global ones.
+- One rule per format decides which effects are global (`Song.GLOBAL_EFFECTS`): MOD/XM no longer treat `Cxx` and every `Exx` as global, S3M keeps `SBx`/`SEx`/`Vxx`, IT keeps `S6x`/`Vxx`/`Wxx`. The effect helpers refuse to replace a global effect with a different command (`ValueError`) instead of silently changing the song.
+- XM `set_volume` writes the volume column, as in IT and S3M, leaving the effect column free (MOD still writes `Cxx`).
+- IT instrument mode creates one instrument per sample only when note cells reference samples (a fresh song gets exactly the instruments you add).
+- `load()`, `save()`, `save_ascii()` and `render()` no longer print unless `verbose=True`.
+- Loaded songs and `artist_songname_from_filename` leave `artist` empty when the file or filename has none, instead of `'Unknown Artist'`.
+- Names with characters outside Latin-1 are saved with `?` in every format, with a `UserWarning` (XM raised `UnicodeEncodeError`; MOD wrote UTF-8, which other trackers show garbled). MOD names load as 8-bit text (Latin-1), as in the other formats, so any name saves back byte for byte.
+- `swap_channels` also swaps the channels' settings in S3M and IT (panning, volume, name, enabled flag), and checks both indices before changing anything.
+- `set_note` and `set_effect` check what they write and raise `ValueError` for a note, effect or sample/instrument number the format cannot store (e.g. `'ZZZ'`, `'F0'`, `'H-5'`, sample 32 in MOD); notes and effects are stored in upper case. Before, such cells were accepted and failed at `save()`, or were saved as something else. `save()` errors for cells edited directly through `pattern.data` now name the pattern, row and channel.
+
+### Fixed
+
+- MOD, XM and S3M playback timing (`timestamp`, `iter_playback_rows`, `get_song_duration`) now follows the same rules as OpenMPT, through one engine shared with IT (`nodmod.playback`). Song lengths now match OpenMPT's on every MOD/XM/S3M file tested, up from 14 mismatches. Fixed along the way:
+  - a jump back to rows already played ends the song (MOD used to stop, S3M played a self-jump 6 times);
+  - a jump past the order list continues at the restart position;
+  - `Bxx` to the right of `Dxx` goes to row 0;
+  - a break past the last row goes to row 0 of the next pattern (`D70` gave a length of 0);
+  - `Dxx` works in single-order songs;
+  - S3M: `SBx` pattern loops (one loop for all channels, reset at each new pattern), `Bxx` counting `+++` entries, the leftmost non-zero `SEx` winning, breaks past row 63 being ignored, and effects on disabled channels being ignored (as in Scream Tracker 3);
+  - XM: FT2's `E60` quirk (after a loop, the next pattern starts at the loop row), a loop overriding a `Dxx` to its left, the restart position, and orders naming missing patterns being skipped;
+  - MOD: a break on a row with `EEx` skips its target row, a loop after a row delay skips its first row, the restart position, and OpenMPT's VBlank-timing detection for old Amiga modules.
+- S3M: orders naming patterns the file does not store are skipped when playing and are not saved as empty patterns (re-saving used to make such songs longer); patterns are read until row 64 regardless of the packed-length field, which some trackers write wrong (ModPlug Tracker files lost the last cell).
+- XM: damaged files no longer crash the loader with `IndexError`. A file cut short loads what it has (missing patterns and instruments are empty, missing sample data is silent) and lists what is missing in the new `XMSong.load_warnings`; a damaged header raises a clear `NotImplementedError`. Pattern headers longer than 9 bytes and patterns with a row count of 0 (64 rows) load as in FT2 and OpenMPT. XM sample data also loads faster.
+- XM: effect types 16-35 (`G`-`Z`) load and save as their letters, and later types keep their value. Types FT2 does not use (`I`, `J`, `M`, `N`, `O`, `Q`, `S`, `U`, `V`, `W`, `Y`, `Z`) used to fail at save or be saved as arpeggio (`0xx`).
+- S3M: command bytes past `Z` load, play as OpenMPT plays them and save unchanged, as in IT. Note bytes with a semitone past `B` (written by some trackers) load as OpenMPT reads them instead of failing.
+- MOD: files with data after the last sample, or patterns listed only past the song length, load as in OpenMPT instead of failing with "Unexpected extra patterns"; a file cut short loads with silent padding and lists what is missing in the new `MODSong.load_warnings`. Periods not in the note table load as the nearest note instead of failing.
+- WAV import keeps the original pitch in every format (the note `C-5` plays the sample at the WAV's rate, as in IT): MOD `load_sample` resamples to the C-5 rate (`NTSC_SR`), XM `load_sample` sets the relative note and finetune from the rate, and XM `save_sample` writes the sample's own rate instead of 8363 Hz. XM no longer corrupts 24- and 32-bit WAVs (they become 16-bit). A WAV too long for a MOD sample fails at `load_sample` instead of at `save()`, and `save()` names an over-long sample instead of failing with `OverflowError`; saving no longer pads odd-length samples inside the song.
+- S3M/IT: editing the order list (`add_to_sequence`, `remove_pattern`, `set_sequence`, ...) no longer drops the `+++` entries, which shifted the targets of `Bxx` jumps, or the orders after the first `---` (IT subsongs).
+- `copy_pattern_from` refuses a song of another format (`TypeError`) and fits the pattern to this song's channel count (empty channels are added or dropped; a `ValueError` if notes would be lost). It used to copy foreign cells and channel counts that failed at `save()` or broke playback.
+- `iter_effects(decoded=True)` decodes effects for the song's format: S3M/IT commands past `F` and XM's `G`-`Z` were reported with empty fields, and S3M/IT `Sxy` / XM `Xxy` were not marked as extended.
+- Clearer errors: reading an order that names a missing pattern; IT `add_pattern` past pattern 253 (it used to fail only at `save()`); `set_filter_cutoff` on MOD/XM/S3M (named the internal "midi macro" effect); `copy_instrument_from` / `copy_sample_from` with a song of another format (`AttributeError`s); saving a MOD with no orders (`OverflowError`); `sustain=True` in envelope setters (meant point 1). `detect_format` / `load_song` no longer report any file of 1084 bytes or more as a MOD with an unsupported tag.
+- Effect helpers wrote MOD/XM commands into S3M and IT songs (e.g. `set_volume_slide` wrote `Axx`, which is "set speed" in S3M/IT); IT `set_bpm` / `set_ticks_per_row` wrote `Fxx`.
+- IT timing ignores cells whose instrument maps the note to no sample, effects included, as Impulse Tracker and OpenMPT do; command bytes past `Z` are read as OpenMPT reads them, and saved unchanged instead of failing or turning into letter commands.
+- IT songs keep empty trailing channels when saved; playback rows report the tempo a `Txx` row plays at; used-sample and used-instrument scans leave out numbers that are not stored; `transpose_note` covers IT's C-0 to B-9; empty samples keep their stereo flag.
+- IT sample headers claiming more than OpenMPT's maximum length are cut to it (a damaged 1 KB file could use gigabytes of memory).
+- XM files keep the padding of their song and tracker names: zero-padded names (e.g. Skale Tracker files) were re-padded with spaces, which changes how OpenMPT plays them.
+- S3M/IT `set_fine_volume_slide` rejected values that S3M/IT cannot express (`0` wrote `D0F`, a normal slide down; `-15` wrote `DFF`, a fine slide up).
+- `import nodmod` no longer exports the standard-library modules used internally.
+
 ## [1.0.8] - 2026-12-07
 
 ### Added

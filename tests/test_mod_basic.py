@@ -29,9 +29,9 @@ def test_mod_basic_ops() -> None:
     assert_true(song.get_note(0, 0, 0).is_empty(), "clear_channel should empty notes")
 
     song.set_effect(0, 0, 0, "F06")
-    song.mute_channel(0)
+    song.clear_channel_notes(0)
     note = song.get_note(0, 0, 0)
-    assert_true(note.effect == "F06", "mute_channel should preserve global effect")
+    assert_true(note.effect == "F06", "clear_channel_notes should preserve global effect")
 
     song.add_pattern()
     assert_true(len(song.patterns) >= 2, "add_pattern failed")
@@ -189,12 +189,12 @@ def test_mod_mute_channel_global_effects() -> None:
     song.set_effect(0, 0, 2, "D02")
     song.set_effect(0, 0, 3, "C20")
     song.set_effect(0, 0, 4, "E60")
-    song.mute_channel(0)
-    assert_true(song.get_note(0, 0, 0).effect == "F06", "mute_channel should preserve Fxx")
-    assert_true(song.get_note(0, 1, 0).effect == "B01", "mute_channel should preserve Bxx")
-    assert_true(song.get_note(0, 2, 0).effect == "D02", "mute_channel should preserve Dxx")
-    assert_true(song.get_note(0, 3, 0).effect == "C20", "mute_channel should preserve Cxx")
-    assert_true(song.get_note(0, 4, 0).effect == "E60", "mute_channel should preserve Exx")
+    song.clear_channel_notes(0)
+    assert_true(song.get_note(0, 0, 0).effect == "F06", "clear_channel_notes should preserve Fxx")
+    assert_true(song.get_note(0, 1, 0).effect == "B01", "clear_channel_notes should preserve Bxx")
+    assert_true(song.get_note(0, 2, 0).effect == "D02", "clear_channel_notes should preserve Dxx")
+    assert_true(song.get_note(0, 3, 0).effect == "", "volume is a channel effect: cleared")
+    assert_true(song.get_note(0, 4, 0).effect == "E60", "clear_channel_notes should preserve Exx")
 
 
 
@@ -265,3 +265,52 @@ if __name__ == "__main__":
     test_mod_validation_helpers()
     test_mod_sample_helpers()
     print("OK: test_mod_basic.py")
+
+
+def _mod_file(tmp_path, hidden_pattern: bool = False) -> bytearray:
+    """Save a 2-pattern MOD with one 100-byte sample and return its bytes."""
+    song = MODSong()
+    song.add_pattern()
+    song.set_sequence([0, 1])
+    song.set_sample_pcm_i8(1, bytes([10] * 100))
+    song.set_note(1, channel=0, row=5, sample_idx=1, period='C-4')
+    path = tmp_path / "base.mod"
+    song.save(str(path))
+    return bytearray(path.read_bytes())
+
+
+def _load_bytes(tmp_path, data: bytes) -> MODSong:
+    path = tmp_path / "edited.mod"
+    path.write_bytes(bytes(data))
+    song = MODSong()
+    song.load(str(path))
+    return song
+
+
+def test_mod_trailing_bytes_are_ignored(tmp_path) -> None:
+    song = _load_bytes(tmp_path, _mod_file(tmp_path) + b'extra data after the samples')
+    assert_true(len(song.patterns) == 2 and song.get_note(1, 5, 0).period == 'C-4', "patterns load")
+    assert_true(list(song.samples[0].waveform) == [10] * 100, "the sample loads")
+    assert_true(song.load_warnings == [], "trailing data is not damage")
+
+
+def test_mod_hidden_patterns_past_the_song_length_are_loaded(tmp_path) -> None:
+    data = _mod_file(tmp_path)
+    data[950] = 1  # song length 1: pattern 1 is only named past the end of the order list
+    song = _load_bytes(tmp_path, data)
+    assert_true(song.pattern_seq == [0] and len(song.patterns) == 2, "pattern 1 is still stored")
+    assert_true(list(song.samples[0].waveform) == [10] * 100, "samples start after pattern 1")
+
+
+def test_mod_cut_short_sample_is_padded_with_a_warning(tmp_path) -> None:
+    song = _load_bytes(tmp_path, _mod_file(tmp_path)[:-40])
+    assert_true(list(song.samples[0].waveform) == [10] * 60 + [0] * 40, "the missing part is silent")
+    assert_true(any("Sample 1 is cut short" in w for w in song.load_warnings), f"warned: {song.load_warnings}")
+
+
+def test_mod_unlisted_period_plays_as_the_nearest_note() -> None:
+    def note_with_period(period: int) -> bytearray:
+        return bytearray([period >> 8, period & 0xFF, 0x10, 0x00])
+    assert_true(MODSong.get_period_from_note(note_with_period(509)) == 'A-4', "509 is next to A-4 (508)")
+    assert_true(MODSong.get_period_from_note(note_with_period(494)) == 'A#4', "a tie (508/480) goes to the higher note")
+    assert_true(MODSong.get_period_from_note(note_with_period(0xFFF)) == '', "0xFFF is no note")

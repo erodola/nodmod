@@ -192,11 +192,11 @@ def test_xm_mute_channel_global_effects() -> None:
     song.set_effect(0, 0, 1, "B01")
     song.set_effect(0, 0, 2, "D02")
     song.set_effect(0, 0, 3, "E60")
-    song.mute_channel(0)
-    assert_true(song.get_note(0, 0, 0).effect == "F06", "XM mute_channel should preserve Fxx")
-    assert_true(song.get_note(0, 1, 0).effect == "B01", "XM mute_channel should preserve Bxx")
-    assert_true(song.get_note(0, 2, 0).effect == "D02", "XM mute_channel should preserve Dxx")
-    assert_true(song.get_note(0, 3, 0).effect == "E60", "XM mute_channel should preserve Exx")
+    song.clear_channel_notes(0)
+    assert_true(song.get_note(0, 0, 0).effect == "F06", "XM clear_channel_notes should preserve Fxx")
+    assert_true(song.get_note(0, 1, 0).effect == "B01", "XM clear_channel_notes should preserve Bxx")
+    assert_true(song.get_note(0, 2, 0).effect == "D02", "XM clear_channel_notes should preserve Dxx")
+    assert_true(song.get_note(0, 3, 0).effect == "E60", "XM clear_channel_notes should preserve Exx")
 
 
 

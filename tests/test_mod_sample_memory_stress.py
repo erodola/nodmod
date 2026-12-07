@@ -174,7 +174,7 @@ def _random_mutation(rng: random.Random, song: MODSong) -> None:
     if op == 14:
         song.clear_channel(rng.randrange(MODSong.CHANNELS))
         return
-    song.mute_channel(rng.randrange(MODSong.CHANNELS))
+    song.clear_channel_notes(rng.randrange(MODSong.CHANNELS))
 
 
 def test_mod_randomized_mutation_and_resolution_stress() -> None:

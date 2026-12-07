@@ -1,17 +1,58 @@
-"""Helpers for decoding and encoding MOD-style three-character effects."""
+"""Helpers for encoding and decoding tracker effect-column commands.
+
+Two families of helpers live here:
+
+- ``decode_effect(effect, fmt)``: an effect's command, parameter and nibbles
+  in any format; ``is_speed_effect`` / ``is_tempo_effect`` take ``fmt`` too.
+- MOD-style codecs (``decode_mod_effect``, ``encode_mod_effect``, ...) for the
+  ``0``-``F`` command set shared by MOD and XM.
+- ``EFFECT_CODES``: for every format, how each *named* effect (``'vibrato'``,
+  ``'volume_slide'``, ``'reverb'``, ...) is written in that format's effect
+  column. The ``Song.set_*`` effect helpers use these tables, so one call such
+  as ``song.set_vibrato(...)`` writes ``4xy`` in a MOD or XM file and ``Hxy``
+  in an S3M or IT file. ``format_named_effect`` is the lookup.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Effect commands past a format's last letter (S3M/IT command bytes 27-255, XM
+# effect types 36-255) have no letter, but some trackers store them. They load as
+# the Private Use Area character U+E000 + command, so they cannot be mistaken for
+# a letter command and save unchanged.
+_UNNAMED_EFFECT_BASE = 0xE000
+
+
+def _unnamed_effect_command(char: str) -> int | None:
+    """Return the command byte stored in an unnamed-effect character, or None for any other character."""
+    command = ord(char) - _UNNAMED_EFFECT_BASE
+    return command if 0 < command <= 0xFF else None
+
+
+def _played_effect_letter(effect: str) -> str:
+    """Return the command letter S3M/IT players act on for ``effect`` (upper case).
+
+    OpenMPT reads an S3M/IT command byte ``c`` as the character ``c | 0x40``,
+    so a command past Z such as 0x42 plays as ``B``; commands that do not land
+    on an uppercase letter do nothing.
+    """
+    command = _unnamed_effect_command(effect[0])
+    if command is not None:
+        return chr(command | 0x40)
+    return effect[0].upper()
+
 __all__ = [
     'EffectInfo',
+    'decode_effect',
     'decode_mod_effect',
     'encode_mod_effect',
     'split_xy',
     'merge_xy',
     'is_speed_effect',
     'is_tempo_effect',
+    'EFFECT_CODES',
+    'format_named_effect',
 ]
 
 
@@ -89,13 +130,226 @@ def decode_mod_effect(effect: str) -> EffectInfo:
     )
 
 
-def is_speed_effect(effect: str) -> bool:
-    """Return True if effect is a classic Fxx speed command (1..31)."""
-    info = decode_mod_effect(effect)
+# Effect column of each format: the command characters, and the commands whose
+# parameter is a sub-command (high nibble) and its value (low nibble).
+_EFFECT_COMMANDS = {
+    'mod': '0123456789ABCDEF',
+    'xm': '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    's3m': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    'it': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+}
+_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S'}
+
+
+def _check_format(fmt: str) -> str:
+    key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
+    if key not in _EFFECT_COMMANDS:
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m' or 'it').")
+    return key
+
+
+def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
+    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'`` or ``'it'``).
+
+    ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
+    nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
+    Extended commands are ``Exy`` in MOD, ``Exy`` and ``Xxy`` in XM, ``Sxy`` in S3M and IT.
+    Commands past the format's last letter (see ``_unnamed_effect_command``) decode
+    with that character as the command.
+
+    :raises ValueError: The format cannot store ``effect``.
+    """
+    key = _check_format(fmt)
+    if not isinstance(effect, str):
+        raise TypeError(f"Invalid effect type {type(effect).__name__} (expected str).")
+    raw = effect.strip()
+    if len(raw) != 3:
+        raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key != 'mod'
+    cmd = raw[0] if unnamed else raw[0].upper()
+    if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
+        raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
+    if any(c not in '0123456789ABCDEF' for c in raw[1:].upper()):
+        raise ValueError(f"Invalid {key.upper()} effect argument {raw[1:]!r} in {effect!r}.")
+    arg = int(raw[1:], 16)
+    x, y = split_xy(arg)
+    is_extended = cmd in _EXTENDED_COMMANDS[key]
+    return EffectInfo(
+        raw=cmd + raw[1:].upper(),
+        command=cmd,
+        arg=arg,
+        x=x,
+        y=y,
+        is_extended=is_extended,
+        extended_cmd=f"{cmd}{x:X}" if is_extended else None,
+    )
+
+
+def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
+    """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT."""
+    info = decode_effect(effect, fmt)
+    if _check_format(fmt) in ('s3m', 'it'):
+        return info.command == 'A' and info.arg >= 1
     return info.command == 'F' and 1 <= info.arg <= 31
 
 
-def is_tempo_effect(effect: str) -> bool:
-    """Return True if effect is a classic Fxx tempo command (32..255)."""
-    info = decode_mod_effect(effect)
+def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
+    """Return True if ``effect`` sets the tempo (BPM): ``F20``-``FFF`` in MOD/XM, ``T20``-``TFF`` in S3M/IT.
+
+    S3M/IT tempo slides (``T0x``, ``T1x``) are not counted.
+    """
+    info = decode_effect(effect, fmt)
+    if _check_format(fmt) in ('s3m', 'it'):
+        return info.command == 'T' and info.arg >= 0x20
     return info.command == 'F' and info.arg >= 32
+
+
+# ---------------------------------------------------------------------------
+# Named effects per format
+#
+# Each table maps an effect name to a ``str.format`` template that receives the
+# effect parameter as a single integer: ``{:02X}`` for a full parameter byte,
+# ``{:X}`` for a 4-bit value inside an extended command. Callers validate and
+# pack the parameter (for example ``x << 4 | y``) before formatting.
+
+_MOD_CODES: dict[str, str] = {
+    'arpeggio': '0{:02X}',
+    'portamento_up': '1{:02X}',
+    'portamento_down': '2{:02X}',
+    'tone_portamento': '3{:02X}',
+    'vibrato': '4{:02X}',
+    'tone_portamento_volume_slide': '5{:02X}',
+    'vibrato_volume_slide': '6{:02X}',
+    'tremolo': '7{:02X}',
+    'panning': '8{:02X}',                 # 0-255
+    'sample_offset': '9{:02X}',
+    'volume_slide': 'A{:02X}',            # x = up, y = down
+    'position_jump': 'B{:02X}',
+    'volume': 'C{:02X}',
+    'pattern_break': 'D{:02X}',           # row written as two decimal digits
+    'speed': 'F{:02X}',                   # 1-31
+    'tempo': 'F{:02X}',                   # 32-255
+    'fine_portamento_up': 'E1{:X}',
+    'fine_portamento_down': 'E2{:X}',
+    'glissando': 'E3{:X}',
+    'vibrato_waveform': 'E4{:X}',
+    'finetune': 'E5{:X}',
+    'pattern_loop': 'E6{:X}',
+    'tremolo_waveform': 'E7{:X}',
+    'retrigger': 'E9{:X}',
+    'fine_volume_slide_up': 'EA{:X}',
+    'fine_volume_slide_down': 'EB{:X}',
+    'note_cut': 'EC{:X}',
+    'note_delay': 'ED{:X}',
+    'pattern_delay': 'EE{:X}',
+}
+
+_XM_CODES: dict[str, str] = {
+    **_MOD_CODES,
+    'global_volume': 'G{:02X}',           # 0-64
+    'global_volume_slide': 'H{:02X}',     # x = up, y = down
+    'key_off': 'K{:02X}',
+    'envelope_position': 'L{:02X}',
+    'panning_slide': 'P{:02X}',           # x = right, y = left
+    'retrigger_volume_slide': 'R{:02X}',
+    'tremor': 'T{:02X}',
+    'extra_fine_portamento_up': 'X1{:X}',
+    'extra_fine_portamento_down': 'X2{:X}',
+}
+
+_S3M_CODES: dict[str, str] = {
+    'speed': 'A{:02X}',
+    'position_jump': 'B{:02X}',
+    'pattern_break': 'C{:02X}',           # row written as two decimal digits
+    'volume_slide': 'D{:02X}',            # x = up, y = down; xF / Fy are fine slides
+    'fine_volume_slide_up': 'D{:X}F',
+    'fine_volume_slide_down': 'DF{:X}',
+    'portamento_down': 'E{:02X}',         # 00-DF; Ex / EEx are fine / extra fine
+    'portamento_up': 'F{:02X}',
+    'fine_portamento_down': 'EF{:X}',
+    'fine_portamento_up': 'FF{:X}',
+    'extra_fine_portamento_down': 'EE{:X}',
+    'extra_fine_portamento_up': 'FE{:X}',
+    'tone_portamento': 'G{:02X}',
+    'vibrato': 'H{:02X}',
+    'tremor': 'I{:02X}',
+    'arpeggio': 'J{:02X}',
+    'vibrato_volume_slide': 'K{:02X}',
+    'tone_portamento_volume_slide': 'L{:02X}',
+    'sample_offset': 'O{:02X}',
+    'retrigger_volume_slide': 'Q{:02X}',  # x = volume change, y = interval
+    'retrigger': 'Q0{:X}',
+    'tremolo': 'R{:02X}',
+    'glissando': 'S1{:X}',
+    'finetune': 'S2{:X}',
+    'vibrato_waveform': 'S3{:X}',
+    'tremolo_waveform': 'S4{:X}',
+    'panning': 'S8{:X}',                  # 4-bit position (0-255 input >> 4)
+    'surround': 'S9{:X}',                 # S90 off, S91 on
+    'reverb': 'S9{:X}',                   # S98 off, S99 on (ModPlug extension)
+    'pattern_loop': 'SB{:X}',
+    'note_cut': 'SC{:X}',
+    'note_delay': 'SD{:X}',
+    'pattern_delay': 'SE{:X}',
+    'tempo': 'T{:02X}',
+    'fine_vibrato': 'U{:02X}',
+    'global_volume': 'V{:02X}',           # 0-64
+}
+
+_IT_CODES: dict[str, str] = {
+    **_S3M_CODES,
+    'pattern_break': 'C{:02X}',           # hexadecimal row in IT
+    'channel_volume': 'M{:02X}',          # 0-64
+    'channel_volume_slide': 'N{:02X}',    # x = up, y = down
+    'panning_slide': 'P{:02X}',           # x = left, y = right (opposite of XM)
+    'panning': 'X{:02X}',                 # 0-255
+    'global_volume': 'V{:02X}',           # 0-128
+    'global_volume_slide': 'W{:02X}',     # x = up, y = down
+    'panbrello': 'Y{:02X}',
+    'panbrello_waveform': 'S5{:X}',
+    'fine_pattern_delay': 'S6{:X}',
+    'past_note_action': 'S7{:X}',         # S70-S72 past notes; S73-S76 new note action
+    'high_sample_offset': 'SA{:X}',
+    'midi_macro': 'Z{:02X}',              # Z00-Z7F: filter cutoff with IT's default macros
+}
+
+EFFECT_CODES: dict[str, dict[str, str]] = {
+    'mod': _MOD_CODES,
+    'xm': _XM_CODES,
+    's3m': _S3M_CODES,
+    'it': _IT_CODES,
+}
+
+# Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
+_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m'})
+
+
+# How errors name effects whose table name is not the helper's name.
+_EFFECT_LABELS = {
+    'midi_macro': "The filter cutoff effect (set_filter_cutoff, IT's Zxx MIDI macro)",
+}
+
+
+def format_named_effect(fmt: str, name: str, value: int) -> str:
+    """Return the effect-column text of a named effect in a given format.
+
+    ``value`` is the already validated and packed parameter (for example
+    ``speed << 4 | depth`` for vibrato). Pattern breaks take the target row and
+    are converted to decimal digits where the format requires it.
+
+    :param fmt: Format name: ``'mod'``, ``'xm'``, ``'s3m'`` or ``'it'``.
+    :param name: Effect name, a key of ``EFFECT_CODES[fmt]``.
+    :param value: Effect parameter.
+    :raises NotImplementedError: If the format has no such effect.
+    """
+    codes = EFFECT_CODES.get(fmt)
+    if codes is None:
+        raise ValueError(f"Unknown format {fmt!r} (expected one of {sorted(EFFECT_CODES)}).")
+    template = codes.get(name)
+    if template is None:
+        label = _EFFECT_LABELS.get(name, f"The {name.replace('_', ' ')} effect")
+        raise NotImplementedError(f"{label} is not available in {fmt.upper()} files.")
+    if name == 'pattern_break' and fmt in _DECIMAL_PATTERN_BREAK:
+        tens, ones = divmod(value, 10)
+        value = (tens << 4) | ones
+    return template.format(value)

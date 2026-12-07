@@ -36,8 +36,8 @@ def test_mod_load_uses_header_title_by_default(tmp_dir: str) -> None:
 
     assert_true(a.songname == "HeaderTitle", "default load should read header title")
     assert_true(b.songname == "HeaderTitle", "renamed file should still use header title")
-    assert_true(a.artist == "Unknown Artist", "default artist should not come from filename")
-    assert_true(b.artist == "Unknown Artist", "default artist should not come from filename")
+    assert_true(a.artist == "", "MOD files store no artist; the default does not come from the filename")
+    assert_true(b.artist == "", "MOD files store no artist; the default does not come from the filename")
 
 
 def test_mod_load_filename_metadata_override_opt_in(tmp_dir: str) -> None:
@@ -69,7 +69,7 @@ def test_mod_load_header_title_latin1_fallback(tmp_dir: str) -> None:
     song.load(path, verbose=False)
 
     expected = "Caf" + chr(233)
-    assert_true(song.songname == expected, "header decode should fallback to latin-1 when utf-8 fails")
+    assert_true(song.songname == expected, "header text is Latin-1")
 
 
 if __name__ == "__main__":
@@ -79,3 +79,18 @@ if __name__ == "__main__":
     test_mod_load_empty_header_title_stays_empty(tmp_dir)
     test_mod_load_header_title_latin1_fallback(tmp_dir)
     print("OK: test_mod_load_metadata.py")
+
+
+def test_mod_names_round_trip_byte_for_byte(tmp_dir: str) -> None:
+    import warnings
+    path = os.path.join(tmp_dir, "utf8_bytes.mod")
+    _make_song_with_title(path, "")
+    _write_header_title(path, "café ♪".encode("utf-8"))  # any 8-bit bytes, e.g. a name written as UTF-8
+    original = open(path, "rb").read()
+    song = MODSong()
+    song.load(path, verbose=False)
+    out = os.path.join(tmp_dir, "utf8_bytes_out.mod")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # nothing is replaced with '?'
+        song.save(out)
+    assert_true(open(out, "rb").read()[:20] == original[:20], "the name bytes are saved as loaded")

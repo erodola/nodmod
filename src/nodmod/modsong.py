@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 from nodmod import Song
+from .song import _encode_name
 from nodmod import Sample
 from nodmod import Pattern
 from nodmod import Note
 import array
 import copy
 import struct
+from .playback import TimingSetup, simulate
 from .views import CellView, PlaybackRowView, RowView
 
+__all__ = ['MODSong']
 
 def _require_pydub():
     """Import pydub lazily so core module APIs stay usable without WAV extras."""
@@ -28,10 +31,18 @@ def _require_pydub():
 
 class MODSong(Song):
 
+    # What a cell can hold (see Song._canonical_note / _canonical_effect).
+    _NOTE_OCTAVES = (2, 8)
+    _EFFECT_LETTERS = '0123456789ABCDEF'
+    _EFFECT_EXAMPLE = 'F06'
+    _CELL_INSTRUMENT_MAX = 31
+    _CELL_INSTRUMENT_KIND = 'sample'
+
 
     ROWS = 64
     CHANNELS = 4
     SAMPLES = 31
+    MAX_SAMPLE_BYTES = 2 * 65535  # sample lengths are stored in 16-bit words
     PAL_CLOCK = 7093789.2  # Hz, classic Amiga PAL clock used by ProTracker-style MOD timing and period math.
     NTSC_SR = 8287  # Hz, reference C-5 playback rate from the standard MOD period table.
 
@@ -54,6 +65,7 @@ class MODSong(Song):
     }
 
     INV_PERIOD_TABLE = {value: key for key, value in PERIOD_TABLE.items()}
+    _SORTED_PERIODS = sorted(PERIOD_TABLE, reverse=True)  # for the nearest-note lookup
 
     @property
     def n_channels(self) -> int:
@@ -80,6 +92,9 @@ class MODSong(Song):
         self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
         self.n_actual_samples = 0  # The number of non-empty samples present in the song.
         self._restart_position_raw = 127
+        self._magic = "M.K."  # format tag read from the file; decides the old-timing heuristic
+        # Problems found while loading a damaged file (parts that are missing or cut short).
+        self.load_warnings: list[str] = []
 
         # Mutation-versioned caches for MOD sample-memory resolution.
         self._resolution_version = 0
@@ -217,6 +232,7 @@ class MODSong(Song):
         new_song.samples = copy.deepcopy(self.samples)
         new_song.n_actual_samples = self.n_actual_samples
         new_song._restart_position_raw = self._restart_position_raw
+        new_song._magic = self._magic
 
         return new_song
 
@@ -254,12 +270,12 @@ class MODSong(Song):
     -------------------------------------
     '''
 
-    def load(self, fname: str, verbose: bool = True, *, metadata_from_filename: bool = False):
+    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
         """
         Loads a song from a standard MOD file.
 
         :param fname: The path to the module file.
-        :param verbose: False for silent loading.
+        :param verbose: True to print progress messages (default: quiet).
         :param metadata_from_filename: When True, override metadata after load
             using ``artist - title`` parsing from the file path. By default,
             metadata is read from MOD file bytes.
@@ -269,25 +285,26 @@ class MODSong(Song):
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
+        self.load_warnings = []
         with (open(fname, 'rb') as mod_file):
 
             data = bytearray(mod_file.read())
-
-            # TODO: check if the MOD file is in packed format (never happened so far)
+            if len(data) < 1084:
+                raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
 
             def _decode_header_bytes(raw: bytes) -> str:
-                try:
-                    return raw.decode('utf-8')
-                except UnicodeDecodeError:
-                    return raw.decode('latin-1')
+                # 8-bit text, as trackers read it; save() writes it back byte for byte.
+                return bytes(raw).decode('latin-1')
 
-            self.artist = "Unknown Artist"
+            self.artist = ""  # MOD files store no artist
             self.songname = _decode_header_bytes(bytes(data[:20])).rstrip('\x00')
 
             magic_string = _decode_header_bytes(data[1080:1080 + 4])
             accepted_magic = {"M.K.", "M!K!", "FLT4"}  # 4-channel variants
             if magic_string not in accepted_magic:  # non-standard mod file
-                raise NotImplementedError(f"Unsupported MOD format {magic_string}. Supported: M.K., M!K!, FLT4.")
+                raise NotImplementedError(f"Not a supported MOD file: the format tag at byte 1080 is {magic_string!r} "
+                                          "(supported: 'M.K.', 'M!K!', 'FLT4', i.e. 4-channel 31-sample MODs).")
+            self._magic = magic_string
 
             # ----------------------------
             # Load pattern preamble data
@@ -297,13 +314,20 @@ class MODSong(Song):
             self._restart_position_raw = data[951]
             self.pattern_seq = [0] * song_length
 
-            n_unique_patterns = 0
             for p in range(song_length):
-                x = data[952 + p]
-                self.pattern_seq[p] = x
-                if x > n_unique_patterns:
-                    n_unique_patterns = x
-            n_unique_patterns += 1
+                self.pattern_seq[p] = data[952 + p]
+
+            # The file stores patterns 0 to the highest one the order table names. Like
+            # OpenMPT, count all 128 entries (entries past the song length can name
+            # "hidden" patterns), unless the file size fits only the patterns the song uses.
+            used_patterns = max(self.pattern_seq, default=0) + 1
+            listed_patterns = max((x for x in data[952:952 + 128] if x < 128), default=0) + 1
+            sample_bytes = sum(2 * int.from_bytes(data[42 + i * 30:44 + i * 30], byteorder='big', signed=False)
+                               for i in range(MODSong.SAMPLES))
+            fits_used = len(data) & ~1 == 1084 + used_patterns * 1024 + sample_bytes  # (odd sizes: a stray byte)
+            n_unique_patterns = used_patterns if fits_used else listed_patterns
+            if 1084 + n_unique_patterns * 1024 > len(data):
+                self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
             
             self.patterns = []
 
@@ -349,27 +373,17 @@ class MODSong(Song):
                 if sample_lengths[i] == 0:
                     smp.waveform = array.array('b')
                 else:
-                    smp.waveform = data[waveform_idx:waveform_idx + sample_lengths[i]]
-                    smp.waveform = array.array(
-                        'b',
-                        smp.waveform)  # the bytearray string is reinterpreted as signed 8bit values
+                    raw = bytes(data[waveform_idx:waveform_idx + sample_lengths[i]])
+                    if len(raw) < sample_lengths[i]:
+                        self.load_warnings.append(
+                            f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
+                        raw = raw.ljust(sample_lengths[i], b'\x00')
+                    smp.waveform = array.array('b', raw)  # raw signed 8-bit values
                     waveform_idx += sample_lengths[i]
 
                 self.samples[i] = smp
 
-            # ----------------------------
-            # Do some sanity checks
-            # ----------------------------
-
-            # Some non-standard modules have extra patterns saved in the song data.
-            # The MOD standard does not allow storing patterns beyond the maximum pattern number that is actually used.
-            patterns_size = n_unique_patterns * MODSong.ROWS * MODSong.CHANNELS * 4
-            samples_size = sum(sample_lengths)
-            predicted_size = patterns_size + samples_size
-            actual_size = len(data[1084:])
-            if predicted_size != actual_size:
-                n_extra_patterns = int((actual_size - predicted_size) / (MODSong.ROWS * MODSong.CHANNELS * 4))
-                raise NotImplementedError(f"Unexpected extra patterns: {n_extra_patterns} (non-standard MOD).")
+            # Data after the last sample (some files have a few stray bytes) is ignored, as in OpenMPT.
 
             # ----------------------------
             # Load pattern data
@@ -386,7 +400,7 @@ class MODSong(Song):
                         idx = p * MODSong.ROWS * MODSong.CHANNELS * 4 + r * MODSong.CHANNELS * 4 + c * 4
 
                         # a full 4-byte slot in the current channel, e.g. "C-5 11 F06"
-                        note_raw = data[1084 + idx:1084 + idx + 4]
+                        note_raw = bytes(data[1084 + idx:1084 + idx + 4]).ljust(4, b'\x00')  # past the end: empty
 
                         note = Note()
 
@@ -416,12 +430,12 @@ class MODSong(Song):
         if verbose:
             print('done.')
 
-    def save(self, fname: str, verbose: bool = True, *, validate_samples: bool = False):
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
         """
         Saves the song as a standard MOD file.
 
         :param fname: Complete file path.
-        :param verbose: False for silent saving.
+        :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds.
         :return: None.
@@ -433,26 +447,14 @@ class MODSong(Song):
         if validate_samples:
             self.validate_samples()
 
-        if len(self.pattern_seq) == 0 or len(self.pattern_seq) > 128 or len(self.patterns) > 128:
+        if len(self.pattern_seq) == 0:
+            raise ValueError("A MOD song needs at least one order (see add_to_sequence / set_sequence).")
+        if len(self.pattern_seq) > 128 or len(self.patterns) > 128:
             raise OverflowError(f"Too many patterns (sequence: {len(self.pattern_seq)}, unique: {len(self.patterns)}). MOD supports up to 128.")
 
         data = bytearray()
 
-        def str_to_bytes_padded(s: str, max_len: int) -> bytes:
-            r = bytes(s, 'utf-8')
-            # If UTF-8 would overflow, prefer Latin-1 when it can preserve byte-width.
-            if len(r) > max_len:
-                try:
-                    r_latin1 = bytes(s, 'latin-1')
-                    if len(r_latin1) <= max_len:
-                        r = r_latin1
-                except UnicodeEncodeError:
-                    pass
-            if len(r) > max_len:  # truncate
-                r = r[:max_len]
-            else:
-                r += bytes(max_len - len(r))
-            return r
+        str_to_bytes_padded = _encode_name
 
         # ----------------------------
         # Write the song title
@@ -474,12 +476,11 @@ class MODSong(Song):
             # The two bytes encode the sample length in terms of number of words.
             # This means that 2^16 = 64K is the maximum length in words, i.e. 128K in bytes.
 
-            waveform = smp.waveform
-            if len(waveform) % 2 != 0:
-                waveform.append(0x0)
-            if int(len(waveform) / 2) > 131072:
-                raise ValueError(f"Sample length {int(len(waveform) / 2)} words exceeds MOD max 65536 words (128 KB).")
-            data += int(len(waveform) / 2).to_bytes(2, byteorder='big', signed=False)
+            n_words = (len(smp.waveform) + 1) // 2  # an odd last byte is padded with 0
+            if 2 * n_words > MODSong.MAX_SAMPLE_BYTES:
+                raise ValueError(f"Sample {s + 1} is {len(smp.waveform)} bytes long; "
+                                 f"MOD samples hold at most {MODSong.MAX_SAMPLE_BYTES}.")
+            data += n_words.to_bytes(2, byteorder='big', signed=False)
 
             data += ((smp.finetune << 4) >> 4).to_bytes(1, byteorder='big', signed=False)
 
@@ -521,18 +522,17 @@ class MODSong(Song):
 
                     note = pat.data[c][r]
 
-                    efx_type = 0x0
-                    efx_param = 0x0
-                    if note.effect != "":
-                        efx_type = int(note.effect[0], 16)  # interpret the character as a hex digit
-                        efx_param = int(note.effect[1:], 16)
-
-                    if note.period != '':
-                        if note.period not in MODSong.INV_PERIOD_TABLE:
-                            raise ValueError(f"Unknown note period '{note.period}' in pattern {p}, row {r}, channel {c}.")
-                        pd = MODSong.INV_PERIOD_TABLE[note.period]
-                    else:
-                        pd = 0
+                    try:
+                        effect = self._canonical_effect(note.effect)
+                        period = self._canonical_note(note.period)
+                        self._check_cell_instrument(note.instrument_idx)
+                    except (ValueError, TypeError) as exc:
+                        raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
+                    # A cell is 4 bytes: sample number split over the high nibbles of
+                    # bytes 0 and 2, 12-bit period, effect command nibble and parameter.
+                    efx_type = int(effect[0], 16) if effect else 0
+                    efx_param = int(effect[1:], 16) if effect else 0
+                    pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
 
                     note_raw = bytearray(4)
                     note_raw[0] = (note.instrument_idx & 0xF0) | ((pd & 0xF00) >> 8)
@@ -548,6 +548,8 @@ class MODSong(Song):
 
         for smp in self.samples:
             data += bytearray(smp.waveform)
+            if len(smp.waveform) % 2:
+                data += b'\x00'  # lengths are whole words
 
         # ----------------------------
         # Write the raw data to file
@@ -567,332 +569,6 @@ class MODSong(Song):
     -------------------------------------
     '''
 
-    def iter_playback_rows(
-        self,
-        *,
-        profile: str | None = None,  # noqa: ARG002
-        exact: bool = True,  # noqa: ARG002
-        max_steps: int = 250_000,
-    ):
-        """Yield visited MOD rows with source coordinates and timing metadata.
-
-        ``profile`` and ``exact`` are reserved compatibility parameters and
-        are currently accepted as explicit no-ops.
-        """
-        if max_steps <= 0:
-            raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
-
-        bpm = 125
-        speed = 6
-        d = Song.get_tick_duration(bpm)
-
-        jump_to_position = -1
-        jump_to_pattern = -1
-        stop_song = False
-        self_jump_count = 0
-        self_jump_limit = 5
-        start_row = 0
-        elapsed = 0.0
-        visit_idx = 0
-
-        seq_idx = 0
-        while seq_idx < len(self.pattern_seq):
-            p = self.pattern_seq[seq_idx]
-            loop_start_row = [0] * MODSong.CHANNELS
-            loop_count = [0] * MODSong.CHANNELS
-
-            r = start_row
-            while r < MODSong.ROWS:
-                if visit_idx >= max_steps:
-                    raise RuntimeError(
-                        f"iter_playback_rows exceeded max_steps={max_steps}; possible runaway playback loop."
-                    )
-
-                if jump_to_position != -1:
-                    jump_to_position = -1
-                    start_row = 0
-
-                row_delay = 0
-                loop_jump_row = None
-                pending_jump_row = None
-                pending_jump_pattern = None
-                saw_self_jump = False
-
-                for c in range(MODSong.CHANNELS):
-                    efx = self.patterns[p].data[c][r].effect
-                    if efx == "":
-                        continue
-
-                    if efx[0] == "F":
-                        v = int(efx[1:], 16)
-                        if v <= 31:
-                            if v != 0:
-                                speed = v
-                        else:
-                            bpm = v
-                        d = Song.get_tick_duration(bpm)
-
-                    elif efx[0] == "D":
-                        if len(efx) >= 3:
-                            hi = int(efx[1], 16)
-                            lo = int(efx[2], 16)
-                            if len(self.pattern_seq) > 1:
-                                pending_jump_row = hi * 10 + lo
-
-                    elif efx[0] == "B":
-                        dest = int(efx[1:], 16)
-                        if dest < len(self.pattern_seq):
-                            if dest > seq_idx:
-                                pending_jump_pattern = dest
-                            elif dest == seq_idx:
-                                saw_self_jump = True
-                            else:
-                                stop_song = True
-
-                    elif efx[0] == "E" and len(efx) >= 3:
-                        cmd = efx[1].upper()
-                        val = int(efx[2], 16)
-                        if cmd == "6":
-                            if val == 0:
-                                old_loop_start = loop_start_row[c]
-                                loop_start_row[c] = r
-                                if loop_count[c] == -1 and r > old_loop_start:
-                                    loop_count[c] = 0
-                            else:
-                                if loop_count[c] == 0:
-                                    loop_count[c] = val
-                                if loop_count[c] > 0 and loop_start_row[c] < r:
-                                    loop_count[c] -= 1
-                                    loop_jump_row = loop_start_row[c]
-                                    if loop_count[c] == 0:
-                                        loop_count[c] = -1
-                        elif cmd == "E":
-                            row_delay = val
-
-                row_duration = d * speed
-                if row_delay > 0:
-                    row_duration *= (row_delay + 1)
-                start_sec = elapsed
-                elapsed += row_duration
-                yield PlaybackRowView(
-                    visit_idx=visit_idx,
-                    sequence_idx=seq_idx,
-                    pattern_idx=p,
-                    row=r,
-                    start_sec=start_sec,
-                    end_sec=elapsed,
-                    speed=speed,
-                    tempo=bpm,
-                )
-                visit_idx += 1
-
-                if stop_song:
-                    break
-
-                if saw_self_jump and pending_jump_row is not None and self_jump_count < self_jump_limit:
-                    pending_jump_pattern = seq_idx
-                    self_jump_count += 1
-
-                if loop_jump_row is not None:
-                    r = loop_jump_row
-                    continue
-
-                if pending_jump_pattern is not None:
-                    jump_to_pattern = pending_jump_pattern
-                    if pending_jump_row is not None:
-                        start_row = pending_jump_row
-                    else:
-                        start_row = 0
-                    break
-
-                if pending_jump_row is not None:
-                    jump_to_position = pending_jump_row
-                    start_row = jump_to_position
-                    break
-
-                r += 1
-
-            if stop_song:
-                break
-
-            if jump_to_pattern != -1:
-                seq_idx = jump_to_pattern
-                jump_to_pattern = -1
-                start_row = 0
-                continue
-
-            seq_idx += 1
-
-    def timestamp(self) -> list[list[tuple[float, int, int]]]:
-        """
-        Compute MOD row-end timestamps, speeds, and BPM values.
-
-        Each tuple stores the cumulative end time after the row has finished
-        playing, as in XM and S3M.
-
-        :return: A list of visited sequence entries, each containing
-                 ``(end_time_seconds, speed, bpm)`` tuples.
-        """
-
-        # default timing for MOD files, if nothing is specified
-        bpm = 125
-        speed = 6  # ticks per row
-
-        d = Song.get_tick_duration(bpm)
-
-        timestamps = []
-        speeds = []
-        bpms = []
-
-        jump_to_position = -1  # modified by Dxx effect
-        jump_to_pattern = -1  # modified by Bxx effect (song order index)
-        stop_song = False
-        self_jump_count = 0
-        self_jump_limit = 5
-
-        start_row = 0
-
-        seq_idx = 0
-        while seq_idx < len(self.pattern_seq):
-
-            p = self.pattern_seq[seq_idx]
-
-            # we annotate each pattern separately
-            pattern_timestamps = []
-            pattern_speeds = []
-            pattern_bpms = []
-
-            loop_start_row = [0] * MODSong.CHANNELS
-            loop_count = [0] * MODSong.CHANNELS
-
-            r = start_row
-            while r < MODSong.ROWS:
-
-                # reset the jump flags
-                if jump_to_position != -1:
-                    jump_to_position = -1
-                    start_row = 0
-
-                row_delay = 0
-                loop_jump_row = None
-                pending_jump_row = None
-                pending_jump_pattern = None
-                saw_self_jump = False
-
-                for c in range(MODSong.CHANNELS):    
-
-                    efx = self.patterns[p].data[c][r].effect
-                    if efx != "":
-                     
-                        if efx[0] == "F":  # change of speed or bpm
-
-                            v = int(efx[1:], 16)
-                            if v <= 31:
-                                if v != 0:
-                                    speed = v
-                            else:
-                                bpm = v
-
-                            d = Song.get_tick_duration(bpm)
-                            # print(f"CHANGE: Pattern {p}, row {r}, channel {c}, speed {speed}, bpm {bpm}, tick duration {d}")
-
-                        elif efx[0] == "D":  # jump to a specific row in the next pattern
-                            if len(efx) >= 3:
-                                # MOD Dxx stores the destination row in decimal BCD, not plain hexadecimal.
-                                hi = int(efx[1], 16)
-                                lo = int(efx[2], 16)
-                                if len(self.pattern_seq) > 1:
-                                    pending_jump_row = hi * 10 + lo
-
-                        elif efx[0] == "B":  # break to a specific pattern
-                            dest = int(efx[1:], 16)
-                            if dest < len(self.pattern_seq):
-                                if dest > seq_idx:
-                                    pending_jump_pattern = dest
-                                elif dest == seq_idx:
-                                    saw_self_jump = True
-                                else:
-                                    stop_song = True
-                        
-                        elif efx[0] == "E" and len(efx) >= 3:
-                            cmd = efx[1].upper()
-                            val = int(efx[2], 16)
-                            if cmd == "6":  # pattern loop (per-channel)
-                                if val == 0:
-                                    old_loop_start = loop_start_row[c]
-                                    loop_start_row[c] = r
-                                    if loop_count[c] == -1 and r > old_loop_start:
-                                        loop_count[c] = 0
-                                else:
-                                    if loop_count[c] == 0:
-                                        loop_count[c] = val
-                                    if loop_count[c] > 0 and loop_start_row[c] < r:
-                                        loop_count[c] -= 1
-                                        loop_jump_row = loop_start_row[c]
-                                        if loop_count[c] == 0:
-                                            loop_count[c] = -1
-                            elif cmd == "E":  # pattern delay
-                                row_delay = val
-
-                row_duration = d * speed
-                if row_delay > 0:
-                    row_duration *= (row_delay + 1)
-                pattern_timestamps.append(row_duration)
-                pattern_speeds.append(speed)
-                pattern_bpms.append(bpm)
-
-                if stop_song:
-                    break
-
-                # Allow limited self-jumps only when combined with Dxx in the same row.
-                if saw_self_jump and pending_jump_row is not None and self_jump_count < self_jump_limit:
-                    pending_jump_pattern = seq_idx
-                    self_jump_count += 1
-
-                # If a pattern loop is triggered, it takes precedence over jumps.
-                if loop_jump_row is not None:
-                    r = loop_jump_row
-                    continue
-
-                if pending_jump_pattern is not None:
-                    jump_to_pattern = pending_jump_pattern
-                    if pending_jump_row is not None:
-                        start_row = pending_jump_row
-                    else:
-                        start_row = 0
-                    break
-
-                if pending_jump_row is not None:
-                    jump_to_position = pending_jump_row
-                    start_row = jump_to_position
-                    break
-
-                r += 1
-
-            timestamps.append(pattern_timestamps)
-            speeds.append(pattern_speeds)
-            bpms.append(pattern_bpms)
-
-            if stop_song:
-                break
-
-            if jump_to_pattern != -1:
-                seq_idx = jump_to_pattern
-                jump_to_pattern = -1
-                start_row = 0
-                continue
-
-            seq_idx += 1
-
-        # cumsum over the entire list of lists
-        cum = 0
-        for p in range(len(timestamps)):
-            for r in range(len(timestamps[p])):
-                cum += timestamps[p][r]
-                timestamps[p][r] = (cum, speeds[p][r], bpms[p][r])
-
-        return timestamps
-    
     '''
     -------------------------------------
     SAMPLES AND INSTRUMENTS
@@ -902,6 +578,10 @@ class MODSong(Song):
     def load_sample(self, fname: str, sample_idx: int | None = None) -> tuple[int, Sample]:
         """
         Loads a sample from a WAV file, and stores it at the given sample index.
+
+        Stereo audio is mixed to mono and reduced to 8 bits, and the audio is
+        resampled to MOD's C-5 rate (``NTSC_SR``, 8287 Hz) so the note ``C-5``
+        plays it at its original pitch.
 
         :param fname: The complete file path to the .wav file.
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
@@ -920,14 +600,19 @@ class MODSong(Song):
             if sample_idx is None:
                 raise ValueError("No empty sample slots available (1-31 are full).")
 
-        self.samples[sample_idx - 1] = Sample()  # reset all attributes
-
         pydub = _require_pydub()
-        audio = pydub.AudioSegment.from_wav(fname).set_channels(1)
+        audio = pydub.AudioSegment.from_wav(fname).set_channels(1).set_frame_rate(self.NTSC_SR)
         if audio.sample_width != 1:
             audio = audio.set_sample_width(1)
+        waveform = audio.get_array_of_samples()
+        if len(waveform) > self.MAX_SAMPLE_BYTES:
+            raise ValueError(
+                f"{fname!r} is {len(waveform) / self.NTSC_SR:.1f} s long at {self.NTSC_SR} Hz; "
+                f"MOD samples hold at most {self.MAX_SAMPLE_BYTES} bytes "
+                f"({self.MAX_SAMPLE_BYTES / self.NTSC_SR:.1f} s).")
 
-        self.samples[sample_idx - 1].waveform = audio.get_array_of_samples()
+        self.samples[sample_idx - 1] = Sample()  # reset all attributes
+        self.samples[sample_idx - 1].waveform = waveform
         self._update_n_actual_samples()
 
         return sample_idx, self.samples[sample_idx - 1]
@@ -1230,6 +915,7 @@ class MODSong(Song):
         :param dst_sample_idx: The destination 1-based sample index, or None to use the next empty slot.
         :return: The destination 1-based sample index.
         """
+        self._check_same_format(src, 'copy_sample_from')
         if src_sample_idx <= 0 or src_sample_idx > MODSong.SAMPLES:
             raise IndexError(f"Invalid source sample index {src_sample_idx} (expected 1-31).")
         if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > MODSong.SAMPLES):
@@ -1513,6 +1199,72 @@ class MODSong(Song):
 
         return n
         
+    def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
+        """Describe the song for the playback simulation (ProTracker rules).
+
+        Speed 6 and tempo 125 at the start. After the last order, playback
+        continues at the restart position when the file sets a usable one.
+
+        :param vblank: Time ``Fxx`` >= 0x20 as speed (old Amiga VBlank timing)
+            rather than tempo. None decides as OpenMPT does: see
+            :meth:`_uses_vblank_timing`.
+        """
+        if vblank is None:
+            vblank = self._uses_vblank_timing()
+        restart = self._restart_position_raw
+        if restart > len(self.pattern_seq) - 1 or restart == 0x78:
+            restart = 0  # 0x78 is Soundtracker's tempo byte, 127 means "none"
+
+        def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
+            out = []
+            for channel in range(pat.n_channels):
+                parsed = self._timing_effect(pat.data[channel][row].effect)
+                if parsed:
+                    out.append((channel, *parsed))
+            return out
+
+        return TimingSetup(family='mod', orders=list(self.pattern_seq), patterns=self.patterns,
+                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=restart, vblank=vblank)
+
+    def _uses_vblank_timing(self) -> bool:
+        """Guess whether the module was written for VBlank timing, as OpenMPT does.
+
+        Old Amiga players had no tempo: every ``Fxx`` set the speed. A
+        ProTracker module (``M.K.`` / ``M!K!``) is played that way when it has
+        ``Fxx`` values 0x20-0x63, no row setting both speed and tempo, no
+        sample longer than 65535 bytes, and would last 8 minutes or more with
+        tempo timing but less with VBlank timing.
+        """
+        if self._magic not in ("M.K.", "M!K!"):
+            return False
+        if any(len(sample.waveform) > 65535 for sample in self.samples):
+            return False
+        low_tempo = False
+        for pat in self.patterns:
+            for row in range(pat.n_rows):
+                speed_on_row = tempo_on_row = False
+                for channel in range(pat.n_channels):
+                    parsed = self._timing_effect(pat.data[channel][row].effect)
+                    if parsed and parsed[0] == 'F':
+                        if parsed[1] < 0x20:
+                            speed_on_row = True
+                        else:
+                            tempo_on_row = True
+                            low_tempo = low_tempo or parsed[1] < 100
+                if speed_on_row and tempo_on_row:
+                    return False
+        if not low_tempo:
+            return False
+
+        def length(vblank: bool) -> float:
+            end = 0.0
+            for played in simulate(self._timing_setup(vblank)):
+                end = played.end
+            return end
+
+        tempo_length = length(False)
+        return tempo_length >= 480.0 and length(True) < tempo_length
+
     def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
         """
         Returns the effective number of rows that get played in a sequence pattern.
@@ -1596,37 +1348,20 @@ class MODSong(Song):
                 self.patterns[p].data[channel][r] = Note()
         self._on_mutation()
 
-    def mute_channel(self, channel: int):
-        """
-        Mutes a specified channel in the entire song while preserving global effects.
-        This clears notes, instruments, and channel-specific effects but keeps global effects
-        like speed/BPM changes (Fxx), pattern breaks (Bxx), position jumps (Dxx), volume set (Cxx), and extended effects (E**).
+    def clear_channel_notes(self, channel: int) -> None:
+        """Remove a channel's notes, instruments and channel effects in every pattern.
 
-        :param channel: The channel index to mute, 0 to 3.
-        :return: None.
+        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
+        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
+        unchanged. This edits the patterns; it is not a reversible mute. MOD has no channel mute flag, so this
+        is the way to silence a channel in a saved file.
+
+        :param channel: 0-based channel index.
         """
         if channel < 0 or channel >= MODSong.CHANNELS:
             raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
-
-        for p in range(len(self.patterns)):
-            for r in range(MODSong.ROWS):
-                note = self.patterns[p].data[channel][r]
-                
-                # Check if this note has a global effect that should be preserved
-                global_effect = ""
-                if note.effect != "":
-                    effect_type = note.effect[0]
-                    # Preserve global effects: F (speed/BPM), B (pattern break), D (position jump)
-                    if effect_type in ['F', 'B', 'D', 'C', 'E']:
-                        global_effect = note.effect
-                
-                # Create a new empty note
-                new_note = Note()
-                # Restore the global effect if there was one
-                if global_effect:
-                    new_note.effect = global_effect
-                
-                self.patterns[p].data[channel][r] = new_note
+        for pat in self.patterns:
+            pat.data[channel] = [Note(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
         self._on_mutation()
 
     '''
@@ -1667,12 +1402,19 @@ class MODSong(Song):
         :return: The note period (pitch), or an empty string if no pitch is specified.
         """
         period_raw = ((note[0] & 0x0F) << 8) | note[1]
-        if period_raw != 0:
-            if period_raw not in MODSong.PERIOD_TABLE:
-                raise ValueError(f"Unknown period value {period_raw} in MOD note data.")
-            return MODSong.PERIOD_TABLE[period_raw]
-        else:
+        if period_raw == 0 or period_raw == 0xFFF:
             return ""
+        if period_raw in MODSong.PERIOD_TABLE:
+            return MODSong.PERIOD_TABLE[period_raw]
+        # A period not in the table plays as the nearest note, as OpenMPT reads it
+        # (a tie goes to the higher note). Saving writes that note's period.
+        periods = MODSong._SORTED_PERIODS  # high to low
+        for i, table_period in enumerate(periods):
+            if period_raw >= table_period:
+                if i > 0 and periods[i - 1] - period_raw < period_raw - table_period:
+                    table_period = periods[i - 1]
+                return MODSong.PERIOD_TABLE[table_period]
+        return MODSong.PERIOD_TABLE[periods[-1]]
 
     def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note:
         """Return the stored raw MOD note cell without sample-memory resolution.
@@ -1733,192 +1475,3 @@ class MODSong(Song):
     EFFECTS
     -------------------------------------
     '''
-
-    def set_bpm(self, pattern: int, channel: int, row: int, bpm: int):
-        """
-        Sets the bpm (tempo) at the given pattern, row and channel, overwriting whatever other effect is there.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param bpm: The bpm value to set, from 32 to 255.
-        :return: None.
-        """
-        if bpm < 32 or bpm > 255:
-            raise ValueError(f"Invalid tempo {bpm} (expected 32-255).")
-
-        self.set_effect(pattern, channel, row, f"F{bpm:02X}")
-        
-    def set_ticks_per_row(self, pattern: int, channel: int, row: int, ticks: int):
-        """
-        Sets the ticks per row (speed) at the given pattern, row and channel, overwriting whatever other effect is there.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param ticks: The speed value to set, from 1 to 31.
-        :return: None.
-        """
-        if ticks < 1 or ticks > 31:
-            raise ValueError(f"Invalid ticks per row {ticks} (expected 1-31).")
-
-        self.set_effect(pattern, channel, row, f"F{ticks:02X}")
-
-    def set_portamento(self, pattern: int, channel: int, row: int, slide: int):
-        """
-        Slides the current period up or down by the given amount on each tick.
-        The slide rate depends on the current ticks-per-row setting.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param slide: The period delta per tick, -255 to 255. 0 is ignored.
-        :return: None.
-        """
-        if slide < -255 or slide > 255:
-            raise ValueError(f"Invalid portamento slide {slide} (expected 0-255).")
-
-        if slide > 0:
-            self.set_effect(pattern, channel, row, f"1{slide:02X}")
-        elif slide < 0:
-            self.set_effect(pattern, channel, row, f"2{(-slide):02X}")
-
-    def set_tone_portamento(self, pattern: int, channel: int, row: int, speed: int):
-        """
-        Slides the previous note (usually of the same sample) to the current note.
-        The slide happens with the given speed.
-        The effect continues until the specified frequency is reached.
-        If speed=0, then the last speed used on the channel is used again.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param speed: The amount of notes per tick to slide by, 0 to 255.
-        :return: None.
-        """
-        if speed < 0 or speed > 255:
-            raise ValueError(f"Invalid tone portamento speed {speed} (expected 0-255).")
-
-        self.set_effect(pattern, channel, row, f"3{speed:02X}")
-
-    def set_tone_portamento_slide(self, pattern: int, channel: int, row: int, slide: int):
-        """
-        Continue a preceding tone portamento, sliding the volume up or down by a given amount.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param slide: The volume slide to set, -15 to 15. 0 is ignored.
-        :return: None.
-        """
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid tone portamento slide {slide} (expected 0-255).")
-        
-        efx = 0
-        if slide > 0:
-            efx = slide << 4
-        elif slide < 0:
-            efx = -slide
-        
-        self.set_effect(pattern, channel, row, f"5{efx:02X}")
-        
-    def set_volume(self, pattern: int, channel: int, row: int, volume: int):
-        """
-        Sets the volume.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param volume: The volume to set, 0 to 64.
-        :return: None.
-        """
-        if volume < 0 or volume > 64:
-            raise ValueError(f"Invalid volume {volume} (expected 0-64).")
-
-        self.set_effect(pattern, channel, row, f"C{volume:02X}")
-
-    def set_volume_slide(self, pattern: int, channel: int, row: int, slide: int):
-        """
-        Slides the volume up or down by a given amount.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param slide: The volume slide to set, -15 to 15. 0 is ignored.
-        :return: None.
-        """
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid volume slide {slide} (expected 0-255).")
-        
-        efx = 0
-        if slide > 0:
-            efx = slide << 4
-        elif slide < 0:
-            efx = -slide
-        
-        self.set_effect(pattern, channel, row, f"A{efx:02X}")
-
-    def set_vibrato(self, pattern: int, channel: int, row: int, speed: int, depth: int):
-        """
-        Sets the vibrato effect with the given speed and depth.
-        If either speed or depth are 0, then reuse values from the most recent vibrato.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param speed: The vibrato speed (how fast it oscillates), 0 to 15.
-        :param depth: The vibrato depth (how much it oscillates), 0 to 15.
-        :return: None.
-        """
-        if speed < 0 or speed > 15:
-            raise ValueError(f"Invalid vibrato speed {speed} (expected 0-15).")
-        
-        if depth < 0 or depth > 15:
-            raise ValueError(f"Invalid vibrato depth {depth} (expected 0-15).")
-        
-        efx = 16 * speed + depth
-        
-        self.set_effect(pattern, channel, row, f"4{efx:02X}")
-
-    def set_vibrato_slide(self, pattern: int, channel: int, row: int, slide: int):
-        """
-        Continue a preceding vibrato, sliding the volume up or down by a given amount.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param slide: The volume slide to set, -15 to 15. 0 is ignored.
-        :return: None.
-        """
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid vibrato slide {slide} (expected 0-255).")
-        
-        efx = 0
-        if slide > 0:
-            efx = slide << 4
-        elif slide < 0:
-            efx = -slide
-        
-        self.set_effect(pattern, channel, row, f"6{efx:02X}")
-
-    def set_tremolo(self, pattern: int, channel: int, row: int, speed: int, depth: int):
-        """
-        Sets the tremolo effect with the given speed and depth.
-        If either speed or depth are 0, then reuse values from the most recent tremolo.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param speed: The tremolo speed (how fast it oscillates), 0 to 15.
-        :param depth: The tremolo depth (how much it oscillates), 0 to 15.
-        :return: None.
-        """
-        if speed < 0 or speed > 15:
-            raise ValueError(f"Invalid tremolo speed {speed} (expected 0-15).")
-        
-        if depth < 0 or depth > 15:
-            raise ValueError(f"Invalid tremolo depth {depth} (expected 0-15).")
-        
-        efx = 16 * speed + depth
-        
-        self.set_effect(pattern, channel, row, f"7{efx:02X}")

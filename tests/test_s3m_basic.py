@@ -89,14 +89,14 @@ def test_s3m_mute_channel_preserves_global_effects() -> None:
     song.set_effect(0, 0, 4, "SB2")
     song.set_effect(0, 0, 5, "SE3")
     song.set_effect(0, 0, 6, "D0F")
-    song.mute_channel(0)
-    assert_true(song.get_note(0, 0, 0).effect == "A03", "S3M mute_channel should preserve Axx")
-    assert_true(song.get_note(0, 1, 0).effect == "B01", "S3M mute_channel should preserve Bxx")
-    assert_true(song.get_note(0, 2, 0).effect == "C12", "S3M mute_channel should preserve Cxx")
-    assert_true(song.get_note(0, 3, 0).effect == "T96", "S3M mute_channel should preserve Txx")
-    assert_true(song.get_note(0, 4, 0).effect == "SB2", "S3M mute_channel should preserve SBx")
-    assert_true(song.get_note(0, 5, 0).effect == "SE3", "S3M mute_channel should preserve SEx")
-    assert_true(song.get_note(0, 6, 0).effect == "", "S3M mute_channel should clear channel-local effects")
+    song.clear_channel_notes(0)
+    assert_true(song.get_note(0, 0, 0).effect == "A03", "S3M clear_channel_notes should preserve Axx")
+    assert_true(song.get_note(0, 1, 0).effect == "B01", "S3M clear_channel_notes should preserve Bxx")
+    assert_true(song.get_note(0, 2, 0).effect == "C12", "S3M clear_channel_notes should preserve Cxx")
+    assert_true(song.get_note(0, 3, 0).effect == "T96", "S3M clear_channel_notes should preserve Txx")
+    assert_true(song.get_note(0, 4, 0).effect == "SB2", "S3M clear_channel_notes should preserve SBx")
+    assert_true(song.get_note(0, 5, 0).effect == "SE3", "S3M clear_channel_notes should preserve SEx")
+    assert_true(song.get_note(0, 6, 0).effect == "", "S3M clear_channel_notes should clear channel-local effects")
 
 
 def _build_s3m_header_bytes() -> bytes:
@@ -176,3 +176,88 @@ if __name__ == '__main__':
     test_s3m_header_load_synthetic()
     test_s3m_header_load_real_files()
     print("OK: test_s3m_basic.py")
+
+def test_s3m_set_channel_enabled_round_trips(tmp_path) -> None:
+    song = S3MSong()
+    song.set_n_channels(4)
+    song.set_note(0, 2, 0, 1, "C-5")
+    song.set_channel_enabled(2, False)
+    assert_true(not song.is_channel_enabled(2) and song.is_channel_enabled(1), "flag set")
+    path = tmp_path / "muted.s3m"
+    song.save(str(path), verbose=False)
+    loaded = S3MSong()
+    loaded.load(str(path), verbose=False)
+    assert_true(loaded.n_channels == 4 and not loaded.is_channel_enabled(2), "disabled channel kept")
+    assert_true(loaded.get_note_raw(0, 0, 2).period == "C-5", "notes kept")
+    loaded.set_channel_enabled(2, True)
+    assert_true(loaded.is_channel_enabled(2), "enabled again")
+
+
+def _two_pattern_file(tmp_path) -> bytes:
+    song = S3MSong()
+    song.set_n_channels(4)
+    song.add_pattern()
+    song.patterns[1].data[0][63] = S3MNote(1, 'C-5', 'A03')  # last cell of the last row
+    path = tmp_path / "two.s3m"
+    song.save(str(path))
+    return path.read_bytes()
+
+
+def test_s3m_orders_to_unstored_patterns_are_skipped_and_not_saved(tmp_path) -> None:
+    data = bytearray(_two_pattern_file(tmp_path))
+    order_count = struct.unpack_from('<H', data, 32)[0]
+    assert_true(list(data[96:96 + 3]) == [0, 1, 0xFF], "fixture order list")
+    data[97] = 5  # order 1 now names pattern 5; the file stores patterns 0-1
+    path = tmp_path / "unstored.s3m"
+    path.write_bytes(bytes(data))
+
+    song = S3MSong()
+    song.load(str(path))
+    assert_true(song.pattern_seq == [0, 5] and len(song.patterns) == 6, "placeholders keep pattern 5 editable")
+    assert_true(abs(song.get_song_duration() - 64 * 6 * 0.02) < 1e-9, "order 1 is skipped, as in OpenMPT")
+    song.save(str(path))
+    assert_true(struct.unpack_from('<H', path.read_bytes(), 36)[0] == 2, "placeholders are not saved")
+    assert_true(order_count == 3, "fixture order count")
+
+    song.set_note(1, channel=0, row=0, instrument_idx=1, period='C-5')  # write into pattern 5
+    assert_true(abs(song.get_song_duration() - 2 * 64 * 6 * 0.02) < 1e-9, "an edited placeholder plays")
+    song.save(str(path))
+    assert_true(struct.unpack_from('<H', path.read_bytes(), 36)[0] == 6, "and is saved")
+
+
+def test_s3m_pattern_length_field_is_ignored(tmp_path) -> None:
+    data = bytearray(_two_pattern_file(tmp_path))
+    pattern_ptr_offset = 96 + 3 + 2 * struct.unpack_from('<H', data, 34)[0]
+    offset = struct.unpack_from('<H', data, pattern_ptr_offset + 2)[0] * 16
+    length = struct.unpack_from('<H', data, offset)[0]
+    struct.pack_into('<H', data, offset, length - 5)  # ModPlug wrote lengths that cut the last cell
+    path = tmp_path / "short_length.s3m"
+    path.write_bytes(bytes(data))
+    song = S3MSong()
+    song.load(str(path))
+    cell = song.patterns[1].data[0][63]
+    assert_true((cell.period, cell.effect) == ('C-5', 'A03'), "the whole pattern is read, as in ST3 and OpenMPT")
+
+
+def test_s3m_note_bytes_past_b_carry_into_the_next_octave() -> None:
+    decode = S3MSong._decode_note_value
+    assert_true(decode(0x0F) == 'D#1', "octave 0, semitone 15 is D#1, as OpenMPT reads it")
+    assert_true(decode(0x4B) == 'B-4' and decode(0x9F) == 'B-9', "B-4 as is; the top is B-9")
+    assert_true(decode(0xFE) == 'off' and decode(0xFF) == '' and decode(0xF3) == '', "off, none")
+
+
+def test_s3m_sequence_edits_keep_skip_markers(tmp_path) -> None:
+    song = S3MSong()
+    song.set_n_channels(4)
+    song.add_pattern()
+    song.order_list_raw = [0, 0xFE, 1, 0xFF]
+    song.pattern_seq = [0, 1]
+    song.patterns[0].data[0][0].effect = 'B02'  # jumps to order 2 (pattern 1): Bxx counts +++
+    song.add_to_sequence(0)
+    path = tmp_path / "markers.s3m"
+    song.save(str(path))
+    loaded = S3MSong()
+    loaded.load(str(path))
+    assert_true(loaded.order_list_raw[:4] == [0, 0xFE, 1, 0], "the +++ stays in place")
+    rows = list(loaded.iter_playback_rows())
+    assert_true(rows[1].pattern_idx == 1 and rows[1].row == 0, "B02 still reaches pattern 1")

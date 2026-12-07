@@ -399,7 +399,7 @@ class XMSample(Sample):
         # XM-specific attributes
         self.loop_type = Sample.LOOP_NONE  # 0=none, 1=forward, 2=ping-pong
         self.panning = 128       # 0-255 (128 = center)
-        self.relative_note = 0   # Signed: -96 to +95, 0 = C-4 plays as C-4
+        self.relative_note = 0   # Signed: -96 to +95; 0 with finetune 0: C-5 (FT2's C-4) plays at 8363 Hz
         self.is_16bit = False    # True for 16-bit samples
         
         # Internal: reserved byte for byte-perfect round-trip (users can ignore, default 0 is correct)
@@ -732,6 +732,8 @@ class Instrument:
         :param raw_type: Optional raw XM envelope-type bitfield.
         """
         self.volume_envelope = self._normalize_envelope_points(points)
+        if isinstance(sustain, bool):  # True would silently mean point 1
+            raise TypeError(f"sustain takes a point index, not {sustain!r}.")
         self.volume_sustain_point = sustain if sustain is not None else 0
         if loop is not None:
             self.volume_loop_start, self.volume_loop_end = loop
@@ -780,6 +782,8 @@ class Instrument:
         :param raw_type: Optional raw XM envelope-type bitfield.
         """
         self.panning_envelope = self._normalize_envelope_points(points)
+        if isinstance(sustain, bool):  # True would silently mean point 1
+            raise TypeError(f"sustain takes a point index, not {sustain!r}.")
         self.panning_sustain_point = sustain if sustain is not None else 0
         if loop is not None:
             self.panning_loop_start, self.panning_loop_end = loop

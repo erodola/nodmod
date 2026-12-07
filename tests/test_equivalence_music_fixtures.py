@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from nodmod import MODSong, S3MSong, Song, XMSong, decode_mod_effect, detect_format, load_song
+from nodmod import MODSong, S3MSong, Song, XMSong, decode_effect, detect_format, load_song
 from .test_helpers import (
     assert_true,
     compare_mod_songs,
@@ -352,7 +352,7 @@ def test_iter_effects_equivalent_to_iter_cells_workaround() -> None:
                     extended_cmd = None
                     if decoded and raw != "":
                         try:
-                            info = decode_mod_effect(raw)
+                            info = decode_effect(raw, song.file_extension)
                         except (TypeError, ValueError):
                             info = None
                         if info is not None:

@@ -68,3 +68,28 @@ if __name__ == "__main__":
     test_effect_codec_xy_helpers()
     test_effect_codec_validation()
     print("OK: test_effect_codec.py")
+
+
+def test_decode_effect_follows_the_format() -> None:
+    from nodmod import decode_effect
+    info = decode_effect("sb2", "s3m")
+    assert_true((info.command, info.arg, info.x, info.y, info.extended_cmd) == ("S", 0xB2, 0xB, 2, "SB"), "S3M loop")
+    assert_true(decode_effect("X15", "xm").extended_cmd == "X1", "XM extra-fine portamento is extended")
+    assert_true(decode_effect("H24", "it").command == "H" and decode_effect("E12", "it").extended_cmd is None,
+                "IT letters past F; Exx is not extended in IT")
+    assert_true(decode_effect("R22", "xm").arg == 0x22, "XM letters past F")
+    assert_true(decode_effect(chr(0xE042) + "01", "s3m").command == chr(0xE042), "commands past Z")
+    for effect, fmt in (("G01", "mod"), ("101", "s3m"), ("A0G", "it")):
+        try:
+            decode_effect(effect, fmt)
+        except ValueError:
+            continue
+        raise AssertionError(f"{effect} in {fmt} should not decode")
+
+
+def test_speed_and_tempo_follow_the_format() -> None:
+    from nodmod import ITSong, S3MSong, XMSong
+    assert_true(is_speed_effect("A06", "s3m") and not is_speed_effect("A06", "xm"), "Axx: speed in S3M, volume slide in XM")
+    assert_true(is_tempo_effect("T80", "it") and not is_tempo_effect("T05", "it"), "T80 tempo, T05 tempo slide")
+    assert_true(S3MSong().is_speed_effect("A03") and ITSong().is_tempo_effect("T96"), "song methods")
+    assert_true(XMSong().is_tempo_effect("F7D") and XMSong().is_speed_effect("F03"), "XM Fxx")

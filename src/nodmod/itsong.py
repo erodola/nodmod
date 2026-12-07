@@ -1,4 +1,4 @@
-"""Support for loading and inspecting Impulse Tracker (IT) modules."""
+"""Impulse Tracker (IT) modules: loading, editing, saving and playback timing."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import copy
 import os
 import struct
 import sys
+import wave
 
 from nodmod import ITEnvelope
 from nodmod import ITInstrument
@@ -14,9 +15,10 @@ from nodmod import ITNote
 from nodmod import ITSample
 from nodmod import Pattern
 from nodmod import Sample
-from nodmod import Song
+from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
+from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
-from .views import PlaybackRowView
+from .playback import ORDER_SKIP, TimingSetup
 
 __all__ = ['ITSong']
 
@@ -28,6 +30,11 @@ _HISTORY_ENTRY_SIZE = 8
 _PATTERN_NAME_SIZE = 32
 _CHANNEL_NAME_SIZE = 20
 _NOTE_FADE_BYTE = 0xF6  # any value 120-252 means note fade; OpenMPT writes this one
+# Longest sample OpenMPT loads (in sample frames); longer lengths are cut to it. Protects
+# against corrupt headers claiming gigabytes of (silent, missing) data.
+_MAX_SAMPLE_LENGTH = 0x10000000
+
+
 
 # IT sample flags
 _SMP_DATA = 0x01
@@ -81,7 +88,7 @@ def _encode_volume_column(cmd: str, value: int) -> int:
 
 def _decompress_it_channel(
     data: bytes, pos: int, length: int, is_16bit: bool, it215: bool
-) -> tuple[list[int], int]:
+) -> tuple[array.array, int]:
     """Decode one channel of an IT 2.14 / 2.15 compressed sample.
 
     Mirrors OpenMPT's ``ITDecompression``: the data is a sequence of blocks,
@@ -96,7 +103,7 @@ def _decompress_it_channel(
     else:
         block_samples, def_width, fetch_a, lower_b, upper_b, mask = 0x8000, 9, 3, -4, 3, 0xFF
     sign = (mask + 1) >> 1
-    out: list[int] = []
+    out = array.array('h' if is_16bit else 'b')
     written = 0
     end = len(data)
 
@@ -168,11 +175,12 @@ def _decompress_it_channel(
 
         # Positions a broken block did not fill stay silent.
         if produced < target:
-            out.extend([0] * (target - produced))
+            out.frombytes(bytes((target - produced) * out.itemsize))
         written += target
 
     if written < length:
-        out.extend([0] * (length - written))
+        # Missing blocks are silent; fill in bulk (a damaged header can claim a huge length).
+        out.frombytes(bytes((length - written) * out.itemsize))
     return out, pos
 
 
@@ -192,14 +200,39 @@ class ITSong(InstrumentMemoryMixin, Song):
     Loading and saving are supported, including IT 2.14/2.15 compressed and
     stereo samples (samples are always saved uncompressed). Playback timing
     follows Impulse Tracker's rules as OpenMPT implements them (see
-    ``_simulate``); song lengths match OpenMPT's.
+    :mod:`nodmod.playback` and :meth:`_timing_setup`); song lengths match OpenMPT's.
     """
+
+    # What a cell can hold (see Song._canonical_note / _canonical_effect).
+    _NOTE_SPECIALS = ('off', 'cut', 'fade')
+    _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    _FIRST_EFFECT_COMMAND = 1  # A = 1
+    _EFFECT_EXAMPLE = 'A06'
+    _UNNAMED_EFFECTS = True
 
     ROWS = 64
     MIN_ROWS = 1
     MAX_ROWS = 1024
     MAX_CHANNELS = 64
-    PRESERVED_EFFECT_PREFIXES = frozenset({'A', 'B', 'C', 'T'})
+    GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'S6', 'V', 'W'})  # see Song.GLOBAL_EFFECTS
+
+    @property
+    def default_speed(self) -> int:
+        """Ticks per row at the start of the song (stored as ``initial_speed``; XM's name)."""
+        return self.initial_speed
+
+    @default_speed.setter
+    def default_speed(self, value: int) -> None:
+        self.initial_speed = value
+
+    @property
+    def default_tempo(self) -> int:
+        """Tempo (BPM) at the start of the song (stored as ``initial_tempo``; XM's name)."""
+        return self.initial_tempo
+
+    @default_tempo.setter
+    def default_tempo(self, value: int) -> None:
+        self.initial_tempo = value
 
     @property
     def file_extension(self) -> str:
@@ -293,6 +326,15 @@ class ITSong(InstrumentMemoryMixin, Song):
             pat.data = pat.data[:n_channels]
         pat.n_channels = n_channels
 
+    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        for values in (self.channel_panning, self.channel_volume):
+            values[ch1], values[ch2] = values[ch2], values[ch1]
+        names = self.channel_names + [''] * (max(ch1, ch2) + 1 - len(self.channel_names))
+        names[ch1], names[ch2] = names[ch2], names[ch1]
+        while names and not names[-1]:
+            names.pop()
+        self.channel_names = names
+
     def copy(self) -> 'ITSong':
         """Return a deep copy of the song."""
         return copy.deepcopy(self)
@@ -305,9 +347,12 @@ class ITSong(InstrumentMemoryMixin, Song):
         """
         if n_rows < self.MIN_ROWS or n_rows > self.MAX_ROWS:
             raise ValueError(f"Invalid IT pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
+        if len(self.patterns) >= 0xFE:
+            raise ValueError("IT songs can play patterns 0-253 (order values 254 and 255 are +++ and ---).")
         self.patterns.append(self._new_pattern(n_rows))
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)
+        self._sequence_changed()
         self._on_mutation()
         return pat_idx
 
@@ -332,25 +377,33 @@ class ITSong(InstrumentMemoryMixin, Song):
         row: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         vol_cmd: str | None = None,
         vol_val: int | None = None,
     ):
         """Write an IT note in the given sequence pattern, channel, and row.
 
-        If no effect is given and the current cell has a structural effect
-        (speed, tempo, jump, break, ``SBx``/``SEx``), it is kept. If ``vol_cmd``
+        Without ``effect`` the cell keeps its current effect. If ``vol_cmd``
         and ``vol_val`` are both omitted, the existing volume column is kept.
 
         :param instrument_idx: 1-based instrument (sample in sample mode) index, or 0.
         :param period: Note such as ``C-5``, or ``'off'``, ``'cut'``, ``'fade'``, ``''``.
-        :param effect: Effect text such as ``A06``.
+        :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
         :param vol_cmd: Volume-column command letter (see :class:`ITNote`), or None to keep.
         :param vol_val: Volume-column value, or None to keep.
+        :raises ValueError: IT cannot store the note, effect, instrument number or volume column.
         """
+        period = self._canonical_note(period)
+        self._check_cell_instrument(instrument_idx)
+        if effect is not None:
+            effect = self._canonical_effect(effect)
+        if vol_cmd is not None and vol_val is not None and vol_cmd != '' and vol_val >= 0:
+            _encode_volume_column(vol_cmd, vol_val)  # raises ValueError if IT has no such command
         cur_note = self.get_note_raw(sequence_idx, row, channel)
-        if effect == '':
-            effect = self._preserved_effect(cur_note.effect)
+        if effect is None:
+            effect = cur_note.effect  # not given: the cell keeps its effect
+        elif effect == '':
+            effect = self._preserved_effect(cur_note.effect)  # keep only global effects
         new_note = ITNote(instrument_idx, period, effect)
         if vol_cmd is None and vol_val is None:
             new_note.vol_cmd = cur_note.vol_cmd
@@ -368,23 +421,21 @@ class ITSong(InstrumentMemoryMixin, Song):
         channel: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         vol_cmd: str | None = None,
         vol_val: int | None = None,
     ):
         """Write a note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, vol_cmd, vol_val)
 
-    def _preserved_effect(self, effect: str) -> str:
-        """Return only the structural effects that must survive note overwrites."""
-        effect = self._effect_text(effect)
-        if effect == '':
-            return ''
-        if effect[0] in self.PRESERVED_EFFECT_PREFIXES:
-            return effect
-        if effect.startswith('SB') or effect.startswith('SE'):
-            return effect
-        return ''
+    @_effect_helper
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+        """Set the note volume, 0-64, in the cell's volume column (IT has no set-volume effect)."""
+        self._check_range("volume", volume, 0, 64)
+        note = self.get_note_raw(sequence_idx, row, channel)
+        note.vol_cmd, note.vol_val = 'v', volume
+        self._on_mutation()
+
 
     # ------------------------------------------------------------------
     # instruments and samples
@@ -420,12 +471,14 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         In sample mode notes reference samples, so this returns an empty list.
         With ``resolved=True`` (default), note cells without an instrument
-        count the instrument recalled from channel memory.
+        count the instrument recalled from channel memory. Numbers of
+        instruments that are not stored (they play nothing) are left out.
         """
         self._validate_used_resource_args(scope, order)
         if not self.uses_instruments:
             return []
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
+        used = [i for i in self._memory_used_instruments(scope, resolved) if i <= len(self.instruments)]
+        return self._finalize_used_values(used, order)
 
     def get_used_samples(
         self,
@@ -439,11 +492,13 @@ class ITSong(InstrumentMemoryMixin, Song):
         In sample mode these are the sample numbers in note cells. In
         instrument mode each played note is mapped through its instrument's
         keyboard table. With ``resolved=True`` (default), note cells without an
-        instrument use the instrument recalled from channel memory.
+        instrument use the instrument recalled from channel memory. Numbers of
+        samples that are not stored (they play nothing) are left out.
         """
         self._validate_used_resource_args(scope, order)
         if not self.uses_instruments:
-            return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
+            used = [i for i in self._memory_used_instruments(scope, resolved) if i <= len(self.samples)]
+            return self._finalize_used_values(used, order)
 
         seen: set[int] = set()
         first_use: list[int] = []
@@ -460,9 +515,594 @@ class ITSong(InstrumentMemoryMixin, Song):
         return self._finalize_used_values(first_use, order)
 
     # ------------------------------------------------------------------
-    # not implemented yet
+    # patterns and channels
 
-    def save(self, fname: str, verbose: bool = True):
+    def clear_pattern(self, sequence_idx: int) -> None:
+        """Clear every cell of the pattern at a sequence position."""
+        pat = self._get_sequence_pattern(sequence_idx)
+        pat.data = [[ITNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
+        self._on_mutation()
+
+    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
+        """Change the row count of the pattern at a sequence position (1-1024).
+
+        Rows are cut from, or empty rows added to, the end of the pattern.
+        """
+        if n_rows < self.MIN_ROWS or n_rows > self.MAX_ROWS:
+            raise ValueError(f"Invalid IT pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
+        pat = self._get_sequence_pattern(sequence_idx)
+        for column in pat.data:
+            del column[n_rows:]
+            column.extend(ITNote() for _ in range(n_rows - len(column)))
+        pat.n_rows = n_rows
+        self._on_mutation()
+
+    def _check_channel(self, channel: int) -> None:
+        """Raise IndexError unless ``channel`` is a valid 0-based channel."""
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+
+    def _highest_used_channel(self) -> int:
+        """Return the highest 0-based channel with a non-empty cell in any pattern (-1 if none)."""
+        highest = -1
+        for pat in self.patterns:
+            for channel in range(pat.n_channels - 1, highest, -1):
+                if any(not note.is_empty() for note in pat.data[channel]):
+                    highest = channel
+                    break
+        return highest
+
+    def set_n_channels(self, n: int) -> None:
+        """Set the number of channels (1-64), adding empty channels or dropping the last ones."""
+        self.n_channels = n
+
+    def add_channel(self, count: int = 1) -> None:
+        """Append ``count`` empty channels to every pattern."""
+        self.n_channels = self.n_channels + count
+
+    def remove_channel(self, channel: int) -> None:
+        """Delete a channel from every pattern; later channels move one place left.
+
+        Their default panning, volume and name move with them.
+        """
+        self._check_channel(channel)
+        if self.n_channels <= 1:
+            raise ValueError("Cannot remove the last channel.")
+        for pat in self.patterns:
+            if channel < pat.n_channels:
+                pat.data.pop(channel)
+                pat.n_channels -= 1
+        for settings, default in ((self.channel_panning, 32), (self.channel_volume, 64)):
+            settings.pop(channel)
+            settings.append(default)
+        if channel < len(self.channel_names):
+            self.channel_names.pop(channel)
+        self._n_channels -= 1
+        self._on_mutation()
+
+    def clear_channel(self, channel: int) -> None:
+        """Clear every cell of a channel in every pattern."""
+        self._check_channel(channel)
+        for pat in self.patterns:
+            pat.data[channel] = [ITNote() for _ in range(pat.n_rows)]
+        self._on_mutation()
+
+    def clear_channel_notes(self, channel: int) -> None:
+        """Remove a channel's notes, instruments and channel effects in every pattern.
+
+        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
+        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
+        unchanged. This edits the patterns; it is not a reversible mute. To silence a channel without editing
+        patterns, use :meth:`set_channel_enabled`.
+
+        :param channel: 0-based channel index.
+        """
+        self._check_channel(channel)
+        for pat in self.patterns:
+            pat.data[channel] = [ITNote(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
+        self._on_mutation()
+
+    def set_channel_enabled(self, channel: int, enabled: bool) -> None:
+        """Enable or disable (mute) a channel at playback, keeping its notes."""
+        self._check_channel(channel)
+        pan = self.channel_panning[channel]
+        self.channel_panning[channel] = (pan & 0x7F) if enabled else (pan | 0x80)
+
+    def is_channel_enabled(self, channel: int) -> bool:
+        """Return False if the channel is disabled (muted) in the header."""
+        self._check_channel(channel)
+        return not self.channel_panning[channel] & 0x80
+
+    def set_default_channel_panning(self, channel: int, panning: int | str) -> None:
+        """Set a channel's panning at the start of the song: 0 (left) to 64 (right), or ``'surround'``."""
+        self._check_channel(channel)
+        if panning == 'surround':
+            value = 100
+        else:
+            self._check_range("channel panning", panning, 0, 64)
+            value = panning
+        self.channel_panning[channel] = (self.channel_panning[channel] & 0x80) | value
+
+    def set_default_channel_volume(self, channel: int, volume: int) -> None:
+        """Set a channel's volume at the start of the song, 0-64."""
+        self._check_channel(channel)
+        self._check_range("channel volume", volume, 0, 64)
+        self.channel_volume[channel] = volume
+
+    def set_channel_name(self, channel: int, name: str) -> None:
+        """Name a channel (at most 20 characters; shown by OpenMPT)."""
+        self._check_channel(channel)
+        if len(name) > 20:
+            raise ValueError(f"Channel name {name!r} is longer than 20 characters.")
+        while len(self.channel_names) <= channel:
+            self.channel_names.append('')
+        self.channel_names[channel] = name
+
+    # ------------------------------------------------------------------
+    # song settings
+
+    def set_default_speed(self, speed: int) -> None:
+        """Set the speed (ticks per row, 1-255) the song starts with."""
+        self._check_range("speed", speed, 1, 255)
+        self.initial_speed = speed
+
+    def set_default_tempo(self, bpm: int) -> None:
+        """Set the tempo in BPM (32-255) the song starts with."""
+        self._check_range("tempo", bpm, 32, 255)
+        self.initial_tempo = bpm
+
+    def set_linear_slides(self, enabled: bool) -> None:
+        """Use linear (True, the default) or Amiga-style (False) frequency slides."""
+        self.flags = (self.flags | 0x08) if enabled else (self.flags & ~0x08)
+
+    def set_instrument_mode(self, enabled: bool, *, create_instruments: bool | None = None) -> None:
+        """Switch between instrument mode (notes play instruments) and sample mode.
+
+        In instrument mode, note cells reference instruments, which map notes to
+        samples, so notes written in sample mode would point at instruments that
+        do not exist. When switching on in a song without instruments, one
+        instrument per sample can be created first (instrument N plays sample N
+        on every note), so the song sounds the same.
+
+        :param create_instruments: ``None`` (default) creates them only if some
+            note cell references a sample; ``True`` / ``False`` force the choice.
+        """
+        if enabled and not self.instruments:
+            if create_instruments is None:
+                create_instruments = any(
+                    note.instrument_idx for pat in self.patterns for column in pat.data for note in column
+                )
+            if create_instruments:
+                for sample_idx, sample in enumerate(self.samples, start=1):
+                    inst = ITInstrument()
+                    inst.name = sample.name
+                    inst.keyboard = [(note, sample_idx) for note in range(120)]
+                    self.instruments.append(inst)
+        self.flags = (self.flags | 0x04) if enabled else (self.flags & ~0x04)
+        self._on_mutation()
+
+    # ------------------------------------------------------------------
+    # samples
+
+    def add_sample(self, sample: ITSample) -> int:
+        """Append a sample and return its 1-based index."""
+        if not isinstance(sample, ITSample):
+            raise TypeError(f"Expected an ITSample, got {type(sample).__name__}.")
+        self.samples.append(sample)
+        return len(self.samples)
+
+    def new_sample(self, name: str = "") -> int:
+        """Append an empty sample and return its 1-based index."""
+        sample = ITSample()
+        sample.name = name
+        return self.add_sample(sample)
+
+    def load_sample(self, fname: str, name: str | None = None) -> int:
+        """Load a PCM WAV file (8/16/24/32-bit, mono or stereo) as a new sample.
+
+        The WAV's sample rate becomes the sample's C-5 playback rate, so a note
+        ``C-5`` plays it at its original pitch. 24- and 32-bit audio is reduced
+        to 16 bits. Returns the new 1-based sample index.
+        """
+        try:
+            with wave.open(fname, 'rb') as wav:
+                n_channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
+                frames = wav.readframes(wav.getnframes())
+        except wave.Error as exc:
+            raise ValueError(f"Cannot read {fname!r} as a PCM WAV file: {exc}.") from exc
+        if n_channels not in (1, 2):
+            raise ValueError(f"{fname!r} has {n_channels} channels; IT samples are mono or stereo.")
+        if width == 1:
+            pcm = array.array('b', bytes(b ^ 0x80 for b in frames))   # unsigned -> signed
+        else:
+            # Keep the two most significant bytes of each little-endian frame value.
+            if width > 2:
+                frames = b''.join(frames[i + width - 2:i + width] for i in range(0, len(frames), width))
+            pcm = array.array('h')
+            pcm.frombytes(frames)
+            if sys.byteorder == 'big':
+                pcm.byteswap()
+        sample = ITSample()
+        sample.name = os.path.splitext(os.path.basename(fname))[0][:25] if name is None else name
+        sample.filename = os.path.basename(fname)[:12]
+        sample.is_16bit = width > 1
+        sample.c5speed = rate
+        if n_channels == 2:
+            sample.is_stereo = True
+            sample.waveform, sample.waveform_right = pcm[0::2], pcm[1::2]
+        else:
+            sample.waveform = pcm
+        return self.add_sample(sample)
+
+    def load_sample_from_raw(
+        self,
+        raw: bytes | bytearray | list[float] | tuple[float, ...],
+        sample_width: int,
+        c5speed: int = 8363,
+        name: str = "",
+    ) -> int:
+        """Create a mono sample from raw PCM and return its 1-based index.
+
+        :param raw: Signed little-endian PCM bytes, or floats in ``[-1.0, 1.0]``.
+        :param sample_width: 1 (8-bit) or 2 (16-bit).
+        :param c5speed: Playback rate of the note ``C-5``, in Hz.
+        :param name: Sample name.
+        """
+        if sample_width not in (1, 2):
+            raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
+        self._check_range("C-5 speed", c5speed, 1, 9_999_999)
+        typecode, peak = ('b', 127) if sample_width == 1 else ('h', 32767)
+        if isinstance(raw, (list, tuple)):
+            pcm = array.array(typecode, (int(max(-1.0, min(1.0, v)) * peak) for v in raw))
+        else:
+            pcm = array.array(typecode)
+            pcm.frombytes(bytes(raw))
+            if sample_width == 2 and sys.byteorder == 'big':
+                pcm.byteswap()
+        sample = ITSample()
+        sample.name = name
+        sample.waveform = pcm
+        sample.is_16bit = sample_width == 2
+        sample.c5speed = c5speed
+        return self.add_sample(sample)
+
+    def save_sample(self, sample_idx: int, fname: str) -> None:
+        """Write a sample to a WAV file at its C-5 playback rate (stereo samples stay stereo)."""
+        smp = self.get_sample(sample_idx)
+        if not smp.has_data:
+            raise ValueError(f"Sample {sample_idx} has no waveform data.")
+        channels = [smp.waveform] + ([smp.waveform_right] if smp.is_stereo and smp.waveform_right is not None else [])
+        pcm = array.array(smp.waveform.typecode, [0] * (len(smp.waveform) * len(channels)))
+        for offset, channel in enumerate(channels):
+            pcm[offset::len(channels)] = channel
+        if smp.is_16bit:
+            if sys.byteorder == 'big':
+                pcm.byteswap()
+            data = pcm.tobytes()
+        else:
+            data = bytes(b ^ 0x80 for b in pcm.tobytes())   # signed -> unsigned
+        with wave.open(fname, 'wb') as wav:
+            wav.setnchannels(len(channels))
+            wav.setsampwidth(2 if smp.is_16bit else 1)
+            wav.setframerate(max(1, min(smp.c5speed, 0xFFFFFFFF)))
+            wav.writeframes(data)
+
+    def remove_sample(self, sample_idx: int) -> None:
+        """Empty a sample slot. Indices are kept, so notes and instruments still refer to the same slots."""
+        self.get_sample(sample_idx)
+        self.samples[sample_idx - 1] = ITSample()
+        self._on_mutation()
+
+    def duplicate_sample(self, sample_idx: int) -> int:
+        """Append a copy of a sample and return the copy's 1-based index."""
+        return self.add_sample(copy.deepcopy(self.get_sample(sample_idx)))
+
+    def copy_sample_from(self, src: 'ITSong', sample_idx: int) -> int:
+        """Append a copy of another IT song's sample and return its 1-based index here."""
+        self._check_same_format(src, 'copy_sample_from')
+        return self.add_sample(copy.deepcopy(src.get_sample(sample_idx)))
+
+    def set_sample_name(self, sample_idx: int, name: str) -> None:
+        """Rename a sample (at most 25 characters)."""
+        if len(name) > 25:
+            raise ValueError(f"Sample name {name!r} is longer than 25 characters.")
+        self.get_sample(sample_idx).name = name
+
+    def set_sample_volume(self, sample_idx: int, volume: int) -> None:
+        """Set the volume notes start with when they use this sample, 0-64."""
+        self._check_range("sample volume", volume, 0, 64)
+        self.get_sample(sample_idx).volume = volume
+
+    def set_sample_global_volume(self, sample_idx: int, volume: int) -> None:
+        """Set the sample's global volume, 0-64, which scales every note played with it."""
+        self._check_range("sample global volume", volume, 0, 64)
+        self.get_sample(sample_idx).global_volume = volume
+
+    def set_sample_panning(self, sample_idx: int, panning: int | None) -> None:
+        """Make notes using this sample start at a panning of 0 (left) to 64 (right); None turns it off."""
+        smp = self.get_sample(sample_idx)
+        if panning is None:
+            smp.use_panning = False
+            return
+        self._check_range("sample panning", panning, 0, 64)
+        smp.panning, smp.use_panning = panning, True
+
+    def set_sample_rate(self, sample_idx: int, c5speed: int) -> None:
+        """Set the playback rate in Hz of the note ``C-5`` (IT's "C5 speed"); it tunes the sample."""
+        self._check_range("C-5 speed", c5speed, 1, 9_999_999)
+        self.get_sample(sample_idx).c5speed = c5speed
+
+    @staticmethod
+    def _loop_type(loop_type: int | str) -> int:
+        """Accept ``Sample.LOOP_*`` constants or ``'none'`` / ``'forward'`` / ``'pingpong'``."""
+        names = {'none': Sample.LOOP_NONE, 'forward': Sample.LOOP_FORWARD, 'pingpong': Sample.LOOP_PINGPONG}
+        if isinstance(loop_type, str):
+            if loop_type not in names:
+                raise ValueError(f"Invalid loop type {loop_type!r} (expected one of {list(names)}).")
+            return names[loop_type]
+        if loop_type not in names.values():
+            raise ValueError(f"Invalid loop type {loop_type!r} (expected 0, 1 or 2).")
+        return loop_type
+
+    def _check_loop(self, sample_idx: int, start: int, length: int) -> ITSample:
+        """Return the sample after checking that a loop fits inside it."""
+        smp = self.get_sample(sample_idx)
+        if start < 0 or length < 0 or start + length > len(smp.waveform):
+            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
+        return smp
+
+    def set_sample_loop(self, sample_idx: int, start: int, length: int, loop_type: int | str = 'forward') -> None:
+        """Set the sample's loop, in samples. ``loop_type``: ``'none'``, ``'forward'`` or ``'pingpong'``."""
+        smp = self._check_loop(sample_idx, start, length)
+        smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, self._loop_type(loop_type)
+
+    def set_sample_sustain_loop(self, sample_idx: int, start: int, length: int,
+                                loop_type: int | str = 'forward') -> None:
+        """Set the sustain loop: it plays while the note is held, then the regular loop takes over."""
+        smp = self._check_loop(sample_idx, start, length)
+        smp.sustain_loop_start, smp.sustain_loop_len = start, length
+        smp.sustain_loop_type = self._loop_type(loop_type)
+
+    def set_sample_vibrato(self, sample_idx: int, waveform: int | str, speed: int, depth: int, rate: int) -> None:
+        """Set the sample's automatic vibrato.
+
+        :param waveform: ``'sine'``, ``'ramp'`` (ramp down), ``'square'``, ``'random'`` or 0-3.
+        :param speed: 0-64. :param depth: 0-64. :param rate: sweep, 0-64 (how fast it builds up).
+        """
+        shapes = {'sine': 0, 'ramp': 1, 'square': 2, 'random': 3}
+        wave_id = shapes.get(waveform, waveform) if isinstance(waveform, str) else waveform
+        self._check_range("vibrato waveform", wave_id, 0, 3)
+        for what, value in (("vibrato speed", speed), ("vibrato depth", depth), ("vibrato rate", rate)):
+            self._check_range(what, value, 0, 64)
+        smp = self.get_sample(sample_idx)
+        smp.vibrato_type, smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate = wave_id, speed, depth, rate
+
+    # ------------------------------------------------------------------
+    # instruments
+
+    def add_instrument(self, instrument: ITInstrument) -> int:
+        """Append an instrument and return its 1-based index (see :meth:`new_instrument`)."""
+        if not isinstance(instrument, ITInstrument):
+            raise TypeError(f"Expected an ITInstrument, got {type(instrument).__name__}.")
+        if not self.uses_instruments:
+            self.set_instrument_mode(True)
+        self.instruments.append(instrument)
+        self._on_mutation()
+        return len(self.instruments)
+
+    def new_instrument(self, name: str = "", sample_idx: int | None = None) -> int:
+        """Create an instrument and return its 1-based index.
+
+        With ``sample_idx`` every note plays that sample. A song in sample mode
+        is switched to instrument mode first (see :meth:`set_instrument_mode`),
+        so its existing notes keep playing the same samples.
+        """
+        inst = ITInstrument()
+        inst.name = name
+        if sample_idx is not None:
+            self.get_sample(sample_idx)
+            inst.keyboard = [(note, sample_idx) for note in range(120)]
+        return self.add_instrument(inst)
+
+    def remove_instrument(self, instrument_idx: int) -> None:
+        """Empty an instrument slot. Indices are kept, so notes still refer to the same slots."""
+        self.get_instrument(instrument_idx)
+        self.instruments[instrument_idx - 1] = ITInstrument()
+        self._on_mutation()
+
+    def duplicate_instrument(self, instrument_idx: int) -> int:
+        """Append a copy of an instrument (sharing its samples) and return the copy's index."""
+        return self.add_instrument(copy.deepcopy(self.get_instrument(instrument_idx)))
+
+    def copy_instrument_from(self, src: 'ITSong', instrument_idx: int) -> int:
+        """Copy an instrument and the samples it plays from another IT song; return its index here."""
+        self._check_same_format(src, 'copy_instrument_from')
+        inst = copy.deepcopy(src.get_instrument(instrument_idx))
+        new_index: dict[int, int] = {}
+        for note, (play_note, smp) in enumerate(inst.keyboard):
+            if smp and smp <= len(src.samples):
+                if smp not in new_index:
+                    new_index[smp] = self.copy_sample_from(src, smp)
+                inst.keyboard[note] = (play_note, new_index[smp])
+        return self.add_instrument(inst)
+
+    def set_instrument_name(self, instrument_idx: int, name: str) -> None:
+        """Rename an instrument (at most 25 characters)."""
+        if len(name) > 25:
+            raise ValueError(f"Instrument name {name!r} is longer than 25 characters.")
+        self.get_instrument(instrument_idx).name = name
+
+    def set_instrument_volume(self, instrument_idx: int, volume: int) -> None:
+        """Set the instrument's global volume, 0-128, which scales every note it plays."""
+        self._check_range("instrument volume", volume, 0, 128)
+        self.get_instrument(instrument_idx).global_volume = volume
+
+    def set_instrument_panning(self, instrument_idx: int, panning: int | None) -> None:
+        """Make the instrument's notes start at a panning of 0 (left) to 64 (right); None turns it off."""
+        inst = self.get_instrument(instrument_idx)
+        if panning is None:
+            inst.use_panning = False
+            return
+        self._check_range("instrument panning", panning, 0, 64)
+        inst.panning, inst.use_panning = panning, True
+
+    def set_instrument_fadeout(self, instrument_idx: int, fadeout: int) -> None:
+        """Set how fast notes fade after release, 0 (never) to 1024 (fastest)."""
+        self._check_range("fadeout", fadeout, 0, 1024)
+        self.get_instrument(instrument_idx).fadeout = fadeout
+
+    def set_instrument_new_note_action(self, instrument_idx: int, action: str) -> None:
+        """Choose what a playing note does when the channel starts a new one.
+
+        :param action: ``'cut'`` (stop it, the default), ``'continue'``, ``'off'``
+            (release it) or ``'fade'`` (fade it out). Anything but ``'cut'`` lets
+            notes overlap, which is how IT plays chords and reverb tails on one channel.
+        """
+        codes = {'cut': 0, 'continue': 1, 'off': 2, 'fade': 3}
+        if action not in codes:
+            raise ValueError(f"Invalid new note action {action!r} (expected one of {list(codes)}).")
+        self.get_instrument(instrument_idx).new_note_action = codes[action]
+
+    def set_instrument_filter(self, instrument_idx: int, cutoff: int | None = None,
+                              resonance: int | None = None) -> None:
+        """Give the instrument's notes a resonant low-pass filter.
+
+        :param cutoff: 0-127 (127 = open), or None to leave the cutoff unset.
+        :param resonance: 0-127, or None to leave the resonance unset.
+        """
+        inst = self.get_instrument(instrument_idx)
+        for what, value in (("filter cutoff", cutoff), ("filter resonance", resonance)):
+            if value is not None:
+                self._check_range(what, value, 0, 127)
+        inst.filter_cutoff, inst.use_filter_cutoff = (cutoff or 0), cutoff is not None
+        inst.filter_resonance, inst.use_filter_resonance = (resonance or 0), resonance is not None
+
+    def set_instrument_random_variation(self, instrument_idx: int, volume: int = 0, panning: int = 0) -> None:
+        """Randomly vary each note's volume (0-100 %) and panning (0-64) for a livelier sound."""
+        self._check_range("random volume", volume, 0, 100)
+        self._check_range("random panning", panning, 0, 64)
+        inst = self.get_instrument(instrument_idx)
+        inst.random_volume, inst.random_panning = volume, panning
+
+    @staticmethod
+    def _note_arg(note: str | int) -> int:
+        """Return an IT note number (0-119) from ``'C-5'``-style text or a number."""
+        if isinstance(note, int) and not isinstance(note, bool):
+            if not 0 <= note < 120:
+                raise ValueError(f"Invalid IT note number {note} (expected 0-119).")
+            return note
+        return ITSong.note_index(note)
+
+    def set_sample_for_note(self, instrument_idx: int, note: str | int, sample_idx: int,
+                            play_note: str | int | None = None) -> None:
+        """Make an instrument play ``sample_idx`` (0 = nothing) for ``note``.
+
+        ``play_note`` is the pitch actually played (default: the note itself),
+        which lets one key trigger a transposed sample.
+        """
+        inst = self.get_instrument(instrument_idx)
+        note_number = self._note_arg(note)
+        if sample_idx:
+            self.get_sample(sample_idx)
+        played = note_number if play_note is None else self._note_arg(play_note)
+        inst.keyboard[note_number] = (played, sample_idx)
+        self._on_mutation()
+
+    def set_sample_map_range(self, instrument_idx: int, sample_idx: int, note_low: str | int,
+                             note_high: str | int) -> None:
+        """Make an instrument play ``sample_idx`` for every note from ``note_low`` to ``note_high``."""
+        low, high = self._note_arg(note_low), self._note_arg(note_high)
+        if low > high:
+            raise ValueError(f"Note range {note_low}..{note_high} is empty.")
+        for note in range(low, high + 1):
+            self.set_sample_for_note(instrument_idx, note, sample_idx)
+
+    def set_sample_map_all(self, instrument_idx: int, sample_idx: int) -> None:
+        """Make an instrument play ``sample_idx`` for every note."""
+        self.set_sample_map_range(instrument_idx, sample_idx, 0, 119)
+
+    _ENVELOPE_RANGES = {'volume': (0, 64), 'panning': (-32, 32), 'pitch': (-32, 32)}
+
+    def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool,
+                      carry: bool, filter_mode: bool = False) -> None:
+        """Validate and store one instrument envelope (see :meth:`set_volume_envelope`)."""
+        lo, hi = self._ENVELOPE_RANGES[kind]
+        nodes = [(int(tick), int(value)) for tick, value in points]
+        if not 1 <= len(nodes) <= ITEnvelope.MAX_NODES:
+            raise ValueError(f"An IT envelope needs 1-{ITEnvelope.MAX_NODES} points (got {len(nodes)}).")
+        if nodes[0][0] != 0:
+            raise ValueError(f"The first envelope point must be at tick 0 (got {nodes[0][0]}).")
+        for (prev_tick, _), (tick, _) in zip(nodes, nodes[1:]):
+            if tick <= prev_tick:
+                raise ValueError("Envelope point ticks must increase.")
+        for tick, value in nodes:
+            self._check_range("envelope tick", tick, 0, 0xFFFF)
+            self._check_range(f"{kind} envelope value", value, lo, hi)
+
+        def node_range(spec, what):
+            if spec is None:
+                return None
+            if isinstance(spec, bool):  # True would silently mean point 1
+                raise TypeError(f"{what} takes a point index or a (first, last) pair of point indices, not {spec!r}.")
+            first, last = (spec, spec) if isinstance(spec, int) else spec
+            if not 0 <= first <= last < len(nodes):
+                raise ValueError(f"Invalid {what} {spec!r} (expected point indices 0-{len(nodes) - 1}).")
+            return first, last
+
+        env = ITEnvelope()
+        env.nodes, env.enabled, env.carry, env.filter = nodes, enabled, carry, filter_mode
+        sustain_range, loop_range = node_range(sustain, "sustain"), node_range(loop, "loop")
+        if sustain_range:
+            env.sustain_loop = True
+            env.sustain_start, env.sustain_end = sustain_range
+        if loop_range:
+            env.loop = True
+            env.loop_start, env.loop_end = loop_range
+        setattr(self.get_instrument(instrument_idx), f"{kind}_envelope", env)
+        self._on_mutation()
+
+    def set_volume_envelope(self, instrument_idx: int, points: list[tuple[int, int]], *,
+                            sustain: int | tuple[int, int] | None = None,
+                            loop: tuple[int, int] | None = None, enabled: bool = True,
+                            carry: bool = False) -> None:
+        """Shape each note's volume over time.
+
+        :param points: ``(tick, volume)`` pairs, volume 0-64, first tick 0, at most 25 points.
+        :param sustain: Point index (or ``(first, last)`` range) held while the note is held.
+        :param loop: ``(first, last)`` point indices looped while the note plays.
+        :param enabled: Whether the envelope is active.
+        :param carry: Continue the envelope from the previous note instead of restarting it.
+        """
+        self._set_envelope(instrument_idx, 'volume', points, sustain, loop, enabled, carry)
+
+    def set_panning_envelope(self, instrument_idx: int, points: list[tuple[int, int]], *,
+                             sustain: int | tuple[int, int] | None = None,
+                             loop: tuple[int, int] | None = None, enabled: bool = True,
+                             carry: bool = False) -> None:
+        """Move each note's panning over time; values -32 (left) to 32 (right). See :meth:`set_volume_envelope`."""
+        self._set_envelope(instrument_idx, 'panning', points, sustain, loop, enabled, carry)
+
+    def set_pitch_envelope(self, instrument_idx: int, points: list[tuple[int, int]], *,
+                           sustain: int | tuple[int, int] | None = None,
+                           loop: tuple[int, int] | None = None, enabled: bool = True,
+                           carry: bool = False, filter: bool = False) -> None:
+        """Bend each note's pitch over time (-32..32 half-semitone steps), or its filter cutoff with ``filter=True``.
+
+        See :meth:`set_volume_envelope` for the other arguments.
+        """
+        self._set_envelope(instrument_idx, 'pitch', points, sustain, loop, enabled, carry, filter)
+
+    def clear_envelope(self, instrument_idx: int, kind: str) -> None:
+        """Remove an instrument envelope: ``kind`` is ``'volume'``, ``'panning'`` or ``'pitch'``."""
+        if kind not in self._ENVELOPE_RANGES:
+            raise ValueError(f"Invalid envelope kind {kind!r} (expected one of {list(self._ENVELOPE_RANGES)}).")
+        setattr(self.get_instrument(instrument_idx), f"{kind}_envelope", ITEnvelope())
+        self._on_mutation()
+
+    # ------------------------------------------------------------------
+    # saving
+
+    def save(self, fname: str, verbose: bool = False):
         """Save the song as an IT file.
 
         Samples are written uncompressed (signed PCM). The order list is
@@ -479,24 +1119,18 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def _build_order_list_for_save(self) -> list[int]:
         """Return the raw order list to write, ending with the 0xFF terminator."""
-        raw = list(self.order_list_raw)
-        loaded_seq = []
-        for order in raw:
-            if order == 0xFF:
-                break
-            if order != 0xFE:
-                loaded_seq.append(order)
-        if loaded_seq == self.pattern_seq and 0xFF in raw:
-            return raw
         for pat_idx in self.pattern_seq:
             if not 0 <= pat_idx < 0xFE:
                 raise ValueError(f"Invalid IT order entry {pat_idx} (expected 0-253).")
-        return list(self.pattern_seq) + [0xFF]
+        orders = _rebuild_order_list(self.order_list_raw, self.pattern_seq)
+        if ORDER_END_MARKER not in orders:
+            orders.append(ORDER_END_MARKER)
+        return orders
 
     @staticmethod
     def _encode_text(text: str, length: int) -> bytes:
         """Encode text into a fixed-width, NUL-padded latin-1 field."""
-        return text.encode('latin-1', errors='replace')[:length].ljust(length, b'\x00')
+        return _encode_name(text, length)
 
     @staticmethod
     def _encode_note(period: str) -> int:
@@ -515,7 +1149,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         text = effect.strip().upper()
         if len(text) != 3:
             raise ValueError(f"Invalid IT effect {effect!r} (expected a letter and two hex digits, e.g. 'A06').")
-        command = ord(text[0]) - ord('A') + 1
+        if ord(text[0]) > _UNNAMED_EFFECT_BASE:
+            command = ord(text[0]) - _UNNAMED_EFFECT_BASE  # a command past Z, kept from the file
+        else:
+            command = ord(text[0]) - ord('A') + 1
         if not 1 <= command <= 255:
             raise ValueError(f"Invalid IT effect command in {effect!r}.")
         try:
@@ -534,19 +1171,22 @@ class ITSong(InstrumentMemoryMixin, Song):
         for row in range(pat.n_rows):
             for channel in range(pat.n_channels):
                 note = pat.data[channel][row]
-                fields = [None, None, None, None]
-                if note.period != '':
-                    fields[0] = (self._encode_note(note.period),)
-                if note.instrument_idx:
-                    if not 0 < note.instrument_idx <= 255:
-                        raise ValueError(f"Invalid IT instrument index {note.instrument_idx} (expected 1-255).")
-                    fields[1] = (note.instrument_idx,)
-                vol_cmd = getattr(note, 'vol_cmd', '')
-                vol_val = getattr(note, 'vol_val', -1)
-                if vol_cmd != '' and vol_val >= 0:
-                    fields[2] = (_encode_volume_column(vol_cmd, vol_val),)
-                if note.effect != '':
-                    fields[3] = self._encode_effect(note.effect)
+                fields = [None, None, None, None]  # note, instrument, volume column, effect
+                try:
+                    if note.period != '':
+                        fields[0] = (self._encode_note(note.period),)
+                    if note.instrument_idx:
+                        if not 0 < note.instrument_idx <= 255:
+                            raise ValueError(f"Invalid IT instrument index {note.instrument_idx} (expected 1-255).")
+                        fields[1] = (note.instrument_idx,)
+                    vol_cmd = getattr(note, 'vol_cmd', '')
+                    vol_val = getattr(note, 'vol_val', -1)
+                    if vol_cmd != '' and vol_val >= 0:
+                        fields[2] = (_encode_volume_column(vol_cmd, vol_val),)
+                    if note.effect != '':
+                        fields[3] = self._encode_effect(note.effect)
+                except ValueError as exc:
+                    raise ValueError(f"row {row}, channel {channel}: {exc}") from None
                 if all(f is None for f in fields):
                     continue
                 mask = 0
@@ -623,8 +1263,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             flags |= _SMP_DATA
         if smp.is_16bit:
             flags |= _SMP_16BIT
-        if smp.is_stereo and frames:
-            flags |= _SMP_STEREO
+        if smp.is_stereo:
+            flags |= _SMP_STEREO  # kept on empty samples too, as loaded
         if smp.loop_type != Sample.LOOP_NONE:
             flags |= _SMP_LOOP | (_SMP_BIDI_LOOP if smp.loop_type == Sample.LOOP_PINGPONG else 0)
         else:
@@ -659,10 +1299,10 @@ class ITSong(InstrumentMemoryMixin, Song):
                 raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
             channels.append(smp.waveform_right)
         out = bytearray()
-        for wave in channels:
-            if wave.typecode != expected:
+        for pcm in channels:
+            if pcm.typecode != expected:
                 raise ValueError(f"IT {'16' if smp.is_16bit else '8'}-bit samples need array('{expected}') data.")
-            chunk = array.array(expected, wave)
+            chunk = array.array(expected, pcm)
             if sys.byteorder != 'little':
                 chunk.byteswap()
             out += chunk.tobytes()
@@ -700,9 +1340,16 @@ class ITSong(InstrumentMemoryMixin, Song):
                 extras += entry
         if self.midi_config is not None:
             extras += self.midi_config
-        for tag, names, size in ((b'PNAM', self.pattern_names, _PATTERN_NAME_SIZE),
-                                 (b'CNAM', self.channel_names, _CHANNEL_NAME_SIZE)):
-            if any(names):
+        # IT has no channel count field: readers use the highest channel with notes,
+        # or the number of channel names if that is larger (OpenMPT). Empty trailing
+        # channels are kept by writing a name (possibly empty) for every channel.
+        channel_names = list(self.channel_names)
+        keep_channel_count = self.n_channels > self._highest_used_channel() + 1
+        if keep_channel_count and len(channel_names) < self.n_channels:
+            channel_names += [''] * (self.n_channels - len(channel_names))
+        for tag, names, size, force in ((b'PNAM', self.pattern_names, _PATTERN_NAME_SIZE, False),
+                                        (b'CNAM', channel_names, _CHANNEL_NAME_SIZE, keep_channel_count)):
+            if any(names) or (force and names):
                 chunk = b''.join(self._encode_text(name, size) for name in names)
                 extras += tag + struct.pack('<I', len(chunk)) + chunk
 
@@ -739,10 +1386,13 @@ class ITSong(InstrumentMemoryMixin, Song):
             pos += len(blob)
 
         pattern_ptrs = []
-        for pat in self.patterns:
+        for pat_idx, pat in enumerate(self.patterns):
             if pat.n_rows < self.MIN_ROWS or pat.n_rows > self.MAX_ROWS:
-                raise ValueError(f"Invalid IT pattern row count {pat.n_rows}.")
-            packed = self._encode_pattern(pat)
+                raise ValueError(f"Invalid IT pattern row count {pat.n_rows} in pattern {pat_idx}.")
+            try:
+                packed = self._encode_pattern(pat)
+            except ValueError as exc:
+                raise ValueError(f"Pattern {pat_idx}, {exc}") from None
             if pat.n_rows == self.ROWS and len(packed) == pat.n_rows:
                 pattern_ptrs.append(0)  # empty 64-row pattern
                 continue
@@ -769,253 +1419,61 @@ class ITSong(InstrumentMemoryMixin, Song):
         tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
         return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
 
-    # Tempo slides change the tempo tick by tick, as in real playback. OpenMPT's
-    # *reported* song length instead charges every tick of a row at the tempo
-    # reached at the end of the row; False reproduces that estimate (used by
-    # the corpus checks against ``openmpt123 --info``).
-    _SLIDE_TEMPO_PER_TICK = True
-    MIN_TEMPO = 32
-    MAX_TEMPO = 255
+    def _timing_setup(self) -> TimingSetup:
+        """Describe the song for the playback simulation (Impulse Tracker rules).
 
-    def _timing_order_list(self) -> list[int]:
-        """Return the raw order list that playback follows (``Bxx`` targets index into it)."""
-        return self._build_order_list_for_save()
-
-    def _row_tempos(self, tempo: int, n_ticks: int, ticks_per_repeat: int, tempo_cmds: list[tuple[str, int]]) -> list[int]:
-        """Return the tempo in effect on each tick of a row.
-
-        ``tempo_cmds`` holds ``('set', bpm)`` and ``('slide', param)`` in
-        channel order. Sets act on the first tick of every repeat (``SEx``),
-        slides on every other tick.
+        The order list ends at its first ``---`` (0xFF); ``+++`` entries and
+        orders without a stored pattern are skipped. In instrument mode, cells
+        whose instrument maps the note to no sample are ignored, effects
+        included (see :meth:`_cell_is_ignored`). Commands past ``Z`` stored by
+        newer trackers act as the letter Impulse Tracker reads them as.
         """
-        def slide(t: int, param: int) -> int:
-            delta = param & 0x0F
-            t = t + delta if param & 0xF0 == 0x10 else t - delta
-            return min(self.MAX_TEMPO, max(self.MIN_TEMPO, t))
+        orders = self._build_order_list_for_save()
+        if 0xFF in orders:
+            orders = orders[:orders.index(0xFF)]
+        last_note: list[int | None] = [0] * self.MAX_CHANNELS  # note memory starts at C-0
 
-        if not self._SLIDE_TEMPO_PER_TICK:
-            # OpenMPT's length estimate: commands in channel order, each slide applied
-            # once per non-first tick, and the whole row timed at the final tempo.
-            slide_ticks = n_ticks - n_ticks // ticks_per_repeat
-            for kind, value in tempo_cmds:
-                if kind == 'set':
-                    tempo = min(self.MAX_TEMPO, value)
-                else:
-                    for _ in range(slide_ticks):
-                        tempo = slide(tempo, value)
-            return [tempo] * n_ticks
-
-        tempos = []
-        for tick in range(n_ticks):
-            first = tick % ticks_per_repeat == 0
-            for kind, value in tempo_cmds:
-                if kind == 'set' and first:
-                    tempo = min(self.MAX_TEMPO, value)
-                elif kind == 'slide' and not first:
-                    tempo = slide(tempo, value)
-            tempos.append(tempo)
-        return tempos
-
-    def _simulate(self, max_steps: int):
-        """Yield ``(order_idx, sequence_idx, pattern_idx, row, start, end, speed, tempo, jumped)`` per played row.
-
-        Follows Impulse Tracker's rules as implemented by OpenMPT:
-
-        - ``Axx`` sets the speed (``A00`` is ignored). ``Txx`` with ``xx >= 0x20``
-          sets the tempo; ``T0x`` / ``T1x`` slide it down / up by ``x`` on every
-          tick except the first of the row (and of each ``SEx`` repeat), within
-          32..255. ``T00`` repeats the channel's last ``Txx``; ``S00`` repeats its
-          last ``Sxx`` (for pattern loops, not for delays).
-        - ``Bxx`` jumps to an order-list position (past the end: back to the
-          start), ``Cxx`` breaks to a hexadecimal row of the next pattern (past
-          its end: row 0); the rightmost of each wins.
-        - ``SEx`` repeats the row ``x`` more times (the leftmost ``SEx`` wins),
-          ``S6x`` adds ``x`` ticks per repeat (they add up across channels).
-        - ``SB0`` / ``SBx`` loop per channel. The loop start is kept across
-          patterns; after a loop finishes, the next loop on that channel starts
-          on the row after it. A loop takes priority over ``Cxx`` and over a
-          ``Bxx`` to its left, but not over a ``Bxx`` to its right; if several
-          channels loop on the same row, the rightmost one's target is used.
-        - ``+++`` markers and order entries without a stored pattern are skipped.
-
-        Playback ends when a row is reached a second time with the same pattern
-        loop counters, which is how OpenMPT measures a song's length; when the
-        order list runs out playback continues from its start, so a song that
-        never jumps back ends there.
-        """
-        if max_steps <= 0:
-            raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
-        orders = self._timing_order_list()
-        end = orders.index(0xFF) if 0xFF in orders else len(orders)
-        orders = orders[:end]
-        seq_of_order: dict[int, int] = {}
-        for order_idx, value in enumerate(orders):
-            if value != 0xFE:
-                seq_of_order[order_idx] = len(seq_of_order)
-
-        def playable(idx: int) -> bool:
-            return orders[idx] < 0xFE and orders[idx] < len(self.patterns)
-
-        if not any(playable(i) for i in range(len(orders))):
-            return
-
-        speed = self.initial_speed
-        tempo = self.initial_tempo
-        n_ch = self.MAX_CHANNELS
-        tempo_memory = [0] * n_ch
-        cmd_ex_memory = [0] * n_ch
-        loop_start = [0] * n_ch
-        loop_count = [0] * n_ch
-        visited: set[tuple[int, int, tuple[tuple[int, int], ...]]] = set()
-        elapsed = 0.0
-        steps = 0
-        order_idx = 0
-        row = 0
-        jumped = False
-
-        while True:
-            while order_idx >= len(orders) or not playable(order_idx):
-                # Skipped entries keep a pending Cxx row; past the end, start over.
-                order_idx = 0 if order_idx >= len(orders) else order_idx + 1
-            pat_idx = orders[order_idx]
-            pat = self.patterns[pat_idx]
-            if row >= pat.n_rows:
-                row = 0
-            state = tuple((ch, count) for ch, count in enumerate(loop_count) if count)
-            key = (order_idx, row, state)
-            if key in visited:
-                return
-            visited.add(key)
-            if steps >= max_steps:
-                raise RuntimeError(f"iter_playback_rows exceeded max_steps={max_steps}; possible runaway playback loop.")
-            steps += 1
-
-            # First pass: speed and row/tick delays decide how many ticks the row has.
-            row_delay = None
-            fine_delay = 0
-            commands = []
+        def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
+            out = []
             for channel in range(pat.n_channels):
-                effect = pat.data[channel][row].effect
-                if len(effect) != 3:
+                cell = pat.data[channel][row]
+                if self._cell_is_ignored(cell, channel, last_note) or len(cell.effect) != 3:
                     continue
-                cmd = effect[0].upper()
-                try:
-                    param = int(effect[1:], 16)
-                except ValueError:
-                    continue
-                if cmd == 'S':
-                    # Delays come from the literal parameter; S00 recalls only other commands.
-                    sub, x = param >> 4, param & 0x0F
-                    if sub == 0x6:
-                        fine_delay += x
-                    elif sub == 0xE and row_delay is None:
-                        row_delay = x
-                    if param == 0:
-                        param = cmd_ex_memory[channel]
-                    else:
-                        cmd_ex_memory[channel] = param
-                elif cmd == 'A' and param:
-                    speed = param
-                commands.append((channel, cmd, param))
+                # The letter OpenMPT acts on (lowercase: none).
+                parsed = self._timing_effect(_played_effect_letter(cell.effect) + cell.effect[1:], upper=False)
+                if parsed:
+                    out.append((channel, *parsed))
+            return out
 
-            # Second pass, in channel order: tempo, jumps, breaks and pattern loops.
-            jump_order = None
-            break_row = None
-            loop_target = None
-            tempo_cmds: list[tuple[str, int]] = []
-            for channel, cmd, param in commands:
-                if cmd == 'T':
-                    if param:
-                        tempo_memory[channel] = param
-                    else:
-                        param = tempo_memory[channel]
-                    tempo_cmds.append(('set', param) if param >= self.MIN_TEMPO else ('slide', param))
-                elif cmd == 'B':
-                    jump_order = param
-                elif cmd == 'C':
-                    break_row = param
-                elif cmd == 'S' and param >> 4 == 0xB:
-                    x = param & 0x0F
-                    if x == 0:
-                        loop_start[channel] = row
-                        continue
-                    if loop_count[channel]:
-                        loop_count[channel] -= 1
-                        if not loop_count[channel]:
-                            loop_start[channel] = row + 1
-                            continue
-                    else:
-                        loop_count[channel] = x
-                    loop_target = loop_start[channel]
-                    jump_order = None  # a loop overrides a Bxx to its left
+        return TimingSetup(
+            family='it',
+            orders=[ORDER_SKIP if order == 0xFE else order for order in orders],
+            patterns=self.patterns,
+            commands=commands, tick_duration=self.get_tick_duration,
+            speed=self.initial_speed,
+            tempo=self.initial_tempo,
+            tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
+        )
 
-            ticks_per_repeat = speed + fine_delay
-            n_ticks = ticks_per_repeat * (1 + (row_delay or 0))
-            row_speed, row_tempo = speed, tempo
-            tick_tempos = self._row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds)
-            if tick_tempos:
-                tempo = tick_tempos[-1]
-            start = elapsed
-            for tick_tempo in tick_tempos:
-                elapsed += self.get_tick_duration(tick_tempo)
-            yield order_idx, seq_of_order[order_idx], pat_idx, row, start, elapsed, row_speed, row_tempo, jumped
+    def _cell_is_ignored(self, cell: ITNote, channel: int, last_note: list[int | None]) -> bool:
+        """Track the channel's last note and tell whether Impulse Tracker ignores ``cell``.
 
-            jumped = True
-            if jump_order is not None or (break_row is not None and loop_target is None):
-                order_idx = jump_order if jump_order is not None else order_idx + 1
-                row = break_row if break_row is not None else 0
-            elif loop_target is not None:
-                if loop_target >= pat.n_rows:
-                    order_idx, row = order_idx + 1, 0
-                else:
-                    row = loop_target
-            else:
-                jumped = False
-                row += 1
-                if row >= pat.n_rows:
-                    order_idx += 1
-                    row = 0
-
-    def iter_playback_rows(
-        self,
-        *,
-        profile: str | None = None,  # noqa: ARG002
-        exact: bool = True,  # noqa: ARG002
-        max_steps: int = 250_000,
-    ):
-        """Yield played IT rows with source coordinates and timing metadata.
-
-        ``speed`` and ``tempo`` are the values at the start of the row (tempo
-        slides change the tempo during the row). See ``_simulate`` for the
-        rules. ``profile`` and ``exact`` are accepted as no-ops.
+        In instrument mode a cell whose instrument maps its note (or, without a
+        note, the channel's last note) to no sample is skipped entirely,
+        effects included, unless the instrument sends to a MIDI channel. OpenMPT
+        emulates this (test cases NoMap.it, NoMapEffects.it). The note memory
+        starts at C-0; note off, cut and fade clear it.
         """
-        for visit_idx, (_, seq_idx, pat_idx, row, start, end, speed, tempo, _) in enumerate(self._simulate(max_steps)):
-            yield PlaybackRowView(
-                visit_idx=visit_idx,
-                sequence_idx=seq_idx,
-                pattern_idx=pat_idx,
-                row=row,
-                start_sec=start,
-                end_sec=end,
-                speed=speed,
-                tempo=tempo,
-            )
-
-    def timestamp(self) -> list[list[tuple[float, int, int]]]:
-        """Compute IT row-end timestamps, speeds, and tempos.
-
-        Returns one list per stretch of consecutively played rows of a pattern
-        (a new list starts at every order change, jump, break or pattern loop),
-        each holding ``(end_time_seconds, speed, tempo)`` per row.
-        """
-        timestamps: list[list[tuple[float, int, int]]] = []
-        last_order = None
-        for order_idx, _, _, _, _, end, speed, tempo, jumped in self._simulate(250_000):
-            if jumped or order_idx != last_order or not timestamps:
-                timestamps.append([])
-                last_order = order_idx
-            timestamps[-1].append((end, speed, tempo))
-        return timestamps
+        if cell.period in ('off', 'cut', 'fade'):
+            last_note[channel] = None
+            return False
+        if cell.period:
+            last_note[channel] = self.note_index(cell.period)
+        if not self.uses_instruments or not 1 <= cell.instrument_idx <= len(self.instruments):
+            return False
+        inst = self.instruments[cell.instrument_idx - 1]
+        note = last_note[channel]
+        return note is not None and not 1 <= inst.midi_channel <= 17 and inst.keyboard[note][1] == 0
 
     def get_effective_row_count(self, sequence_idx: int) -> int:
         """Return the played row count of a sequence position, counting ``SEx`` repeats.
@@ -1044,7 +1502,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # loading
 
-    def load(self, fname: str, verbose: bool = True):
+    def load(self, fname: str, verbose: bool = False):
         """Load an IT file."""
         self._on_mutation()  # loading replaces all song data
         if verbose:
@@ -1058,7 +1516,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             raise NotImplementedError(f"Not an IT module (missing IMPM header): {name}.")
 
         self.load_warnings = []
-        self.artist = "Unknown Artist"
+        self.artist = ""  # IT files store no artist
         self.songname = self._decode_text(data[4:30])
         self.highlight_minor = data[30]
         self.highlight_major = data[31]
@@ -1120,6 +1578,11 @@ class ITSong(InstrumentMemoryMixin, Song):
                 target.extend(self._decode_text(chunk[i:i + size]) for i in range(0, len(chunk) - size + 1, size))
                 self._blocks.append((offset, offset + 8 + chunk_len))
                 offset += 8 + chunk_len
+        # The number of channel names counts towards the channel count (see below);
+        # trailing empty names carry no other information.
+        named_channels = len(self.channel_names)
+        while self.channel_names and not self.channel_names[-1]:
+            self.channel_names.pop()
         if offset < min_ptr <= len(data) and data[offset:min_ptr].strip(b'\x00'):
             self.load_warnings.append(
                 f"{min_ptr - offset} bytes of extra header data (e.g. ModPlug/OpenMPT plugin settings) "
@@ -1139,8 +1602,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         # Order entries may refer to patterns that are not stored. They stay in pattern_seq
         # and are skipped during traversal, as OpenMPT skips them when playing.
         decoded = [self._load_pattern_cells(data, ptr, idx) for idx, ptr in enumerate(pattern_offsets)]
+        # The channel count is not stored: use the highest channel with notes, or the
+        # number of channel names if that is larger, as OpenMPT does.
         used_channels = max((max(cells, default=-1) + 1 for _, cells in decoded), default=0)
-        self._n_channels = max(1, used_channels)
+        self._n_channels = max(1, used_channels, min(named_channels, self.MAX_CHANNELS))
         self.patterns = []
         for n_rows, cells in decoded:
             pat = self._new_pattern(n_rows, self._n_channels)
@@ -1160,6 +1625,34 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         if verbose:
             print('done.')
+
+    @staticmethod
+    def get_bpm(note_or_effect) -> int | None:
+        """Return the tempo set by a ``Txx`` effect (``xx`` >= 0x20), or ``None``.
+
+        ``T0x`` / ``T1x`` are tempo slides, not tempo settings, so they return ``None``.
+        """
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'T' and value is not None and value >= 0x20 else None
+
+    @staticmethod
+    def get_ticks_per_row(note_or_effect) -> int | None:
+        """Return the speed (ticks per row) set by an ``Axx`` effect, or ``None`` (``A00`` does nothing)."""
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'A' and value else None
+
+    @staticmethod
+    def transpose_note(note_str: str, semitones: int) -> str:
+        """Transpose a note such as ``C-5`` by ``semitones`` within IT's range C-0 to B-9.
+
+        Empty cells and ``off`` / ``cut`` / ``fade`` are returned unchanged.
+        """
+        if note_str in ('', 'off', 'cut', 'fade'):
+            return note_str
+        new_index = ITSong.note_index(note_str) + semitones
+        if not 0 <= new_index < 120:
+            raise ValueError(f"Transposing {note_str} by {semitones} semitones leaves IT's range C-0 to B-9.")
+        return f"{Song.PERIOD_SEQ[new_index % 12]}{new_index // 12}"
 
     @staticmethod
     def note_index(note: str) -> int:
@@ -1276,6 +1769,11 @@ class ITSong(InstrumentMemoryMixin, Song):
         (length, loop_begin, loop_end, smp.c5speed, sus_begin, sus_end,
          data_ptr) = struct.unpack_from('<7I', raw, 0x30)
         smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate, smp.vibrato_type = raw[0x4C:0x50]
+        if length > _MAX_SAMPLE_LENGTH:
+            self.load_warnings.append(
+                f"Sample {sample_idx} claims {length} frames; cut to {_MAX_SAMPLE_LENGTH} as OpenMPT does."
+            )
+            length = _MAX_SAMPLE_LENGTH
         smp.panning = dfp & 0x7F
         smp.use_panning = bool(dfp & 0x80)
         smp._flags = flags
@@ -1305,7 +1803,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             channels = []
             for _ in range(n_channels):
                 values, pos = _decompress_it_channel(data, pos, length, smp.is_16bit, bool(cvt & _CVT_DELTA))
-                channels.append(array.array(typecode, values))
+                channels.append(values)
             self._blocks.append((data_ptr, pos))
         else:
             if not smp.is_16bit and cvt == _CVT_ADPCM:
@@ -1432,7 +1930,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             if vol_val is not None:
                 note.vol_cmd, note.vol_val = _decode_volume_column(vol_val)
             if cmd is not None and cmd[0] != 0:
-                note.effect = f"{chr(ord('A') + cmd[0] - 1)}{cmd[1]:02X}"
+                letter = chr(ord('A') + cmd[0] - 1) if cmd[0] <= 26 else chr(_UNNAMED_EFFECT_BASE + cmd[0])
+                note.effect = f"{letter}{cmd[1]:02X}"
             if not note.is_empty():
                 cells.setdefault(channel, {})[row] = note
         return n_rows, cells

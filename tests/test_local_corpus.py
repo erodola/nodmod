@@ -75,8 +75,12 @@ def _openmpt_duration(path: Path) -> float | None:
     out = subprocess.run([exe, "--info", "--subsong", "0", str(path)], capture_output=True, text=True, timeout=60).stdout
     for line in out.splitlines():
         if line.startswith("Duration"):
-            minutes, seconds = line.split(": ", 1)[1].strip().split(":")
-            return int(minutes) * 60 + float(seconds)
+            # mm:ss.fff, or h:mm:ss.fff for songs longer than an hour
+            *hours_minutes, seconds = line.split(": ", 1)[1].strip().split(":")
+            total = float(seconds)
+            for i, part in enumerate(reversed(hours_minutes)):
+                total += int(part) * 60 ** (i + 1)
+            return total
     return None
 
 
