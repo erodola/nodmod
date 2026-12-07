@@ -241,3 +241,9 @@ def test_dangling_order_entries_are_saved_unchanged(tmp_path) -> None:
     song = load_song(write(tmp_path, build_it(orders=(0, 5, 0xFF))), verbose=False)
     reloaded = _roundtrip(song, tmp_path)
     assert_true(len(reloaded.patterns) == 1 and reloaded.order_list_raw == [0, 5, 0xFF], "no placeholder pattern is written")
+
+
+def test_sequence_edits_keep_subsongs_naming_missing_patterns() -> None:
+    from nodmod.song import _rebuild_order_list
+    raw = [0, 1, 0xFF, 2, 5, 0xFF]  # the subsong after --- names pattern 5, which may not exist
+    assert_true(_rebuild_order_list(raw, [0, 1, 2]) == [0, 1, 2, 0xFF, 2, 5, 0xFF], "the subsong is kept")

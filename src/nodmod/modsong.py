@@ -293,10 +293,8 @@ class MODSong(Song):
                 raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
 
             def _decode_header_bytes(raw: bytes) -> str:
-                try:
-                    return raw.decode('utf-8')
-                except UnicodeDecodeError:
-                    return raw.decode('latin-1')
+                # 8-bit text, as trackers read it; save() writes it back byte for byte.
+                return bytes(raw).decode('latin-1')
 
             self.artist = ""  # MOD files store no artist
             self.songname = _decode_header_bytes(bytes(data[:20])).rstrip('\x00')

@@ -147,3 +147,14 @@ def test_names_outside_latin1_warn(tmp_path) -> None:
         loaded = cls()
         loaded.load(str(tmp_path / f"u.{ext}"))
         assert_true(loaded.songname == "Café ?", f"{ext}: {loaded.songname!r}")
+
+
+def test_unnamed_characters_for_lettered_commands_become_letters() -> None:
+    xm = XMSong()
+    xm.set_effect(0, 0, 0, chr(0xE000 + 0xF) + '06')  # XM type 15 is F
+    assert_true(xm.get_note_raw(0, 0, 0).effect == 'F06', "XM type 15 is stored as F")
+    s3m = S3MSong()
+    s3m.set_effect(0, 0, 0, chr(0xE000 + 1) + '03')  # S3M command 1 is A
+    assert_true(s3m.get_note_raw(0, 0, 0).effect == 'A03', "S3M command 1 is stored as A")
+    s3m.set_effect(0, 0, 1, chr(0xE000 + 0x42) + '01')
+    assert_true(s3m.get_note_raw(0, 1, 0).effect == chr(0xE042) + '01', "commands past Z stay unnamed")

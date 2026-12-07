@@ -206,6 +206,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_SPECIALS = ('off', 'cut', 'fade')
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    _FIRST_EFFECT_COMMAND = 1  # A = 1
     _EFFECT_EXAMPLE = 'A06'
     _UNNAMED_EFFECTS = True
 
@@ -1121,7 +1122,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         for pat_idx in self.pattern_seq:
             if not 0 <= pat_idx < 0xFE:
                 raise ValueError(f"Invalid IT order entry {pat_idx} (expected 0-253).")
-        orders = _rebuild_order_list(self.order_list_raw, self.pattern_seq, len(self.patterns))
+        orders = _rebuild_order_list(self.order_list_raw, self.pattern_seq)
         if ORDER_END_MARKER not in orders:
             orders.append(ORDER_END_MARKER)
         return orders

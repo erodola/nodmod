@@ -24,7 +24,7 @@ All notable changes to this project will be documented in this file.
 - IT instrument mode creates one instrument per sample only when note cells reference samples (a fresh song gets exactly the instruments you add).
 - `load()`, `save()`, `save_ascii()` and `render()` no longer print unless `verbose=True`.
 - Loaded songs and `artist_songname_from_filename` leave `artist` empty when the file or filename has none, instead of `'Unknown Artist'`.
-- Names with characters outside Latin-1 are saved with `?` in every format, with a `UserWarning` (XM raised `UnicodeEncodeError`; MOD wrote UTF-8, which other trackers show garbled).
+- Names with characters outside Latin-1 are saved with `?` in every format, with a `UserWarning` (XM raised `UnicodeEncodeError`; MOD wrote UTF-8, which other trackers show garbled). MOD names load as 8-bit text (Latin-1), as in the other formats, so any name saves back byte for byte.
 - `swap_channels` also swaps the channels' settings in S3M and IT (panning, volume, name, enabled flag), and checks both indices before changing anything.
 - `set_note` and `set_effect` check what they write and raise `ValueError` for a note, effect or sample/instrument number the format cannot store (e.g. `'ZZZ'`, `'F0'`, `'H-5'`, sample 32 in MOD); notes and effects are stored in upper case. Before, such cells were accepted and failed at `save()`, or were saved as something else. `save()` errors for cells edited directly through `pattern.data` now name the pattern, row and channel.
 

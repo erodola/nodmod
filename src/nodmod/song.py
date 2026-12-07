@@ -43,16 +43,17 @@ ORDER_SKIP_MARKER = 0xFE  # S3M/IT "+++": an order entry that is skipped when pl
 ORDER_END_MARKER = 0xFF   # S3M/IT "---": the end of the song
 
 
-def _rebuild_order_list(raw: list[int], seq: list[int], n_patterns: int) -> list[int]:
+def _rebuild_order_list(raw: list[int], seq: list[int]) -> list[int]:
     """Return the S3M/IT order list to store for the order list ``seq``.
 
     ``raw`` is the order list as loaded, with ``+++`` and ``---`` entries, and
     ``seq`` the song's ``pattern_seq`` (its played entries, possibly edited).
     The edit is applied to ``raw``: ``+++`` entries stay before the order they
     preceded (a removed order's ``+++`` moves to the next one), and the entries
-    after the first ``---`` (IT subsongs, unused orders) are kept unless they
-    name a pattern that no longer exists. ``Bxx`` jumps count ``+++`` entries,
-    so keeping them keeps the jumps on target.
+    after the first ``---`` (IT subsongs, unused orders) are kept as they are
+    (like played orders, they may name patterns the song does not have; players
+    skip those). ``Bxx`` jumps count ``+++`` entries, so keeping them keeps the
+    jumps on target.
     """
     end = raw.index(ORDER_END_MARKER) if ORDER_END_MARKER in raw else len(raw)
     head, tail = raw[:end], raw[end:]
@@ -79,8 +80,7 @@ def _rebuild_order_list(raw: list[int], seq: list[int], n_patterns: int) -> list
     for before, order in zip(new_skips, seq):
         out += before + [order]
     out += new_skips[-1]
-    tail_is_valid = all(order < n_patterns or order in (ORDER_SKIP_MARKER, ORDER_END_MARKER) for order in tail)
-    return out + (tail if tail_is_valid else [ORDER_END_MARKER])
+    return out + tail
 
 
 def _user_stacklevel() -> int:
@@ -214,7 +214,7 @@ class Song(ABC):
         """Called after an edit of ``pattern_seq``: S3M and IT apply it to their stored order list."""
         raw = getattr(self, 'order_list_raw', None)
         if raw is not None:
-            self.order_list_raw = _rebuild_order_list(raw, self.pattern_seq, len(self.patterns))
+            self.order_list_raw = _rebuild_order_list(raw, self.pattern_seq)
 
     def _iter_pattern_entries(self, sequence_only: bool) -> list[tuple[int, int]]:
         """Build deterministic traversal entries as (sequence_idx, pattern_idx)."""
@@ -1238,6 +1238,7 @@ class Song(ABC):
     _EFFECT_LETTERS = ''                   # characters that start an effect, e.g. 'ABC...'
     _EFFECT_EXAMPLE = ''
     _UNNAMED_EFFECTS = False               # commands past the last letter, stored as U+E000 + command
+    _FIRST_EFFECT_COMMAND = 0              # command byte of _EFFECT_LETTERS[0] (S3M/IT: A = 1)
     _CELL_INSTRUMENT_MAX = 255             # highest sample/instrument number in a cell (0 = none)
     _CELL_INSTRUMENT_KIND = 'instrument'
 
@@ -1265,7 +1266,12 @@ class Song(ABC):
         text = effect.strip()
         if text == '':
             return ''
-        unnamed = _unnamed_effect_command(text[0]) is not None
+        command = _unnamed_effect_command(text[0])
+        letter_idx = None if command is None else command - self._FIRST_EFFECT_COMMAND
+        if letter_idx is not None and 0 <= letter_idx < len(self._EFFECT_LETTERS):
+            text = self._EFFECT_LETTERS[letter_idx] + text[1:]  # a command that has a letter is stored as it
+            command = None
+        unnamed = command is not None
         text = (text[0] if unnamed else text[0].upper()) + text[1:].upper()
         command_ok = text[0] in self._EFFECT_LETTERS or (unnamed and self._UNNAMED_EFFECTS)
         if len(text) != 3 or not command_ok or any(c not in '0123456789ABCDEF' for c in text[1:]):

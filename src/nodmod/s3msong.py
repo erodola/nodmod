@@ -32,6 +32,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_SPECIALS = ('off',)
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    _FIRST_EFFECT_COMMAND = 1  # A = 1
     _EFFECT_EXAMPLE = 'A06'
     _UNNAMED_EFFECTS = True
     _CELL_INSTRUMENT_MAX = 99
@@ -528,7 +529,9 @@ class S3MSong(InstrumentMemoryMixin, Song):
         When the order list names patterns past the ones a file stores, the
         loader adds blank placeholder patterns so they can be edited. Players
         skip those orders, so a placeholder counts as unstored (skipped by
-        playback, not saved) until something is written into it.
+        playback, not saved) until something is written into it, or until a
+        pattern is stored after it: the file then has to store it too, and
+        players play it as an empty 64-row pattern (as OpenMPT does).
         """
         count = len(self.patterns)
         while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
@@ -1032,7 +1035,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     def _build_order_list_for_save(self) -> list[int]:
         """Build the raw order list to serialize, preserving explicit S3M markers when possible."""
-        order_list = _rebuild_order_list(self.order_list_raw, self.pattern_seq, len(self.patterns))
+        order_list = _rebuild_order_list(self.order_list_raw, self.pattern_seq)
         if ORDER_END_MARKER not in order_list:
             order_list.append(ORDER_END_MARKER)
         if len(order_list) > 256:
