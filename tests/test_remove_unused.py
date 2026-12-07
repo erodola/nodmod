@@ -80,3 +80,13 @@ def test_remove_unused_instruments_and_samples_xm() -> None:
     inst = song.get_instrument(1)
     assert_true(len(inst.samples) == 1 and inst.samples[0].waveform[0] == int(0.4 * 127) and inst.sample_map == [0] * 96,
                 "map renumbered")
+
+
+def test_remove_unused_patterns_keeps_it_pattern_names() -> None:
+    song = ITSong()
+    song.add_pattern()
+    song.add_pattern()
+    song.set_sequence([0, 2])
+    song.pattern_names = ['intro', 'unused', 'chorus']
+    song.remove_unused_patterns()
+    assert_true(song.pattern_names == ['intro', 'chorus'], f"{song.pattern_names}")

@@ -103,3 +103,31 @@ def test_random_bytes_are_not_a_soundtracker_module(tmp_dir: str) -> None:
     assert_true(not probe_file(path).supported, "not recognized")
     song = MODSong()
     assert_raises_msg(NotImplementedError, "Not a supported MOD file", song.load, path)
+
+
+def test_review_fixes_soundtracker(tmp_dir: str) -> None:
+    from nodmod import detect_format
+    # The jjk55 module's tempo byte is ignored, by the version guess and the tempo alike.
+    path = os.path.join(tmp_dir, "jjk.mod")
+    data = bytearray(_stk_file(path, {}, tempo_byte=0x50))
+    data[:20] = b'jjk55'.ljust(20, b'\x00')
+    open(path, 'wb').write(data)
+    assert_true(load_song(path).soundtracker_tempo == 125.0, "jjk55 plays at 125")
+    # Amiga-style names and .stk / .m15 files are detected.
+    for name in ("mod.title", "song.stk", "song.m15"):
+        other = os.path.join(tmp_dir, name)
+        open(other, 'wb').write(data)
+        assert_true(detect_format(other) == 'mod', name)
+    # A conversion that cannot place its tempo leaves the song unchanged.
+    path = os.path.join(tmp_dir, "full_row.mod")
+    _stk_file(path, {(0, 0): (0xC, 0x20)}, tempo_byte=0x50)
+    song = load_song(path)
+    for ch in (0, 2, 3):
+        song.set_effect(0, ch, 0, 'C20')
+    song.get_sample(1).finetune = 3
+    assert_raises_msg(ValueError, "every channel", song.convert_to_31_samples)
+    assert_true(song.n_sample_slots == 15 and song.soundtracker_tempo != 125.0, "still a Soundtracker module")
+    song.set_effect(0, 3, 0, '')
+    song.convert_to_31_samples()
+    assert_true(song.get_sample(1).finetune == 0, "Soundtracker finetune bytes are dropped")
+    assert_raises_msg(NotImplementedError, "convert_to_31_samples", load_song(path).add_channel, 1)

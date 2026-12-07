@@ -1732,9 +1732,9 @@ class XMSong(InstrumentMemoryMixin, Song):
     def _tuning_for_rate(rate: float) -> tuple[int, int]:
         """Return the ``(relative_note, finetune)`` that plays C-5 at ``rate`` Hz (finetune: 1/128 semitone)."""
         units = round(12 * 128 * math.log2(rate / XMSong.BASE_RATE))  # in 1/128 semitones
+        units = max(-96 * 128 - 64, min(95 * 128 + 63, units))  # the range XM can store
         relative_note, finetune = divmod(units + 64, 128)  # finetune -64..63 around the note
-        finetune -= 64
-        return max(-96, min(95, relative_note)), finetune
+        return relative_note, finetune - 64
 
     @staticmethod
     def _rate_for_tuning(relative_note: int, finetune: int) -> int:

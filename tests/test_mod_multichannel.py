@@ -87,3 +87,39 @@ def test_flt8_patterns_are_two_four_channel_halves(tmp_dir: str) -> None:
     out = os.path.join(tmp_dir, "flt8_out.mod")
     back.save(out)
     assert_true(open(out, 'rb').read() == bytes(data), "FLT8 saved back byte for byte")
+
+
+def test_tracker_rules_of_noisetracker_and_startrekker(tmp_dir: str) -> None:
+    song = MODSong()
+    song.set_effect(0, 0, 0, 'F40')     # tempo 64 in ProTracker, speed 64 in VBlank-only trackers
+    song.set_effect(0, 1, 2, 'E62')     # a pattern loop: StarTrekker has no Exy
+    song.set_effect(0, 2, 7, 'D10')     # NoiseTracker breaks to row 0
+    song.set_sequence([0, 0])
+    path = os.path.join(tmp_dir, "rules.mod")
+    song.save(path)
+    lengths = {}
+    for tag in (b'M.K.', b'N.T.', b'FLT4'):
+        _retag(path, tag)
+        played = list(load_song(path).iter_playback_rows())
+        lengths[tag] = (len(played), played[0].speed, [r.row for r in played][8:10])
+    assert_true(lengths[b'M.K.'][1] == 6, "ProTracker: F40 is a tempo")
+    # NoiseTracker: F40 is a speed, E62 loops rows 0-2 twice, D10 breaks to row 0: 2 x (9 + 5) rows.
+    assert_true(lengths[b'N.T.'][:2] == (28, 64), f"NoiseTracker {lengths[b'N.T.']}")
+    # StarTrekker: the speed is capped at 31, E62 is ignored and D10 breaks to row 10: 8 + 54 rows.
+    assert_true(lengths[b'FLT4'] == (62, 31, [10, 11]), f"StarTrekker {lengths[b'FLT4']}")
+
+
+def test_flt8_order_tail_with_ff(tmp_dir: str) -> None:
+    song = _song(8)
+    path = os.path.join(tmp_dir, "e8.mod")
+    song.save(path)
+    data = bytearray(open(path, 'rb').read())
+    data[1080:1084] = b'FLT8'
+    data[952:952 + 5] = bytes([2, 0, 2, 0xFF, 0xFF])  # orders past the song length: 0xFF
+    for p in range(2):
+        start = 1084 + p * 2048
+        rows = [data[start + r * 32:start + r * 32 + 32] for r in range(64)]
+        data[start:start + 2048] = b''.join(r[:16] for r in rows) + b''.join(r[16:] for r in rows)
+    open(path, 'wb').write(data)
+    back = load_song(path)
+    assert_true(len(back.patterns) == 2 and not back.load_warnings, f"{len(back.patterns)} {back.load_warnings}")

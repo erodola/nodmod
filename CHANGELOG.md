@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- MOD timing follows the tracker's rules, as OpenMPT does: NoiseTracker (`N.T.`, `M&K!`, `FEST`) and StarTrekker (`FLT4`/`FLT8`/`EXO4`/`EXO8`) modules play every `Fxx` as a speed, StarTrekker ignores `Exy` and caps the speed at 31, and NoiseTracker modules (including `M.K.` files that only use NoiseTracker's commands) break to row 0 on every `Dxx`.
+
 - XM: a volume-column panning of 64 (`p64`) was saved as a panning slide; it is now saved as the rightmost position (`p60`).
 
 ## [1.0.9] - 2026-12-07

@@ -13,8 +13,9 @@ __all__ = ['ProbeResult', 'detect_format', 'probe_file']
 # Tags (bytes 1080-1083) with a fixed channel count. Others name the count:
 # xCHN (1-9 channels), xxCH / xxCN (10-32), TDZx (1-9).
 _MOD_MAGIC_CHANNELS = {
-    'M.K.': 4, 'M!K!': 4, 'M&K!': 4, 'N.T.': 4, 'FLT4': 4,   # ProTracker, NoiseTracker, StarTrekker
-    'FLT8': 8, 'OKTA': 8, 'OCTA': 8, 'CD81': 8, 'CD61': 6,   # StarTrekker 8-channel, Oktalyzer, Octalyser
+    'M.K.': 4, 'M!K!': 4, 'M&K!': 4, 'FEST': 4, 'N.T.': 4,  # ProTracker, (His Master's) NoiseTracker
+    'FLT4': 4, 'EXO4': 4, 'FLT8': 8, 'EXO8': 8,              # StarTrekker
+    'OKTA': 8, 'OCTA': 8, 'CD81': 8, 'CD61': 6,              # Oktalyzer, Octalyser
 }
 
 
@@ -70,8 +71,10 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
-    if not os.path.splitext(lower)[1] and _stk.looks_like_soundtracker(data):
-        return 'mod'  # an untagged 15-sample module named without extension (e.g. "mod.title")
+    name = os.path.basename(lower)
+    if (not os.path.splitext(name)[1] or name.startswith('mod.') or name.endswith(('.stk', '.m15'))) \
+            and _stk.looks_like_soundtracker(data):
+        return 'mod'  # an untagged 15-sample module: "title", Amiga-style "mod.title", .stk, .m15
     if lower.endswith('.xm'):
         return 'xm'
     if lower.endswith('.s3m'):

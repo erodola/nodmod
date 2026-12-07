@@ -1367,8 +1367,15 @@ class Song(ABC):
         self.pattern_seq = [mapping.get(p, p) for p in self.pattern_seq]  # missing patterns stay missing
         if raw is not None:
             self.order_list_raw = [mapping.get(v, v) if v < ORDER_SKIP_MARKER else v for v in raw]
+        names = getattr(self, 'pattern_names', None)  # IT pattern names, one per pattern
+        if names:
+            self.pattern_names = [names[old] if old < len(names) else '' for old in used]
+        self._patterns_renumbered(mapping)
         self._on_mutation()
         return mapping
+
+    def _patterns_renumbered(self, mapping: dict[int, int]) -> None:
+        """Hook for format-specific references to patterns after remove_unused_patterns."""
 
     def _note_numbers_used(self, highest: int) -> list[int]:
         """Sample/instrument numbers 1..highest that some note of a stored pattern names."""

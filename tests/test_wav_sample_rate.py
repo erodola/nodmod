@@ -109,3 +109,8 @@ def test_xm_set_and_get_sample_rate() -> None:
     it = ITSong()
     s = it.load_sample_from_raw([0.0] * 10, 1, c5speed=32000)
     assert_true(it.get_sample_rate(s) == 32000, "IT get_sample_rate")
+
+
+def test_xm_tuning_at_the_top_of_the_range() -> None:
+    rate = XMSong.BASE_RATE * 2 ** (95.4999 / 12)
+    assert_true(XMSong._tuning_for_rate(rate) == (95, 63), f"{XMSong._tuning_for_rate(rate)}")
