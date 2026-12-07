@@ -125,3 +125,15 @@ def test_speed_and_tempo_getters_follow_the_format() -> None:
     assert_true((ITSong.get_bpm('T80'), ITSong.get_bpm('T10'), ITSong.get_bpm('F20')) == (128, None, None), "IT tempo")
     assert_true((S3MSong.get_ticks_per_row('A06'), S3MSong.get_ticks_per_row('A00')) == (6, None), "S3M speed")
     assert_true((MODSong.get_bpm('F7D'), XMSong.get_ticks_per_row('F06')) == (125, 6), "MOD/XM Fxx")
+
+
+@pytest.mark.parametrize("fmt", list(FORMATS))
+def test_fine_volume_slide_rejects_ambiguous_values(fmt) -> None:
+    song = FORMATS[fmt]()
+    with pytest.raises(ValueError):
+        song.set_fine_volume_slide(0, 0, 0, 0)  # S3M/IT D0F would be a normal slide down by 15
+    if fmt in ('s3m', 'it'):
+        with pytest.raises(ValueError):
+            song.set_fine_volume_slide(0, 0, 0, -15)  # DFF is a fine slide up
+        song.set_fine_volume_slide(0, 0, 0, -14)
+        assert_true(song.get_note_raw(0, 0, 0).effect == 'DFE', "largest fine slide down")

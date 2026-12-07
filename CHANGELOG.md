@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- IT editing API on `ITSong`: channels (`add_channel`, `remove_channel`, `clear_channel`, `set_channel_enabled`, `set_default_channel_panning`, `set_default_channel_volume`, `set_channel_name`), patterns (`resize_pattern`, `clear_pattern`), song settings (`set_default_speed`, `set_default_tempo`, `set_linear_slides`, `set_instrument_mode`), samples (`load_sample` / `save_sample` for WAV files with stereo and sample rate, `load_sample_from_raw`, `new_sample`, `duplicate_sample`, `copy_sample_from`, loops, sustain loops, volume, panning, C-5 rate, auto-vibrato) and instruments (`new_instrument`, `duplicate_instrument`, `copy_instrument_from`, keyboard maps, volume / panning / pitch envelopes, new note action, fadeout, filter, random variation).
+- Named effect helpers on every song (`set_vibrato`, `set_volume_slide`, `set_portamento`, `set_reverb`, `set_surround`, `set_filter_cutoff`, `set_new_note_action`, `set_channel_volume`, `set_panbrello`, ...) that write the right command for the song's format, check their arguments, and raise `NotImplementedError` when the format lacks the effect. `nodmod.effects.EFFECT_CODES` and `format_named_effect()` expose the per-format command table.
+- S3M and IT `get_bpm()` / `get_ticks_per_row()` read `Txx` / `Axx`.
+
+### Fixed
+
+- Effect helpers wrote MOD/XM commands into S3M and IT songs (e.g. `set_volume_slide` wrote `Axx`, which is "set speed" in S3M/IT); IT `set_bpm` / `set_ticks_per_row` wrote `Fxx`.
+- IT timing ignores cells whose instrument maps the note to no sample, effects included, as Impulse Tracker and OpenMPT do; command bytes past `Z` are read as OpenMPT reads them, and saved unchanged instead of failing or turning into letter commands.
+- IT songs keep empty trailing channels when saved; playback rows report the tempo a `Txx` row plays at; used-sample and used-instrument scans leave out numbers that are not stored; `transpose_note` covers IT's C-0 to B-9; empty samples keep their stereo flag.
+- IT sample headers claiming more than OpenMPT's maximum length are cut to it (a damaged 1 KB file could use gigabytes of memory).
+- XM files keep the padding of their song and tracker names: zero-padded names (e.g. Skale Tracker files) were re-padded with spaces, which changes how OpenMPT plays them.
+- S3M/IT `set_fine_volume_slide` rejected values that S3M/IT cannot express (`0` wrote `D0F`, a normal slide down; `-15` wrote `DFF`, a fine slide up).
+- `import nodmod` no longer exports the standard-library modules used internally.
+
 ## [1.0.8] - 2026-12-07
 
 ### Added

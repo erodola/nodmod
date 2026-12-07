@@ -33,6 +33,9 @@ _NOTE_FADE_BYTE = 0xF6  # any value 120-252 means note fade; OpenMPT writes this
 # them. They load as the Private Use Area character U+E000 + command, so they cannot
 # be mistaken for a letter command and save unchanged.
 _UNNAMED_EFFECT_BASE = 0xE000
+# Longest sample OpenMPT loads (in sample frames); longer lengths are cut to it. Protects
+# against corrupt headers claiming gigabytes of (silent, missing) data.
+_MAX_SAMPLE_LENGTH = 0x10000000
 
 
 def _played_command(effect: str) -> str:
@@ -99,7 +102,7 @@ def _encode_volume_column(cmd: str, value: int) -> int:
 
 def _decompress_it_channel(
     data: bytes, pos: int, length: int, is_16bit: bool, it215: bool
-) -> tuple[list[int], int]:
+) -> tuple[array.array, int]:
     """Decode one channel of an IT 2.14 / 2.15 compressed sample.
 
     Mirrors OpenMPT's ``ITDecompression``: the data is a sequence of blocks,
@@ -114,7 +117,7 @@ def _decompress_it_channel(
     else:
         block_samples, def_width, fetch_a, lower_b, upper_b, mask = 0x8000, 9, 3, -4, 3, 0xFF
     sign = (mask + 1) >> 1
-    out: list[int] = []
+    out = array.array('h' if is_16bit else 'b')
     written = 0
     end = len(data)
 
@@ -186,11 +189,12 @@ def _decompress_it_channel(
 
         # Positions a broken block did not fill stay silent.
         if produced < target:
-            out.extend([0] * (target - produced))
+            out.frombytes(bytes((target - produced) * out.itemsize))
         written += target
 
     if written < length:
-        out.extend([0] * (length - written))
+        # Missing blocks are silent; fill in bulk (a damaged header can claim a huge length).
+        out.frombytes(bytes((length - written) * out.itemsize))
     return out, pos
 
 
@@ -1220,8 +1224,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             flags |= _SMP_DATA
         if smp.is_16bit:
             flags |= _SMP_16BIT
-        if smp.is_stereo and frames:
-            flags |= _SMP_STEREO
+        if smp.is_stereo:
+            flags |= _SMP_STEREO  # kept on empty samples too, as loaded
         if smp.loop_type != Sample.LOOP_NONE:
             flags |= _SMP_LOOP | (_SMP_BIDI_LOOP if smp.loop_type == Sample.LOOP_PINGPONG else 0)
         else:
@@ -1943,6 +1947,11 @@ class ITSong(InstrumentMemoryMixin, Song):
         (length, loop_begin, loop_end, smp.c5speed, sus_begin, sus_end,
          data_ptr) = struct.unpack_from('<7I', raw, 0x30)
         smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate, smp.vibrato_type = raw[0x4C:0x50]
+        if length > _MAX_SAMPLE_LENGTH:
+            self.load_warnings.append(
+                f"Sample {sample_idx} claims {length} frames; cut to {_MAX_SAMPLE_LENGTH} as OpenMPT does."
+            )
+            length = _MAX_SAMPLE_LENGTH
         smp.panning = dfp & 0x7F
         smp.use_panning = bool(dfp & 0x80)
         smp._flags = flags
@@ -1972,7 +1981,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             channels = []
             for _ in range(n_channels):
                 values, pos = _decompress_it_channel(data, pos, length, smp.is_16bit, bool(cvt & _CVT_DELTA))
-                channels.append(array.array(typecode, values))
+                channels.append(values)
             self._blocks.append((data_ptr, pos))
         else:
             if not smp.is_16bit and cvt == _CVT_ADPCM:

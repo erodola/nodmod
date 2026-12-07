@@ -190,7 +190,8 @@ Current IT scope:
 - Read APIs, instrument memory, used-resource scans (sequence and reachable scope), and note editing work.
 - Editing API: channels (`add_channel`, `remove_channel`, `set_channel_enabled`, `set_default_channel_panning`, ...), patterns (`resize_pattern` up to 1024 rows, `clear_pattern`), song settings (`set_default_speed`, `set_default_tempo`, `set_instrument_mode`), samples (`load_sample` / `save_sample` for WAV, `load_sample_from_raw`, loops and sustain loops, volume, panning, C-5 rate, auto-vibrato) and instruments (`new_instrument`, keyboard maps, volume / panning / pitch envelopes, new note action, filter, fadeout, copying between songs).
 - Playback timing (`timestamp`, `iter_playback_rows`, durations) follows Impulse Tracker's rules as OpenMPT implements them: `Axx`, `Txx` (including tempo slides and `T00` memory), `Bxx`, `Cxx`, `SEx`, `S6x` and per-channel `SBx` pattern loops. A song ends when a row would be played again with the same pattern-loop counters, which is how OpenMPT measures song length.
-- Song lengths match OpenMPT's (`openmpt123 --info`) on a corpus of 89 real IT files and on dedicated edge-case tests. Tempo slides are timed tick by tick, as they actually play, so for rows with a tempo slide nodmod's value follows the rendered audio rather than OpenMPT's reported length, which times such rows at their final tempo.
+- Tested on 529 IT files (389 real songs, including 300 from The Mod Archive's charts, and OpenMPT's 140 IT player test cases): all load, save, reload unchanged, and their lengths match OpenMPT's (`openmpt123 --info`). Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a row with a tempo slide at its final tempo, so for those rows nodmod's value follows the rendered audio instead (the comparison above uses OpenMPT's convention).
+- As in Impulse Tracker, a cell whose instrument maps its note to no sample is ignored, effects included. Effect command bytes past `Z` (meaningless in IT, but stored by some trackers) load as private-use characters (`U+E000` + command) so they save unchanged.
 - Files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod always uses Impulse Tracker's rules, so pattern-loop edge cases can differ for those files.
 - ADPCM-compressed samples (a rare ModPlug extension) are rejected explicitly.
 
@@ -222,7 +223,7 @@ Helpers whose effect a format does not have raise `NotImplementedError`; out-of-
 
 ## Extras
 
-ASCII dumps are available for both formats:
+ASCII dumps are available for every format:
 
 ```python
 song.save_ascii("music/debug.txt")

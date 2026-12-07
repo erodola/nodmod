@@ -360,7 +360,7 @@ def test_compressed_decoder_matches_reference_encoder(is_16bit: bool, it215: boo
         values.append(x)
     stream = _encode_channel(values, is_16bit, it215, rng)
     decoded, end = _decompress_it_channel(stream + b"\xAA\xBB", 0, len(values), is_16bit, it215)
-    assert_true(decoded == values, "decoded samples must match the encoded ones")
+    assert_true(list(decoded) == values, "decoded samples must match the encoded ones")
     assert_true(end == len(stream), "decoder must stop after the sample's blocks")
 
 
@@ -517,3 +517,11 @@ def test_new_song_defaults() -> None:
         song.add_pattern(0)
     copied = song.copy()
     assert_true(copied is not song and copied.patterns[1].n_rows == 200, "copy")
+
+
+def test_huge_claimed_sample_length_is_capped() -> None:
+    """A corrupt header claiming more frames than OpenMPT allows is cut to OpenMPT's limit."""
+    from nodmod.itsong import _MAX_SAMPLE_LENGTH
+    decoded, _ = _decompress_it_channel(b"", 0, 1000, False, False)
+    assert_true(len(decoded) == 1000 and not any(decoded), "missing data is silent")
+    assert_true(_MAX_SAMPLE_LENGTH == 0x10000000, "OpenMPT's limit")

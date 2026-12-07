@@ -1184,7 +1184,15 @@ class Song(ABC):
         self._write_named_effect(pattern, channel, row, 'volume_slide', value)
 
     def set_fine_volume_slide(self, pattern: int, channel: int, row: int, slide: int):
-        """Change the volume once, on the first tick, up (positive) or down (``EAx``/``EBx`` / ``DxF``/``DFx``)."""
+        """Change the volume once, on the first tick, up (positive) or down (``EAx``/``EBx`` / ``DxF``/``DFx``).
+
+        The slide must not be 0. In S3M/IT the largest fine slide down is 14:
+        ``D0F`` is a normal slide down by 15 and ``DFF`` a fine slide *up* by 15.
+        """
+        if slide == 0:
+            raise ValueError("Invalid fine volume slide 0 (expected -15..-1 or 1..15).")
+        if slide == -15 and self.file_extension in ('s3m', 'it'):
+            raise ValueError("S3M/IT fine volume slides go down by at most 14 (DFF means a fine slide up by 15).")
         self._write_up_down(pattern, channel, row, slide, 'fine_volume_slide_up', 'fine_volume_slide_down',
                             "fine volume slide", 15)
 
