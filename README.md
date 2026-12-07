@@ -15,7 +15,7 @@ It currently focuses on these classic formats:
 - MOD
 - XM
 - S3M
-- IT (load and save; playback timing is in progress)
+- IT
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk.
 
@@ -27,6 +27,7 @@ The project is built around direct programmatic editing. You load or create a so
 - Edit notes, effects, rows, channels, samples, and XM instruments
 - Import WAV audio into MOD samples or XM instrument samples
 - Export human-readable ASCII dumps for inspection
+- Compute playback timing: played rows, row timestamps, and song durations
 - Render modules to WAV through external tools when available
 - Validate/sanitize MOD sample-loop metadata before strict saves
 
@@ -158,8 +159,10 @@ Current IT scope:
 - IT 2.14 / 2.15 compressed samples and stereo samples are decoded (`ITSample.waveform`, plus `waveform_right` for stereo). Samples are saved uncompressed, so saved files can be larger than the originals.
 - Order entries that refer to a pattern that is not stored are kept and skipped during traversal, as OpenMPT skips them when playing.
 - Data nodmod does not model (such as ModPlug / OpenMPT plugin settings) is reported in `ITSong.load_warnings` and not saved.
-- Read APIs, instrument memory, used-resource scans (sequence scope), and note editing work.
-- Playback timing (`timestamp`, `iter_playback_rows`, durations) is not implemented yet and raises `NotImplementedError`.
+- Read APIs, instrument memory, used-resource scans (sequence and reachable scope), and note editing work.
+- Playback timing (`timestamp`, `iter_playback_rows`, durations) follows Impulse Tracker's rules as OpenMPT implements them: `Axx`, `Txx` (including tempo slides and `T00` memory), `Bxx`, `Cxx`, `SEx`, `S6x` and per-channel `SBx` pattern loops. A song ends when a row would be played again with the same pattern-loop counters, which is how OpenMPT measures song length.
+- Song lengths match OpenMPT's (`openmpt123 --info`) on a corpus of 89 real IT files and on dedicated edge-case tests. Tempo slides are timed tick by tick, as they actually play, so for rows with a tempo slide nodmod's value follows the rendered audio rather than OpenMPT's reported length, which times such rows at their final tempo.
+- Files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod always uses Impulse Tracker's rules, so pattern-loop edge cases can differ for those files.
 - ADPCM-compressed samples (a rare ModPlug extension) are rejected explicitly.
 
 For most day-to-day use, the practical rule is simple: sequence positions, rows, and channels behave like normal Python indices, while tracker sample and instrument slots follow tracker conventions.

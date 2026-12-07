@@ -9,11 +9,14 @@ problems such as playback-simulation hangs that only real songs trigger. Point
 
 Without the variable every test is skipped, so CI is unaffected. Modules the
 library rejects as unsupported (``NotImplementedError``, e.g. Adlib S3M or
-packed samples) are skipped with the loader's reason.
+packed samples) are skipped with the loader's reason. When ``openmpt123``
+(libopenmpt) is installed, IT song lengths are also checked against it.
 """
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import threading
 from pathlib import Path
 
@@ -64,9 +67,17 @@ def _load(path: Path):
         pytest.skip(f"unsupported module: {exc}")
 
 
-def _skip_if_not_yet_supported(song, what: str) -> None:
-    if isinstance(song, ITSong):
-        pytest.skip(f"IT {what} is not implemented yet")
+def _openmpt_duration(path: Path) -> float | None:
+    """Return OpenMPT's reported length of the first subsong, or None without openmpt123."""
+    exe = shutil.which("openmpt123")
+    if exe is None:
+        return None
+    out = subprocess.run([exe, "--info", "--subsong", "0", str(path)], capture_output=True, text=True, timeout=60).stdout
+    for line in out.splitlines():
+        if line.startswith("Duration"):
+            minutes, seconds = line.split(": ", 1)[1].strip().split(":")
+            return int(minutes) * 60 + float(seconds)
+    return None
 
 
 @pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
@@ -83,13 +94,31 @@ def test_corpus_loads_and_reads(path: Path) -> None:
 @pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
 def test_corpus_playback_terminates_and_duration_matches(path: Path) -> None:
     song = _load(path)
-    _skip_if_not_yet_supported(song, "playback timing")
     rows = _with_timeout(lambda: list(song.iter_playback_rows()), "iter_playback_rows()")
     duration = _with_timeout(song.get_song_duration, "get_song_duration()")
     if rows:
         assert_true(abs(duration - rows[-1].end_sec) < 1e-6, f"duration {duration} != last row end {rows[-1].end_sec}")
     info = _with_timeout(song.get_song_info, "get_song_info()")
     assert_true(abs(info["duration_seconds"] - duration) < 1e-6, "get_song_info duration mismatch")
+
+
+IT_FILES = [p for p in FILES if p.suffix.lower() == ".it"]
+
+
+@pytest.mark.parametrize("path", IT_FILES, ids=[str(p.name) for p in IT_FILES])
+def test_corpus_it_duration_matches_openmpt(path: Path, monkeypatch) -> None:
+    """IT song length matches ``openmpt123 --info`` (skipped when openmpt123 is not installed).
+
+    OpenMPT reports the length with whole-sample ticks at 48 kHz and times
+    tempo-slide rows at their final tempo, so both are mimicked here.
+    """
+    reference = _openmpt_duration(path)
+    if reference is None:
+        pytest.skip("openmpt123 is not installed")
+    monkeypatch.setattr(ITSong, "get_tick_duration", staticmethod(lambda bpm: (120000 // bpm) / 48000))
+    monkeypatch.setattr(ITSong, "_SLIDE_TEMPO_PER_TICK", False)
+    duration = _with_timeout(_load(path).get_song_duration, "get_song_duration()")
+    assert_true(abs(duration - reference) < 0.0015, f"duration {duration:.3f} s, openmpt123 reports {reference:.3f} s")
 
 
 @pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
@@ -109,7 +138,6 @@ def test_corpus_save_reload_preserves_music(path: Path, tmp_path: Path) -> None:
         again = tmp_path / "roundtrip-again.it"
         reloaded.save(str(again), verbose=False)
         assert_true(again.read_bytes() == out.read_bytes(), "re-saving nodmod's own IT output changed its bytes")
-        return  # IT durations need playback timing, which is not implemented yet
     assert_true(
         abs(_with_timeout(reloaded.get_song_duration, "reloaded duration") - song.get_song_duration()) < 1e-6,
         "duration changed after save/reload",

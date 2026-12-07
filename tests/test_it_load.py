@@ -499,15 +499,12 @@ def test_note_index_covers_it_range() -> None:
         ITSong.note_index("off")
 
 
-def test_detection_probe_and_timing_not_yet_supported(tmp_path) -> None:
+def test_detection_and_probe(tmp_path) -> None:
     path = write(tmp_path, build_it(), "noext.bin")
     assert_true(detect_format(path) == "it", "IMPM signature detects IT regardless of extension")
     result = probe_file(path)
     assert_true(result.supported and result.loader == "ITSong", "probe")
-    song = load_song(path, verbose=False)
-    for call in (song.timestamp, lambda: list(song.iter_playback_rows())):
-        with pytest.raises(NotImplementedError):
-            call()
+    assert_true(isinstance(load_song(path, verbose=False), ITSong), "load_song dispatch")
 
 
 def test_new_song_defaults() -> None:
