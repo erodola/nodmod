@@ -66,6 +66,9 @@ class InstrumentMemoryMixin:
             return latched, latched
         return raw_instrument, latched
 
+    def _resolve_cell_instrument(self, raw_instrument: int, period: str, latched: int) -> tuple[int, int]:
+        return self._resolve_effective_instrument(raw_instrument, period, latched)
+
     # -- cache builders -------------------------------------------------
 
     def _memory_resolve_cells(self, rows) -> tuple[dict, list[int]]:

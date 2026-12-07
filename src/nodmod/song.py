@@ -6,6 +6,7 @@ Format-specific implementations are in modsong.py, xmsong.py, etc.
 """
 
 import copy
+import dataclasses
 import functools
 import os
 import shutil
@@ -733,6 +734,8 @@ class Song(ABC):
         profile: str | None = None,  # noqa: ARG002
         exact: bool = True,  # noqa: ARG002
         max_steps: int = 250_000,
+        include_cells: bool = False,
+        resolved: bool = True,
     ):
         """Yield the rows that play, in order, with source coordinates and timing.
 
@@ -742,9 +745,32 @@ class Song(ABC):
         ``speed`` and ``tempo`` are the values at the start of each row.
         ``profile`` and ``exact`` are accepted for compatibility and ignored.
 
+        With ``include_cells=True`` each row also carries its ``cells``, so notes
+        can be read in the order they are heard (a looped row appears once per
+        repeat). With ``resolved=True`` (default) a note cell without a sample or
+        instrument number reports the one its channel last used *in played
+        order*, as the player recalls it (MOD sample memory, XM/S3M/IT instrument
+        memory); ``resolved=False`` reports the stored numbers.
+
         :raises RuntimeError: More than ``max_steps`` rows were played.
         """
+        resolve = self._resolve_cell_instrument if resolved else None
+        latched: dict[int, int] = {}  # channel -> last sample/instrument, in played order
         for visit_idx, played in enumerate(self._simulate(max_steps)):
+            cells: tuple = ()
+            if include_cells:
+                pat = self.patterns[played.pattern_idx]
+                row_cells = []
+                for channel in range(pat.n_channels):
+                    note = pat.data[channel][played.row]
+                    cell = self._make_cell_view(sequence_idx=played.sequence_idx, pattern_idx=played.pattern_idx,
+                                                row=played.row, channel=channel, note=note)
+                    if resolve is not None:
+                        effective, latched[channel] = resolve(cell.instrument_idx, cell.period, latched.get(channel, 0))
+                        if effective != cell.instrument_idx:
+                            cell = dataclasses.replace(cell, instrument_idx=effective)
+                    row_cells.append(cell)
+                cells = tuple(row_cells)
             yield PlaybackRowView(
                 visit_idx=visit_idx,
                 sequence_idx=played.sequence_idx,
@@ -754,7 +780,13 @@ class Song(ABC):
                 end_sec=played.end,
                 speed=played.speed,
                 tempo=played.tempo,
+                cells=cells,
             )
+
+    # Channel memory for cells without a sample/instrument number: a function
+    # (raw number, note, latched number) -> (number the cell plays, new latched
+    # number), or None for formats without memory.
+    _resolve_cell_instrument = None
 
     def get_song_duration(self) -> float:
         """

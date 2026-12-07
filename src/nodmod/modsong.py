@@ -114,6 +114,9 @@ class MODSong(Song):
         """Invalidate MOD resolved-sample caches after note/sequence mutations."""
         self._resolution_version += 1
 
+    def _resolve_cell_instrument(self, raw_sample: int, period: str, latched_sample: int) -> tuple[int, int]:
+        return self._resolve_effective_sample(raw_sample, period, latched_sample)
+
     @staticmethod
     def _resolve_effective_sample(raw_sample: int, period: str, latched_sample: int) -> tuple[int, int]:
         """Resolve a MOD cell's effective sample under channel-local sample memory.

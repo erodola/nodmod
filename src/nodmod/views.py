@@ -42,7 +42,11 @@ class RowView:
 
 @dataclass(frozen=True)
 class PlaybackRowView:
-    """Read-only snapshot of one playback-visited row with timing metadata."""
+    """Read-only snapshot of one playback-visited row with timing metadata.
+
+    ``cells`` holds the row's cells when ``iter_playback_rows(include_cells=True)``
+    asked for them (one ``CellView`` per channel), and is empty otherwise.
+    """
 
     visit_idx: int
     sequence_idx: int
@@ -52,6 +56,7 @@ class PlaybackRowView:
     end_sec: float
     speed: int
     tempo: int
+    cells: tuple[CellView, ...] = ()
 
 
 @dataclass(frozen=True)

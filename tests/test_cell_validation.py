@@ -178,3 +178,23 @@ def test_song_view_has_the_same_fields_in_every_format() -> None:
     it.set_note(0, 0, 0, 1, 'C-5')
     v = it.view()
     assert_true((v.tracker, v.n_samples, v.n_used_samples) == ("Impulse Tracker 2.14", 1, 1), f"IT {v}")
+
+
+def test_playback_rows_with_cells_follow_the_played_order() -> None:
+    song = XMSong()
+    song.set_n_channels(2)
+    song.new_instrument("a")
+    song.new_instrument("b")
+    song.add_pattern()
+    song.add_pattern()
+    song.set_sequence([1, 0, 2, 0])
+    song.set_note(0, 0, 0, 1, 'C-5')   # pattern 1: instrument 1
+    song.set_note(2, 0, 0, 2, 'E-5')   # pattern 2: instrument 2
+    song.set_note(1, 0, 4, 0, 'D-5')   # pattern 0: a note without an instrument number
+    rows = list(song.iter_playback_rows(include_cells=True))
+    bare = [r.cells[0].instrument_idx for r in rows if r.pattern_idx == 0 and r.row == 4]
+    assert_true(bare == [1, 2], f"the bare note plays the channel's last instrument in played order: {bare}")
+    raw = [r.cells[0].instrument_idx for r in song.iter_playback_rows(include_cells=True, resolved=False)
+           if r.pattern_idx == 0 and r.row == 4]
+    assert_true(raw == [0, 0], "resolved=False gives the stored number")
+    assert_true(all(r.cells == () for r in song.iter_playback_rows()), "no cells unless asked")
