@@ -119,3 +119,9 @@ def test_format_named_effect_lookup() -> None:
     with pytest.raises(ValueError):
         format_named_effect('med', 'vibrato', 0)
     assert_true(set(EFFECT_CODES) == {'mod', 'xm', 's3m', 'it'}, "formats")
+
+
+def test_speed_and_tempo_getters_follow_the_format() -> None:
+    assert_true((ITSong.get_bpm('T80'), ITSong.get_bpm('T10'), ITSong.get_bpm('F20')) == (128, None, None), "IT tempo")
+    assert_true((S3MSong.get_ticks_per_row('A06'), S3MSong.get_ticks_per_row('A00')) == (6, None), "S3M speed")
+    assert_true((MODSong.get_bpm('F7D'), XMSong.get_ticks_per_row('F06')) == (125, 6), "MOD/XM Fxx")

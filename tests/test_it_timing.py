@@ -104,7 +104,8 @@ def test_plain_song_duration_and_rows() -> None:
 def test_speed_tempo_and_delays() -> None:
     s = fx(song(), (0, 0, 1, 'A03'), (0, 1, 2, 'T96'), (0, 0, 4, 'SE2'), (0, 1, 4, 'S61'))
     rows = list(s.iter_playback_rows())
-    assert_true((rows[1].speed, rows[2].tempo) == (3, 125), "values at the start of the row")
+    assert_true((rows[1].speed, rows[2].tempo) == (3, 0x96), "a row reports the speed and tempo it plays at")
+    assert_true(rows[1].tempo == 125, "tempo before the change")
     assert_true(rows[3].tempo == 150, "tempo from the next row on")
     expected = 6 * TICK + 3 * TICK + 3 * 2.5 / 150 + 3 * 2.5 / 150 + 3 * (3 + 1) * 2.5 / 150 + 27 * 3 * 2.5 / 150
     assert_true(abs(s.get_song_duration() - expected) < 1e-9, "duration")
@@ -171,6 +172,8 @@ def test_duration_survives_save(tmp_path) -> None:
 
 def test_reachable_scope_follows_playback() -> None:
     s = fx(song(3), (0, 0, 3, 'B02'))  # pattern 1 is never played
+    for _ in range(3):
+        s.load_sample_from_raw([0.0] * 16, 1)
     for pat, sample in ((0, 1), (1, 2), (2, 3)):
         note = s.patterns[pat].data[0][1]
         note.period, note.instrument_idx = 'C-5', sample
@@ -178,3 +181,40 @@ def test_reachable_scope_follows_playback() -> None:
     assert_true(s.get_used_samples(scope="reachable") == [1, 3], "reachable scope skips pattern 1")
     played = {row.pattern_idx for row in s.iter_rows(reachable_only=True)}
     assert_true(played == {0, 2}, f"reachable rows {played}")
+
+
+def test_cell_with_unmapped_instrument_is_ignored() -> None:
+    """Impulse Tracker skips a cell whose instrument maps its note to no sample (OpenMPT: NoMapEffects.it)."""
+    s = song()
+    s.load_sample_from_raw([0.0] * 16, 1)
+    mapped = s.new_instrument("mapped", sample_idx=1)
+    empty = s.new_instrument("no samples")
+    s.set_note(0, 0, 2, empty, 'C-5', 'T40')  # ignored: tempo stays 125
+    s.set_note(0, 1, 4, mapped, 'C-5', 'A03')  # played
+    s.set_note(0, 2, 6, empty, '', 'B00')  # no note: the channel's note memory (C-0) is unmapped too
+    rows = list(s.iter_playback_rows())
+    assert_true(len(rows) == 32 and rows[2].tempo == 125 and rows[4].speed == 3, "unmapped cells ignored")
+    s.instruments[empty - 1].midi_channel = 1
+    assert_true(list(s.iter_playback_rows())[2].tempo == 0x40, "instruments sending to MIDI are not ignored")
+
+
+def test_commands_past_z_round_trip_and_alias(tmp_path) -> None:
+    """Command bytes past Z load as private-use characters, save unchanged, and play as ``c | 0x40``."""
+    s = song()
+    s.patterns[0].data[1][1].effect = chr(0xE000 + 0x41) + '03'  # byte 0x41 plays as A (speed 3)
+    s.patterns[0].data[1][2].effect = chr(0xE000 + 0x21) + '05'  # byte 0x21 is 'a': nothing
+    rows = list(s.iter_playback_rows())
+    assert_true((rows[1].speed, rows[2].speed) == (3, 3), "0x41 acts as Axx")
+    path = tmp_path / "unnamed.it"
+    s.save(str(path), verbose=False)
+    loaded = ITSong()
+    loaded.load(str(path), verbose=False)
+    assert_true([loaded.get_note_raw(0, r, 1).effect for r in (1, 2)] == [chr(0xE041) + '03', chr(0xE021) + '05'],
+                "saved unchanged")
+
+
+def test_transpose_note_covers_the_it_range() -> None:
+    assert_true(ITSong.transpose_note('A-8', 5) == 'D-9' and ITSong.transpose_note('C-0', 1) == 'C#0', "range")
+    assert_true(ITSong.transpose_note('fade', 3) == 'fade', "note fade has no pitch")
+    with pytest.raises(ValueError):
+        ITSong.transpose_note('B-9', 1)

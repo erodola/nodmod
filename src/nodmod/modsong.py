@@ -10,6 +10,7 @@ import copy
 import struct
 from .views import CellView, PlaybackRowView, RowView
 
+__all__ = ['MODSong']
 
 def _require_pydub():
     """Import pydub lazily so core module APIs stay usable without WAV extras."""

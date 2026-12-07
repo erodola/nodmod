@@ -14,6 +14,7 @@ from nodmod import XMNote
 from .instrument_memory import InstrumentMemoryMixin
 from .views import PlaybackRowView, SampleView
 
+__all__ = ['XMSong']
 
 def _require_pydub():
     """Import pydub lazily so non-WAV XM APIs work without WAV extras."""
@@ -86,6 +87,10 @@ class XMSong(InstrumentMemoryMixin, Song):
         
         # XM header fields (needed for file re-saving)
         self.tracker_name = ""     # Name of tracker that created the file
+        # Padding byte after the song and tracker names: FT2 pads with spaces, some
+        # trackers with zeros. Players identify trackers by this field (OpenMPT
+        # switches playback quirks for e.g. Skale Tracker), so loaded files keep theirs.
+        self._name_padding = {'songname': 0x20, 'tracker_name': 0x20}
         self.song_restart = 0      # Pattern position to restart from when song loops
         self.flags = 0             # bit 0: 0 = Amiga frequency table, 1 = Linear frequency table
         self.default_speed = 6     # Default ticks per row
@@ -166,6 +171,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         new_song.instruments = copy.deepcopy(self.instruments)
         new_song.n_instruments = self.n_instruments
         new_song.tracker_name = self.tracker_name
+        new_song._name_padding = dict(self._name_padding)
         new_song.song_restart = self.song_restart
         new_song.flags = self.flags
         new_song.default_speed = self.default_speed
@@ -309,13 +315,13 @@ class XMSong(InstrumentMemoryMixin, Song):
         data += b'Extended Module: '
         
         # Module name (20 bytes, space-padded)
-        data += str_to_bytes_padded(self.songname, 20, pad=0x20)
+        data += str_to_bytes_padded(self.songname, 20, pad=self._name_padding['songname'])
         
         # Always 0x1A
         data += bytes([0x1A])
         
-        # Tracker name (20 bytes, space-padded)
-        data += str_to_bytes_padded(self.tracker_name, 20, pad=0x20)
+        # Tracker name (20 bytes, padded like the loaded file, else with spaces)
+        data += str_to_bytes_padded(self.tracker_name, 20, pad=self._name_padding['tracker_name'])
         
         # Version (2 bytes, little-endian: 0x0104 stored as 04 01)
         data += bytes([0x04, 0x01])
@@ -593,6 +599,11 @@ class XMSong(InstrumentMemoryMixin, Song):
         if verbose:
             print('done.')
 
+    @staticmethod
+    def _padding_byte(field: bytes) -> int:
+        """Return the byte that pads a fixed-width text field: 0x00 if it ends in zeros, else a space."""
+        return 0x00 if field.endswith(b'\x00') else 0x20
+
     def load(self, fname: str, verbose: bool = True):
         """
         Loads a song from a standard XM file.
@@ -620,6 +631,10 @@ class XMSong(InstrumentMemoryMixin, Song):
                 raise NotImplementedError(f"Not an XM module. Magic string: {magic_string}.")
             
             self.songname = header[17:37].decode('latin-1').rstrip(' \x00')
+            self._name_padding = {
+                'songname': self._padding_byte(header[17:37]),
+                'tracker_name': self._padding_byte(header[38:58]),
+            }
 
             if header[37] != 0x1A:
                 raise NotImplementedError("Invalid XM file format (header mismatch).")

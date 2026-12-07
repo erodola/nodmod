@@ -375,6 +375,16 @@ class Song(ABC):
         return None
 
     @staticmethod
+    def _letter_effect(note_or_effect) -> tuple[str, int | None]:
+        """Split an S3M / IT effect such as ``T96`` into ``('T', 0x96)`` (``('', None)`` if empty)."""
+        effect = Song._effect_text(note_or_effect).strip().upper()
+        if effect == '':
+            return '', None
+        if len(effect) != 3:
+            raise ValueError(f"Invalid effect string {effect!r} (expected a letter and two hex digits).")
+        return effect[0], int(effect[1:], 16)
+
+    @staticmethod
     def get_tick_duration(bpm: int) -> float:
         """
         Returns the duration of a single tick in seconds, given the tempo in BPM.
@@ -1040,10 +1050,8 @@ class Song(ABC):
         """
         Transposes a note string by the given number of semitones.
         """
-        if note_str == '':
-            return ''
-        if note_str == 'off':
-            return 'off'
+        if note_str in ('', 'off', 'cut', 'fade'):
+            return note_str  # empty cells and note off / cut / fade have no pitch
         new_index = Song.note_to_index(note_str) + semitones
         return Song.index_to_note(new_index)
 

@@ -15,6 +15,7 @@ from nodmod import Song
 from .instrument_memory import InstrumentMemoryMixin
 from .views import PlaybackRowView
 
+__all__ = ['S3MSong']
 
 class S3MSong(InstrumentMemoryMixin, Song):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
@@ -27,6 +28,21 @@ class S3MSong(InstrumentMemoryMixin, Song):
     MAX_CHANNELS = 32
     MAX_SAMPLES = 99
     PRESERVED_EFFECT_PREFIXES = frozenset({'A', 'B', 'C', 'T'})
+
+    @staticmethod
+    def get_bpm(note_or_effect) -> int | None:
+        """Return the tempo set by a ``Txx`` effect (``xx`` >= 0x20), or ``None``.
+
+        ``T0x`` / ``T1x`` are tempo slides, not tempo settings, so they return ``None``.
+        """
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'T' and value is not None and value >= 0x20 else None
+
+    @staticmethod
+    def get_ticks_per_row(note_or_effect) -> int | None:
+        """Return the speed (ticks per row) set by an ``Axx`` effect, or ``None`` (``A00`` does nothing)."""
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'A' and value else None
 
     @property
     def file_extension(self) -> str:

@@ -29,6 +29,23 @@ _HISTORY_ENTRY_SIZE = 8
 _PATTERN_NAME_SIZE = 32
 _CHANNEL_NAME_SIZE = 20
 _NOTE_FADE_BYTE = 0xF6  # any value 120-252 means note fade; OpenMPT writes this one
+# Effect commands 27-255 have no letter and no meaning in IT, but some trackers store
+# them. They load as the Private Use Area character U+E000 + command, so they cannot
+# be mistaken for a letter command and save unchanged.
+_UNNAMED_EFFECT_BASE = 0xE000
+
+
+def _played_command(effect: str) -> str:
+    """Return the command letter a player acts on for ``effect`` (upper case).
+
+    OpenMPT reads an IT command byte ``c`` as the character ``c | 0x40``, so a
+    command past Z such as 0x42 plays as ``B``; commands that do not land on a
+    letter do nothing for timing.
+    """
+    code = ord(effect[0])
+    if code > _UNNAMED_EFFECT_BASE:
+        return chr((code - _UNNAMED_EFFECT_BASE) | 0x40)
+    return effect[0].upper()
 
 # IT sample flags
 _SMP_DATA = 0x01
@@ -428,12 +445,14 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         In sample mode notes reference samples, so this returns an empty list.
         With ``resolved=True`` (default), note cells without an instrument
-        count the instrument recalled from channel memory.
+        count the instrument recalled from channel memory. Numbers of
+        instruments that are not stored (they play nothing) are left out.
         """
         self._validate_used_resource_args(scope, order)
         if not self.uses_instruments:
             return []
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
+        used = [i for i in self._memory_used_instruments(scope, resolved) if i <= len(self.instruments)]
+        return self._finalize_used_values(used, order)
 
     def get_used_samples(
         self,
@@ -447,11 +466,13 @@ class ITSong(InstrumentMemoryMixin, Song):
         In sample mode these are the sample numbers in note cells. In
         instrument mode each played note is mapped through its instrument's
         keyboard table. With ``resolved=True`` (default), note cells without an
-        instrument use the instrument recalled from channel memory.
+        instrument use the instrument recalled from channel memory. Numbers of
+        samples that are not stored (they play nothing) are left out.
         """
         self._validate_used_resource_args(scope, order)
         if not self.uses_instruments:
-            return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
+            used = [i for i in self._memory_used_instruments(scope, resolved) if i <= len(self.samples)]
+            return self._finalize_used_values(used, order)
 
         seen: set[int] = set()
         first_use: list[int] = []
@@ -1088,7 +1109,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         text = effect.strip().upper()
         if len(text) != 3:
             raise ValueError(f"Invalid IT effect {effect!r} (expected a letter and two hex digits, e.g. 'A06').")
-        command = ord(text[0]) - ord('A') + 1
+        if ord(text[0]) > _UNNAMED_EFFECT_BASE:
+            command = ord(text[0]) - _UNNAMED_EFFECT_BASE  # a command past Z, kept from the file
+        else:
+            command = ord(text[0]) - ord('A') + 1
         if not 1 <= command <= 255:
             raise ValueError(f"Invalid IT effect command in {effect!r}.")
         try:
@@ -1396,6 +1420,26 @@ class ITSong(InstrumentMemoryMixin, Song):
             tempos.append(tempo)
         return tempos
 
+    def _cell_is_ignored(self, cell: ITNote, channel: int, last_note: list[int | None]) -> bool:
+        """Track the channel's last note and tell whether Impulse Tracker ignores ``cell``.
+
+        In instrument mode a cell whose instrument maps its note (or, without a
+        note, the channel's last note) to no sample is skipped entirely,
+        effects included, unless the instrument sends to a MIDI channel. OpenMPT
+        emulates this (test cases NoMap.it, NoMapEffects.it). The note memory
+        starts at C-0; note off, cut and fade clear it.
+        """
+        if cell.period in ('off', 'cut', 'fade'):
+            last_note[channel] = None
+            return False
+        if cell.period:
+            last_note[channel] = self.note_index(cell.period)
+        if not self.uses_instruments or not 1 <= cell.instrument_idx <= len(self.instruments):
+            return False
+        inst = self.instruments[cell.instrument_idx - 1]
+        note = last_note[channel]
+        return note is not None and not 1 <= inst.midi_channel <= 17 and inst.keyboard[note][1] == 0
+
     def _simulate(self, max_steps: int):
         """Yield ``(order_idx, sequence_idx, pattern_idx, row, start, end, speed, tempo, jumped)`` per played row.
 
@@ -1417,6 +1461,8 @@ class ITSong(InstrumentMemoryMixin, Song):
           ``Bxx`` to its left, but not over a ``Bxx`` to its right; if several
           channels loop on the same row, the rightmost one's target is used.
         - ``+++`` markers and order entries without a stored pattern are skipped.
+        - In instrument mode, a cell whose instrument maps the note to no sample
+          is ignored, effects included (see ``_cell_is_ignored``).
 
         Playback ends when a row is reached a second time with the same pattern
         loop counters, which is how OpenMPT measures a song's length; when the
@@ -1442,6 +1488,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         speed = self.initial_speed
         tempo = self.initial_tempo
         n_ch = self.MAX_CHANNELS
+        last_note: list[int | None] = [0] * n_ch  # note memory starts at C-0
         tempo_memory = [0] * n_ch
         cmd_ex_memory = [0] * n_ch
         loop_start = [0] * n_ch
@@ -1475,10 +1522,13 @@ class ITSong(InstrumentMemoryMixin, Song):
             fine_delay = 0
             commands = []
             for channel in range(pat.n_channels):
-                effect = pat.data[channel][row].effect
+                cell = pat.data[channel][row]
+                if self._cell_is_ignored(cell, channel, last_note):
+                    continue
+                effect = cell.effect
                 if len(effect) != 3:
                     continue
-                cmd = effect[0].upper()
+                cmd = _played_command(effect)
                 try:
                     param = int(effect[1:], 16)
                 except ValueError:
@@ -1531,8 +1581,10 @@ class ITSong(InstrumentMemoryMixin, Song):
 
             ticks_per_repeat = speed + fine_delay
             n_ticks = ticks_per_repeat * (1 + (row_delay or 0))
-            row_speed, row_tempo = speed, tempo
             tick_tempos = self._row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds)
+            # The row reports the tempo of its first tick: a Txx set applies there,
+            # while a slide only changes later ticks.
+            row_speed, row_tempo = speed, (tick_tempos[0] if tick_tempos else tempo)
             if tick_tempos:
                 tempo = tick_tempos[-1]
             start = elapsed
@@ -1747,6 +1799,34 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         if verbose:
             print('done.')
+
+    @staticmethod
+    def get_bpm(note_or_effect) -> int | None:
+        """Return the tempo set by a ``Txx`` effect (``xx`` >= 0x20), or ``None``.
+
+        ``T0x`` / ``T1x`` are tempo slides, not tempo settings, so they return ``None``.
+        """
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'T' and value is not None and value >= 0x20 else None
+
+    @staticmethod
+    def get_ticks_per_row(note_or_effect) -> int | None:
+        """Return the speed (ticks per row) set by an ``Axx`` effect, or ``None`` (``A00`` does nothing)."""
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'A' and value else None
+
+    @staticmethod
+    def transpose_note(note_str: str, semitones: int) -> str:
+        """Transpose a note such as ``C-5`` by ``semitones`` within IT's range C-0 to B-9.
+
+        Empty cells and ``off`` / ``cut`` / ``fade`` are returned unchanged.
+        """
+        if note_str in ('', 'off', 'cut', 'fade'):
+            return note_str
+        new_index = ITSong.note_index(note_str) + semitones
+        if not 0 <= new_index < 120:
+            raise ValueError(f"Transposing {note_str} by {semitones} semitones leaves IT's range C-0 to B-9.")
+        return f"{Song.PERIOD_SEQ[new_index % 12]}{new_index // 12}"
 
     @staticmethod
     def note_index(note: str) -> int:
@@ -2019,7 +2099,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             if vol_val is not None:
                 note.vol_cmd, note.vol_val = _decode_volume_column(vol_val)
             if cmd is not None and cmd[0] != 0:
-                note.effect = f"{chr(ord('A') + cmd[0] - 1)}{cmd[1]:02X}"
+                letter = chr(ord('A') + cmd[0] - 1) if cmd[0] <= 26 else chr(_UNNAMED_EFFECT_BASE + cmd[0])
+                note.effect = f"{letter}{cmd[1]:02X}"
             if not note.is_empty():
                 cells.setdefault(channel, {})[row] = note
         return n_rows, cells
