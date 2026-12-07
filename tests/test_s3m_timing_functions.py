@@ -18,11 +18,10 @@ def test_s3m_speed_and_tempo_timestamps() -> None:
     assert_true(ts[1][1] == 3, "S3M timestamp should carry forward speed")
     assert_true(ts[1][2] == 150, "S3M timestamp should reflect Txx tempo changes")
 
+    # Row-end timestamps: ts[0] is when row 0 finishes, ts[1] - ts[0] is row 1's length.
+    assert_true(abs(ts[0][0] - Song.get_tick_duration(125) * 3) < 1e-9, "S3M row 0 duration mismatch")
     row1_delta = ts[1][0] - ts[0][0]
-    expected = Song.get_tick_duration(150) * 3
-    assert_true(abs(row1_delta - Song.get_tick_duration(125) * 3) < 1e-9, "S3M row 0 duration mismatch")
-    row2_delta = ts[2][0] - ts[1][0]
-    assert_true(abs(row2_delta - expected) < 1e-9, "S3M row 1 duration mismatch")
+    assert_true(abs(row1_delta - Song.get_tick_duration(150) * 3) < 1e-9, "S3M row 1 duration mismatch")
 
 
 def test_s3m_pattern_break_and_order_jump() -> None:
@@ -50,9 +49,8 @@ def test_s3m_pattern_delay_and_effective_rows() -> None:
     song.n_channels = 1
     song.set_effect(0, 0, 0, "SE2")
     ts = song.timestamp()[0]
-    row1_delta = ts[1][0] - ts[0][0]
     expected = 3 * Song.get_tick_duration(song.initial_tempo) * song.initial_speed
-    assert_true(abs(row1_delta - expected) < 1e-9, "S3M pattern delay should extend row duration")
+    assert_true(abs(ts[0][0] - expected) < 1e-9, "S3M pattern delay should extend row duration")
     assert_true(song.get_effective_row_count(0) == 66, "S3M effective row count should include pattern delay")
 
 

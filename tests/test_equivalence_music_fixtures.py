@@ -384,10 +384,7 @@ def test_iter_playback_rows_equivalent_to_timestamp_workflow() -> None:
                 assert_true(abs(row.start_sec - playback[i - 1].end_sec) < 1e-9, "non-contiguous playback row timing")
             ts_sec, ts_speed, ts_tempo = ts[i]
             assert_true(row.speed == ts_speed and row.tempo == ts_tempo, "speed/tempo mismatch")
-            if song.file_extension in {"mod", "xm"}:
-                assert_true(abs(row.end_sec - ts_sec) < 1e-9, "end_sec mismatch vs timestamp")
-            else:
-                assert_true(abs(row.start_sec - ts_sec) < 1e-9, "start_sec mismatch vs timestamp")
+            assert_true(abs(row.end_sec - ts_sec) < 1e-9, "end_sec mismatch vs timestamp")
 
 
 def test_iter_rows_reachable_equivalent_to_manual_playback_row_build() -> None:

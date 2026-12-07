@@ -61,7 +61,7 @@ def test_s3m_backward_jump_to_start_ends_song() -> None:
     song = _song(S3MSong, 2, [(1, 63, 0)])  # orders 0,1 then B00
     assert_true(_group_sizes(song) == [64, 64], "S3M backward jump should end playback after one pass")
     duration = _call_with_timeout(song.get_song_duration)
-    assert_true(abs(duration - 127 * _row_seconds(song)) < 1e-9, "S3M looping song should report a single pass")
+    assert_true(abs(duration - 128 * _row_seconds(song)) < 1e-9, "S3M looping song should report a single pass")
 
 
 def test_s3m_backward_jump_to_middle_ends_song() -> None:

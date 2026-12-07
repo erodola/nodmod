@@ -495,7 +495,15 @@ class S3MSong(Song):
                 seq_idx += 1
 
     def timestamp(self) -> list[list[tuple[float, int, int]]]:
-        """Compute per-row playback timestamps using S3M tempo and flow-control effects."""
+        """
+        Compute S3M row-end timestamps, speeds, and BPM values.
+
+        Each tuple stores the cumulative end time after the row has finished
+        playing (including ``SEx`` pattern delay), matching MOD and XM.
+
+        :return: A list of visited sequence entries, each containing
+                 ``(end_time_seconds, speed, bpm)`` tuples.
+        """
         timestamps: list[list[tuple[float, int, int]]] = []
         speed = self.initial_speed
         bpm = self.initial_tempo
@@ -547,8 +555,8 @@ class S3MSong(Song):
                     elif effect.startswith('SE') and len(effect) == 3:
                         row_delay = max(row_delay, int(effect[2], 16))
 
-                pat_rows.append((elapsed, speed, bpm))
                 elapsed += (1 + row_delay) * self.get_tick_duration(bpm) * speed
+                pat_rows.append((elapsed, speed, bpm))
 
                 if pending_jump_seq is not None or pending_break_row is not None:
                     timestamps.append(pat_rows)
