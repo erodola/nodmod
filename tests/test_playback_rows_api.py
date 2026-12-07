@@ -78,10 +78,7 @@ def test_s3m_playback_rows_linear_equivalence() -> None:
 def test_playback_rows_max_steps_guard() -> None:
     song = S3MSong()
     song.n_channels = 1
-    song.add_pattern()
-    song.set_sequence([0, 1])
-    song.set_effect(0, 0, 0, "B01")
-    song.set_effect(1, 0, 0, "B00")
+    song.set_effect(0, 0, 63, "B00")  # self-jump loop: 6 x 64 rows, far above max_steps
     assert_raises_msg(
         RuntimeError,
         "max_steps",
