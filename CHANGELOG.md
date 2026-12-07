@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-07
+
 ### Added
 
 - IT editing API on `ITSong`: channels (`add_channel`, `remove_channel`, `clear_channel`, `set_channel_enabled`, `set_default_channel_panning`, `set_default_channel_volume`, `set_channel_name`), patterns (`resize_pattern`, `clear_pattern`), song settings (`set_default_speed`, `set_default_tempo`, `set_linear_slides`, `set_instrument_mode`), samples (`load_sample` / `save_sample` for WAV files with stereo and sample rate, `load_sample_from_raw`, `new_sample`, `duplicate_sample`, `copy_sample_from`, loops, sustain loops, volume, panning, C-5 rate, auto-vibrato) and instruments (`new_instrument`, `duplicate_instrument`, `copy_instrument_from`, keyboard maps, volume / panning / pitch envelopes, new note action, fadeout, filter, random variation).
