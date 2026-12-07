@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- IT (Impulse Tracker) loading: `ITSong`, with `ITNote`, `ITSample`, `ITInstrument`, and `ITEnvelope`. Loads the header, order list, song message, edit history, MIDI configuration, IT 2.x and IT 1.x instruments, IT 2.14/2.15 compressed and stereo samples, and patterns with variable row counts. `load_song()` and `probe_file()` detect IT files. Read APIs, instrument memory (note cut and fade never take the latched instrument), and sequence-scope used-resource scans work; saving and playback timing are not implemented yet.
+- The local corpus test (`NODMOD_CORPUS_DIR`) loads `.it` files and checks the read APIs for every format.
+
 ### Fixed
 
 - `to_ascii()` no longer raises `IndexError` on songs whose order list refers to a pattern that is not stored; such entries are skipped, as in `iter_cells()` and `iter_rows()` (seen in real XMs, see #47).

@@ -31,6 +31,8 @@ class ProbeResult:
 def _detect_format_from_data(path: str, data: bytes) -> str | None:
     if data.startswith(b'Extended Module: '):
         return 'xm'
+    if data.startswith(b'IMPM'):
+        return 'it'
     if len(data) >= 48 and data[44:48] == b'SCRM':
         return 's3m'
     if len(data) >= 1084:
@@ -42,6 +44,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'xm'
     if lower.endswith('.s3m'):
         return 's3m'
+    if lower.endswith('.it'):
+        return 'it'
     return None
 
 
@@ -213,6 +217,67 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
     )
 
 
+def _probe_it(path: str, data: bytes) -> ProbeResult:
+    warnings: list[str] = []
+    errors: list[str] = []
+    metadata: dict[str, object] = {}
+
+    if len(data) < 0xC0 or not data.startswith(b'IMPM'):
+        errors.append(f"IT header is truncated or missing 'IMPM' ({len(data)} bytes).")
+        return ProbeResult(path, 'it', False, None, tuple(warnings), tuple(errors), metadata)
+
+    order_count, instrument_count, sample_count, pattern_count, cwt, cmwt, flags, special = struct.unpack_from(
+        '<8H', data, 0x20
+    )
+    metadata['songname'] = data[4:30].split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
+    metadata['created_with'] = cwt
+    metadata['compatible_with'] = cmwt
+    metadata['flags'] = flags
+    metadata['special'] = special
+    metadata['uses_instruments'] = bool(flags & 0x04)
+    metadata['order_count'] = order_count
+    metadata['instrument_count'] = instrument_count
+    metadata['sample_count'] = sample_count
+    metadata['pattern_count'] = pattern_count
+    metadata['initial_speed'] = data[0x32]
+    metadata['initial_tempo'] = data[0x33]
+
+    table_offset = 0xC0 + order_count
+    table_size = 4 * (instrument_count + sample_count + pattern_count)
+    if len(data) < table_offset + table_size:
+        errors.append("Truncated IT offset tables.")
+    else:
+        sample_ptrs = struct.unpack_from(f'<{sample_count}I', data, table_offset + 4 * instrument_count)
+        compressed = 0
+        for smp_idx, ptr in enumerate(sample_ptrs, start=1):
+            if ptr == 0:
+                continue
+            if ptr + 80 > len(data) or data[ptr:ptr + 4] != b'IMPS':
+                warnings.append(f"Invalid IT sample header at sample {smp_idx}; it loads as empty.")
+                continue
+            smp_flags, cvt = data[ptr + 0x12], data[ptr + 0x2E]
+            if not smp_flags & 0x01:
+                continue
+            if smp_flags & 0x08:
+                compressed += 1
+            elif not smp_flags & 0x02 and cvt == 0xFF:
+                errors.append(f"ADPCM-compressed IT samples are unsupported (sample {smp_idx}).")
+            elif smp_flags & 0x02 and cvt & 0x08:
+                errors.append(f"PTM 8-to-16-bit IT samples are unsupported (sample {smp_idx}).")
+        metadata['compressed_samples'] = compressed
+
+    supported = len(errors) == 0
+    return ProbeResult(
+        path=path,
+        detected_format='it',
+        supported=supported,
+        loader='ITSong' if supported else None,
+        warnings=tuple(warnings),
+        errors=tuple(errors),
+        metadata=metadata,
+    )
+
+
 def probe_file(path: str) -> ProbeResult:
     """Probe module format, support, and lightweight metadata without full song loading."""
     resolved = os.fspath(path)
@@ -226,6 +291,8 @@ def probe_file(path: str) -> ProbeResult:
         return _probe_xm(resolved, data)
     if detected == 's3m':
         return _probe_s3m(resolved, data)
+    if detected == 'it':
+        return _probe_it(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,
