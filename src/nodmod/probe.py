@@ -6,6 +6,8 @@ import os
 import struct
 from dataclasses import dataclass
 
+from . import soundtracker as _stk
+
 __all__ = ['ProbeResult', 'detect_format', 'probe_file']
 
 # Tags (bytes 1080-1083) with a fixed channel count. Others name the count:
@@ -68,6 +70,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
+    if not os.path.splitext(lower)[1] and _stk.looks_like_soundtracker(data):
+        return 'mod'  # an untagged 15-sample module named without extension (e.g. "mod.title")
     if lower.endswith('.xm'):
         return 'xm'
     if lower.endswith('.s3m'):
@@ -89,6 +93,14 @@ def _probe_mod(path: str, data: bytes) -> ProbeResult:
     errors: list[str] = []
     metadata: dict[str, object] = {}
 
+    tag = data[1080:1084].decode('latin-1') if len(data) >= 1084 else ''
+    if mod_tag_channels(tag) is None and _stk.looks_like_soundtracker(data):
+        song_length = data[470]
+        metadata.update(magic=None, n_samples=15, n_channels=4, song_length=song_length,
+                        tempo_byte=data[471], max_pattern_index=max(data[472:472 + song_length], default=0))
+        warnings.append("No format tag: recognized as a 15-sample Soundtracker module by checking its header.")
+        return ProbeResult(path, 'mod', True, 'MODSong', tuple(warnings), tuple(errors), metadata)
+
     if len(data) < 1084:
         errors.append(f"MOD header is truncated ({len(data)} bytes, expected at least 1084).")
         return ProbeResult(path, 'mod', False, None, tuple(warnings), tuple(errors), metadata)
@@ -104,6 +116,7 @@ def _probe_mod(path: str, data: bytes) -> ProbeResult:
     metadata['restart_raw'] = restart_raw
     metadata['max_pattern_index'] = max_pattern_index
     metadata['n_channels'] = mod_tag_channels(magic)
+    metadata['n_samples'] = 31
 
     if song_length > 128:
         errors.append(f"Invalid MOD song length {song_length} (expected 0-128).")
