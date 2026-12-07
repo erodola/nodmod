@@ -26,7 +26,8 @@ The project is built around direct programmatic editing. You load or create a so
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
-- Import and export WAV samples at their original pitch (MOD, XM, IT; IT keeps stereo)
+- Import and export WAV samples at their original pitch (every format; IT keeps stereo), and replace a sample's audio in place (`replace_sample`)
+- Remove unused patterns, instruments and samples, renumbering everything that refers to them
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations, matching OpenMPT
 - Render modules to WAV through external tools when available
@@ -223,7 +224,7 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 
 `iter_playback_rows()` yields one view per played row with `sequence_idx`, `pattern_idx`, `row`, start and end time, `speed` and `tempo`. `timestamp()` returns lists of `(end_time, speed, tempo)`, one list per stretch of rows played in a row (a new list starts at every order change, jump, break or loop).
 
-Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 290 MOD, 334 XM, 291 S3M and 528 IT files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: multi-channel and 15-sample MODs, S3M Adlib instruments, XMs with more than 32 channels, IT ADPCM samples. Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
+Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 291 S3M and 528 IT files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: S3M Adlib instruments and IT ADPCM samples. Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
 
 ## Writing Effects
 
@@ -271,6 +272,21 @@ song.render("music/render.wav", channels=2)
 
 Recent enhancements add inspection-focused, additive APIs without breaking existing method signatures.
 The `v1.0.3` release hardens MOD/XM/S3M edge-case behavior, including fixed MOD channel invariants, XM serialization correctness, and timing/documentation consistency improvements.
+
+`v1.1.0` adds editing and reading helpers that work the same in every format:
+
+```python
+from nodmod import load_song
+
+song = load_song("music/catch_22.xm")
+song.transpose(-12, channels=[2])                       # each stored pattern once
+song.set_volume_column(0, 0, 8, 'vibrato_depth', 4)     # XM / IT volume column
+print(song.view().default_tempo, song.view().tracker)   # same fields in every format
+for row in song.iter_playback_rows(include_cells=True): # cells in the order they are heard
+    pass
+print(song.decode_effect('F7D').name)                   # 'tempo'
+song.remove_unused_patterns(); song.remove_unused_instruments(); song.remove_unused_samples()
+```
 
 ```python
 from nodmod import MODSong
