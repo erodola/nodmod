@@ -74,3 +74,20 @@ def test_volume_column_it_and_formats_without_one() -> None:
     mod = MODSong()
     mod.set_arpeggio(0, 0, 0, 3, 7)
     assert_raises_msg(ValueError, "MOD has no volume column", mod.set_volume_slide, 0, 0, 0, 2, if_occupied='volume_column')
+
+
+def test_free_channel_replaces_the_same_kind_and_skips_disabled_s3m_channels() -> None:
+    song = MODSong()
+    song.set_effect(0, 3, 0, 'F03')
+    assert_true(song.set_speed(0, 3, 0, 6, if_occupied='free_channel') == 3, "speed over speed: in place")
+    assert_true(_cell(song, 3).effect == 'F06' and not _cell(song, 2).effect, "replaced")
+    s3m = S3MSong()
+    s3m.set_vibrato(0, 0, 0, 4, 0)
+    s3m.set_channel_enabled(1, False)
+    assert_true(s3m.set_speed(0, 0, 0, 3, if_occupied='free_channel') == 2, "disabled channel skipped")
+
+
+def test_pcm_accepts_numpy_numbers() -> None:
+    np = pytest.importorskip("numpy")
+    from nodmod import as_pcm
+    assert_true(list(as_pcm(np.array([0.5, -1.0], dtype=np.float32), 1)) == [64, -128], "float32")

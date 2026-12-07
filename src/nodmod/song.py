@@ -197,13 +197,12 @@ class _DiffCollector:
         if self.limit is not None and len(self.items) >= self.limit:
             raise _DiffFull
 
-    @staticmethod
-    def item_fields(item: Any) -> dict[str, Any]:
+    def item_fields(self, item: Any) -> dict[str, Any]:
         """An instrument's or sample's public fields, minus file-layout ones."""
         fields = {name: value for name, value in vars(item).items()
                   if not name.startswith('_') and name not in Song._DIFF_SKIP_ITEM}
-        for name in ('waveform', 'waveform_right'):  # properties on ITSample (decoded when read)
-            if name not in fields and isinstance(getattr(type(item), name, None), property):
+        for name in ('waveform', 'waveform_right'):  # sample properties (data decoded when read)
+            if self.waveforms and name not in fields and isinstance(getattr(type(item), name, None), property):
                 fields[name] = getattr(item, name)
         return fields
 
@@ -1691,6 +1690,9 @@ class Song(ABC):
         for pat in self.patterns:
             pat.data[ch1], pat.data[ch2] = pat.data[ch2], pat.data[ch1]
         self._swap_channel_settings(ch1, ch2)
+        if self._muted_channels:  # MOD/XM in-memory mutes follow their channel
+            swap = {ch1: ch2, ch2: ch1}
+            self._muted_channels = frozenset(swap.get(c, c) for c in self._muted_channels)
         self._on_mutation()
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
@@ -1837,7 +1839,8 @@ class Song(ABC):
         current = self.get_note_raw(sequence_idx, row, channel).effect
         policy = self.__dict__.get('_if_occupied', 'replace')
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
-        if current and current != new and policy != 'replace':
+        same_kind = bool(self._global_effect_kind(new)) and self._global_effect_kind(current) == self._global_effect_kind(new)
+        if current and current != new and policy != 'replace' and not (policy == 'free_channel' and same_kind):
             if policy == 'raise':
                 raise ValueError(f"{where} already holds {current}; not writing {new} (if_occupied='raise').")
             if policy == 'volume_column':
@@ -1862,9 +1865,13 @@ class Song(ABC):
                              "(if_occupied='free_channel' is for speed, tempo, jumps, breaks and global volume).")
         n = self.n_channels
         for other in list(range(channel + 1, n)) + list(range(channel - 1, -1, -1)):
-            if not self.get_note_raw(sequence_idx, row, other).effect:
+            if not self.get_note_raw(sequence_idx, row, other).effect and self._channel_plays_effects(other):
                 return other
         raise ValueError(f"Sequence position {sequence_idx}, row {row} has no channel with a free effect column for {new}.")
+
+    def _channel_plays_effects(self, channel: int) -> bool:
+        """Whether the tracker acts on this channel's effects (S3M: not on disabled channels)."""
+        return True
 
     def _volume_column_equivalent(self, name: str, value: int) -> tuple[str, int] | None:
         """The ``(VOLUME_COLUMN_COMMANDS name, value)`` that does exactly what effect ``name`` does, or None."""

@@ -808,6 +808,9 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.channel_settings[raw] = (value & 0x7F) if enabled else (value | 0x80)
         self._on_mutation()
 
+    def _channel_plays_effects(self, channel: int) -> bool:
+        return self.is_channel_enabled(channel)  # ST3 ignores disabled channels, effects included
+
     def is_channel_enabled(self, channel: int) -> bool:
         """Return False if the channel is disabled (muted) in the channel settings."""
         if channel < 0 or channel >= self.n_channels:

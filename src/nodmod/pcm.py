@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import array
 import math
+import numbers
 import sys
 from collections.abc import Iterable
 
@@ -54,7 +55,7 @@ def floats_to_pcm(values: Iterable[float], sample_width: int) -> array.array:
     lo, hi = -scale, scale - 1
     out = []
     for value in values:
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
             raise ValueError(f"Invalid sample value {value!r} (expected a finite number in [-1.0, 1.0]).")
         out.append(min(hi, max(lo, math.floor(value * scale + 0.5))))
     return array.array(typecode, out)

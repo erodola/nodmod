@@ -170,12 +170,8 @@ class InstrumentMemoryMixin:
         The instrument is the effective one when ``resolved`` (see the module
         rules), else the stored one; cells whose instrument is 0 are left out.
         This is what used-instrument and used-sample queries need, found in one
-        pass over the pattern columns (cached until the next mutation).
+        pass over the pattern columns. Not cached: it reads the cells as they are now.
         """
-        key = (scope, resolved)
-        cache = self.__dict__.get('_memory_pairs_cache')
-        if cache is not None and cache[0] == self._memory_version and key in cache[1]:
-            return cache[1][key]
         if scope == "sequence":
             # Runs of consecutive rows: every row of each pattern in the order list.
             runs = [(self.patterns[pattern_idx], range(self.patterns[pattern_idx].n_rows))
@@ -209,12 +205,7 @@ class InstrumentMemoryMixin:
                     if known is None or where < known:  # channels are walked one after another
                         first[pair] = where
                     position += 1
-        pairs = sorted(first, key=first.__getitem__)
-        if cache is None or cache[0] != self._memory_version:
-            cache = (self._memory_version, {})
-            self._memory_pairs_cache = cache
-        cache[1][key] = pairs
-        return pairs
+        return sorted(first, key=first.__getitem__)
 
     # -- public read APIs -----------------------------------------------
 

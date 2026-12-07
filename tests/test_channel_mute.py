@@ -46,3 +46,11 @@ def test_mute_shows_in_diff() -> None:
     muted.set_channel_enabled(0, False)
     found = song.diff(muted)
     assert_true([(d.field, d.a, d.b) for d in found] == [('muted_channels', frozenset(), frozenset({0}))], f"{found}")
+
+
+@pytest.mark.parametrize("cls", [MODSong, XMSong])
+def test_swap_channels_moves_the_mute(cls) -> None:
+    song = cls()
+    song.set_channel_enabled(0, False)
+    song.swap_channels(0, 1)
+    assert_true(song.is_channel_enabled(0) and not song.is_channel_enabled(1), "mute follows its channel")

@@ -77,3 +77,17 @@ def test_mod_sample_and_format_tag() -> None:
 def test_diff_refuses_other_formats() -> None:
     assert_raises_msg(TypeError, "Cannot diff MODSong with XMSong", MODSong().diff, XMSong())
     assert_raises_msg(ValueError, "max_differences", MODSong().diff, MODSong(), max_differences=0)
+
+
+def test_diff_without_waveforms_does_not_decode() -> None:
+    a, b = load_song(os.path.join(MUSIC, "catch_22.xm")), load_song(os.path.join(MUSIC, "catch_22.xm"))
+    assert_true(a.diff(b, waveforms=False) == [], "same")
+    assert_true(all('_pending' in vars(smp) for inst in a.instruments for smp in inst.samples if smp.length), "undecoded")
+
+
+def test_used_queries_follow_direct_edits() -> None:
+    song = load_song(os.path.join(MUSIC, "catch_22.xm"))
+    before = song.get_used_instruments(resolved=False)
+    song.pattern_seq = song.pattern_seq[:1]
+    after = song.get_used_instruments(resolved=False)
+    assert_true(len(after) < len(before), f"{before} -> {after}")
