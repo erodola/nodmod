@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-07
+
 ### Added
 
 - IT (Impulse Tracker) loading and saving: `ITSong`, with `ITNote`, `ITSample`, `ITInstrument`, and `ITEnvelope`. Covers the header, order list, song message, edit history, MIDI configuration, pattern and channel names, IT 2.x and IT 1.x instruments, IT 2.14/2.15 compressed and stereo samples (saved uncompressed), and patterns with variable row counts. `load_song()` and `probe_file()` detect IT files. Read APIs, instrument memory (note cut and fade never take the latched instrument), and used-resource scans work.
