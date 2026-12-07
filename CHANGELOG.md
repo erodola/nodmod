@@ -15,6 +15,11 @@ All notable changes to this project will be documented in this file.
 - S3M gets the editing calls the other formats have: `load_sample` / `save_sample` (WAV), `load_sample_from_raw`, `remove_sample`, `set_sample_name`, `set_sample_volume`, `set_sample_loop`, `set_sample_rate` / `get_sample_rate`, `set_default_speed`, `set_default_tempo` and `set_default_channel_panning` (0-64, as in IT).
 - `replace_sample(idx, wav_or_sample, *, keep_loop=True, keep_tuning=False)` (XM: `replace_sample(instrument_idx, sample_idx, ...)`): new audio in an existing sample, keeping its slot, name, volume and the notes and instruments that play it.
 - `remove_unused_patterns()`, `remove_unused_instruments()` (XM, IT) and `remove_unused_samples()`: remove what the song does not use and renumber the rest and every reference to it; each returns the old-to-new mapping.
+- `set_volume_column(seq, channel, row, command, value)` writes named volume-column commands (`'vibrato_depth'`, `'panning'`, `'volume_slide_up'`, ...; see `Song.VOLUME_COLUMN_COMMANDS`) in XM and IT without touching the effect column.
+
+### Fixed
+
+- XM: a volume-column panning of 64 (`p64`) was saved as a panning slide; it is now saved as the rightmost position (`p60`).
 
 ## [1.0.9] - 2026-12-07
 

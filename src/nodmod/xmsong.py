@@ -271,7 +271,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             elif vol_cmd == 'h':  # vibrato depth
                 return 0xB0 + vol_val
             elif vol_cmd == 'p':  # set panning
-                return 0xC0 + (vol_val // 4)
+                return 0xC0 + min(15, vol_val // 4)
             elif vol_cmd == 'l':  # panning slide left
                 return 0xD0 + vol_val
             elif vol_cmd == 'r':  # panning slide right

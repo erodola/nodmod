@@ -1724,6 +1724,65 @@ class Song(ABC):
         self._check_range("volume", volume, 0, 64)
         self._write_named_effect(sequence_idx, channel, row, 'volume', volume)
 
+    # Volume-column commands: name -> (letter, {format: largest value}). The value
+    # is what the column stores: slides and vibrato are 0-15 in XM and 0-9 in IT;
+    # IT's tone portamento 0-9 picks a speed from a table (1, 4, 8, 16, 32, 64, 96,
+    # 128, 255), XM's is 0-15 (times 16).
+    VOLUME_COLUMN_COMMANDS: dict[str, tuple[str, dict[str, int]]] = {
+        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64}),
+        'panning': ('p', {'xm': 64, 'it': 64}),
+        'volume_slide_up': ('c', {'xm': 15, 'it': 9}),
+        'volume_slide_down': ('d', {'xm': 15, 'it': 9}),
+        'fine_volume_slide_up': ('a', {'xm': 15, 'it': 9}),
+        'fine_volume_slide_down': ('b', {'xm': 15, 'it': 9}),
+        'portamento_down': ('e', {'it': 9}),
+        'portamento_up': ('f', {'it': 9}),
+        'tone_portamento': ('g', {'xm': 15, 'it': 9}),
+        'vibrato_speed': ('u', {'xm': 15}),
+        'vibrato_depth': ('h', {'xm': 15, 'it': 9}),
+        'panning_slide_left': ('l', {'xm': 15}),
+        'panning_slide_right': ('r', {'xm': 15}),
+    }
+
+    @_effect_helper
+    def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0):
+        """Write a command into the cell's volume column, leaving the effect column as it is.
+
+        ``command`` is a name from ``VOLUME_COLUMN_COMMANDS`` (e.g. ``'vibrato_depth'``,
+        ``'panning'``, ``'volume_slide_up'``), or ``None`` to empty the column. XM and IT
+        have the full set (``vibrato_speed`` and the panning slides are XM only,
+        ``portamento_up`` / ``_down`` IT only); S3M only ``'volume'``; MOD has no
+        volume column. Panning is 0 (left) to 64 (right); XM stores 16 positions,
+        so it is rounded to a multiple of 4 (at most 60).
+        """
+        fmt = self.file_extension
+        note = self.get_note_raw(sequence_idx, row, channel)
+        if command is None:
+            if hasattr(note, 'vol_cmd'):
+                note.vol_cmd, note.vol_val = '', -1
+            elif hasattr(note, 'volume'):
+                note.volume = -1
+            else:
+                raise NotImplementedError(f"{fmt.upper()} cells have no volume column.")
+            self._on_mutation()
+            return
+        if command not in self.VOLUME_COLUMN_COMMANDS:
+            raise ValueError(f"Unknown volume-column command {command!r} "
+                             f"(expected one of {sorted(self.VOLUME_COLUMN_COMMANDS)}).")
+        letter, limits = self.VOLUME_COLUMN_COMMANDS[command]
+        if fmt not in limits:
+            have = sorted(name for name, (_, lim) in self.VOLUME_COLUMN_COMMANDS.items() if fmt in lim)
+            raise NotImplementedError(f"The {fmt.upper()} volume column has no {command!r} "
+                                      f"({'it has ' + ', '.join(have) if have else 'MOD has no volume column'}).")
+        self._check_range(f"{command} value", value, 0, limits[fmt])
+        if fmt == 's3m':
+            note.volume = value
+        else:
+            if fmt == 'xm' and letter == 'p':
+                value = min(15, round(value / 4)) * 4
+            note.vol_cmd, note.vol_val = letter, value
+        self._on_mutation()
+
     @_effect_helper
     def set_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int):
         """Slide the volume up (positive) or down (negative) on every tick but the first (``Axy`` / ``Dxy``)."""
