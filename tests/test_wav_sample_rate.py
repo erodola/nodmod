@@ -91,3 +91,26 @@ def test_it_wav_rate_unchanged(tmp_path) -> None:
     _write_wav(tmp_path / "s.wav", 32000, 0.05)
     song = ITSong()
     assert_true(song.get_sample(song.load_sample(str(tmp_path / "s.wav"))).c5speed == 32000, "IT keeps the rate")
+
+
+def test_xm_set_and_get_sample_rate() -> None:
+    song = XMSong()
+    inst = song.new_instrument("x")
+    idx = song.load_sample_from_raw(inst, [0.0] * 10, 1)
+    for hz in (8363, 44100, 22050, 11025, 48000):
+        song.set_sample_rate(inst, idx, hz)
+        got = song.get_sample_rate(inst, idx)
+        assert_true(abs(got - hz) / hz < 0.0025, f"{hz} Hz -> {got} Hz")
+    song.set_sample_rate(inst, idx, 8363)
+    smp = song.get_sample(inst, idx)
+    assert_true((smp.relative_note, smp.finetune) == (0, 0), "8363 Hz is the untransposed tuning")
+    for bad in (0, -5, 10, 5_000_000, True):
+        assert_raises_msg(ValueError, "ample rate", song.set_sample_rate, inst, idx, bad)
+    it = ITSong()
+    s = it.load_sample_from_raw([0.0] * 10, 1, c5speed=32000)
+    assert_true(it.get_sample_rate(s) == 32000, "IT get_sample_rate")
+
+
+def test_xm_tuning_at_the_top_of_the_range() -> None:
+    rate = XMSong.BASE_RATE * 2 ** (95.4999 / 12)
+    assert_true(XMSong._tuning_for_rate(rate) == (95, 63), f"{XMSong._tuning_for_rate(rate)}")

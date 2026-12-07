@@ -72,3 +72,21 @@ def test_xm_damaged_header_raises_clear_error(tmp_path) -> None:
     path = tmp_path / "bad.xm"
     path.write_bytes(bytes(data))
     assert_raises_msg(NotImplementedError, "channel count 0", lambda: XMSong().load(str(path)))
+
+
+def test_xm_more_than_32_channels(tmp_path) -> None:
+    import pytest
+    song = XMSong()
+    song.set_n_channels(40)
+    song.set_note(0, 39, 5, 0, 'C-5')
+    with pytest.warns(UserWarning, match="FastTracker 2 plays only 32"):
+        song.save(str(tmp_path / "wide.xm"))
+    loaded = XMSong()
+    loaded.load(str(tmp_path / "wide.xm"))
+    assert_true(loaded.n_channels == 40 and loaded.get_note_raw(0, 5, 39).period == 'C-5', "40 channels load back")
+    try:
+        song.set_n_channels(128)
+    except ValueError as exc:
+        assert_true("1-127" in str(exc), str(exc))
+    else:
+        raise AssertionError("128 channels should be refused")

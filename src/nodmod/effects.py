@@ -58,7 +58,13 @@ __all__ = [
 
 @dataclass(frozen=True)
 class EffectInfo:
-    """Decoded MOD-style effect information."""
+    """A decoded effect: its command, argument and nibbles, and what it does.
+
+    ``name`` is the effect's name in ``EFFECT_CODES`` (``'vibrato'``, ``'speed'``,
+    ...), or ``None`` for commands without one. ``value`` is its parameter as
+    ``format_named_effect`` takes it, so ``format_named_effect(fmt, name, value)``
+    writes the same text back (for a pattern break, the row number).
+    """
 
     raw: str
     command: str
@@ -67,6 +73,8 @@ class EffectInfo:
     y: int
     is_extended: bool
     extended_cmd: str | None
+    name: str | None = None
+    value: int | None = None
 
 
 def split_xy(arg: int) -> tuple[int, int]:
@@ -174,14 +182,18 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
     arg = int(raw[1:], 16)
     x, y = split_xy(arg)
     is_extended = cmd in _EXTENDED_COMMANDS[key]
+    text = cmd + raw[1:].upper()
+    name, value = _effect_meaning(text, key) if not unnamed else (None, None)
     return EffectInfo(
-        raw=cmd + raw[1:].upper(),
+        raw=text,
         command=cmd,
         arg=arg,
         x=x,
         y=y,
         is_extended=is_extended,
         extended_cmd=f"{cmd}{x:X}" if is_extended else None,
+        name=name,
+        value=value,
     )
 
 
@@ -320,6 +332,61 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'it': _IT_CODES,
 }
 
+# Commands that have a name for reading, though no helper writes them. ``amiga_filter``
+# (MOD E0x, carried over as XM E0x and S3M/IT S0x) only does something in MOD.
+_EXTRA_NAMES: dict[str, dict[str, str]] = {
+    'mod': {'amiga_filter': 'E0{:X}', 'coarse_panning': 'E8{:X}', 'invert_loop': 'EF{:X}'},
+    'xm': {'amiga_filter': 'E0{:X}', 'coarse_panning': 'E8{:X}'},
+    's3m': {'amiga_filter': 'S0{:X}', 'stereo_control': 'SA{:X}', 'fine_panning': 'X{:02X}',
+            'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
+    'it': {'amiga_filter': 'S0{:X}', 'coarse_panning': 'S8{:X}', 'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
+}
+
+
+def _name_patterns(key: str) -> list[tuple[str, int, str, str]]:
+    """``(prefix, digits, suffix, name)`` for every named effect, most fixed characters first."""
+    out = []
+    for name, template in list(EFFECT_CODES[key].items()) + list(_EXTRA_NAMES[key].items()):
+        start, end = template.index('{'), template.index('}')
+        out.append((template[:start], 2 if '02' in template[start:end] else 1, template[end + 1:], name))
+    return sorted(out, key=lambda p: -(len(p[0]) + len(p[2])))
+
+
+_NAME_PATTERNS = {key: _name_patterns(key) for key in EFFECT_CODES}
+
+
+def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
+    """Return ``(name, value)`` for a canonical effect text, or ``(None, None)``.
+
+    Most commands are found by matching the templates of ``EFFECT_CODES`` (the
+    most specific first, so ``Q0x`` is a retrigger and ``Qxy`` a retrigger with
+    volume change). Commands whose meaning depends on the value are decided first.
+    """
+    cmd, arg = raw[0], int(raw[1:], 16)
+    x, y = arg >> 4, arg & 0x0F
+    if key in ('mod', 'xm') and cmd == 'F':
+        return ('speed' if arg < 0x20 else 'tempo'), arg
+    if key in ('s3m', 'it') and cmd == 'D':
+        if y == 0xF and x:
+            return 'fine_volume_slide_up', x      # DxF (DFF too)
+        if x == 0xF and y:
+            return 'fine_volume_slide_down', y    # DFy
+        return 'volume_slide', arg                # D0F and DF0 are normal slides by 15
+    if key in ('s3m', 'it') and cmd == 'S' and x == 9:
+        if y in (0, 1):
+            return 'surround', y
+        if y in (8, 9):
+            return 'reverb', y
+        return None, None
+    for prefix, digits, suffix, name in _NAME_PATTERNS[key]:
+        if raw.startswith(prefix) and raw.endswith(suffix) and len(prefix) + digits + len(suffix) == 3:
+            value = int(raw[len(prefix):len(prefix) + digits], 16)
+            if name == 'pattern_break' and key in _DECIMAL_PATTERN_BREAK:
+                value = (value >> 4) * 10 + (value & 0x0F)
+            return name, value
+    return None, None
+
+
 # Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
 _DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m'})
 
@@ -338,14 +405,14 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
     are converted to decimal digits where the format requires it.
 
     :param fmt: Format name: ``'mod'``, ``'xm'``, ``'s3m'`` or ``'it'``.
-    :param name: Effect name, a key of ``EFFECT_CODES[fmt]``.
+    :param name: Effect name, a key of ``EFFECT_CODES[fmt]`` or a name ``decode_effect`` gives.
     :param value: Effect parameter.
     :raises NotImplementedError: If the format has no such effect.
     """
     codes = EFFECT_CODES.get(fmt)
     if codes is None:
         raise ValueError(f"Unknown format {fmt!r} (expected one of {sorted(EFFECT_CODES)}).")
-    template = codes.get(name)
+    template = codes.get(name) or _EXTRA_NAMES[fmt].get(name)
     if template is None:
         label = _EFFECT_LABELS.get(name, f"The {name.replace('_', ' ')} effect")
         raise NotImplementedError(f"{label} is not available in {fmt.upper()} files.")

@@ -139,9 +139,10 @@ def test_corpus_save_reload_preserves_music(path: Path, tmp_path: Path) -> None:
         compare_s3m_songs(song, reloaded)
     elif isinstance(song, ITSong):
         compare_it_songs(song, reloaded)
-        again = tmp_path / "roundtrip-again.it"
-        reloaded.save(str(again), verbose=False)
-        assert_true(again.read_bytes() == out.read_bytes(), "re-saving nodmod's own IT output changed its bytes")
+    # nodmod writes one canonical layout, so re-saving its own output must not change a byte.
+    again = tmp_path / f"roundtrip-again{path.suffix.lower()}"
+    reloaded.save(str(again), verbose=False)
+    assert_true(again.read_bytes() == out.read_bytes(), "re-saving nodmod's own output changed its bytes")
     assert_true(
         abs(_with_timeout(reloaded.get_song_duration, "reloaded duration") - song.get_song_duration()) < 1e-6,
         "duration changed after save/reload",

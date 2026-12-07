@@ -244,13 +244,18 @@ class Pattern:
     It is made of a number of channels of same length; each channel stores a note per row.
     """
 
-    def __init__(self, n_rows: int, n_channels: int):
-        """Create a pattern grid with the requested row and channel dimensions."""
+    def __init__(self, n_rows: int, n_channels: int, note_class: type | None = None):
+        """Create a pattern grid of empty cells.
+
+        :param note_class: The class of the cells (``Note`` by default; ``XMNote``,
+            ``S3MNote`` or ``ITNote`` for those formats).
+        """
         self.n_rows = n_rows
         self.n_channels = n_channels
 
         # use it as data[channel][row]
-        self.data = [[Note() for _ in range(n_rows)] for _ in range(n_channels)]
+        cell = note_class or Note
+        self.data = [[cell() for _ in range(n_rows)] for _ in range(n_channels)]
 
     def __len__(self) -> int:
         """Return the number of rows in the pattern."""

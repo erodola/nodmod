@@ -6,6 +6,7 @@ Format-specific implementations are in modsong.py, xmsong.py, etc.
 """
 
 import copy
+import dataclasses
 import functools
 import os
 import shutil
@@ -18,7 +19,7 @@ from difflib import SequenceMatcher
 from .effects import EFFECT_CODES, _unnamed_effect_command, decode_effect, format_named_effect
 from . import effects as _effects
 from .playback import TimingSetup, simulate
-from .types import Note
+from .types import Note, Sample
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongView
 
 __all__ = ['Song']
@@ -183,6 +184,7 @@ class Song(ABC):
     def view(self) -> SongView:
         """Return an immutable song-level snapshot."""
         n_channels = getattr(self, 'n_channels', self.patterns[0].n_channels if self.patterns else 0)
+        used_instruments = self.get_used_instruments() if hasattr(self, 'get_used_instruments') else []
         return SongView(
             format=self.file_extension,
             songname=self.songname,
@@ -190,7 +192,27 @@ class Song(ABC):
             sequence=tuple(self.pattern_seq),
             n_patterns=len(self.patterns),
             n_channels=n_channels,
+            default_speed=self.default_speed,
+            default_tempo=self.default_tempo,
+            restart_position=self._view_restart_position(),
+            tracker=self._tracker_text(),
+            n_samples=sum(1 for smp in self._all_samples() if len(smp.waveform) > 0),
+            n_instruments=len(getattr(self, 'instruments', [])),
+            n_used_samples=len(self.get_used_samples()),
+            n_used_instruments=len(used_instruments),
         )
+
+    def _all_samples(self) -> list:
+        """Every stored sample (XM: those of every instrument)."""
+        return list(self.samples)
+
+    def _view_restart_position(self) -> int | None:
+        """The order a finished song loops back to, or None if the format has none."""
+        return None
+
+    def _tracker_text(self) -> str:
+        """The program that wrote the file, as the file says, or ''."""
+        return ''
 
     def invalidate_caches(self) -> None:
         """Refresh derived data after editing ``pattern.data`` (or note objects) directly.
@@ -352,8 +374,9 @@ class Song(ABC):
 
         With ``decoded=True`` each effect is decoded for the song's format (see
         ``nodmod.decode_effect``): command, argument, nibbles and, for extended
-        commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``. Effects
-        the format cannot store have ``None`` fields.
+        commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``, and what
+        it does: ``name`` (as in ``EFFECT_CODES``, e.g. ``'vibrato'``) and ``value``.
+        Effects the format cannot store have ``None`` fields.
         """
         for cell in self.iter_cells(sequence_only=sequence_only):
             raw = cell.effect
@@ -365,6 +388,7 @@ class Song(ABC):
             x = None
             y = None
             extended_cmd = None
+            name = value = None
             if decoded and raw != '':
                 try:
                     info = decode_effect(raw, self.file_extension)
@@ -376,6 +400,7 @@ class Song(ABC):
                     x = info.x
                     y = info.y
                     extended_cmd = info.extended_cmd
+                    name, value = info.name, info.value
 
             yield EffectView(
                 sequence_idx=cell.sequence_idx,
@@ -388,7 +413,16 @@ class Song(ABC):
                 x=x,
                 y=y,
                 extended_cmd=extended_cmd,
+                name=name,
+                value=value,
             )
+
+    def decode_effect(self, effect: str):
+        """Decode an effect of this song's format: command, nibbles, and its ``name`` and ``value``.
+
+        Same as ``nodmod.decode_effect(effect, song.file_extension)``; see ``EffectInfo``.
+        """
+        return decode_effect(effect, self.file_extension)
 
     def iter_samples(self, *, include_empty: bool = True):
         """Yield immutable sample-slot snapshots for song formats with direct sample banks."""
@@ -712,6 +746,8 @@ class Song(ABC):
         profile: str | None = None,  # noqa: ARG002
         exact: bool = True,  # noqa: ARG002
         max_steps: int = 250_000,
+        include_cells: bool = False,
+        resolved: bool = True,
     ):
         """Yield the rows that play, in order, with source coordinates and timing.
 
@@ -721,9 +757,32 @@ class Song(ABC):
         ``speed`` and ``tempo`` are the values at the start of each row.
         ``profile`` and ``exact`` are accepted for compatibility and ignored.
 
+        With ``include_cells=True`` each row also carries its ``cells``, so notes
+        can be read in the order they are heard (a looped row appears once per
+        repeat). With ``resolved=True`` (default) a note cell without a sample or
+        instrument number reports the one its channel last used *in played
+        order*, as the player recalls it (MOD sample memory, XM/S3M/IT instrument
+        memory); ``resolved=False`` reports the stored numbers.
+
         :raises RuntimeError: More than ``max_steps`` rows were played.
         """
+        resolve = self._resolve_cell_instrument if resolved else None
+        latched: dict[int, int] = {}  # channel -> last sample/instrument, in played order
         for visit_idx, played in enumerate(self._simulate(max_steps)):
+            cells: tuple = ()
+            if include_cells:
+                pat = self.patterns[played.pattern_idx]
+                row_cells = []
+                for channel in range(pat.n_channels):
+                    note = pat.data[channel][played.row]
+                    cell = self._make_cell_view(sequence_idx=played.sequence_idx, pattern_idx=played.pattern_idx,
+                                                row=played.row, channel=channel, note=note)
+                    if resolve is not None:
+                        effective, latched[channel] = resolve(cell.instrument_idx, cell.period, latched.get(channel, 0))
+                        if effective != cell.instrument_idx:
+                            cell = dataclasses.replace(cell, instrument_idx=effective)
+                    row_cells.append(cell)
+                cells = tuple(row_cells)
             yield PlaybackRowView(
                 visit_idx=visit_idx,
                 sequence_idx=played.sequence_idx,
@@ -733,7 +792,13 @@ class Song(ABC):
                 end_sec=played.end,
                 speed=played.speed,
                 tempo=played.tempo,
+                cells=cells,
             )
+
+    # Channel memory for cells without a sample/instrument number: a function
+    # (raw number, note, latched number) -> (number the cell plays, new latched
+    # number), or None for formats without memory.
+    _resolve_cell_instrument = None
 
     def get_song_duration(self) -> float:
         """
@@ -1200,6 +1265,190 @@ class Song(ABC):
             dst_pat.data[dst_channel][row] = copy.deepcopy(src_pat.data[src_channel][row])
         self._on_mutation()
 
+    def transpose(
+        self,
+        semitones: int,
+        *,
+        sequence_idx: int | list[int] | None = None,
+        channels: list[int] | None = None,
+        rows: list[int] | range | None = None,
+        instruments: list[int] | None = None,
+        out_of_range: str = 'raise',
+    ) -> int:
+        """Move notes up (positive) or down (negative) by ``semitones``; return how many changed.
+
+        Each stored pattern is changed once, however often the order list plays
+        it. Effects, the volume column and note off / cut / fade stay as they are.
+
+        :param sequence_idx: Order-list position(s) whose patterns change; ``None`` (default) for every stored pattern.
+        :param channels: Only these channels (0-based); ``None`` for all.
+        :param rows: Only these rows (0-based), e.g. ``range(16)``; ``None`` for all.
+        :param instruments: Only notes playing these sample/instrument numbers. A note
+            without a number counts as the one its channel last used (see ``get_note``).
+        :param out_of_range: What to do with a note the format cannot go to (see
+            "Notes" in the README for each range): ``'raise'`` (default) raises
+            ``ValueError`` before anything changes, ``'clamp'`` uses the lowest /
+            highest note, ``'skip'`` leaves that note as it is.
+        """
+        if isinstance(semitones, bool) or not isinstance(semitones, int):
+            raise TypeError(f"semitones must be an int (got {semitones!r}).")
+        if out_of_range not in ('raise', 'clamp', 'skip'):
+            raise ValueError(f"Invalid out_of_range {out_of_range!r} (expected 'raise', 'clamp' or 'skip').")
+        if sequence_idx is None:
+            targets = list(range(len(self.patterns)))
+        else:
+            positions = [sequence_idx] if isinstance(sequence_idx, int) else list(sequence_idx)
+            for pos in positions:
+                self._get_sequence_pattern(pos)  # raises IndexError for a bad position
+            targets = list(dict.fromkeys(self.pattern_seq[pos] for pos in positions))  # each pattern once
+        wanted_channels = None if channels is None else set(channels)
+        wanted_rows = None if rows is None else set(rows)
+        wanted_instruments = None if instruments is None else set(instruments)
+        lo_octave, hi_octave = self._NOTE_OCTAVES
+        lowest, highest = lo_octave * 12, hi_octave * 12 + 11
+
+        changes = []  # (note object, new note text)
+        for pattern_idx in targets:
+            pat = self.patterns[pattern_idx]
+            # Notes without a number play the channel's last one; read it at the
+            # pattern's first order position (the order the song reaches it in).
+            first_pos = self.pattern_seq.index(pattern_idx) if pattern_idx in self.pattern_seq else None
+            for channel in range(pat.n_channels):
+                if wanted_channels is not None and channel not in wanted_channels:
+                    continue
+                for row in range(pat.n_rows):
+                    if wanted_rows is not None and row not in wanted_rows:
+                        continue
+                    note = pat.data[channel][row]
+                    text = note.period
+                    if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ:
+                        continue  # empty, off, cut, fade
+                    if wanted_instruments is not None:
+                        number = note.instrument_idx
+                        if number == 0 and first_pos is not None:
+                            number = self.get_note(first_pos, row, channel).instrument_idx
+                        if number not in wanted_instruments:
+                            continue
+                    index = int(text[2]) * 12 + Song.PERIOD_SEQ.index(text[:2]) + semitones
+                    if not lowest <= index <= highest:
+                        if out_of_range == 'skip':
+                            continue
+                        if out_of_range == 'raise':
+                            raise ValueError(
+                                f"Pattern {pattern_idx}, row {row}, channel {channel}: {text} moved by {semitones} "
+                                f"leaves the {self.file_extension.upper()} range C-{lo_octave} to B-{hi_octave} "
+                                f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
+                        index = min(max(index, lowest), highest)
+                    changes.append((note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
+        for note, text in changes:
+            note.period = text
+        if changes:
+            self._on_mutation()
+        return len(changes)
+
+    # Removing what the song does not use. Order: patterns first (their notes
+    # are what uses instruments and samples), then instruments, then samples.
+
+    def remove_unused_patterns(self) -> dict[int, int]:
+        """Remove the patterns no order plays and renumber the rest; return ``{old: new}`` (0-based).
+
+        A pattern counts as used when an order names it, including orders after the
+        end marker that S3M and IT keep (IT subsongs). The order list is renumbered
+        to match, so the song plays the same.
+        """
+        n = len(self.patterns)
+        raw = getattr(self, 'order_list_raw', None)
+        refs = list(self.pattern_seq) + [v for v in (raw or []) if v < ORDER_SKIP_MARKER]
+        used = sorted({p for p in refs if 0 <= p < n}) or list(range(min(n, 1)))
+        mapping = {old: new for new, old in enumerate(used)}
+        if len(used) == n:
+            return mapping
+        self.patterns = [self.patterns[old] for old in used]
+        self.pattern_seq = [mapping.get(p, p) for p in self.pattern_seq]  # missing patterns stay missing
+        if raw is not None:
+            self.order_list_raw = [mapping.get(v, v) if v < ORDER_SKIP_MARKER else v for v in raw]
+        names = getattr(self, 'pattern_names', None)  # IT pattern names, one per pattern
+        if names:
+            self.pattern_names = [names[old] if old < len(names) else '' for old in used]
+        self._patterns_renumbered(mapping)
+        self._on_mutation()
+        return mapping
+
+    def _patterns_renumbered(self, mapping: dict[int, int]) -> None:
+        """Hook for format-specific references to patterns after remove_unused_patterns."""
+
+    def _note_numbers_used(self, highest: int) -> list[int]:
+        """Sample/instrument numbers 1..highest that some note of a stored pattern names."""
+        found = {note.instrument_idx for pat in self.patterns for column in pat.data for note in column}
+        return sorted(v for v in found if 1 <= v <= highest)
+
+    def _renumber_notes(self, mapping: dict[int, int]) -> None:
+        """Rewrite every note's sample/instrument number through ``mapping``."""
+        for pat in self.patterns:
+            for column in pat.data:
+                for note in column:
+                    if note.instrument_idx in mapping:
+                        note.instrument_idx = mapping[note.instrument_idx]
+
+    def _compact_note_slots(self, slots: list, used: list[int], empty=None) -> tuple[list, dict[int, int]]:
+        """Keep the 1-based ``used`` slots, first to last; pad with ``empty()`` to the old size if given."""
+        mapping = {old: new for new, old in enumerate(used, start=1)}
+        kept = [slots[old - 1] for old in used]
+        if empty is not None:
+            kept += [empty() for _ in range(len(slots) - len(kept))]
+        return kept, mapping
+
+    # Fields that tune a sample (what keep_tuning=True keeps in replace_sample).
+    _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ()
+
+    def _replace_sample_data(self, target: Sample, source, keep_loop: bool, keep_tuning: bool, load_wav) -> None:
+        """Put new audio into ``target`` in place, keeping its other settings.
+
+        ``source`` is a WAV path, read with ``load_wav(path) -> sample``, or a
+        sample object of the same class. The name, volume, panning and the like
+        stay; the loop stays too when ``keep_loop`` (cut to the new length), and
+        the tuning when ``keep_tuning``. Since the sample object stays the same,
+        whatever refers to it (notes, instruments, keyboard maps) is unchanged.
+        """
+        if isinstance(source, Sample):
+            if type(source) is not type(target):
+                raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
+            new = source
+        elif isinstance(source, (str, os.PathLike)):
+            new = load_wav(os.fspath(source))
+        else:
+            raise TypeError(f"Expected a WAV path or a {type(target).__name__}, got {type(source).__name__}.")
+        n = len(new.waveform)
+        if n == 0:
+            raise ValueError("The new sample has no waveform data.")
+        for field in ('waveform', 'waveform_right', 'is_16bit', 'is_stereo'):
+            if hasattr(new, field):
+                setattr(target, field, copy.copy(getattr(new, field)))
+        if not keep_tuning:
+            for field in self._SAMPLE_TUNING_FIELDS:
+                setattr(target, field, getattr(new, field))
+        loops = (('repeat_point', 'repeat_len', 'loop_type'),
+                 ('sustain_loop_start', 'sustain_loop_len', 'sustain_loop_type'))
+        for start_field, len_field, type_field in loops:
+            if not hasattr(target, start_field):
+                continue
+            if keep_loop:
+                start, length = getattr(target, start_field), getattr(target, len_field)
+                if start >= n:
+                    start = length = 0
+                length = min(length, n - start)
+                if length == 0:
+                    start = 0
+                    if hasattr(target, type_field):
+                        setattr(target, type_field, Sample.LOOP_NONE)
+                setattr(target, start_field, start)
+                setattr(target, len_field, length)
+            else:
+                for field in (start_field, len_field, type_field):
+                    if hasattr(target, field):
+                        setattr(target, field, getattr(new, field, 0))
+        self._on_mutation()
+
     def swap_channels(self, ch1: int, ch2: int):
         """
         Swaps two channels: their columns in every pattern, and in S3M and IT
@@ -1493,6 +1742,65 @@ class Song(ABC):
         """
         self._check_range("volume", volume, 0, 64)
         self._write_named_effect(sequence_idx, channel, row, 'volume', volume)
+
+    # Volume-column commands: name -> (letter, {format: largest value}). The value
+    # is what the column stores: slides and vibrato are 0-15 in XM and 0-9 in IT;
+    # IT's tone portamento 0-9 picks a speed from a table (1, 4, 8, 16, 32, 64, 96,
+    # 128, 255), XM's is 0-15 (times 16).
+    VOLUME_COLUMN_COMMANDS: dict[str, tuple[str, dict[str, int]]] = {
+        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64}),
+        'panning': ('p', {'xm': 64, 'it': 64}),
+        'volume_slide_up': ('c', {'xm': 15, 'it': 9}),
+        'volume_slide_down': ('d', {'xm': 15, 'it': 9}),
+        'fine_volume_slide_up': ('a', {'xm': 15, 'it': 9}),
+        'fine_volume_slide_down': ('b', {'xm': 15, 'it': 9}),
+        'portamento_down': ('e', {'it': 9}),
+        'portamento_up': ('f', {'it': 9}),
+        'tone_portamento': ('g', {'xm': 15, 'it': 9}),
+        'vibrato_speed': ('u', {'xm': 15}),
+        'vibrato_depth': ('h', {'xm': 15, 'it': 9}),
+        'panning_slide_left': ('l', {'xm': 15}),
+        'panning_slide_right': ('r', {'xm': 15}),
+    }
+
+    @_effect_helper
+    def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0):
+        """Write a command into the cell's volume column, leaving the effect column as it is.
+
+        ``command`` is a name from ``VOLUME_COLUMN_COMMANDS`` (e.g. ``'vibrato_depth'``,
+        ``'panning'``, ``'volume_slide_up'``), or ``None`` to empty the column. XM and IT
+        have the full set (``vibrato_speed`` and the panning slides are XM only,
+        ``portamento_up`` / ``_down`` IT only); S3M only ``'volume'``; MOD has no
+        volume column. Panning is 0 (left) to 64 (right); XM stores 16 positions,
+        so it is rounded to a multiple of 4 (at most 60).
+        """
+        fmt = self.file_extension
+        note = self.get_note_raw(sequence_idx, row, channel)
+        if command is None:
+            if hasattr(note, 'vol_cmd'):
+                note.vol_cmd, note.vol_val = '', -1
+            elif hasattr(note, 'volume'):
+                note.volume = -1
+            else:
+                raise NotImplementedError(f"{fmt.upper()} cells have no volume column.")
+            self._on_mutation()
+            return
+        if command not in self.VOLUME_COLUMN_COMMANDS:
+            raise ValueError(f"Unknown volume-column command {command!r} "
+                             f"(expected one of {sorted(self.VOLUME_COLUMN_COMMANDS)}).")
+        letter, limits = self.VOLUME_COLUMN_COMMANDS[command]
+        if fmt not in limits:
+            have = sorted(name for name, (_, lim) in self.VOLUME_COLUMN_COMMANDS.items() if fmt in lim)
+            raise NotImplementedError(f"The {fmt.upper()} volume column has no {command!r} "
+                                      f"({'it has ' + ', '.join(have) if have else 'MOD has no volume column'}).")
+        self._check_range(f"{command} value", value, 0, limits[fmt])
+        if fmt == 's3m':
+            note.volume = value
+        else:
+            if fmt == 'xm' and letter == 'p':
+                value = min(15, round(value / 4)) * 4
+            note.vol_cmd, note.vol_val = letter, value
+        self._on_mutation()
 
     @_effect_helper
     def set_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int):

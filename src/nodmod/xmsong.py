@@ -36,6 +36,10 @@ def _require_pydub():
     return pydub
 
 
+
+# Number of fields a packed XM cell's flag byte announces (bits 0-4).
+_FIELD_COUNT = [bin(flags).count('1') for flags in range(32)]
+
 class XMSong(InstrumentMemoryMixin, Song):
     """
     XM (FastTracker 2 Extended Module) song format.
@@ -44,6 +48,10 @@ class XMSong(InstrumentMemoryMixin, Song):
     Each instrument can contain 0, 1, or many samples. Notes in XM files reference
     instruments by index, and the instrument determines which sample(s) to play.
     """
+
+    # Channels: FastTracker 2 plays up to 32; OpenMPT writes and plays XM files with up to 127.
+    MAX_CHANNELS = 127
+    FT2_CHANNELS = 32
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (1, 8)
@@ -73,8 +81,8 @@ class XMSong(InstrumentMemoryMixin, Song):
     @n_channels.setter
     def n_channels(self, n: int) -> None:
         """Resize all patterns to the requested XM channel count."""
-        if n < 1 or n > 32:
-            raise ValueError(f"Invalid channel count {n} (expected 1-32).")
+        if n < 1 or n > self.MAX_CHANNELS:
+            raise ValueError(f"Invalid channel count {n} (expected 1-{self.MAX_CHANNELS}).")
         self._n_channels = n
         for pat in self.patterns:
             if pat.n_channels < n:
@@ -110,8 +118,17 @@ class XMSong(InstrumentMemoryMixin, Song):
         self.flags = 0             # bit 0: 0 = Amiga frequency table, 1 = Linear frequency table
         self.default_speed = 6     # Default ticks per row
         self.default_tempo = 125   # Default BPM
-        self.n_channels = 8        # Number of channels (XM supports 2-32)
+        self.n_channels = 8        # Number of channels (1-MAX_CHANNELS)
         self.add_pattern()
+
+    def _all_samples(self) -> list:
+        return [smp for inst in self.instruments for smp in inst.samples]
+
+    def _view_restart_position(self) -> int | None:
+        return self.song_restart
+
+    def _tracker_text(self) -> str:
+        return self.tracker_name.rstrip(' \x00')
 
     def set_default_speed(self, speed: int) -> None:
         """Set the XM default speed in ticks per row.
@@ -164,7 +181,7 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         Resizing the channel count also resizes every pattern in the song.
 
-        :param n: New XM channel count in ``1..32``.
+        :param n: New XM channel count, 1-127 (FastTracker 2 plays up to 32; see ``MAX_CHANNELS``).
         """
         self.n_channels = n
         
@@ -258,7 +275,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             elif vol_cmd == 'h':  # vibrato depth
                 return 0xB0 + vol_val
             elif vol_cmd == 'p':  # set panning
-                return 0xC0 + (vol_val // 4)
+                return 0xC0 + min(15, vol_val // 4)
             elif vol_cmd == 'l':  # panning slide left
                 return 0xD0 + vol_val
             elif vol_cmd == 'r':  # panning slide right
@@ -299,6 +316,9 @@ class XMSong(InstrumentMemoryMixin, Song):
         data += self.song_restart.to_bytes(2, byteorder='little')
         
         # Number of channels (2 bytes)
+        if self.n_channels > self.FT2_CHANNELS:
+            warnings.warn(f"This XM has {self.n_channels} channels: FastTracker 2 plays only {self.FT2_CHANNELS} "
+                          "(OpenMPT and most modern players play them all).", UserWarning, stacklevel=2)
         data += self.n_channels.to_bytes(2, byteorder='little')
         
         # Number of patterns (2 bytes)
@@ -592,22 +612,30 @@ class XMSong(InstrumentMemoryMixin, Song):
         ``length`` is the size in bytes the header gives; bytes missing from
         ``raw`` (a file cut short) decode as silence.
         """
-        if is_16bit:
-            deltas = array.array('h', raw[:len(raw) // 2 * 2])
-            if sys.byteorder == 'big':
-                deltas.byteswap()  # stored little-endian
-            out = array.array('h', (((v + 0x8000) & 0xFFFF) - 0x8000 for v in itertools.accumulate(deltas)))
-            out.extend([0] * (length // 2 - len(out)))
-        else:
-            out = array.array('b', (((v + 0x80) & 0xFF) - 0x80 for v in itertools.accumulate(array.array('b', raw))))
-            out.extend([0] * (length - len(out)))
+        # The running sum wraps around (8 or 16 bits). Summing into 64-bit integers
+        # and keeping the low bytes of each does that without a Python-level loop.
+        width = 2 if is_16bit else 1
+        deltas = array.array('h' if is_16bit else 'b')
+        deltas.frombytes(raw[:len(raw) // width * width])
+        if is_16bit and sys.byteorder == 'big':
+            deltas.byteswap()  # stored little-endian
+        sums = array.array('q', itertools.accumulate(deltas))
+        if sys.byteorder == 'big':
+            sums.byteswap()  # so each value's low bytes come first
+        wide = sums.tobytes()
+        low = bytearray(len(sums) * width)
+        for i in range(width):
+            low[i::width] = wide[i::8]
+        out = array.array('h' if is_16bit else 'b')
+        out.frombytes(bytes(low))
+        if is_16bit and sys.byteorder == 'big':
+            out.byteswap()
+        out.extend([0] * (length // width - len(out)))
         return out
 
     def _empty_pattern(self, n_rows: int) -> Pattern:
         """Return a pattern of empty XM cells with the song's channel count."""
-        pat = Pattern(n_rows, self.n_channels)
-        pat.data = [[XMNote() for _ in range(n_rows)] for _ in range(self.n_channels)]
-        return pat
+        return Pattern(n_rows, self.n_channels, XMNote)
 
     @staticmethod
     def _padding_byte(field: bytes) -> int:
@@ -672,8 +700,9 @@ class XMSong(InstrumentMemoryMixin, Song):
 
             # number of channels
             n_channels = int.from_bytes(data[68:70], byteorder='little', signed=False)
-            if not 1 <= n_channels <= 32:
-                raise NotImplementedError(f"Invalid XM channel count {n_channels} (XM supports 1-32).")
+            if not 1 <= n_channels <= self.MAX_CHANNELS:
+                raise NotImplementedError(
+                    f"Invalid XM channel count {n_channels} (nodmod supports 1-{self.MAX_CHANNELS}, as OpenMPT).")
             self.n_channels = n_channels
 
             # number of instruments (note : some instruments may be empty)
@@ -879,14 +908,10 @@ class XMSong(InstrumentMemoryMixin, Song):
                 if chunk_end > len(pattern_data):
                     self.load_warnings.append(f"The file ends inside pattern {p}; the rest of it is empty.")
                 chunk = pattern_data[chunk_start:chunk_end]
-                pos = 0
-
-                def next_byte() -> int:
-                    # Bytes past the packed size read as 0, as in FT2 and OpenMPT.
-                    nonlocal pos
-                    value = chunk[pos] if pos < len(chunk) else 0
-                    pos += 1
-                    return value
+                chunk_len = len(chunk)
+                pos = 0  # where the next cell starts
+                # A cell is at most 5 bytes; bytes past the packed size read as 0, as in FT2 and OpenMPT.
+                next_byte = iter(bytes(chunk) + bytes(5)).__next__
 
                 # Cells are stored row by row: every channel of row 0, then row 1, ...
                 # Each starts with a byte: with bit 7 set, it says which fields follow
@@ -894,14 +919,16 @@ class XMSong(InstrumentMemoryMixin, Song):
                 # it is the note and all four other fields follow.
                 for r in range(n_rows):
                     for c in range(self.n_channels):
-                        if pos >= len(chunk):
+                        if pos >= chunk_len:
                             break
                         packed_byte = next_byte()
                         if packed_byte & 0x80:
                             flags = packed_byte
+                            pos += 1 + _FIELD_COUNT[flags & 0x1F]
                             note_byte = next_byte() if flags & 0x01 else None
                         else:
                             flags = 0x1E
+                            pos += 5
                             note_byte = packed_byte
                         period = get_period(note_byte, p, r, c) if note_byte is not None else ''
                         instrument = get_instrument(next_byte(), p, r, c) if flags & 0x02 else 0
@@ -1265,8 +1292,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         """
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        if self.n_channels + count > 32:
-            raise ValueError(f"Too many channels: {self.n_channels + count} (XM supports 1-32).")
+        if self.n_channels + count > self.MAX_CHANNELS:
+            raise ValueError(f"Too many channels: {self.n_channels + count} (XM supports 1-{self.MAX_CHANNELS}).")
         for pat in self.patterns:
             for _ in range(count):
                 pat.data.append([XMNote() for _ in range(pat.n_rows)])
@@ -1612,6 +1639,39 @@ class XMSong(InstrumentMemoryMixin, Song):
             raise IndexError(f"Invalid instrument index {inst_idx} (expected 1-{len(self.instruments)}).")
         self.instruments[inst_idx - 1] = Instrument()
 
+    def remove_unused_instruments(self) -> dict[int, int]:
+        """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
+
+        Notes are renumbered to match. An instrument counts as used when a note in
+        any stored pattern names it (call ``remove_unused_patterns()`` first to
+        count only the patterns the song plays).
+        """
+        used = self._note_numbers_used(len(self.instruments))
+        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
+        self._renumber_notes(mapping)
+        self._on_mutation()
+        return mapping
+
+    def remove_unused_samples(self) -> dict[tuple[int, int], int]:
+        """Remove the samples of each instrument that its sample map never plays.
+
+        Returns ``{(instrument_idx, old_sample_idx): new_sample_idx}`` (1-based) for
+        the samples kept; sample maps are renumbered to match.
+        """
+        mapping: dict[tuple[int, int], int] = {}
+        for inst_idx, inst in enumerate(self.instruments, start=1):
+            if not inst.samples:
+                continue
+            sample_map = inst.sample_map or [0] * 96
+            used = sorted({v for v in sample_map if 0 <= v < len(inst.samples)})
+            renumber = {old: new for new, old in enumerate(used)}
+            inst.samples = [inst.samples[old] for old in used]
+            if inst.sample_map:
+                inst.sample_map = [renumber.get(v, v) for v in inst.sample_map]
+            mapping.update({(inst_idx, old + 1): new + 1 for old, new in renumber.items()})
+        self._on_mutation()
+        return mapping
+
     def add_sample(self, inst_idx: int, sample: XMSample) -> int:
         """
         Adds a sample to an instrument and returns its 1-based sample index within that instrument.
@@ -1672,14 +1732,58 @@ class XMSong(InstrumentMemoryMixin, Song):
     def _tuning_for_rate(rate: float) -> tuple[int, int]:
         """Return the ``(relative_note, finetune)`` that plays C-5 at ``rate`` Hz (finetune: 1/128 semitone)."""
         units = round(12 * 128 * math.log2(rate / XMSong.BASE_RATE))  # in 1/128 semitones
+        units = max(-96 * 128 - 64, min(95 * 128 + 63, units))  # the range XM can store
         relative_note, finetune = divmod(units + 64, 128)  # finetune -64..63 around the note
-        finetune -= 64
-        return max(-96, min(95, relative_note)), finetune
+        return relative_note, finetune - 64
 
     @staticmethod
     def _rate_for_tuning(relative_note: int, finetune: int) -> int:
         """Return the rate in Hz at which a note C-5 plays a sample with this tuning."""
         return round(XMSong.BASE_RATE * 2 ** ((relative_note + finetune / 128) / 12))
+
+    def set_sample_rate(self, inst_idx: int, sample_idx: int, hz: float) -> None:
+        """Tune a sample so the note ``C-5`` plays it at ``hz`` (sets its relative note and finetune).
+
+        XM stores no sample rate: pitch is a transpose (``relative_note``) plus a
+        finetune in 1/128 semitone, relative to 8363 Hz. The nearest tuning is
+        used, so :meth:`get_sample_rate` can differ from ``hz`` by up to 1/256 semitone.
+
+        :raises ValueError: ``hz`` is outside what XM can express (about 33 Hz to 2 MHz).
+        """
+        if isinstance(hz, bool) or not isinstance(hz, (int, float)) or not hz > 0:
+            raise ValueError(f"Invalid sample rate {hz!r} (expected a positive number of Hz).")
+        semitones = 12 * math.log2(hz / self.BASE_RATE)
+        if not -96.5 <= semitones < 95.5:
+            raise ValueError(f"Sample rate {hz} Hz is outside the XM range "
+                             f"({self._rate_for_tuning(-96, -64)}-{self._rate_for_tuning(95, 63)} Hz).")
+        smp = self.get_sample(inst_idx, sample_idx)
+        smp.relative_note, smp.finetune = self._tuning_for_rate(hz)
+
+    def get_sample_rate(self, inst_idx: int, sample_idx: int) -> int:
+        """Return the rate in Hz at which the note ``C-5`` plays a sample (from its relative note and finetune)."""
+        smp = self.get_sample(inst_idx, sample_idx)
+        return self._rate_for_tuning(smp.relative_note, smp.finetune)
+
+    _SAMPLE_TUNING_FIELDS = ('relative_note', 'finetune')
+
+    def replace_sample(self, inst_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
+                       keep_tuning: bool = False) -> None:
+        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
+
+        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
+            new sample's (none, for a WAV).
+        :param keep_tuning: Keep the tuning (``relative_note`` and ``finetune``); ``False`` (default) tunes it to the
+            WAV's rate, so the new audio plays at its own pitch.
+        """
+        target = self.get_sample(inst_idx, sample_idx)
+
+        def load(path: str) -> XMSample:
+            scratch = XMSong()
+            inst = scratch.new_instrument("")
+            return scratch.get_sample(inst, scratch.load_sample(inst, path))
+
+        self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
 
     def load_sample(self, inst_idx: int, fname: str) -> int:
         """
@@ -2006,11 +2110,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows}. XM supports 1-256 rows.")
         
-        # Create pattern with XMNote objects
-        pat = Pattern(n_rows, self.n_channels)
-        for c in range(self.n_channels):
-            for r in range(n_rows):
-                pat.data[c][r] = XMNote()
+        pat = self._empty_pattern(n_rows)
         
         self.patterns.append(pat)
         n = len(self.patterns) - 1

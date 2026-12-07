@@ -158,3 +158,43 @@ def test_unnamed_characters_for_lettered_commands_become_letters() -> None:
     assert_true(s3m.get_note_raw(0, 0, 0).effect == 'A03', "S3M command 1 is stored as A")
     s3m.set_effect(0, 0, 1, chr(0xE000 + 0x42) + '01')
     assert_true(s3m.get_note_raw(0, 1, 0).effect == chr(0xE042) + '01', "commands past Z stay unnamed")
+
+
+def test_song_view_has_the_same_fields_in_every_format() -> None:
+    mod = MODSong()
+    mod.set_default_tempo(150)
+    v = mod.view()
+    assert_true((v.default_speed, v.default_tempo, v.restart_position, v.n_instruments) == (6, 150, 0, 0), f"MOD {v}")
+    xm = XMSong()
+    xm.set_default_speed(4)
+    xm.set_song_restart(0)
+    v = xm.view()
+    assert_true((v.default_speed, v.restart_position, v.tracker) == (4, 0, xm.tracker_name.rstrip()), f"XM {v}")
+    s3m = S3MSong()
+    v = s3m.view()
+    assert_true(v.tracker == "Scream Tracker 3.20" and v.restart_position is None, f"S3M {v}")
+    it = ITSong()
+    it.load_sample_from_raw([0.1] * 10, 1)
+    it.set_note(0, 0, 0, 1, 'C-5')
+    v = it.view()
+    assert_true((v.tracker, v.n_samples, v.n_used_samples) == ("Impulse Tracker 2.14", 1, 1), f"IT {v}")
+
+
+def test_playback_rows_with_cells_follow_the_played_order() -> None:
+    song = XMSong()
+    song.set_n_channels(2)
+    song.new_instrument("a")
+    song.new_instrument("b")
+    song.add_pattern()
+    song.add_pattern()
+    song.set_sequence([1, 0, 2, 0])
+    song.set_note(0, 0, 0, 1, 'C-5')   # pattern 1: instrument 1
+    song.set_note(2, 0, 0, 2, 'E-5')   # pattern 2: instrument 2
+    song.set_note(1, 0, 4, 0, 'D-5')   # pattern 0: a note without an instrument number
+    rows = list(song.iter_playback_rows(include_cells=True))
+    bare = [r.cells[0].instrument_idx for r in rows if r.pattern_idx == 0 and r.row == 4]
+    assert_true(bare == [1, 2], f"the bare note plays the channel's last instrument in played order: {bare}")
+    raw = [r.cells[0].instrument_idx for r in song.iter_playback_rows(include_cells=True, resolved=False)
+           if r.pattern_idx == 0 and r.row == 4]
+    assert_true(raw == [0, 0], "resolved=False gives the stored number")
+    assert_true(all(r.cells == () for r in song.iter_playback_rows()), "no cells unless asked")

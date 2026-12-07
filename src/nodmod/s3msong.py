@@ -7,6 +7,7 @@ import array
 import os
 import struct
 import sys
+import wave
 
 from nodmod import Pattern
 from nodmod import S3MNote
@@ -75,6 +76,18 @@ class S3MSong(InstrumentMemoryMixin, Song):
     @default_tempo.setter
     def default_tempo(self, value: int) -> None:
         self.initial_tempo = value
+
+    # Tracker IDs in the high nibble of the "created with" field (as OpenMPT reads them).
+    _TRACKERS = {1: "Scream Tracker", 2: "Imago Orpheus", 3: "Impulse Tracker", 4: "Schism Tracker",
+                 5: "OpenMPT", 6: "BeRoTracker", 7: "CreamTracker"}
+
+    def _tracker_text(self) -> str:
+        name = self._TRACKERS.get(self.tracker_version >> 12)
+        if name is None:
+            return f"unknown tracker 0x{self.tracker_version:04X}"
+        if name in ("Scream Tracker", "Impulse Tracker"):
+            return f"{name} {(self.tracker_version >> 8) & 0x0F}.{self.tracker_version & 0xFF:02X}"
+        return name
 
     @property
     def file_extension(self) -> str:
@@ -159,9 +172,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     def _new_pattern(self) -> Pattern:
         """Create a new empty S3M pattern using S3M note objects."""
-        pat = Pattern(self.ROWS, self.n_channels)
-        pat.data = [[S3MNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
-        return pat
+        return Pattern(self.ROWS, self.n_channels, S3MNote)
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         raw1, raw2 = self.compact_to_raw_channel[ch1], self.compact_to_raw_channel[ch2]
@@ -776,6 +787,37 @@ class S3MSong(InstrumentMemoryMixin, Song):
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
         return not self.channel_settings[self.compact_to_raw_channel[channel]] & 0x80
 
+    def set_default_channel_panning(self, channel: int, panning: int | None) -> None:
+        """Set a channel's panning at the start of the song: 0 (left) to 64 (right), as in IT.
+
+        S3M stores 16 positions, so the value is rounded to the nearest one.
+        ``None`` gives the channel back its default (left or right side, from its
+        channel setting). The panning table is written on save once one is set.
+        """
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
+        if len(self.default_panning) != 32:
+            self.default_panning = [0] * 32  # entries without 0x20 mean "the default"
+        raw = self.compact_to_raw_channel[channel]
+        if panning is None:
+            self.default_panning[raw] &= ~0x20 & 0xFF
+        else:
+            self._check_range("channel panning", panning, 0, 64)
+            self.default_panning[raw] = 0x20 | round(panning * 15 / 64)
+        self.default_pan_flag = 252
+
+    def set_default_speed(self, speed: int) -> None:
+        """Set the speed (ticks per row, 1-255) the song starts with."""
+        self._check_range("speed", speed, 1, 255)
+        self.initial_speed = speed
+        self._on_mutation()
+
+    def set_default_tempo(self, bpm: int) -> None:
+        """Set the tempo in BPM (33-255, Scream Tracker 3's range) the song starts with."""
+        self._check_range("tempo", bpm, 33, 255)
+        self.initial_tempo = bpm
+        self._on_mutation()
+
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, instruments and channel effects in every pattern.
 
@@ -857,6 +899,192 @@ class S3MSong(InstrumentMemoryMixin, Song):
             raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.MAX_SAMPLES}).")
         self.samples[sample_idx - 1] = sample
         self._update_n_actual_samples()
+
+    # Sample editing. S3M has 99 fixed sample slots (1-99); a note plays the
+    # sample whose number it carries. A sample's rate (``c2spd``) is the rate
+    # the note C-4 plays it at (S3M note names, see the README).
+
+    def _free_slot(self, sample_idx: int | None) -> int:
+        """Return ``sample_idx`` after checking it, or the first empty slot."""
+        if sample_idx is not None:
+            self.get_sample(sample_idx)
+            return sample_idx
+        for idx, sample in enumerate(self.samples, start=1):
+            if len(sample.waveform) == 0 and sample.instrument_type in (0, 1):
+                return idx
+        raise ValueError(f"All {self.MAX_SAMPLES} sample slots are used.")
+
+    def _store_sample(self, sample: S3MSample, sample_idx: int | None) -> int:
+        idx = self._free_slot(sample_idx)
+        self.samples[idx - 1] = sample
+        self._update_n_actual_samples()
+        self._on_mutation()
+        return idx
+
+    def load_sample(self, fname: str, sample_idx: int | None = None, name: str | None = None) -> int:
+        """Load a PCM WAV file (8/16/24/32-bit) into a sample slot and return its 1-based index.
+
+        The WAV's sample rate becomes the sample's ``c2spd``, so the note ``C-4``
+        plays it at its original pitch. Stereo files are mixed down to mono
+        (nodmod writes mono S3M samples), and 24- and 32-bit audio is reduced to 16 bits.
+
+        :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
+        :param name: Sample name (at most 28 characters); defaults to the file name.
+        """
+        try:
+            with wave.open(fname, 'rb') as wav:
+                n_channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
+                frames = wav.readframes(wav.getnframes())
+        except wave.Error as exc:
+            raise ValueError(f"Cannot read {fname!r} as a PCM WAV file: {exc}.") from exc
+        if n_channels not in (1, 2):
+            raise ValueError(f"{fname!r} has {n_channels} channels; expected mono or stereo.")
+        if width == 1:
+            pcm = array.array('b', bytes(b ^ 0x80 for b in frames))  # unsigned -> signed
+        else:
+            if width > 2:  # keep the two most significant bytes of each little-endian value
+                frames = b''.join(frames[i + width - 2:i + width] for i in range(0, len(frames), width))
+            pcm = array.array('h')
+            pcm.frombytes(frames)
+            if sys.byteorder == 'big':
+                pcm.byteswap()
+        if n_channels == 2:
+            pcm = array.array(pcm.typecode, ((a + b) // 2 for a, b in zip(pcm[0::2], pcm[1::2])))
+        sample = S3MSample()
+        sample.instrument_type = 1
+        sample.name = os.path.splitext(os.path.basename(fname))[0][:28] if name is None else name
+        sample.filename = os.path.basename(fname)[:12]
+        sample.is_16bit = width > 1
+        sample.c2spd = rate
+        sample.volume = 64
+        sample.waveform = pcm
+        return self._store_sample(sample, sample_idx)
+
+    def load_sample_from_raw(
+        self,
+        raw: bytes | bytearray | list[float] | tuple[float, ...],
+        sample_width: int,
+        c2spd: int = 8363,
+        name: str = "",
+        sample_idx: int | None = None,
+    ) -> int:
+        """Create a sample from raw mono PCM and return its 1-based index.
+
+        :param raw: Signed little-endian PCM bytes, or floats in ``[-1.0, 1.0]``.
+        :param sample_width: 1 (8-bit) or 2 (16-bit).
+        :param c2spd: Rate in Hz the note ``C-4`` plays the sample at.
+        :param name: Sample name (at most 28 characters).
+        :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
+        """
+        if sample_width not in (1, 2):
+            raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
+        self._check_range("c2spd", c2spd, 1, 0xFFFFFFFF)
+        typecode, peak = ('b', 127) if sample_width == 1 else ('h', 32767)
+        if isinstance(raw, (list, tuple)):
+            pcm = array.array(typecode, (int(max(-1.0, min(1.0, v)) * peak) for v in raw))
+        else:
+            pcm = array.array(typecode)
+            pcm.frombytes(bytes(raw))
+            if sample_width == 2 and sys.byteorder == 'big':
+                pcm.byteswap()
+        sample = S3MSample()
+        sample.instrument_type = 1
+        sample.name = name
+        sample.is_16bit = sample_width == 2
+        sample.c2spd = c2spd
+        sample.volume = 64
+        sample.waveform = pcm
+        return self._store_sample(sample, sample_idx)
+
+    def save_sample(self, sample_idx: int, fname: str) -> None:
+        """Write a sample to a mono WAV file at its ``c2spd`` (the rate of the note C-4)."""
+        smp = self.get_sample(sample_idx)
+        if len(smp.waveform) == 0:
+            raise ValueError(f"Sample {sample_idx} has no waveform data.")
+        if smp.is_16bit:
+            pcm = array.array('h', smp.waveform)
+            if sys.byteorder == 'big':
+                pcm.byteswap()
+            data = pcm.tobytes()
+        else:
+            data = bytes(b ^ 0x80 for b in array.array('b', smp.waveform).tobytes())  # signed -> unsigned
+        with wave.open(fname, 'wb') as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2 if smp.is_16bit else 1)
+            wav.setframerate(max(1, smp.c2spd))
+            wav.writeframes(data)
+
+    _SAMPLE_TUNING_FIELDS = ('c2spd',)
+
+    def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
+        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
+
+        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
+            new sample's (none, for a WAV).
+        :param keep_tuning: Keep the tuning (``c2spd``); ``False`` (default) tunes it to the
+            WAV's rate, so the new audio plays at its own pitch.
+        """
+        target = self.get_sample(sample_idx)
+        if target.instrument_type not in (0, 1):
+            raise ValueError(f"Sample {sample_idx} is an Adlib instrument, not a PCM sample.")
+
+        def load(path: str) -> S3MSample:
+            scratch = S3MSong()
+            return scratch.get_sample(scratch.load_sample(path, 1))
+
+        self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+        target.instrument_type = 1
+        self._update_n_actual_samples()
+
+    def remove_unused_samples(self) -> dict[int, int]:
+        """Empty the samples no note names and move the rest to the front; return ``{old: new}``.
+
+        Notes are renumbered to match. A sample counts as used when a note in any
+        stored pattern names it (call ``remove_unused_patterns()`` first to count
+        only the patterns the song plays).
+        """
+        used = self._note_numbers_used(self.MAX_SAMPLES)
+        self.samples, mapping = self._compact_note_slots(self.samples, used, S3MSample)
+        self._renumber_notes(mapping)
+        self._update_n_actual_samples()
+        self._on_mutation()
+        return mapping
+
+    def remove_sample(self, sample_idx: int) -> None:
+        """Empty a sample slot. Other slots keep their numbers, so notes still play the same samples."""
+        self.get_sample(sample_idx)
+        self.samples[sample_idx - 1] = S3MSample()
+        self._update_n_actual_samples()
+        self._on_mutation()
+
+    def set_sample_name(self, sample_idx: int, name: str) -> None:
+        """Rename a sample (at most 28 characters)."""
+        if len(name) > 28:
+            raise ValueError(f"Sample name {name!r} is longer than 28 characters.")
+        self.get_sample(sample_idx).name = name
+
+    def set_sample_volume(self, sample_idx: int, volume: int) -> None:
+        """Set the volume notes start with when they use this sample, 0-64."""
+        self._check_range("sample volume", volume, 0, 64)
+        self.get_sample(sample_idx).volume = volume
+
+    def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
+        """Loop the sample from ``start`` for ``length`` samples (forward; S3M has no other loop). ``length`` 0 turns it off."""
+        smp = self.get_sample(sample_idx)
+        if start < 0 or length < 0 or start + length > len(smp.waveform):
+            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
+        smp.repeat_point, smp.repeat_len = (start, length) if length else (0, 0)
+
+    def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
+        """Set the rate in Hz the note ``C-4`` plays the sample at (S3M's "C2 speed"); it tunes the sample."""
+        self._check_range("c2spd", c2spd, 1, 0xFFFFFFFF)
+        self.get_sample(sample_idx).c2spd = c2spd
+        self._on_mutation()
+
+    def get_sample_rate(self, sample_idx: int) -> int:
+        """Return the rate in Hz the note ``C-4`` plays the sample at (its c2spd)."""
+        return self.get_sample(sample_idx).c2spd
 
     def _load_pcm_instruments(self, data: bytes, fname: str) -> None:
         """Load PCM instrument headers and sample bodies from an S3M file image."""

@@ -1,4 +1,4 @@
-"""Support for loading, editing, and saving classic 4-channel MOD modules."""
+"""Support for loading, editing, and saving MOD modules: ProTracker's 4 channels, and 1-32 channel variants."""
 
 from __future__ import annotations
 from nodmod import Song
@@ -10,6 +10,8 @@ import array
 import copy
 import struct
 from .playback import TimingSetup, simulate
+from .probe import mod_tag_channels
+from . import soundtracker as _stk
 from .views import CellView, PlaybackRowView, RowView
 
 __all__ = ['MODSong']
@@ -40,7 +42,8 @@ class MODSong(Song):
 
 
     ROWS = 64
-    CHANNELS = 4
+    CHANNELS = 4        # ProTracker's channel count, and new songs'
+    MAX_CHANNELS = 32   # the most a MOD format tag can name (32CH)
     SAMPLES = 31
     MAX_SAMPLE_BYTES = 2 * 65535  # sample lengths are stored in 16-bit words
     PAL_CLOCK = 7093789.2  # Hz, classic Amiga PAL clock used by ProTracker-style MOD timing and period math.
@@ -69,8 +72,8 @@ class MODSong(Song):
 
     @property
     def n_channels(self) -> int:
-        """MOD songs always expose four channels, even if the pattern pool is empty."""
-        return self.CHANNELS
+        """Number of channels: 4 for ProTracker modules, 1-32 for multi-channel ones (``6CHN``, ``8CHN``, ``16CH``, ...)."""
+        return self._n_channels
 
     @property
     def file_extension(self) -> str:
@@ -84,6 +87,7 @@ class MODSong(Song):
         """
         super().__init__()
 
+        self._n_channels = MODSong.CHANNELS
         self.patterns = [Pattern(n_rows=MODSong.ROWS, n_channels=MODSong.CHANNELS)]
         self.pattern_seq = [0]
         
@@ -93,6 +97,11 @@ class MODSong(Song):
         self.n_actual_samples = 0  # The number of non-empty samples present in the song.
         self._restart_position_raw = 127
         self._magic = "M.K."  # format tag read from the file; decides the old-timing heuristic
+        # 15-sample Soundtracker modules (no tag): the version OpenMPT's heuristics
+        # guess, and whether Exy cells are auto volume slides. None for 31-sample MODs.
+        self._stk_version: int | None = None
+        self._stk_auto_slides = False
+        self._stk_order_tail = b''  # orders past the song length, kept for saving
         # Problems found while loading a damaged file (parts that are missing or cut short).
         self.load_warnings: list[str] = []
 
@@ -113,6 +122,9 @@ class MODSong(Song):
     def _on_mutation(self) -> None:
         """Invalidate MOD resolved-sample caches after note/sequence mutations."""
         self._resolution_version += 1
+
+    def _resolve_cell_instrument(self, raw_sample: int, period: str, latched_sample: int) -> tuple[int, int]:
+        return self._resolve_effective_sample(raw_sample, period, latched_sample)
 
     @staticmethod
     def _resolve_effective_sample(raw_sample: int, period: str, latched_sample: int) -> tuple[int, int]:
@@ -135,7 +147,7 @@ class MODSong(Song):
         """Build or reuse the sequence-scope effective-sample cache."""
         if self._resolved_sequence_cache_version == self._resolution_version:
             return
-        latched = [0] * MODSong.CHANNELS
+        latched = [0] * self.n_channels
         cells: dict[tuple[int, int, int], int] = {}
         seen: set[int] = set()
         first_use: list[int] = []
@@ -144,7 +156,7 @@ class MODSong(Song):
             if pattern_idx < 0 or pattern_idx >= len(self.patterns):
                 continue
             pat = self.patterns[pattern_idx]
-            n_channels = min(pat.n_channels, MODSong.CHANNELS)
+            n_channels = min(pat.n_channels, self.n_channels)
             for row in range(pat.n_rows):
                 for channel in range(n_channels):
                     note = pat.data[channel][row]
@@ -170,7 +182,7 @@ class MODSong(Song):
         if self._resolved_reachable_cache_version == self._resolution_version:
             return
         played_rows = tuple(self.iter_playback_rows())
-        latched = [0] * MODSong.CHANNELS
+        latched = [0] * self.n_channels
         cells: dict[tuple[int, int], int] = {}
         seen: set[int] = set()
         first_use: list[int] = []
@@ -183,7 +195,7 @@ class MODSong(Song):
             row = played_row.row
             if row < 0 or row >= pat.n_rows:
                 continue
-            n_channels = min(pat.n_channels, MODSong.CHANNELS)
+            n_channels = min(pat.n_channels, self.n_channels)
             for channel in range(n_channels):
                 note = pat.data[channel][row]
                 raw_sample = int(getattr(note, 'instrument_idx', 0))
@@ -233,6 +245,10 @@ class MODSong(Song):
         new_song.n_actual_samples = self.n_actual_samples
         new_song._restart_position_raw = self._restart_position_raw
         new_song._magic = self._magic
+        new_song._n_channels = self._n_channels
+        new_song._stk_version = self._stk_version
+        new_song._stk_auto_slides = self._stk_auto_slides
+        new_song._stk_order_tail = self._stk_order_tail
 
         return new_song
 
@@ -249,6 +265,87 @@ class MODSong(Song):
         if value == 127:
             return None
         return value
+
+    def _view_restart_position(self) -> int | None:
+        return self._played_restart()
+
+    def _played_restart(self) -> int:
+        """The order playback restarts at, as OpenMPT reads the header byte."""
+        if self._stk_version is not None:
+            return 0  # Soundtracker's byte is a tempo
+        restart = self._restart_position_raw
+        if restart > len(self.pattern_seq) - 1 or restart == 0x78:
+            return 0  # 0x78 is Soundtracker's tempo byte, 127 means "none"
+        return restart
+
+    # MOD has no header speed or tempo: a song starts at speed 6, tempo 125, and
+    # `Fxx` effects on its first row set other values.
+
+    @property
+    def default_speed(self) -> int:
+        """Ticks per row the song starts with (6 unless the first row sets another with ``Fxx``)."""
+        first = next(self.iter_playback_rows(), None)
+        return first.speed if first is not None else 6
+
+    @property
+    def default_tempo(self) -> int:
+        """Tempo (BPM) the song starts with (125 unless the first row sets another with ``Fxx``)."""
+        first = next(self.iter_playback_rows(), None)
+        return round(first.tempo) if first is not None else 125
+
+    def set_default_speed(self, speed: int) -> None:
+        """Make the song start at ``speed`` ticks per row (1-31) with an ``Fxx`` on its first row.
+
+        See :meth:`set_default_tempo`.
+        """
+        self._refuse_soundtracker("set_default_speed")
+        self._set_first_row_f(speed, 1, 31, "speed")
+
+    def _patterns_renumbered(self, mapping: dict[int, int]) -> None:
+        # Orders past a Soundtracker song's length: keep those whose pattern stays.
+        if self._stk_order_tail:
+            tail = []
+            for order in self._stk_order_tail:
+                if order not in mapping:
+                    break
+                tail.append(mapping[order])
+            self._stk_order_tail = bytes(tail)
+
+    def _refuse_soundtracker(self, what: str) -> None:
+        if self._stk_version is not None:
+            raise NotImplementedError(f"{what}: Soundtracker effects differ from ProTracker's; "
+                                      "call convert_to_31_samples() first.")
+
+    def _tracker_text(self) -> str:
+        return self.soundtracker_version or ''
+
+    def set_default_tempo(self, bpm: int) -> None:
+        """Make the song start at ``bpm`` (32-255) with an ``Fxx`` on its first row.
+
+        MOD files store no starting speed or tempo, so this writes the effect on
+        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
+        the tempo there, or uses the first channel with an empty effect. That
+        pattern sets the tempo again each time it is played.
+
+        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds another effect.
+        :raises NotImplementedError: A 15-sample Soundtracker module (see :meth:`convert_to_31_samples`).
+        """
+        self._refuse_soundtracker("set_default_tempo")
+        self._set_first_row_f(bpm, 32, 255, "tempo")
+
+    def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+            raise ValueError(f"Invalid MOD {what} {value!r} (expected {lo}-{hi}).")
+        pat = self._get_sequence_pattern(0)
+        same_kind = [ch for ch in range(pat.n_channels)
+                     if pat.data[ch][0].effect[:1] == 'F' and lo <= int(pat.data[ch][0].effect[1:], 16) <= hi]
+        free = [ch for ch in range(pat.n_channels) if pat.data[ch][0].effect == '']
+        if not same_kind and not free:
+            raise ValueError(f"Row 0 of the first pattern has an effect on every channel; "
+                             f"free one to set the starting {what}.")
+        channel = same_kind[-1] if same_kind else free[0]  # with several, the rightmost acts last
+        pat.data[channel][0].effect = f"F{value:02X}"
+        self._on_mutation()
 
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set MOD restart position as normalized value or raw header byte."""
@@ -289,7 +386,7 @@ class MODSong(Song):
         with (open(fname, 'rb') as mod_file):
 
             data = bytearray(mod_file.read())
-            if len(data) < 1084:
+            if len(data) < 1084 and not _stk.looks_like_soundtracker(data):
                 raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
 
             def _decode_header_bytes(raw: bytes) -> str:
@@ -300,11 +397,26 @@ class MODSong(Song):
             self.songname = _decode_header_bytes(bytes(data[:20])).rstrip('\x00')
 
             magic_string = _decode_header_bytes(data[1080:1080 + 4])
-            accepted_magic = {"M.K.", "M!K!", "FLT4"}  # 4-channel variants
-            if magic_string not in accepted_magic:  # non-standard mod file
+            n_channels = mod_tag_channels(magic_string)
+            if n_channels is None and _stk.looks_like_soundtracker(data):
+                self._load_soundtracker(data)
+                if metadata_from_filename:
+                    self.artist, self.songname = Song.artist_songname_from_filename(fname)
+                self._on_mutation()
+                if verbose:
+                    print('done.')
+                return
+            self._stk_version = None
+            self._stk_auto_slides = False
+            self._stk_order_tail = b''
+            if n_channels is None:  # non-standard mod file
                 raise NotImplementedError(f"Not a supported MOD file: the format tag at byte 1080 is {magic_string!r} "
-                                          "(supported: 'M.K.', 'M!K!', 'FLT4', i.e. 4-channel 31-sample MODs).")
+                                          "(supported: 31-sample MODs tagged M.K., M!K!, M&K!, N.T., FLT4, FLT8, "
+                                          "OKTA, OCTA, CD61, CD81, xCHN, xxCH, xxCN or TDZx).")
             self._magic = magic_string
+            self._n_channels = n_channels
+            flt8 = magic_string in ('FLT8', 'EXO8')  # StarTrekker: each pattern is two 4-channel halves
+            pattern_bytes = MODSong.ROWS * n_channels * 4
 
             # ----------------------------
             # Load pattern preamble data
@@ -314,19 +426,23 @@ class MODSong(Song):
             self._restart_position_raw = data[951]
             self.pattern_seq = [0] * song_length
 
+            orders = list(data[952:952 + 128])
+            if flt8:
+                # FLT8 orders name 4-channel halves: 0, 2, 4, ... (values from 128 are not patterns)
+                orders = [x // 2 if x < 128 else x for x in orders]
             for p in range(song_length):
-                self.pattern_seq[p] = data[952 + p]
+                self.pattern_seq[p] = orders[p]
 
             # The file stores patterns 0 to the highest one the order table names. Like
             # OpenMPT, count all 128 entries (entries past the song length can name
             # "hidden" patterns), unless the file size fits only the patterns the song uses.
             used_patterns = max(self.pattern_seq, default=0) + 1
-            listed_patterns = max((x for x in data[952:952 + 128] if x < 128), default=0) + 1
+            listed_patterns = max((x for x in orders if x < 128), default=0) + 1
             sample_bytes = sum(2 * int.from_bytes(data[42 + i * 30:44 + i * 30], byteorder='big', signed=False)
                                for i in range(MODSong.SAMPLES))
-            fits_used = len(data) & ~1 == 1084 + used_patterns * 1024 + sample_bytes  # (odd sizes: a stray byte)
+            fits_used = len(data) & ~1 == 1084 + used_patterns * pattern_bytes + sample_bytes  # (odd sizes: a stray byte)
             n_unique_patterns = used_patterns if fits_used else listed_patterns
-            if 1084 + n_unique_patterns * 1024 > len(data):
+            if 1084 + n_unique_patterns * pattern_bytes > len(data):
                 self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
             
             self.patterns = []
@@ -341,7 +457,7 @@ class MODSong(Song):
             self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
 
             # all the waveforms are stored right after the pattern data
-            waveform_idx = 1084 + n_unique_patterns * MODSong.ROWS * MODSong.CHANNELS * 4
+            waveform_idx = 1084 + n_unique_patterns * pattern_bytes
 
             for i in range(MODSong.SAMPLES):
 
@@ -391,35 +507,20 @@ class MODSong(Song):
 
             for p in range(n_unique_patterns):
 
-                pat = Pattern(MODSong.ROWS, MODSong.CHANNELS)
+                pat = Pattern(MODSong.ROWS, n_channels)
 
                 for r in range(MODSong.ROWS):
-                    for c in range(MODSong.CHANNELS):
+                    for c in range(n_channels):
 
                         # byte index
-                        idx = p * MODSong.ROWS * MODSong.CHANNELS * 4 + r * MODSong.CHANNELS * 4 + c * 4
+                        if flt8:  # channels 0-3 of all rows, then channels 4-7
+                            idx = p * pattern_bytes + (c // 4) * 1024 + r * 16 + (c % 4) * 4
+                        else:
+                            idx = p * pattern_bytes + r * n_channels * 4 + c * 4
 
                         # a full 4-byte slot in the current channel, e.g. "C-5 11 F06"
                         note_raw = bytes(data[1084 + idx:1084 + idx + 4]).ljust(4, b'\x00')  # past the end: empty
-
-                        note = Note()
-
-                        note.instrument_idx = MODSong.get_sample_from_note(note_raw)
-                        note.period = MODSong.get_period_from_note(note_raw)
-
-                        e_type, e_param = MODSong.get_effect_from_note(note_raw)
-
-                        if e_type != 0 or e_param != 0:
-
-                            # dirty way for converting hex number to string... e.g. 0xF1 -> "F1"
-                            note.effect = hex(e_type).lstrip("0x").upper() 
-                            # note.effect += hex(e_param)[2:].upper()  # dunno why i was doing this...
-                            note.effect += f"{e_param:02X}"
-                            
-                            if e_type == 0:  # arpeggio effect
-                                note.effect = "0" + note.effect
-
-                        pat.data[c][r] = note
+                        pat.data[c][r] = MODSong._decode_cell(note_raw)
 
                 self.patterns.append(pat)
 
@@ -429,6 +530,124 @@ class MODSong(Song):
         self._on_mutation()
         if verbose:
             print('done.')
+
+    @staticmethod
+    def _decode_cell(note_raw: bytes) -> Note:
+        """Build a note from a 4-byte MOD cell."""
+        note = Note()
+        note.instrument_idx = MODSong.get_sample_from_note(note_raw)
+        note.period = MODSong.get_period_from_note(note_raw)
+        e_type, e_param = MODSong.get_effect_from_note(note_raw)
+        if e_type != 0 or e_param != 0:
+            note.effect = f"{e_type:X}{e_param:02X}"
+        return note
+
+    def _load_soundtracker(self, data: bytes) -> None:
+        """Read a 15-sample Soundtracker module (see ``nodmod.soundtracker``)."""
+        total = sum(2 * _stk.sample_header(data, i)[1] for i in range(15))
+        n_patterns = _stk.pattern_count(data, total)
+        if n_patterns is None:
+            raise NotImplementedError("Not a supported MOD file: too short for the Soundtracker module its header describes.")
+        try:
+            self._stk_version, self._stk_auto_slides = _stk.guess_version(data, n_patterns)
+        except ValueError as exc:
+            raise NotImplementedError(f"Not a supported MOD file: {exc}") from None
+        self._magic = ''
+        self._n_channels = 4
+        song_length = data[470]
+        self._restart_position_raw = data[471]  # the tempo byte (see soundtracker_tempo)
+        self.pattern_seq = list(data[472:472 + song_length])
+        self._stk_order_tail = bytes(data[472 + song_length:600])
+        self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
+        offset = _stk.HEADER_SIZE + n_patterns * _stk.PATTERN_SIZE
+        for i in range(15):
+            name, length, finetune, volume, loop_start, loop_words = _stk.sample_header(data, i)
+            smp = Sample()
+            smp.name = name.rstrip(b'\x00').decode('latin-1')
+            smp.finetune = finetune & 0x0F
+            smp.volume = volume
+            smp.repeat_point = loop_start  # in bytes here (ProTracker stores words)
+            smp.repeat_len = 2 * loop_words
+            raw = bytes(data[offset:offset + 2 * length])
+            if len(raw) < 2 * length:
+                self.load_warnings.append(f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
+                raw = raw.ljust(2 * length, b'\x00')
+            smp.waveform = array.array('b', raw)
+            offset += 2 * length
+            self.samples[i] = smp
+        self._update_n_actual_samples()
+        self.patterns = []
+        for p in range(n_patterns):
+            pat = Pattern(MODSong.ROWS, 4)
+            base = _stk.HEADER_SIZE + p * _stk.PATTERN_SIZE
+            if base + _stk.PATTERN_SIZE > len(data):
+                self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
+            for r in range(MODSong.ROWS):
+                for c in range(4):
+                    cell = bytes(data[base + r * 16 + c * 4:base + r * 16 + c * 4 + 4]).ljust(4, b'\x00')
+                    pat.data[c][r] = MODSong._decode_cell(cell)
+            self.patterns.append(pat)
+
+    @property
+    def n_sample_slots(self) -> int:
+        """31, or 15 for a 15-sample Soundtracker module (saved back with 15; see :meth:`convert_to_31_samples`)."""
+        return 15 if self._stk_version is not None else MODSong.SAMPLES
+
+    @property
+    def soundtracker_version(self) -> str | None:
+        """For a 15-sample module, the Soundtracker version that probably wrote it (as OpenMPT guesses), else None.
+
+        The version decides what some effects mean (see ``nodmod.soundtracker.played_effect``):
+        Ultimate Soundtracker knows only ``1xy`` arpeggio and ``2xy`` pitch bend, and later
+        versions read ``Dxy`` as a volume slide. Cells keep the effects as stored.
+        """
+        return None if self._stk_version is None else _stk.VERSIONS[self._stk_version]
+
+    @property
+    def soundtracker_tempo(self) -> float | None:
+        """For a 15-sample module, the tempo its header byte gives (125 by default; CIA timing otherwise), else None."""
+        if self._stk_version is None:
+            return None
+        title = self.songname.encode('latin-1', 'replace').ljust(20, b'\x00')  # as stored: NUL-padded
+        return _stk.cia_tempo(self._restart_position_raw, title)
+
+    def convert_to_31_samples(self) -> None:
+        """Turn a 15-sample Soundtracker module into a 31-sample ProTracker one (``M.K.``) that plays the same.
+
+        Effects are rewritten to what they mean in the module's Soundtracker version
+        (see :attr:`soundtracker_version`; ``Exy`` auto volume slides become one-row
+        ``Axy`` slides), a header tempo becomes an ``Fxx`` on the first row (the nearest
+        whole BPM, so a CIA tempo such as 108.48 plays a little differently), loop
+        starts stay where they are, and the sample data before a loop start, which
+        Soundtracker never plays, is cut off. Does nothing for a 31-sample module.
+        """
+        if self._stk_version is None:
+            return
+        converted = self.copy()  # converted aside, so a failure leaves the song as it was
+        converted._convert_soundtracker()
+        self.__dict__.update(converted.__dict__)
+
+    def _convert_soundtracker(self) -> None:
+        tempo = self.soundtracker_tempo
+        for pat in self.patterns:
+            for column in pat.data:
+                for note in column:
+                    if note.effect:
+                        effect = _stk.played_effect(note.effect, self._stk_version, self._stk_auto_slides)
+                        note.effect = '' if effect in ('F00',) else effect
+        for smp in self.samples:
+            smp.finetune = 0  # Soundtracker has no finetune; OpenMPT ignores the byte
+            if smp.repeat_len > 2 and 0 < smp.repeat_point < len(smp.waveform):
+                smp.waveform = smp.waveform[smp.repeat_point:]
+                smp.repeat_point = 0
+        self._stk_version = None
+        self._stk_auto_slides = False
+        self._stk_order_tail = b''
+        self._magic = 'M.K.'
+        self._restart_position_raw = 127
+        self._on_mutation()
+        if tempo is not None and round(tempo) != 125:
+            self._set_first_row_f(max(32, min(255, round(tempo))), 32, 255, "tempo")
 
     def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
         """
@@ -466,7 +685,14 @@ class MODSong(Song):
         # Write the sample headers
         # ----------------------------
 
-        for s in range(MODSong.SAMPLES):
+        stk = self._stk_version is not None
+        if stk:
+            extra = [s + 1 for s in range(15, MODSong.SAMPLES) if len(self.samples[s].waveform)]
+            used = [n for n in self._note_numbers_used(MODSong.SAMPLES) if n > 15]
+            if extra or used:
+                raise ValueError(f"A 15-sample Soundtracker module cannot hold samples past 15 "
+                                 f"(found {extra or used}); call convert_to_31_samples() first.")
+        for s in range(15 if stk else MODSong.SAMPLES):
 
             smp = self.samples[s]
 
@@ -488,7 +714,8 @@ class MODSong(Song):
                 print(f"Warning: Truncating max sample volume from {smp.volume} to 64.")
             data += min(smp.volume, 64).to_bytes(1, byteorder='big', signed=False)
 
-            data += int(smp.repeat_point / 2).to_bytes(2, byteorder='big', signed=False)
+            loop_start = smp.repeat_point if stk else smp.repeat_point // 2  # Soundtracker: bytes
+            data += int(loop_start).to_bytes(2, byteorder='big', signed=False)
             data += int(smp.repeat_len / 2).to_bytes(2, byteorder='big', signed=False)
 
         # ----------------------------
@@ -497,8 +724,15 @@ class MODSong(Song):
 
         data += len(self.pattern_seq).to_bytes(1, byteorder='big', signed=False)
         data += int(self._restart_position_raw).to_bytes(1, byteorder='big', signed=False)
-        data += bytearray(self.pattern_seq) + bytearray(128 - len(self.pattern_seq))
-        data += bytes("M.K.", 'utf-8')
+        tag = '' if stk else self._tag_for_save()
+        flt8 = tag in ('FLT8', 'EXO8')
+        orders = [2 * x for x in self.pattern_seq] if flt8 else list(self.pattern_seq)
+        tail = list(self._stk_order_tail[:128 - len(orders)]) if stk else []
+        if any(x >= len(self.patterns) for x in tail):
+            tail = []  # the tail named patterns that are gone
+        data += bytearray(orders) + bytearray(tail) + bytearray(128 - len(orders) - len(tail))
+        data += tag.encode('latin-1')
+        last_pattern = max(orders + tail) if not flt8 else max(self.pattern_seq)
 
         # ----------------------------
         # Write the pattern data
@@ -506,41 +740,42 @@ class MODSong(Song):
 
         for p in range(len(self.patterns)):
 
-            if p > max(self.pattern_seq):  # the MOD standard does not allow saving patterns beyond this index
+            if p > last_pattern:  # the file stores the patterns up to the highest one an order names
                 break
 
             pat = self.patterns[p]
 
-            if len(pat.data) != MODSong.CHANNELS:
-                raise NotImplementedError(f"Cannot save MOD with {len(pat.data)} channels (expected 4).")
+            if len(pat.data) != self.n_channels:
+                raise NotImplementedError(f"Pattern {p} has {len(pat.data)} channels (the song has {self.n_channels}).")
 
             if len(pat.data[0]) != MODSong.ROWS:
                 raise NotImplementedError(f"Cannot save MOD with {len(pat.data[0])} rows (expected 64).")
 
-            for r in range(MODSong.ROWS):
-                for c in range(MODSong.CHANNELS):
+            # FLT8 stores channels 0-3 of all rows, then channels 4-7.
+            cells = ([(r, c) for half in (0, 4) for r in range(MODSong.ROWS) for c in range(half, half + 4)] if flt8
+                     else [(r, c) for r in range(MODSong.ROWS) for c in range(self.n_channels)])
+            for r, c in cells:
+                note = pat.data[c][r]
 
-                    note = pat.data[c][r]
+                try:
+                    effect = self._canonical_effect(note.effect)
+                    period = self._canonical_note(note.period)
+                    self._check_cell_instrument(note.instrument_idx)
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
+                # A cell is 4 bytes: sample number split over the high nibbles of
+                # bytes 0 and 2, 12-bit period, effect command nibble and parameter.
+                efx_type = int(effect[0], 16) if effect else 0
+                efx_param = int(effect[1:], 16) if effect else 0
+                pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
 
-                    try:
-                        effect = self._canonical_effect(note.effect)
-                        period = self._canonical_note(note.period)
-                        self._check_cell_instrument(note.instrument_idx)
-                    except (ValueError, TypeError) as exc:
-                        raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
-                    # A cell is 4 bytes: sample number split over the high nibbles of
-                    # bytes 0 and 2, 12-bit period, effect command nibble and parameter.
-                    efx_type = int(effect[0], 16) if effect else 0
-                    efx_param = int(effect[1:], 16) if effect else 0
-                    pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
+                note_raw = bytearray(4)
+                note_raw[0] = (note.instrument_idx & 0xF0) | ((pd & 0xF00) >> 8)
+                note_raw[1] = pd & 0xFF
+                note_raw[2] = ((note.instrument_idx & 0x0F) << 4) | efx_type
+                note_raw[3] = efx_param
 
-                    note_raw = bytearray(4)
-                    note_raw[0] = (note.instrument_idx & 0xF0) | ((pd & 0xF00) >> 8)
-                    note_raw[1] = pd & 0xFF
-                    note_raw[2] = ((note.instrument_idx & 0x0F) << 4) | efx_type
-                    note_raw[3] = efx_param
-
-                    data += note_raw
+                data += note_raw
 
         # ----------------------------
         # Write the sample data
@@ -703,6 +938,22 @@ class MODSong(Song):
 
         return effective_sample_rate
     
+    _SAMPLE_TUNING_FIELDS = ('finetune',)
+
+    def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
+        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
+
+        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
+            new sample's (none, for a WAV).
+        :param keep_tuning: Keep the tuning (``finetune``; a WAV is resampled to ``NTSC_SR``); ``False`` (default) tunes it to the
+            WAV's rate, so the new audio plays at its own pitch.
+        """
+        target = self.get_sample(sample_idx)
+        self._replace_sample_data(target, source, keep_loop, keep_tuning,
+                                  lambda path: MODSong().load_sample(path, 1)[1])
+        self._update_n_actual_samples()
+
     def set_sample_name(self, sample_idx: int, name: str) -> None:
         """Set the name of one MOD sample slot."""
         smp = self.get_sample(sample_idx)
@@ -988,6 +1239,20 @@ class MODSong(Song):
                 self.samples[s] = Sample()
         self._update_n_actual_samples()
 
+    def remove_unused_samples(self) -> dict[int, int]:
+        """Empty the samples no note names and move the rest to the front; return ``{old: new}``.
+
+        Notes are renumbered to match. A sample counts as used when a note in any
+        stored pattern names it (call ``remove_unused_patterns()`` first to count
+        only the patterns the song plays).
+        """
+        used = self._note_numbers_used(MODSong.SAMPLES)
+        self.samples, mapping = self._compact_note_slots(self.samples, used, Sample)
+        self._renumber_notes(mapping)
+        self._update_n_actual_samples()
+        self._on_mutation()
+        return mapping
+
     def get_used_samples(
         self,
         *,
@@ -1182,7 +1447,7 @@ class MODSong(Song):
 
         p = self.pattern_seq[sequence_idx]
         for r in range(MODSong.ROWS):
-            for c in range(MODSong.CHANNELS):
+            for c in range(self.n_channels):
                 self.patterns[p].data[c][r] = Note()
         self._on_mutation()
 
@@ -1192,7 +1457,7 @@ class MODSong(Song):
 
         :return: The new pattern pool index.
         """
-        self.patterns.append(Pattern(MODSong.ROWS, MODSong.CHANNELS))
+        self.patterns.append(Pattern(MODSong.ROWS, self.n_channels))
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
         self._on_mutation()
@@ -1211,20 +1476,70 @@ class MODSong(Song):
         """
         if vblank is None:
             vblank = self._uses_vblank_timing()
-        restart = self._restart_position_raw
-        if restart > len(self.pattern_seq) - 1 or restart == 0x78:
-            restart = 0  # 0x78 is Soundtracker's tempo byte, 127 means "none"
+        restart = self._played_restart()
+
+        stk = self._stk_version
+        startrekker = self._magic in self._STARTREKKER_TAGS
+        noisetracker = self._is_noisetracker()
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
             for channel in range(pat.n_channels):
-                parsed = self._timing_effect(pat.data[channel][row].effect)
+                effect = pat.data[channel][row].effect
+                if stk is not None:  # what the Soundtracker version plays
+                    effect = _stk.played_effect(effect, stk, self._stk_auto_slides)
+                parsed = self._timing_effect(effect)
                 if parsed:
-                    out.append((channel, *parsed))
+                    command, param = parsed
+                    if startrekker and command == 'E':
+                        continue  # StarTrekker has no Exy commands (OpenMPT ignores its macros)
+                    if startrekker and command == 'F':
+                        param = min(param, 0x1F)  # StarTrekker caps the speed at 31
+                    if noisetracker and command == 'D':
+                        param = 0  # NoiseTracker always breaks to row 0
+                    out.append((channel, command, param))
             return out
 
+        tempo = self.soundtracker_tempo if stk is not None else 125
         return TimingSetup(family='mod', orders=list(self.pattern_seq), patterns=self.patterns,
-                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=restart, vblank=vblank)
+                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=tempo, restart=restart, vblank=vblank)
+
+    # Tags whose trackers had VBlank timing only (OpenMPT plays every Fxx as a speed).
+    _NOISETRACKER_TAGS = frozenset({'N.T.', 'M&K!', 'FEST'})
+    _STARTREKKER_TAGS = frozenset({'FLT4', 'FLT8', 'EXO4', 'EXO8'})
+
+    def _is_noisetracker(self) -> bool:
+        """Whether the module plays by NoiseTracker's rules (``Dxx`` breaks to row 0), as OpenMPT decides.
+
+        True for NoiseTracker's tags, and for an ``M.K.`` module that uses only
+        what NoiseTracker could write: notes in the Amiga range, no ``7xx``-``9xx``,
+        ``E`` commands above ``E01`` or tempo ``Fxx``, at most one ``Dxx`` per
+        pattern, no samples over 65535 bytes and no empty sample at volume 64.
+        """
+        if self._magic in self._NOISETRACKER_TAGS:
+            return True
+        if self._magic != 'M.K.':
+            return False
+        if any(len(s.waveform) > 65535 or (not len(s.waveform) and s.volume == 64) for s in self.samples):
+            return False
+        for pat in self.patterns:
+            breaks = 0
+            for column in pat.data:
+                for note in column:
+                    period = note.period
+                    if period and not (period[-1] in '456' and len(period) == 3):
+                        return False  # outside ProTracker's three octaves (C-4 to B-6 here)
+                    effect = note.effect
+                    if len(effect) != 3:
+                        continue
+                    command, param = effect[0], int(effect[1:], 16)
+                    if command in '789' or (command == 'E' and param > 1) or (command == 'F' and param > 0x1F):
+                        return False
+                    if command == 'D':
+                        breaks += 1
+                        if breaks > 1:
+                            return False
+        return True
 
     def _uses_vblank_timing(self) -> bool:
         """Guess whether the module was written for VBlank timing, as OpenMPT does.
@@ -1235,6 +1550,8 @@ class MODSong(Song):
         sample longer than 65535 bytes, and would last 8 minutes or more with
         tempo timing but less with VBlank timing.
         """
+        if self._magic in self._NOISETRACKER_TAGS or self._magic in self._STARTREKKER_TAGS:
+            return True  # these trackers only had VBlank timing
         if self._magic not in ("M.K.", "M!K!"):
             return False
         if any(len(sample.waveform) > 65535 for sample in self.samples):
@@ -1284,13 +1601,13 @@ class MODSong(Song):
 
         data = copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]].data)
 
-        unrolled_data = [[] for _ in range(MODSong.CHANNELS)]
+        unrolled_data = [[] for _ in range(self.n_channels)]
 
         for r in range(MODSong.ROWS):
 
             interrupt = False  # if true, the pattern is cut short by Bxx or Dxx effects
 
-            for c in range(MODSong.CHANNELS):                
+            for c in range(self.n_channels):
 
                 unrolled_data[c].append(data[c][r])
 
@@ -1314,7 +1631,7 @@ class MODSong(Song):
             if interrupt:
                 break
     
-        return max([len(unrolled_data[c]) for c in range(MODSong.CHANNELS)])
+        return max([len(unrolled_data[c]) for c in range(self.n_channels)])
 
     '''
     -------------------------------------
@@ -1323,25 +1640,64 @@ class MODSong(Song):
     '''
 
     def add_channel(self, count: int = 1) -> None:
-        """Reject channel growth because standard MOD has a fixed 4-channel layout."""
+        """Append empty channels to every pattern (up to 32).
+
+        A song with other than 4 channels is saved with the tag that names its
+        count (``6CHN``, ``8CHN``, ``16CH``, ...): FastTracker 2 and OpenMPT play
+        those, ProTracker only plays 4-channel modules.
+        """
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        raise NotImplementedError("MOD format has fixed 4 channels; cannot add channels.")
+        self._refuse_soundtracker("add_channel")
+        if self.n_channels + count > self.MAX_CHANNELS:
+            raise ValueError(f"Too many channels: {self.n_channels + count} (MOD supports 1-{self.MAX_CHANNELS}).")
+        for pat in self.patterns:
+            for _ in range(count):
+                pat.data.append([Note() for _ in range(pat.n_rows)])
+            pat.n_channels += count
+        self._n_channels += count
+        self._on_mutation()
 
     def remove_channel(self, channel: int) -> None:
-        """Reject channel removal because standard MOD has a fixed 4-channel layout."""
-        raise NotImplementedError("MOD format has fixed 4 channels; cannot remove channels.")
+        """Remove a channel from every pattern (see :meth:`add_channel` for the saved tag)."""
+        self._refuse_soundtracker("remove_channel")
+        if self.n_channels <= 1:
+            raise ValueError("Cannot remove the last channel.")
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        for pat in self.patterns:
+            pat.data.pop(channel)
+            pat.n_channels -= 1
+        self._n_channels -= 1
+        self._on_mutation()
+
+    def set_n_channels(self, n: int) -> None:
+        """Add or remove channels at the end so the song has ``n`` (1-32)."""
+        if not 1 <= n <= self.MAX_CHANNELS:
+            raise ValueError(f"Invalid channel count {n} (MOD supports 1-{self.MAX_CHANNELS}).")
+        if n > self.n_channels:
+            self.add_channel(n - self.n_channels)
+        while self.n_channels > n:
+            self.remove_channel(self.n_channels - 1)
+
+    def _tag_for_save(self) -> str:
+        """The format tag to write: the loaded one if it still names the channel count, else the usual one."""
+        if mod_tag_channels(self._magic) == self.n_channels:
+            return self._magic
+        if self.n_channels == 4:
+            return 'M.K.'
+        return f"{self.n_channels}CHN" if self.n_channels < 10 else f"{self.n_channels}CH"
 
     def clear_channel(self, channel: int):
         """
         Clears completely a specified channel in the entire song.
         WARNING: Don't use this as a way to mute channels, as it also removes global effects.
 
-        :param channel: The channel index to mute, 0 to 3.
+        :param channel: The 0-based channel index to clear.
         :return: None.
         """
-        if channel < 0 or channel >= MODSong.CHANNELS:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
 
         for p in range(len(self.patterns)):
             for r in range(MODSong.ROWS):
@@ -1358,8 +1714,8 @@ class MODSong(Song):
 
         :param channel: 0-based channel index.
         """
-        if channel < 0 or channel >= MODSong.CHANNELS:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
         for pat in self.patterns:
             pat.data[channel] = [Note(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
         self._on_mutation()
@@ -1425,8 +1781,8 @@ class MODSong(Song):
         if row < 0 or row >= MODSong.ROWS:
             raise IndexError(f"Invalid row index {row} (expected 0-63).")
 
-        if channel < 0 or channel >= MODSong.CHANNELS:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
 
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")

@@ -312,9 +312,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Create an empty pattern filled with IT notes."""
         if n_channels is None:
             n_channels = self.n_channels
-        pat = Pattern(n_rows, n_channels)
-        pat.data = [[ITNote() for _ in range(n_rows)] for _ in range(n_channels)]
-        return pat
+        return Pattern(n_rows, n_channels, ITNote)
 
     @staticmethod
     def _resize_pattern_channels(pat: Pattern, n_channels: int) -> None:
@@ -334,6 +332,12 @@ class ITSong(InstrumentMemoryMixin, Song):
         while names and not names[-1]:
             names.pop()
         self.channel_names = names
+
+    def _tracker_text(self) -> str:
+        version = self.created_with
+        if version >> 12 == 0:
+            return f"Impulse Tracker {(version >> 8) & 0x0F}.{version & 0xFF:02X}"
+        return {1: "Schism Tracker", 5: "OpenMPT"}.get(version >> 12, f"unknown tracker 0x{version:04X}")
 
     def copy(self) -> 'ITSong':
         """Return a deep copy of the song."""
@@ -793,6 +797,25 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.samples[sample_idx - 1] = ITSample()
         self._on_mutation()
 
+    _SAMPLE_TUNING_FIELDS = ('c5speed',)
+
+    def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
+        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
+
+        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
+            new sample's (none, for a WAV).
+        :param keep_tuning: Keep the tuning (``c5speed``); ``False`` (default) tunes it to the
+            WAV's rate, so the new audio plays at its own pitch.
+        """
+        target = self.get_sample(sample_idx)
+
+        def load(path: str) -> ITSample:
+            scratch = ITSong()
+            return scratch.get_sample(scratch.load_sample(path))
+
+        self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+
     def duplicate_sample(self, sample_idx: int) -> int:
         """Append a copy of a sample and return the copy's 1-based index."""
         return self.add_sample(copy.deepcopy(self.get_sample(sample_idx)))
@@ -831,6 +854,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Set the playback rate in Hz of the note ``C-5`` (IT's "C5 speed"); it tunes the sample."""
         self._check_range("C-5 speed", c5speed, 1, 9_999_999)
         self.get_sample(sample_idx).c5speed = c5speed
+
+    def get_sample_rate(self, sample_idx: int) -> int:
+        """Return the playback rate in Hz of the note ``C-5`` for a sample (its C5 speed)."""
+        return self.get_sample(sample_idx).c5speed
 
     @staticmethod
     def _loop_type(loop_type: int | str) -> int:
@@ -909,6 +936,43 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.get_instrument(instrument_idx)
         self.instruments[instrument_idx - 1] = ITInstrument()
         self._on_mutation()
+
+    def remove_unused_instruments(self) -> dict[int, int]:
+        """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
+
+        Notes are renumbered to match. An instrument counts as used when a note in
+        any stored pattern names it (call ``remove_unused_patterns()`` first to
+        count only the patterns the song plays).
+
+        :raises ValueError: The song is in sample mode, where notes play samples.
+        """
+        if not self.uses_instruments:
+            raise ValueError("This IT song is in sample mode: notes play samples, not instruments.")
+        used = self._note_numbers_used(len(self.instruments))
+        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
+        self._renumber_notes(mapping)
+        self._on_mutation()
+        return mapping
+
+    def remove_unused_samples(self) -> dict[int, int]:
+        """Remove the samples nothing plays and renumber the rest; return ``{old: new}``.
+
+        In instrument mode a sample is used when an instrument's keyboard maps a
+        note to it (call ``remove_unused_instruments()`` first), and keyboards are
+        renumbered; in sample mode, when a note names it, and notes are renumbered.
+        """
+        if self.uses_instruments:
+            used = sorted({smp for inst in self.instruments for _, smp in inst.keyboard
+                           if 1 <= smp <= len(self.samples)})
+            self.samples, mapping = self._compact_note_slots(self.samples, used)
+            for inst in self.instruments:
+                inst.keyboard = [(note, mapping.get(smp, smp)) for note, smp in inst.keyboard]
+        else:
+            used = self._note_numbers_used(len(self.samples))
+            self.samples, mapping = self._compact_note_slots(self.samples, used)
+            self._renumber_notes(mapping)
+        self._on_mutation()
+        return mapping
 
     def duplicate_instrument(self, instrument_idx: int) -> int:
         """Append a copy of an instrument (sharing its samples) and return the copy's index."""

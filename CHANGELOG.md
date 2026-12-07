@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- XM `set_sample_rate(instrument, sample, hz)` / `get_sample_rate(...)`: tune a sample by the rate at which `C-5` plays it (nodmod sets the relative note and finetune); IT `get_sample_rate(sample)`.
+- MOD `set_default_speed` / `set_default_tempo` (write or update the `Fxx` on the first row; MOD files store no starting speed or tempo) and `default_speed` / `default_tempo`, as XM, S3M and IT have.
+- XM songs with up to 127 channels (`XMSong.MAX_CHANNELS`), as OpenMPT writes them; saving more than 32 warns that FastTracker 2 plays only 32.
+- `song.view()` gives the same fields for every format: `default_speed`, `default_tempo`, `restart_position`, `tracker` (the program that wrote the file), `n_samples`, `n_instruments`, `n_used_samples`, `n_used_instruments`.
+- `iter_playback_rows(include_cells=True)`: each played row carries its cells, in the order they are heard (loops and jumps included); cells without a sample or instrument number report the one their channel last used in played order (`resolved=False` for the stored numbers).
+- `song.transpose(semitones, *, sequence_idx=None, channels=None, rows=None, instruments=None, out_of_range='raise')`: moves notes, each stored pattern once, keeping effects and note off / cut / fade; notes leaving the format's range raise (before anything changes), clamp or are skipped.
+- S3M gets the editing calls the other formats have: `load_sample` / `save_sample` (WAV), `load_sample_from_raw`, `remove_sample`, `set_sample_name`, `set_sample_volume`, `set_sample_loop`, `set_sample_rate` / `get_sample_rate`, `set_default_speed`, `set_default_tempo` and `set_default_channel_panning` (0-64, as in IT).
+- `replace_sample(idx, wav_or_sample, *, keep_loop=True, keep_tuning=False)` (XM: `replace_sample(instrument_idx, sample_idx, ...)`): new audio in an existing sample, keeping its slot, name, volume and the notes and instruments that play it.
+- `remove_unused_patterns()`, `remove_unused_instruments()` (XM, IT) and `remove_unused_samples()`: remove what the song does not use and renumber the rest and every reference to it; each returns the old-to-new mapping.
+- `set_volume_column(seq, channel, row, command, value)` writes named volume-column commands (`'vibrato_depth'`, `'panning'`, `'volume_slide_up'`, ...; see `Song.VOLUME_COLUMN_COMMANDS`) in XM and IT without touching the effect column.
+- `decode_effect` (and `iter_effects()`, and the new `song.decode_effect(text)`) also says what an effect does: `name` (as in `EFFECT_CODES`, e.g. `'vibrato'`; MOD/XM `Fxx` is `'speed'` or `'tempo'` by value, S3M/IT `DxF` / `DFy` fine slides, `S9x` surround or reverb) and `value`, with `format_named_effect(fmt, name, value)` writing the same text. Commands no helper writes have names too (`amiga_filter`, `coarse_panning`, `tempo_slide_up` / `_down`, ...).
+- Multi-channel MODs: files tagged `xCHN`, `xxCH`, `xxCN`, `TDZx`, `FLT8` (StarTrekker's split patterns), `OKTA`, `OCTA`, `CD61`, `CD81`, `M&K!` and `N.T.` load and save back with their tag; `MODSong.n_channels` is 1-32, and `add_channel` / `remove_channel` / `set_n_channels` change it. `probe_file` reports the channel count. Song lengths match OpenMPT's on the 15 multi-channel MODs of the test corpus.
+- 15-sample Soundtracker MODs: recognized by OpenMPT's header and pattern checks (also by `probe_file`, and for files without an extension), with the Soundtracker version guessed as OpenMPT does (`MODSong.soundtracker_version`, also `view().tracker`). Timing follows each version's effect meanings and the header's CIA tempo (`soundtracker_tempo`). Saving writes the 15-sample layout back (loop starts in bytes, orders past the song length kept); `convert_to_31_samples()` turns one into an `M.K.` module that plays the same. New module `nodmod.soundtracker` holds the heuristics.
+
+### Changed
+
+- XM files load about twice as fast (a 17 MB file in 0.26 s): sample deltas are decoded without a Python loop per sample value, pattern cells are unpacked without a call per byte, and patterns are no longer filled twice. `Pattern(n_rows, n_channels, note_class)` takes the class of its empty cells.
+
+### Fixed
+
+- MOD timing follows the tracker's rules, as OpenMPT does: NoiseTracker (`N.T.`, `M&K!`, `FEST`) and StarTrekker (`FLT4`/`FLT8`/`EXO4`/`EXO8`) modules play every `Fxx` as a speed, StarTrekker ignores `Exy` and caps the speed at 31, and NoiseTracker modules (including `M.K.` files that only use NoiseTracker's commands) break to row 0 on every `Dxx`.
+
+- XM: a volume-column panning of 64 (`p64`) was saved as a panning slide; it is now saved as the rightmost position (`p60`).
+
 ## [1.0.9] - 2026-12-07
 
 ### Added
