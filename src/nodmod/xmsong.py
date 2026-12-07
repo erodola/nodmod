@@ -1801,93 +1801,15 @@ class XMSong(InstrumentMemoryMixin, Song):
     -------------------------------------
     '''
 
-    def set_bpm(self, pattern: int, channel: int, row: int, bpm: int):
-        """
-        Sets the bpm (tempo) at the given pattern, row and channel, overwriting whatever other effect is there.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param bpm: The bpm value to set, from 32 to 255.
-        :return: None.
-        """
-        if bpm < 32 or bpm > 255:
-            raise ValueError(f"Invalid tempo {bpm} (expected 32-255).")
-
-        self.set_effect(pattern, channel, row, f"F{bpm:02X}")
-
-    def set_ticks_per_row(self, pattern: int, channel: int, row: int, ticks: int):
-        """
-        Sets the ticks per row (speed) at the given pattern, row and channel, overwriting whatever other effect is there.
-
-        :param pattern: The pattern index (in the sequence) to write to.
-        :param channel: The channel index to write to, 0-based.
-        :param row: The row index to write to, 0-based.
-        :param ticks: The speed value to set, from 1 to 31.
-        :return: None.
-        """
-        if ticks < 1 or ticks > 31:
-            raise ValueError(f"Invalid ticks per row {ticks} (expected 1-31).")
-
-        self.set_effect(pattern, channel, row, f"F{ticks:02X}")
-
-    def set_global_volume(self, pattern: int, channel: int, row: int, volume: int):
-        if volume < 0 or volume > 64:
-            raise ValueError(f"Invalid global volume {volume} (expected 0-64).")
-        self.set_effect(pattern, channel, row, f"G{volume:02X}")
-
-    def set_global_volume_slide(self, pattern: int, channel: int, row: int, slide: int):
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid global volume slide {slide} (expected -15 to 15).")
-        effect_value = 0
-        if slide > 0:
-            effect_value = slide << 4
-        elif slide < 0:
-            effect_value = -slide
-        self.set_effect(pattern, channel, row, f"H{effect_value:02X}")
-
     def set_key_off(self, pattern: int, channel: int, row: int, ticks: int):
-        if ticks < 0 or ticks > 255:
-            raise ValueError(f"Invalid key-off tick {ticks} (expected 0-255).")
-        self.set_effect(pattern, channel, row, f"K{ticks:02X}")
+        """Release the note (like a key-off note) after ``ticks`` ticks (XM ``Kxx``)."""
+        self._check_range("key-off tick", ticks, 0, 255)
+        self._write_named_effect(pattern, channel, row, 'key_off', ticks)
 
     def set_envelope_position(self, pattern: int, channel: int, row: int, pos: int):
-        if pos < 0 or pos > 255:
-            raise ValueError(f"Invalid envelope position {pos} (expected 0-255).")
-        self.set_effect(pattern, channel, row, f"L{pos:02X}")
-
-    def set_panning_slide(self, pattern: int, channel: int, row: int, slide: int):
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid panning slide {slide} (expected -15 to 15).")
-        if slide > 0:
-            effect = f"P{slide:X}0"
-        elif slide < 0:
-            effect = f"P0{-slide:X}"
-        else:
-            effect = "P00"
-        self.set_effect(pattern, channel, row, effect)
-
-    def set_retrigger_volume_slide(self, pattern: int, channel: int, row: int, volume_slide: int, interval: int):
-        if volume_slide < 0 or volume_slide > 15:
-            raise ValueError(f"Invalid retrigger volume slide {volume_slide} (expected 0-15).")
-        if interval < 0 or interval > 15:
-            raise ValueError(f"Invalid retrigger interval {interval} (expected 0-15).")
-        self.set_effect(pattern, channel, row, f"R{volume_slide:X}{interval:X}")
-
-    def set_tremor(self, pattern: int, channel: int, row: int, on_ticks: int, off_ticks: int):
-        if on_ticks < 0 or on_ticks > 15 or off_ticks < 0 or off_ticks > 15:
-            raise ValueError("Tremor values must be in the range 0-15.")
-        self.set_effect(pattern, channel, row, f"T{on_ticks:X}{off_ticks:X}")
-
-    def set_extra_fine_portamento(self, pattern: int, channel: int, row: int, slide: int):
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid extra-fine portamento {slide} (expected -15 to 15).")
-        if slide > 0:
-            self.set_effect(pattern, channel, row, f"X1{slide:X}")
-        elif slide < 0:
-            self.set_effect(pattern, channel, row, f"X2{-slide:X}")
-        else:
-            self.set_effect(pattern, channel, row, "X10")
+        """Jump the instrument's envelopes to tick ``pos`` (XM ``Lxx``)."""
+        self._check_range("envelope position", pos, 0, 255)
+        self._write_named_effect(pattern, channel, row, 'envelope_position', pos)
 
     '''
     -------------------------------------

@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from abc import ABC, abstractmethod
 
-from .effects import decode_mod_effect
+from .effects import EFFECT_CODES, decode_mod_effect, format_named_effect
 from .types import Note
 from .views import CellView, EffectView, RowView, SampleView, SongView
 
@@ -1047,192 +1047,297 @@ class Song(ABC):
         new_index = Song.note_to_index(note_str) + semitones
         return Song.index_to_note(new_index)
 
+    # Effect helpers
+    #
+    # Each helper validates its arguments, packs them into an effect parameter
+    # and writes the format's own command, looked up by effect name in
+    # ``nodmod.effects.EFFECT_CODES`` (for example vibrato is ``4xy`` in MOD/XM
+    # and ``Hxy`` in S3M/IT). Effects a format lacks raise NotImplementedError.
+    # As everywhere in the editing API, ``pattern`` is the sequence position.
+
+    def _write_named_effect(self, pattern: int, channel: int, row: int, name: str, value: int) -> None:
+        """Write the named effect with an already packed parameter value."""
+        self.set_effect(pattern, channel, row, format_named_effect(self.file_extension, name, value))
+
+    def _supports_effect(self, name: str) -> bool:
+        """Return True if this format has the named effect."""
+        return name in EFFECT_CODES.get(self.file_extension, {})
+
+    @staticmethod
+    def _check_range(what: str, value: int, lo: int, hi: int) -> None:
+        """Raise ValueError unless ``lo <= value <= hi``."""
+        if not isinstance(value, int) or isinstance(value, bool) or value < lo or value > hi:
+            raise ValueError(f"Invalid {what} {value!r} (expected {lo}-{hi}).")
+
+    @staticmethod
+    def _up_down_param(what: str, slide: int) -> int:
+        """Pack a signed slide (-15..15) as ``x0`` (up) or ``0y`` (down)."""
+        Song._check_range(what, slide, -15, 15)
+        return slide << 4 if slide > 0 else -slide
+
+    def _write_up_down(self, pattern: int, channel: int, row: int, slide: int, up: str, down: str, what: str,
+                       limit: int) -> None:
+        """Write ``up`` for a positive slide and ``down`` for a negative one (0 writes ``up`` with 0)."""
+        self._check_range(what, slide, -limit, limit)
+        if slide >= 0:
+            self._write_named_effect(pattern, channel, row, up, slide)
+        else:
+            self._write_named_effect(pattern, channel, row, down, -slide)
+
     def set_bpm(self, pattern: int, channel: int, row: int, bpm: int):
-        """Write a classic Fxx tempo command at the requested pattern location."""
-        if bpm < 32 or bpm > 255:
-            raise ValueError(f"Invalid tempo {bpm} (expected 32-255).")
-        self.set_effect(pattern, channel, row, f"F{bpm:02X}")
+        """Set the tempo in BPM (32-255): ``Fxx`` in MOD/XM, ``Txx`` in S3M/IT."""
+        self._check_range("tempo", bpm, 32, 255)
+        self._write_named_effect(pattern, channel, row, 'tempo', bpm)
 
     def set_ticks_per_row(self, pattern: int, channel: int, row: int, ticks: int):
-        """Write a classic Fxx speed command at the requested pattern location."""
-        if ticks < 1 or ticks > 31:
-            raise ValueError(f"Invalid ticks per row {ticks} (expected 1-31).")
-        self.set_effect(pattern, channel, row, f"F{ticks:02X}")
+        """Set the speed in ticks per row (1-31): ``Fxx`` in MOD/XM, ``Axx`` in S3M/IT."""
+        self._check_range("ticks per row", ticks, 1, 31)
+        self._write_named_effect(pattern, channel, row, 'speed', ticks)
 
     def set_arpeggio(self, pattern: int, channel: int, row: int, note1: int, note2: int):
-        """Write a 0xy arpeggio effect using two semitone offsets."""
-        if note1 < 0 or note1 > 15 or note2 < 0 or note2 > 15:
-            raise ValueError("Arpeggio offsets must be in the range 0-15.")
-        self.set_effect(pattern, channel, row, f"0{note1:X}{note2:X}")
+        """Cycle the note through +0, +note1 and +note2 semitones each tick (``0xy`` / ``Jxy``)."""
+        self._check_range("arpeggio offset", note1, 0, 15)
+        self._check_range("arpeggio offset", note2, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'arpeggio', note1 << 4 | note2)
 
     def set_panning(self, pattern: int, channel: int, row: int, panning: int):
-        """Write an 8xx panning command using a 0-255 position."""
-        if panning < 0 or panning > 255:
-            raise ValueError(f"Invalid panning {panning} (expected 0-255).")
-        self.set_effect(pattern, channel, row, f"8{panning:02X}")
+        """Set the channel panning, 0 (left) to 255 (right).
+
+        Written as ``8xx`` in MOD/XM, ``Xxx`` in IT and ``S8x`` in S3M (which
+        only has 16 positions, so the value is rounded down to a multiple of 16).
+        """
+        self._check_range("panning", panning, 0, 255)
+        if self.file_extension == 's3m':
+            panning >>= 4
+        self._write_named_effect(pattern, channel, row, 'panning', panning)
 
     def set_sample_offset(self, pattern: int, channel: int, row: int, offset: int):
-        """Write a 9xx sample-offset command."""
-        if offset < 0 or offset > 255:
-            raise ValueError(f"Invalid sample offset {offset} (expected 0-255).")
-        self.set_effect(pattern, channel, row, f"9{offset:02X}")
+        """Start the note's sample at ``offset * 256`` samples (``9xx`` / ``Oxx``)."""
+        self._check_range("sample offset", offset, 0, 255)
+        self._write_named_effect(pattern, channel, row, 'sample_offset', offset)
 
     def set_position_jump(self, pattern: int, channel: int, row: int, pos: int):
-        """Write a Bxx order jump command."""
-        if pos < 0 or pos > 255:
-            raise ValueError(f"Invalid position jump {pos} (expected 0-255).")
-        self.set_effect(pattern, channel, row, f"B{pos:02X}")
+        """After this row, jump to order-list position ``pos`` (``Bxx``)."""
+        self._check_range("position jump", pos, 0, 255)
+        self._write_named_effect(pattern, channel, row, 'position_jump', pos)
 
     def set_pattern_break(self, pattern: int, channel: int, row: int, row_target: int):
-        """Write a Dxx pattern-break command using decimal row notation."""
-        if row_target < 0 or row_target > 99:
-            raise ValueError(f"Invalid pattern break row {row_target} (expected 0-99).")
-        tens, ones = divmod(row_target, 10)
-        self.set_effect(pattern, channel, row, f"D{tens:X}{ones:X}")
+        """After this row, continue at row ``row_target`` of the next pattern.
+
+        Written as ``Dxx`` in MOD/XM and ``Cxx`` in S3M/IT; MOD, XM and S3M
+        store the row as two decimal digits (0-99), IT in hexadecimal (0-255).
+        """
+        self._check_range("pattern break row", row_target, 0, 255 if self.file_extension == 'it' else 99)
+        self._write_named_effect(pattern, channel, row, 'pattern_break', row_target)
 
     def set_portamento(self, pattern: int, channel: int, row: int, slide: int):
-        """Write an up or down portamento effect depending on the slide sign."""
-        if slide < -255 or slide > 255:
-            raise ValueError(f"Invalid portamento slide {slide} (expected -255 to 255).")
-        if slide > 0:
-            self.set_effect(pattern, channel, row, f"1{slide:02X}")
-        elif slide < 0:
-            self.set_effect(pattern, channel, row, f"2{(-slide):02X}")
+        """Slide the pitch up (positive) or down (negative) by ``slide`` units per tick.
 
-    def set_tone_portamento(self, pattern: int, channel: int, row: int, speed: int):
-        """Write a 3xx tone-portamento command."""
-        if speed < 0 or speed > 255:
-            raise ValueError(f"Invalid tone portamento speed {speed} (expected 0-255).")
-        self.set_effect(pattern, channel, row, f"3{speed:02X}")
-
-    def set_tone_portamento_slide(self, pattern: int, channel: int, row: int, slide: int):
-        """Write a 5xx tone-portamento-plus-volume-slide command."""
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid tone portamento slide {slide} (expected -15 to 15).")
-        effect_value = 0
-        if slide > 0:
-            effect_value = slide << 4
-        elif slide < 0:
-            effect_value = -slide
-        self.set_effect(pattern, channel, row, f"5{effect_value:02X}")
-
-    def set_volume(self, pattern: int, channel: int, row: int, volume: int):
-        """Write a Cxx set-volume command."""
-        if volume < 0 or volume > 64:
-            raise ValueError(f"Invalid volume {volume} (expected 0-64).")
-        self.set_effect(pattern, channel, row, f"C{volume:02X}")
-
-    def set_volume_slide(self, pattern: int, channel: int, row: int, slide: int):
-        """Write an Axy volume-slide command."""
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid volume slide {slide} (expected -15 to 15).")
-        effect_value = 0
-        if slide > 0:
-            effect_value = slide << 4
-        elif slide < 0:
-            effect_value = -slide
-        self.set_effect(pattern, channel, row, f"A{effect_value:02X}")
-
-    def set_vibrato(self, pattern: int, channel: int, row: int, speed: int, depth: int):
-        """Write a 4xy vibrato command."""
-        if speed < 0 or speed > 15:
-            raise ValueError(f"Invalid vibrato speed {speed} (expected 0-15).")
-        if depth < 0 or depth > 15:
-            raise ValueError(f"Invalid vibrato depth {depth} (expected 0-15).")
-        self.set_effect(pattern, channel, row, f"4{(speed << 4) | depth:02X}")
-
-    def set_vibrato_slide(self, pattern: int, channel: int, row: int, slide: int):
-        """Write a 6xy vibrato-plus-volume-slide command."""
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid vibrato slide {slide} (expected -15 to 15).")
-        effect_value = 0
-        if slide > 0:
-            effect_value = slide << 4
-        elif slide < 0:
-            effect_value = -slide
-        self.set_effect(pattern, channel, row, f"6{effect_value:02X}")
-
-    def set_tremolo(self, pattern: int, channel: int, row: int, speed: int, depth: int):
-        """Write a 7xy tremolo command."""
-        if speed < 0 or speed > 15:
-            raise ValueError(f"Invalid tremolo speed {speed} (expected 0-15).")
-        if depth < 0 or depth > 15:
-            raise ValueError(f"Invalid tremolo depth {depth} (expected 0-15).")
-        self.set_effect(pattern, channel, row, f"7{(speed << 4) | depth:02X}")
+        MOD/XM write ``1xx``/``2xx`` (up to 255); S3M/IT write ``Fxx``/``Exx``,
+        where values above 0xDF are reserved for fine slides (see
+        :meth:`set_fine_portamento`). A slide of 0 writes ``100`` / ``F00``, which
+        repeats the previous slide in formats with effect memory (XM, S3M, IT).
+        """
+        limit = 0xDF if self.file_extension in ('s3m', 'it') else 255
+        self._write_up_down(pattern, channel, row, slide, 'portamento_up', 'portamento_down', "portamento slide", limit)
 
     def set_fine_portamento(self, pattern: int, channel: int, row: int, slide: int):
-        """Write an E1x or E2x fine-portamento command."""
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid fine portamento {slide} (expected -15 to 15).")
-        if slide > 0:
-            self.set_effect(pattern, channel, row, f"E1{slide:X}")
-        elif slide < 0:
-            self.set_effect(pattern, channel, row, f"E2{-slide:X}")
-        else:
-            self.set_effect(pattern, channel, row, "E10")
+        """Slide the pitch once, on the first tick only, up (positive) or down (negative), -15..15."""
+        self._write_up_down(pattern, channel, row, slide, 'fine_portamento_up', 'fine_portamento_down',
+                            "fine portamento", 15)
 
-    def set_glissando(self, pattern: int, channel: int, row: int, on: bool):
-        """Enable or disable glissando control with E3x."""
-        self.set_effect(pattern, channel, row, f"E3{1 if on else 0}")
+    def set_extra_fine_portamento(self, pattern: int, channel: int, row: int, slide: int):
+        """Like :meth:`set_fine_portamento` with 4x finer steps (XM ``X1x``/``X2x``, S3M/IT ``FEx``/``EEx``)."""
+        self._write_up_down(pattern, channel, row, slide, 'extra_fine_portamento_up', 'extra_fine_portamento_down',
+                            "extra fine portamento", 15)
 
-    def set_vibrato_waveform(self, pattern: int, channel: int, row: int, wave: int):
-        """Select the vibrato waveform using E4x."""
-        if wave < 0 or wave > 7:
-            raise ValueError(f"Invalid vibrato waveform {wave} (expected 0-7).")
-        self.set_effect(pattern, channel, row, f"E4{wave:X}")
+    def set_tone_portamento(self, pattern: int, channel: int, row: int, speed: int):
+        """Glide from the previous note to this row's note at ``speed`` (``3xx`` / ``Gxx``; 0 reuses the last speed)."""
+        self._check_range("tone portamento speed", speed, 0, 255)
+        self._write_named_effect(pattern, channel, row, 'tone_portamento', speed)
 
-    def set_finetune(self, pattern: int, channel: int, row: int, finetune: int):
-        """Write an E5x finetune command."""
-        if finetune < 0 or finetune > 15:
-            raise ValueError(f"Invalid finetune {finetune} (expected 0-15).")
-        self.set_effect(pattern, channel, row, f"E5{finetune:X}")
+    def set_tone_portamento_slide(self, pattern: int, channel: int, row: int, slide: int):
+        """Continue the tone portamento while sliding the volume up (positive) or down (``5xy`` / ``Lxy``)."""
+        value = self._up_down_param("tone portamento slide", slide)
+        self._write_named_effect(pattern, channel, row, 'tone_portamento_volume_slide', value)
 
-    def set_pattern_loop(self, pattern: int, channel: int, row: int, count: int):
-        """Write an E6x pattern-loop command."""
-        if count < 0 or count > 15:
-            raise ValueError(f"Invalid pattern loop count {count} (expected 0-15).")
-        self.set_effect(pattern, channel, row, f"E6{count:X}")
+    def set_volume(self, pattern: int, channel: int, row: int, volume: int):
+        """Set the note volume, 0-64.
 
-    def set_tremolo_waveform(self, pattern: int, channel: int, row: int, wave: int):
-        """Select the tremolo waveform using E7x."""
-        if wave < 0 or wave > 7:
-            raise ValueError(f"Invalid tremolo waveform {wave} (expected 0-7).")
-        self.set_effect(pattern, channel, row, f"E7{wave:X}")
+        MOD/XM write a ``Cxx`` effect; S3M and IT have no set-volume effect, so
+        they write the cell's volume column instead.
+        """
+        self._check_range("volume", volume, 0, 64)
+        self._write_named_effect(pattern, channel, row, 'volume', volume)
 
-    def set_retrigger(self, pattern: int, channel: int, row: int, interval: int):
-        """Write an E9x retrigger-note command."""
-        if interval < 0 or interval > 15:
-            raise ValueError(f"Invalid retrigger interval {interval} (expected 0-15).")
-        self.set_effect(pattern, channel, row, f"E9{interval:X}")
+    def set_volume_slide(self, pattern: int, channel: int, row: int, slide: int):
+        """Slide the volume up (positive) or down (negative) on every tick but the first (``Axy`` / ``Dxy``)."""
+        value = self._up_down_param("volume slide", slide)
+        self._write_named_effect(pattern, channel, row, 'volume_slide', value)
 
     def set_fine_volume_slide(self, pattern: int, channel: int, row: int, slide: int):
-        """Write an EAx or EBx fine-volume-slide command."""
-        if slide < -15 or slide > 15:
-            raise ValueError(f"Invalid fine volume slide {slide} (expected -15 to 15).")
-        if slide > 0:
-            self.set_effect(pattern, channel, row, f"EA{slide:X}")
-        elif slide < 0:
-            self.set_effect(pattern, channel, row, f"EB{-slide:X}")
-        else:
-            self.set_effect(pattern, channel, row, "EA0")
+        """Change the volume once, on the first tick, up (positive) or down (``EAx``/``EBx`` / ``DxF``/``DFx``)."""
+        self._write_up_down(pattern, channel, row, slide, 'fine_volume_slide_up', 'fine_volume_slide_down',
+                            "fine volume slide", 15)
+
+    def set_vibrato(self, pattern: int, channel: int, row: int, speed: int, depth: int):
+        """Oscillate the pitch (``4xy`` / ``Hxy``). Speed and depth are 0-15; 0 reuses the previous value."""
+        self._check_range("vibrato speed", speed, 0, 15)
+        self._check_range("vibrato depth", depth, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'vibrato', speed << 4 | depth)
+
+    def set_fine_vibrato(self, pattern: int, channel: int, row: int, speed: int, depth: int):
+        """Vibrato with 4x finer depth (S3M/IT ``Uxy``)."""
+        self._check_range("vibrato speed", speed, 0, 15)
+        self._check_range("vibrato depth", depth, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'fine_vibrato', speed << 4 | depth)
+
+    def set_vibrato_slide(self, pattern: int, channel: int, row: int, slide: int):
+        """Continue the vibrato while sliding the volume up (positive) or down (``6xy`` / ``Kxy``)."""
+        value = self._up_down_param("vibrato slide", slide)
+        self._write_named_effect(pattern, channel, row, 'vibrato_volume_slide', value)
+
+    def set_tremolo(self, pattern: int, channel: int, row: int, speed: int, depth: int):
+        """Oscillate the volume (``7xy`` / ``Rxy``). Speed and depth are 0-15; 0 reuses the previous value."""
+        self._check_range("tremolo speed", speed, 0, 15)
+        self._check_range("tremolo depth", depth, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'tremolo', speed << 4 | depth)
+
+    def set_tremor(self, pattern: int, channel: int, row: int, on_ticks: int, off_ticks: int):
+        """Switch the note on for ``on_ticks`` and off for ``off_ticks``, repeatedly (XM ``Txy``, S3M/IT ``Ixy``)."""
+        self._check_range("tremor on ticks", on_ticks, 0, 15)
+        self._check_range("tremor off ticks", off_ticks, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'tremor', on_ticks << 4 | off_ticks)
+
+    def set_glissando(self, pattern: int, channel: int, row: int, on: bool):
+        """Make tone portamento slide in whole semitones (``E3x`` / ``S1x``)."""
+        self._write_named_effect(pattern, channel, row, 'glissando', 1 if on else 0)
+
+    def set_vibrato_waveform(self, pattern: int, channel: int, row: int, wave: int):
+        """Select the vibrato waveform: 0 sine, 1 ramp down, 2 square, 3 random (+4: don't restart; MOD/XM only)."""
+        self._check_range("vibrato waveform", wave, 0, 7 if self.file_extension in ('mod', 'xm') else 3)
+        self._write_named_effect(pattern, channel, row, 'vibrato_waveform', wave)
+
+    def set_tremolo_waveform(self, pattern: int, channel: int, row: int, wave: int):
+        """Select the tremolo waveform: 0 sine, 1 ramp down, 2 square, 3 random (+4: don't restart; MOD/XM only)."""
+        self._check_range("tremolo waveform", wave, 0, 7 if self.file_extension in ('mod', 'xm') else 3)
+        self._write_named_effect(pattern, channel, row, 'tremolo_waveform', wave)
+
+    def set_finetune(self, pattern: int, channel: int, row: int, finetune: int):
+        """Override the sample finetune for this note (``E5x`` / ``S2x``, 0-15)."""
+        self._check_range("finetune", finetune, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'finetune', finetune)
+
+    def set_pattern_loop(self, pattern: int, channel: int, row: int, count: int):
+        """Mark a loop start (``count=0``) or loop back ``count`` times (``E6x`` / ``SBx``)."""
+        self._check_range("pattern loop count", count, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'pattern_loop', count)
+
+    def set_retrigger(self, pattern: int, channel: int, row: int, interval: int):
+        """Restart the note every ``interval`` ticks (``E9x`` / ``Q0x``)."""
+        self._check_range("retrigger interval", interval, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'retrigger', interval)
+
+    def set_retrigger_volume_slide(self, pattern: int, channel: int, row: int, volume_slide: int, interval: int):
+        """Retrigger every ``interval`` ticks, changing the volume each time (XM ``Rxy``, S3M/IT ``Qxy``).
+
+        ``volume_slide`` is the tracker's 0-15 code: 0 none, 1-5 subtract 1/2/4/8/16,
+        6 x2/3, 7 x1/2, 9-D add 1/2/4/8/16, E x3/2, F x2.
+        """
+        self._check_range("retrigger volume change", volume_slide, 0, 15)
+        self._check_range("retrigger interval", interval, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'retrigger_volume_slide', volume_slide << 4 | interval)
 
     def set_note_cut(self, pattern: int, channel: int, row: int, tick: int):
-        """Write an ECx note-cut command."""
-        if tick < 0 or tick > 15:
-            raise ValueError(f"Invalid note cut tick {tick} (expected 0-15).")
-        self.set_effect(pattern, channel, row, f"EC{tick:X}")
+        """Silence the note after ``tick`` ticks (``ECx`` / ``SCx``)."""
+        self._check_range("note cut tick", tick, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'note_cut', tick)
 
     def set_note_delay(self, pattern: int, channel: int, row: int, tick: int):
-        """Write an EDx note-delay command."""
-        if tick < 0 or tick > 15:
-            raise ValueError(f"Invalid note delay tick {tick} (expected 0-15).")
-        self.set_effect(pattern, channel, row, f"ED{tick:X}")
+        """Start this row's note ``tick`` ticks late (``EDx`` / ``SDx``)."""
+        self._check_range("note delay tick", tick, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'note_delay', tick)
 
     def set_pattern_delay(self, pattern: int, channel: int, row: int, rows: int):
-        """Write an EEx pattern-delay command."""
-        if rows < 0 or rows > 15:
-            raise ValueError(f"Invalid pattern delay {rows} (expected 0-15).")
-        self.set_effect(pattern, channel, row, f"EE{rows:X}")
+        """Repeat this row ``rows`` more times without retriggering notes (``EEx`` / ``SEx``)."""
+        self._check_range("pattern delay", rows, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'pattern_delay', rows)
+
+    def set_fine_pattern_delay(self, pattern: int, channel: int, row: int, ticks: int):
+        """Extend this row by ``ticks`` extra ticks (IT ``S6x``)."""
+        self._check_range("fine pattern delay", ticks, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'fine_pattern_delay', ticks)
+
+    def set_global_volume(self, pattern: int, channel: int, row: int, volume: int):
+        """Set the song's global volume: 0-64 in XM (``Gxx``) and S3M (``Vxx``), 0-128 in IT (``Vxx``)."""
+        self._check_range("global volume", volume, 0, 128 if self.file_extension == 'it' else 64)
+        self._write_named_effect(pattern, channel, row, 'global_volume', volume)
+
+    def set_global_volume_slide(self, pattern: int, channel: int, row: int, slide: int):
+        """Slide the global volume up (positive) or down (negative) (XM ``Hxy``, IT ``Wxy``)."""
+        value = self._up_down_param("global volume slide", slide)
+        self._write_named_effect(pattern, channel, row, 'global_volume_slide', value)
+
+    def set_panning_slide(self, pattern: int, channel: int, row: int, slide: int):
+        """Slide the panning right (positive) or left (negative), -15..15 (XM and IT ``Pxy``).
+
+        XM and IT use opposite nibbles for the two directions; this writes the
+        right one for the song's format.
+        """
+        self._check_range("panning slide", slide, -15, 15)
+        right, left = (slide, 0) if slide >= 0 else (0, -slide)
+        if self.file_extension == 'it':
+            value = left << 4 | right   # IT: Px0 = left, P0y = right
+        else:
+            value = right << 4 | left   # XM: Px0 = right, P0y = left
+        self._write_named_effect(pattern, channel, row, 'panning_slide', value)
+
+    def set_channel_volume(self, pattern: int, channel: int, row: int, volume: int):
+        """Set the channel volume, 0-64 (IT ``Mxx``); it scales every note on the channel."""
+        self._check_range("channel volume", volume, 0, 64)
+        self._write_named_effect(pattern, channel, row, 'channel_volume', volume)
+
+    def set_channel_volume_slide(self, pattern: int, channel: int, row: int, slide: int):
+        """Slide the channel volume up (positive) or down (negative) (IT ``Nxy``)."""
+        value = self._up_down_param("channel volume slide", slide)
+        self._write_named_effect(pattern, channel, row, 'channel_volume_slide', value)
+
+    def set_panbrello(self, pattern: int, channel: int, row: int, speed: int, depth: int):
+        """Oscillate the panning (IT ``Yxy``). Speed and depth are 0-15."""
+        self._check_range("panbrello speed", speed, 0, 15)
+        self._check_range("panbrello depth", depth, 0, 15)
+        self._write_named_effect(pattern, channel, row, 'panbrello', speed << 4 | depth)
+
+    def set_surround(self, pattern: int, channel: int, row: int, on: bool = True):
+        """Turn surround sound on or off for the channel (S3M/IT ``S91``/``S90``)."""
+        self._write_named_effect(pattern, channel, row, 'surround', 1 if on else 0)
+
+    def set_reverb(self, pattern: int, channel: int, row: int, on: bool = True):
+        """Turn reverb on or off for the channel (S3M/IT ``S99``/``S98``).
+
+        This is a ModPlug extension: it only has an audible effect in players
+        with a reverb processor enabled, such as OpenMPT with reverb switched on.
+        """
+        self._write_named_effect(pattern, channel, row, 'reverb', 9 if on else 8)
+
+    def set_filter_cutoff(self, pattern: int, channel: int, row: int, cutoff: int):
+        """Set the resonant filter cutoff, 0-127 (IT ``Zxx``).
+
+        Uses IT's default MIDI macros, where ``Z00``-``Z7F`` set the cutoff while
+        macro ``SF0`` is active (the default). 127 leaves the filter fully open.
+        """
+        self._check_range("filter cutoff", cutoff, 0, 127)
+        self._write_named_effect(pattern, channel, row, 'midi_macro', cutoff)
+
+    def set_new_note_action(self, pattern: int, channel: int, row: int, action: str):
+        """Choose what happens to a playing note when a new one starts (IT ``S73``-``S76``).
+
+        :param action: ``'cut'``, ``'continue'``, ``'off'`` (note off) or ``'fade'``.
+        """
+        codes = {'cut': 3, 'continue': 4, 'off': 5, 'fade': 6}
+        if action not in codes:
+            raise ValueError(f"Invalid new note action {action!r} (expected one of {list(codes)}).")
+        self._write_named_effect(pattern, channel, row, 'past_note_action', codes[action])
 
     def _get_sequence_pattern(self, sequence_idx: int):
         """Return the concrete pattern referenced by a sequence position.

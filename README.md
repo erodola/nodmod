@@ -6,7 +6,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M-4c8bf5)](https://github.com/erodola/nodmod)
+[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M%20%7C%20IT-4c8bf5)](https://github.com/erodola/nodmod)
 
 NodMOD is a Python library for reading, editing, and writing tracker modules.
 
@@ -24,8 +24,9 @@ The project is built around direct programmatic editing. You load or create a so
 - Load MOD, XM, S3M, and IT files (including IT compressed and stereo samples)
 - Save edited or newly created MOD, XM, S3M, and IT files
 - Create, duplicate, resize, clear, and reorder patterns
-- Edit notes, effects, rows, channels, samples, and XM instruments
-- Import WAV audio into MOD samples or XM instrument samples
+- Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes
+- Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax
+- Import and export WAV samples (MOD, XM, IT; IT keeps stereo and the sample rate)
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations
 - Render modules to WAV through external tools when available
@@ -113,6 +114,33 @@ song.set_note(0, 1, 4, 2, "G-4", effect="T96", volume=40)
 song.save("music/sketch.s3m")
 ```
 
+```python
+import math
+from nodmod import ITSong
+
+song = ITSong()
+song.set_n_channels(4)
+song.set_default_tempo(140)
+
+# A sample from a WAV file (song.load_sample("kick.wav")) or from raw floats:
+wave = [0.8 * math.sin(2 * math.pi * i / 40) for i in range(4000)]
+smp = song.load_sample_from_raw(wave, sample_width=2, c5speed=44100, name="sine")
+song.set_sample_loop(smp, 0, 4000)
+
+lead = song.new_instrument("lead", sample_idx=smp)   # every note plays the sine
+song.set_volume_envelope(lead, [(0, 64), (20, 40), (60, 0)], sustain=1)
+song.set_instrument_new_note_action(lead, "fade")      # let notes ring into each other
+
+for step, note in enumerate(["C-5", "E-5", "G-5", "C-6"]):
+    song.set_note(0, 0, step * 4, lead, note)          # (sequence position, channel, row, ...)
+song.set_vibrato(0, 0, 8, speed=6, depth=3)              # written as H63 in IT
+song.set_reverb(0, 0, 0)                                 # S99
+song.set_filter_cutoff(0, 1, 0, 90)                      # Z5A
+
+song.save("music/sketch.it")
+print(song.get_song_duration())
+```
+
 ## Core Model
 
 At a high level, the library exposes a small set of central objects:
@@ -160,12 +188,37 @@ Current IT scope:
 - Order entries that refer to a pattern that is not stored are kept and skipped during traversal, as OpenMPT skips them when playing.
 - Data nodmod does not model (such as ModPlug / OpenMPT plugin settings) is reported in `ITSong.load_warnings` and not saved.
 - Read APIs, instrument memory, used-resource scans (sequence and reachable scope), and note editing work.
+- Editing API: channels (`add_channel`, `remove_channel`, `set_channel_enabled`, `set_default_channel_panning`, ...), patterns (`resize_pattern` up to 1024 rows, `clear_pattern`), song settings (`set_default_speed`, `set_default_tempo`, `set_instrument_mode`), samples (`load_sample` / `save_sample` for WAV, `load_sample_from_raw`, loops and sustain loops, volume, panning, C-5 rate, auto-vibrato) and instruments (`new_instrument`, keyboard maps, volume / panning / pitch envelopes, new note action, filter, fadeout, copying between songs).
 - Playback timing (`timestamp`, `iter_playback_rows`, durations) follows Impulse Tracker's rules as OpenMPT implements them: `Axx`, `Txx` (including tempo slides and `T00` memory), `Bxx`, `Cxx`, `SEx`, `S6x` and per-channel `SBx` pattern loops. A song ends when a row would be played again with the same pattern-loop counters, which is how OpenMPT measures song length.
 - Song lengths match OpenMPT's (`openmpt123 --info`) on a corpus of 89 real IT files and on dedicated edge-case tests. Tempo slides are timed tick by tick, as they actually play, so for rows with a tempo slide nodmod's value follows the rendered audio rather than OpenMPT's reported length, which times such rows at their final tempo.
 - Files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod always uses Impulse Tracker's rules, so pattern-loop edge cases can differ for those files.
 - ADPCM-compressed samples (a rare ModPlug extension) are rejected explicitly.
 
 For most day-to-day use, the practical rule is simple: sequence positions, rows, and channels behave like normal Python indices, while tracker sample and instrument slots follow tracker conventions.
+
+## Writing Effects
+
+Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) or through named helpers that write the right command for the song's format. Every helper takes `(sequence_position, channel, row, ...)`:
+
+| Helper | What it does | MOD / XM | S3M / IT |
+| --- | --- | --- | --- |
+| `set_ticks_per_row(…, ticks)` / `set_bpm(…, bpm)` | speed / tempo | `Fxx` | `Axx` / `Txx` |
+| `set_volume(…, volume)` | note volume 0-64 | `Cxx` | volume column |
+| `set_volume_slide(…, slide)`, `set_fine_volume_slide` | volume up (+) or down (−) | `Axy`, `EAx`/`EBx` | `Dxy`, `DxF`/`DFx` |
+| `set_portamento(…, slide)`, `set_fine_portamento`, `set_extra_fine_portamento` | pitch up (+) or down (−) | `1xx`/`2xx`, `E1x`/`E2x`, XM `X1x`/`X2x` | `Fxx`/`Exx`, `FFx`/`EFx`, `FEx`/`EEx` |
+| `set_tone_portamento(…, speed)`, `set_glissando` | glide to the note | `3xx`, `E3x` | `Gxx`, `S1x` |
+| `set_vibrato(…, speed, depth)`, `set_fine_vibrato`, `set_tremolo`, `set_panbrello` | pitch / volume / panning wobble | `4xy`, —, `7xy`, — | `Hxy`, `Uxy`, `Rxy`, IT `Yxy` |
+| `set_arpeggio(…, note1, note2)` | chord arpeggio | `0xy` | `Jxy` |
+| `set_tremor`, `set_retrigger`, `set_retrigger_volume_slide` | gate / repeat the note | XM `Txy`, `E9x`, XM `Rxy` | `Ixy`, `Q0x`, `Qxy` |
+| `set_note_cut(…, tick)`, `set_note_delay`, `set_pattern_delay`, `set_fine_pattern_delay` | cut / delay notes and rows | `ECx`, `EDx`, `EEx`, — | `SCx`, `SDx`, `SEx`, IT `S6x` |
+| `set_position_jump`, `set_pattern_break`, `set_pattern_loop` | song structure | `Bxx`, `Dxx`, `E6x` | `Bxx`, `Cxx`, `SBx` |
+| `set_panning(…, 0-255)`, `set_panning_slide`, `set_surround` | stereo position | `8xx`, XM `Pxy`, — | IT `Xxx` / S3M `S8x`, IT `Pxy`, `S91` |
+| `set_global_volume`, `set_global_volume_slide`, `set_channel_volume`, `set_channel_volume_slide` | mix levels | XM `Gxx`, `Hxy`, — | `Vxx`, IT `Wxy`, `Mxx`, `Nxy` |
+| `set_reverb(…, on=True)` | per-channel reverb (ModPlug extension; needs a player with reverb) | — | `S99` / `S98` |
+| `set_filter_cutoff(…, 0-127)`, `set_new_note_action` | IT resonant filter, overlapping notes | — | IT `Zxx`, `S73`-`S76` |
+| `set_sample_offset`, `set_finetune`, `set_vibrato_waveform`, `set_tremolo_waveform` | sample start, tuning, LFO shapes | `9xx`, `E5x`, `E4x`, `E7x` | `Oxx`, `S2x`, `S3x`, `S4x` |
+
+Helpers whose effect a format does not have raise `NotImplementedError`; out-of-range values raise `ValueError`. `nodmod.effects.EFFECT_CODES` lists the command used for every effect name and format.
 
 ## Extras
 

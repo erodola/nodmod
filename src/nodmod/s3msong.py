@@ -737,17 +737,11 @@ class S3MSong(InstrumentMemoryMixin, Song):
         """Write an S3M note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
 
-    def set_bpm(self, pattern: int, channel: int, row: int, bpm: int):
-        """Write an S3M tempo command at the requested pattern location."""
-        if bpm < 32 or bpm > 255:
-            raise ValueError(f"Invalid tempo {bpm} (expected 32-255).")
-        self.set_effect(pattern, channel, row, f"T{bpm:02X}")
-
-    def set_ticks_per_row(self, pattern: int, channel: int, row: int, ticks: int):
-        """Write an S3M speed command at the requested pattern location."""
-        if ticks < 1 or ticks > 31:
-            raise ValueError(f"Invalid ticks per row {ticks} (expected 1-31).")
-        self.set_effect(pattern, channel, row, f"A{ticks:02X}")
+    def set_volume(self, pattern: int, channel: int, row: int, volume: int):
+        """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
+        self._check_range("volume", volume, 0, 64)
+        self.get_note_raw(pattern, row, channel).volume = volume
+        self._on_mutation()
 
     def add_channel(self, count: int = 1) -> None:
         """Append one or more channels, allocating real S3M raw channel slots.
