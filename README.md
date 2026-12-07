@@ -249,7 +249,7 @@ Helpers whose effect a format does not have raise `NotImplementedError`; out-of-
 
 The volume column (XM, IT; S3M holds only a volume) is written with `set_volume_column(…, command, value)`, which leaves the effect column alone, so a cell can carry both: for example `song.set_volume_column(0, 0, 8, 'vibrato_depth', 4)` next to a `Jxy` arpeggio. `Song.VOLUME_COLUMN_COMMANDS` lists the commands (`volume`, `panning`, volume slides, portamento, vibrato, panning slides) with each format's range; `None` empties the column.
 
-To read effects back, `decode_effect(text, fmt)` (and `iter_effects(decoded=True)`) gives the command, the argument and its nibbles, and the sub-command of extended effects (`Exy`, XM `Xxy`, S3M/IT `Sxy`); `song.is_speed_effect(text)` / `song.is_tempo_effect(text)` know each format's commands.
+To read effects back, `decode_effect(text, fmt)` (or `song.decode_effect(text)`, and `iter_effects(decoded=True)`) gives the command, the argument and its nibbles, the sub-command of extended effects (`Exy`, XM `Xxy`, S3M/IT `Sxy`), and what the effect does: its `name` as in `EFFECT_CODES` (`'speed'` or `'tempo'` for MOD/XM `Fxx` by value, `'surround'` or `'reverb'` for `S9x`, ...) and its `value`, such that `format_named_effect(fmt, name, value)` writes the same text; `song.is_speed_effect(text)` / `song.is_tempo_effect(text)` know each format's commands.
 
 ## Extras
 

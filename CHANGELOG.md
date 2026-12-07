@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 - `replace_sample(idx, wav_or_sample, *, keep_loop=True, keep_tuning=False)` (XM: `replace_sample(instrument_idx, sample_idx, ...)`): new audio in an existing sample, keeping its slot, name, volume and the notes and instruments that play it.
 - `remove_unused_patterns()`, `remove_unused_instruments()` (XM, IT) and `remove_unused_samples()`: remove what the song does not use and renumber the rest and every reference to it; each returns the old-to-new mapping.
 - `set_volume_column(seq, channel, row, command, value)` writes named volume-column commands (`'vibrato_depth'`, `'panning'`, `'volume_slide_up'`, ...; see `Song.VOLUME_COLUMN_COMMANDS`) in XM and IT without touching the effect column.
+- `decode_effect` (and `iter_effects()`, and the new `song.decode_effect(text)`) also says what an effect does: `name` (as in `EFFECT_CODES`, e.g. `'vibrato'`; MOD/XM `Fxx` is `'speed'` or `'tempo'` by value, S3M/IT `DxF` / `DFy` fine slides, `S9x` surround or reverb) and `value`, with `format_named_effect(fmt, name, value)` writing the same text. Commands no helper writes have names too (`amiga_filter`, `coarse_panning`, `tempo_slide_up` / `_down`, ...).
 
 ### Fixed
 

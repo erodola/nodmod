@@ -374,8 +374,9 @@ class Song(ABC):
 
         With ``decoded=True`` each effect is decoded for the song's format (see
         ``nodmod.decode_effect``): command, argument, nibbles and, for extended
-        commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``. Effects
-        the format cannot store have ``None`` fields.
+        commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``, and what
+        it does: ``name`` (as in ``EFFECT_CODES``, e.g. ``'vibrato'``) and ``value``.
+        Effects the format cannot store have ``None`` fields.
         """
         for cell in self.iter_cells(sequence_only=sequence_only):
             raw = cell.effect
@@ -387,6 +388,7 @@ class Song(ABC):
             x = None
             y = None
             extended_cmd = None
+            name = value = None
             if decoded and raw != '':
                 try:
                     info = decode_effect(raw, self.file_extension)
@@ -398,6 +400,7 @@ class Song(ABC):
                     x = info.x
                     y = info.y
                     extended_cmd = info.extended_cmd
+                    name, value = info.name, info.value
 
             yield EffectView(
                 sequence_idx=cell.sequence_idx,
@@ -410,7 +413,16 @@ class Song(ABC):
                 x=x,
                 y=y,
                 extended_cmd=extended_cmd,
+                name=name,
+                value=value,
             )
+
+    def decode_effect(self, effect: str):
+        """Decode an effect of this song's format: command, nibbles, and its ``name`` and ``value``.
+
+        Same as ``nodmod.decode_effect(effect, song.file_extension)``; see ``EffectInfo``.
+        """
+        return decode_effect(effect, self.file_extension)
 
     def iter_samples(self, *, include_empty: bool = True):
         """Yield immutable sample-slot snapshots for song formats with direct sample banks."""

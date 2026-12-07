@@ -73,6 +73,8 @@ class EffectView:
     x: int | None
     y: int | None
     extended_cmd: str | None
+    name: str | None = None
+    value: int | None = None
 
 
 @dataclass(frozen=True)
