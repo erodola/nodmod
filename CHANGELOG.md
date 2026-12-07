@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
 ### Changed
 
 - S3M: `timestamp()` now reports cumulative **row-end** times, like MOD and XM (it used to report row-start times). Code that read S3M timestamps as row starts should use `iter_playback_rows()` (`start_sec` / `end_sec`) or subtract the row duration.
