@@ -732,6 +732,8 @@ class Instrument:
         :param raw_type: Optional raw XM envelope-type bitfield.
         """
         self.volume_envelope = self._normalize_envelope_points(points)
+        if isinstance(sustain, bool):  # True would silently mean point 1
+            raise TypeError(f"sustain takes a point index, not {sustain!r}.")
         self.volume_sustain_point = sustain if sustain is not None else 0
         if loop is not None:
             self.volume_loop_start, self.volume_loop_end = loop
@@ -780,6 +782,8 @@ class Instrument:
         :param raw_type: Optional raw XM envelope-type bitfield.
         """
         self.panning_envelope = self._normalize_envelope_points(points)
+        if isinstance(sustain, bool):  # True would silently mean point 1
+            raise TypeError(f"sustain takes a point index, not {sustain!r}.")
         self.panning_sustain_point = sustain if sustain is not None else 0
         if loop is not None:
             self.panning_loop_start, self.panning_loop_end = loop

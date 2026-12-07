@@ -10,6 +10,7 @@ import functools
 import os
 import shutil
 import subprocess
+import sys
 import warnings
 from abc import ABC, abstractmethod
 from difflib import SequenceMatcher
@@ -76,6 +77,28 @@ def _rebuild_order_list(raw: list[int], seq: list[int], n_patterns: int) -> list
     out += new_skips[-1]
     tail_is_valid = all(order < n_patterns or order in (ORDER_SKIP_MARKER, ORDER_END_MARKER) for order in tail)
     return out + (tail if tail_is_valid else [ORDER_END_MARKER])
+
+
+def _user_stacklevel() -> int:
+    """Return the ``warnings.warn`` stacklevel of the first caller outside nodmod (for the caller of this function's caller)."""
+    package_dir = os.path.dirname(os.path.abspath(__file__))
+    frame, level = sys._getframe(1), 1
+    while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(package_dir + os.sep):
+        frame, level = frame.f_back, level + 1
+    return level
+
+
+def _encode_name(text: str, length: int, pad: int = 0) -> bytes:
+    """Encode a song, sample or instrument name into a fixed-width file field.
+
+    Module names are 8-bit text: characters outside Latin-1 are written as ``?``
+    (with a warning, so the loss is not silent), and longer names are cut.
+    """
+    raw = text.encode('latin-1', errors='replace')
+    if raw.count(b'?') > text.count('?'):
+        warnings.warn(f"Name {text!r} has characters module files cannot store; they are saved as '?'.",
+                      UserWarning, stacklevel=_user_stacklevel())
+    return raw[:length].ljust(length, bytes([pad]))
 
 
 def _effect_helper(method):
@@ -548,7 +571,7 @@ class Song(ABC):
         filename = os.path.basename(filename)
         parts = filename.split(' - ', maxsplit=1)
         if len(parts) == 1:
-            artist_name = "Unknown Artist"
+            artist_name = ""  # no 'artist - title' pattern: unknown
             song_name = parts[0].strip()
         else:
             artist_name = parts[0].strip()
@@ -964,9 +987,7 @@ class Song(ABC):
         :raises TypeError: The source song is another format.
         :raises ValueError: The pattern has notes on channels this song does not have.
         """
-        if type(src_song) is not type(self):
-            raise TypeError(f"copy_pattern_from needs a {type(self).__name__} source, got {type(src_song).__name__}: "
-                            "patterns of other formats use other effect commands and note ranges.")
+        self._check_same_format(src_song, 'copy_pattern_from')
         if src_pattern_idx < 0 or src_pattern_idx >= len(src_song.patterns):
             raise IndexError(f"Invalid source pattern index {src_pattern_idx} (expected 0-{len(src_song.patterns)-1}).")
         pat = copy.deepcopy(src_song.patterns[src_pattern_idx])
@@ -1177,15 +1198,21 @@ class Song(ABC):
 
     def swap_channels(self, ch1: int, ch2: int):
         """
-        Swaps two channel columns across every pattern in the song.
+        Swaps two channels: their columns in every pattern, and in S3M and IT
+        their settings (panning, volume, name, enabled flag).
         """
+        for ch in (ch1, ch2):
+            if not 0 <= ch < self.n_channels:
+                raise IndexError(f"Invalid channel index {ch} (expected 0-{self.n_channels - 1}).")
         if ch1 == ch2:
             return
         for pat in self.patterns:
-            if ch1 < 0 or ch1 >= pat.n_channels or ch2 < 0 or ch2 >= pat.n_channels:
-                raise IndexError(f"Invalid channel indices {ch1}, {ch2} for pattern with {pat.n_channels} channels.")
             pat.data[ch1], pat.data[ch2] = pat.data[ch2], pat.data[ch1]
+        self._swap_channel_settings(ch1, ch2)
         self._on_mutation()
+
+    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        """Swap per-channel settings (formats that store them override this)."""
 
     '''
     -------------------------------------
@@ -1670,7 +1697,17 @@ class Song(ABC):
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-        return self.patterns[self.pattern_seq[sequence_idx]]
+        pattern_idx = self.pattern_seq[sequence_idx]
+        if not 0 <= pattern_idx < len(self.patterns):
+            raise IndexError(f"Order {sequence_idx} names pattern {pattern_idx}, which the song does not have "
+                             f"(patterns 0-{len(self.patterns) - 1}); players skip such orders.")
+        return self.patterns[pattern_idx]
+
+    def _check_same_format(self, src: 'Song', method: str) -> None:
+        """Raise TypeError unless ``src`` is a song of this song's format."""
+        if type(src) is not type(self):
+            raise TypeError(f"{method} needs a {type(self).__name__} source, got {type(src).__name__}: "
+                            "samples, instruments and patterns differ between formats.")
 
     def mute_channel(self, channel: int) -> None:
         """Deprecated alias of :meth:`clear_channel_notes` (it removes the channel's notes).

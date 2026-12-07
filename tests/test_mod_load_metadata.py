@@ -36,8 +36,8 @@ def test_mod_load_uses_header_title_by_default(tmp_dir: str) -> None:
 
     assert_true(a.songname == "HeaderTitle", "default load should read header title")
     assert_true(b.songname == "HeaderTitle", "renamed file should still use header title")
-    assert_true(a.artist == "Unknown Artist", "default artist should not come from filename")
-    assert_true(b.artist == "Unknown Artist", "default artist should not come from filename")
+    assert_true(a.artist == "", "MOD files store no artist; the default does not come from the filename")
+    assert_true(b.artist == "", "MOD files store no artist; the default does not come from the filename")
 
 
 def test_mod_load_filename_metadata_override_opt_in(tmp_dir: str) -> None:

@@ -324,6 +324,12 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
 _DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m'})
 
 
+# How errors name effects whose table name is not the helper's name.
+_EFFECT_LABELS = {
+    'midi_macro': "The filter cutoff effect (set_filter_cutoff, IT's Zxx MIDI macro)",
+}
+
+
 def format_named_effect(fmt: str, name: str, value: int) -> str:
     """Return the effect-column text of a named effect in a given format.
 
@@ -341,7 +347,8 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
         raise ValueError(f"Unknown format {fmt!r} (expected one of {sorted(EFFECT_CODES)}).")
     template = codes.get(name)
     if template is None:
-        raise NotImplementedError(f"The {name.replace('_', ' ')} effect is not available in {fmt.upper()} files.")
+        label = _EFFECT_LABELS.get(name, f"The {name.replace('_', ' ')} effect")
+        raise NotImplementedError(f"{label} is not available in {fmt.upper()} files.")
     if name == 'pattern_break' and fmt in _DECIMAL_PATTERN_BREAK:
         tens, ones = divmod(value, 10)
         value = (tens << 4) | ones

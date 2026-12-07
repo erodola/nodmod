@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from nodmod import Song
+from .song import _encode_name
 from nodmod import Sample
 from nodmod import Pattern
 from nodmod import Note
@@ -297,13 +298,14 @@ class MODSong(Song):
                 except UnicodeDecodeError:
                     return raw.decode('latin-1')
 
-            self.artist = "Unknown Artist"
+            self.artist = ""  # MOD files store no artist
             self.songname = _decode_header_bytes(bytes(data[:20])).rstrip('\x00')
 
             magic_string = _decode_header_bytes(data[1080:1080 + 4])
             accepted_magic = {"M.K.", "M!K!", "FLT4"}  # 4-channel variants
             if magic_string not in accepted_magic:  # non-standard mod file
-                raise NotImplementedError(f"Unsupported MOD format {magic_string}. Supported: M.K., M!K!, FLT4.")
+                raise NotImplementedError(f"Not a supported MOD file: the format tag at byte 1080 is {magic_string!r} "
+                                          "(supported: 'M.K.', 'M!K!', 'FLT4', i.e. 4-channel 31-sample MODs).")
             self._magic = magic_string
 
             # ----------------------------
@@ -447,26 +449,14 @@ class MODSong(Song):
         if validate_samples:
             self.validate_samples()
 
-        if len(self.pattern_seq) == 0 or len(self.pattern_seq) > 128 or len(self.patterns) > 128:
+        if len(self.pattern_seq) == 0:
+            raise ValueError("A MOD song needs at least one order (see add_to_sequence / set_sequence).")
+        if len(self.pattern_seq) > 128 or len(self.patterns) > 128:
             raise OverflowError(f"Too many patterns (sequence: {len(self.pattern_seq)}, unique: {len(self.patterns)}). MOD supports up to 128.")
 
         data = bytearray()
 
-        def str_to_bytes_padded(s: str, max_len: int) -> bytes:
-            r = bytes(s, 'utf-8')
-            # If UTF-8 would overflow, prefer Latin-1 when it can preserve byte-width.
-            if len(r) > max_len:
-                try:
-                    r_latin1 = bytes(s, 'latin-1')
-                    if len(r_latin1) <= max_len:
-                        r = r_latin1
-                except UnicodeEncodeError:
-                    pass
-            if len(r) > max_len:  # truncate
-                r = r[:max_len]
-            else:
-                r += bytes(max_len - len(r))
-            return r
+        str_to_bytes_padded = _encode_name
 
         # ----------------------------
         # Write the song title
@@ -927,6 +917,7 @@ class MODSong(Song):
         :param dst_sample_idx: The destination 1-based sample index, or None to use the next empty slot.
         :return: The destination 1-based sample index.
         """
+        self._check_same_format(src, 'copy_sample_from')
         if src_sample_idx <= 0 or src_sample_idx > MODSong.SAMPLES:
             raise IndexError(f"Invalid source sample index {src_sample_idx} (expected 1-31).")
         if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > MODSong.SAMPLES):

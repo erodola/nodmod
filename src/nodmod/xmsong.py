@@ -8,7 +8,7 @@ import sys
 import warnings
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
-from .song import Song, _effect_helper
+from .song import Song, _effect_helper, _encode_name
 from nodmod import XMSample
 from nodmod import Sample
 from nodmod import Instrument
@@ -234,14 +234,9 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         data = bytearray()
 
-        def str_to_bytes_padded(s: str, max_len: int, encoding: str = 'latin-1', pad: int = 0x00) -> bytes:
+        def str_to_bytes_padded(s: str, max_len: int, pad: int = 0x00) -> bytes:
             """Convert string to bytes, truncating or padding as needed."""
-            r = bytes(s, encoding)
-            if len(r) > max_len:
-                r = r[:max_len]
-            else:
-                r += bytes([pad] * (max_len - len(r)))
-            return r
+            return _encode_name(s, max_len, pad)
 
         def volume_to_byte(vol_cmd: str, vol_val: int) -> int:
             """Convert volume command and value to XM volume byte."""
@@ -1764,6 +1759,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         Copies a single sample from another song into a destination instrument.
         Returns the new 1-based sample index in the destination instrument.
         """
+        self._check_same_format(src, 'copy_sample_from')
         src_inst = src.get_instrument(src_inst_idx)
         if src_sample_idx < 1 or src_sample_idx > len(src_inst.samples):
             raise IndexError(f"Invalid sample index {src_sample_idx} (expected 1-{len(src_inst.samples)}).")
@@ -1802,6 +1798,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         """
         Copies a single instrument from another XMSong and returns the new index.
         """
+        self._check_same_format(src, 'copy_instrument_from')
         inst = src.get_instrument(inst_idx)
         new_idx = self.new_instrument(inst.name)
         new_inst = self.get_instrument(new_idx)

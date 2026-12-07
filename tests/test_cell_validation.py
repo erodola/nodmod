@@ -86,3 +86,64 @@ def test_copy_pattern_from_checks_format_and_channels() -> None:
     idx = wide.copy_pattern_from(src, 0)
     assert_true(len(wide.patterns[idx].data) == 12 and wide.patterns[idx].data[11][0].is_empty(), "padded")
     assert_raises_msg(TypeError, "needs a MODSong source, got XMSong", MODSong().copy_pattern_from, src, 0)
+
+
+def test_swap_channels_moves_channel_settings() -> None:
+    it = ITSong()
+    it.set_n_channels(4)
+    it.set_default_channel_panning(0, 0)
+    it.set_default_channel_volume(0, 10)
+    it.set_channel_name(0, "kick")
+    it.set_channel_enabled(0, False)
+    it.swap_channels(0, 2)
+    assert_true((it.channel_panning[2] & 0x7F, it.channel_volume[2], it.channel_names[2]) == (0, 10, "kick"), "IT")
+    assert_true(not it.is_channel_enabled(2) and it.is_channel_enabled(0), "the mute moves with the channel")
+    s3m = S3MSong()
+    s3m.set_n_channels(4)
+    s3m.set_channel_enabled(1, False)
+    before = list(s3m.channel_settings)
+    s3m.swap_channels(1, 3)
+    assert_true(s3m.is_channel_enabled(1) and not s3m.is_channel_enabled(3), "S3M flag moves")
+    assert_true(s3m.channel_settings[3] == before[1] and s3m.channel_settings[1] == before[3], "S3M settings")
+    assert_raises_msg(IndexError, "Invalid channel index 9", s3m.swap_channels, 0, 9)
+
+
+def test_small_api_errors_are_clear(tmp_path) -> None:
+    it = ITSong()
+    it.pattern_seq = [0, 3]
+    assert_raises_msg(IndexError, "Order 1 names pattern 3", it.get_note, 1, 0, 0)
+    for _ in range(253):
+        it.add_pattern()
+    assert_raises_msg(ValueError, "patterns 0-253", it.add_pattern)
+    assert_raises_msg(NotImplementedError, "filter cutoff effect (set_filter_cutoff", XMSong().set_filter_cutoff, 0, 0, 0, 64)
+    xm = XMSong()
+    xm.new_instrument("a")
+    assert_raises_msg(TypeError, "needs a ITSong source, got XMSong", ITSong().copy_instrument_from, xm, 1)
+    mod = MODSong()
+    mod.pattern_seq = []
+    assert_raises_msg(ValueError, "at least one order", mod.save, str(tmp_path / "e.mod"))
+    assert_raises_msg(TypeError, "point index", xm.get_instrument(1).set_volume_envelope, [(0, 64), (5, 0)], sustain=True)
+    inst = it.new_instrument("b")
+    assert_raises_msg(TypeError, "point index", it.set_volume_envelope, inst, [(0, 64), (5, 0)], sustain=True)
+
+
+def test_non_module_files_are_not_reported_as_mods(tmp_path) -> None:
+    from nodmod import detect_format, load_song
+    path = tmp_path / "notes.txt"
+    path.write_text("hello world" * 200)
+    assert_true(detect_format(str(path)) is None, "a text file is no format")
+    assert_raises_msg(ValueError, "unrecognized tracker module format", load_song, str(path))
+    mod = tmp_path / "eight.mod"
+    mod.write_bytes(bytes(1080) + b"8CHN" + bytes(100))
+    assert_true(detect_format(str(mod)) == "mod", "an 8CHN tag is a MOD (unsupported, but a MOD)")
+
+
+def test_names_outside_latin1_warn(tmp_path) -> None:
+    for cls, ext in ((MODSong, 'mod'), (XMSong, 'xm'), (S3MSong, 's3m'), (ITSong, 'it')):
+        song = cls()
+        song.songname = "Café ♪"
+        with pytest.warns(UserWarning, match="saved as '\\?'"):
+            song.save(str(tmp_path / f"u.{ext}"))
+        loaded = cls()
+        loaded.load(str(tmp_path / f"u.{ext}"))
+        assert_true(loaded.songname == "Café ?", f"{ext}: {loaded.songname!r}")

@@ -16,7 +16,7 @@ from nodmod import ITSample
 from nodmod import Pattern
 from nodmod import Sample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
-from .song import ORDER_END_MARKER, Song, _effect_helper, _rebuild_order_list
+from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup
 
@@ -325,6 +325,15 @@ class ITSong(InstrumentMemoryMixin, Song):
             pat.data = pat.data[:n_channels]
         pat.n_channels = n_channels
 
+    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        for values in (self.channel_panning, self.channel_volume):
+            values[ch1], values[ch2] = values[ch2], values[ch1]
+        names = self.channel_names + [''] * (max(ch1, ch2) + 1 - len(self.channel_names))
+        names[ch1], names[ch2] = names[ch2], names[ch1]
+        while names and not names[-1]:
+            names.pop()
+        self.channel_names = names
+
     def copy(self) -> 'ITSong':
         """Return a deep copy of the song."""
         return copy.deepcopy(self)
@@ -337,6 +346,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         """
         if n_rows < self.MIN_ROWS or n_rows > self.MAX_ROWS:
             raise ValueError(f"Invalid IT pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
+        if len(self.patterns) >= 0xFE:
+            raise ValueError("IT songs can play patterns 0-253 (order values 254 and 255 are +++ and ---).")
         self.patterns.append(self._new_pattern(n_rows))
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)
@@ -787,6 +798,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def copy_sample_from(self, src: 'ITSong', sample_idx: int) -> int:
         """Append a copy of another IT song's sample and return its 1-based index here."""
+        self._check_same_format(src, 'copy_sample_from')
         return self.add_sample(copy.deepcopy(src.get_sample(sample_idx)))
 
     def set_sample_name(self, sample_idx: int, name: str) -> None:
@@ -903,6 +915,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def copy_instrument_from(self, src: 'ITSong', instrument_idx: int) -> int:
         """Copy an instrument and the samples it plays from another IT song; return its index here."""
+        self._check_same_format(src, 'copy_instrument_from')
         inst = copy.deepcopy(src.get_instrument(instrument_idx))
         new_index: dict[int, int] = {}
         for note, (play_note, smp) in enumerate(inst.keyboard):
@@ -1028,6 +1041,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         def node_range(spec, what):
             if spec is None:
                 return None
+            if isinstance(spec, bool):  # True would silently mean point 1
+                raise TypeError(f"{what} takes a point index or a (first, last) pair of point indices, not {spec!r}.")
             first, last = (spec, spec) if isinstance(spec, int) else spec
             if not 0 <= first <= last < len(nodes):
                 raise ValueError(f"Invalid {what} {spec!r} (expected point indices 0-{len(nodes) - 1}).")
@@ -1114,7 +1129,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     @staticmethod
     def _encode_text(text: str, length: int) -> bytes:
         """Encode text into a fixed-width, NUL-padded latin-1 field."""
-        return text.encode('latin-1', errors='replace')[:length].ljust(length, b'\x00')
+        return _encode_name(text, length)
 
     @staticmethod
     def _encode_note(period: str) -> int:
@@ -1500,7 +1515,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             raise NotImplementedError(f"Not an IT module (missing IMPM header): {name}.")
 
         self.load_warnings = []
-        self.artist = "Unknown Artist"
+        self.artist = ""  # IT files store no artist
         self.songname = self._decode_text(data[4:30])
         self.highlight_minor = data[30]
         self.highlight_major = data[31]

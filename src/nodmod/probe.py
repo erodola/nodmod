@@ -28,6 +28,20 @@ class ProbeResult:
     metadata: dict[str, object]
 
 
+def _looks_like_mod_tag(tag: bytes) -> bool:
+    """Return True for a MOD format tag (bytes 1080-1083), supported or not.
+
+    Besides M.K., M!K! and FLT4: xCHN / xxCH / xxCN channel counts, FLT8, CD81,
+    OKTA, OCTA and TDZx. Files without a tag (15-sample SoundTracker modules)
+    are recognized by their .mod extension only.
+    """
+    text = tag.decode('latin-1')
+    if text in _MOD_MAGIC_CHANNELS or text in ('FLT8', 'CD81', 'OKTA', 'OCTA', 'M&K!', 'N.T.'):
+        return True
+    return ((text[0].isdigit() and text[1:] == 'CHN') or (text[:2].isdigit() and text[2:] in ('CH', 'CN'))
+            or (text[:3] == 'TDZ' and text[3].isdigit()))
+
+
 def _detect_format_from_data(path: str, data: bytes) -> str | None:
     if data.startswith(b'Extended Module: '):
         return 'xm'
@@ -35,7 +49,7 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'it'
     if len(data) >= 48 and data[44:48] == b'SCRM':
         return 's3m'
-    if len(data) >= 1084:
+    if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]):
         return 'mod'
     lower = path.lower()
     if lower.endswith('.mod'):

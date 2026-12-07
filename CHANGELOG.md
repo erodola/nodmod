@@ -23,6 +23,9 @@ All notable changes to this project will be documented in this file.
 - XM `set_volume` writes the volume column, as in IT and S3M, leaving the effect column free (MOD still writes `Cxx`).
 - IT instrument mode creates one instrument per sample only when note cells reference samples (a fresh song gets exactly the instruments you add).
 - `load()`, `save()`, `save_ascii()` and `render()` no longer print unless `verbose=True`.
+- Loaded songs and `artist_songname_from_filename` leave `artist` empty when the file or filename has none, instead of `'Unknown Artist'`.
+- Names with characters outside Latin-1 are saved with `?` in every format, with a `UserWarning` (XM raised `UnicodeEncodeError`; MOD wrote UTF-8, which other trackers show garbled).
+- `swap_channels` also swaps the channels' settings in S3M and IT (panning, volume, name, enabled flag), and checks both indices before changing anything.
 - `set_note` and `set_effect` check what they write and raise `ValueError` for a note, effect or sample/instrument number the format cannot store (e.g. `'ZZZ'`, `'F0'`, `'H-5'`, sample 32 in MOD); notes and effects are stored in upper case. Before, such cells were accepted and failed at `save()`, or were saved as something else. `save()` errors for cells edited directly through `pattern.data` now name the pattern, row and channel.
 
 ### Fixed
@@ -45,6 +48,7 @@ All notable changes to this project will be documented in this file.
 - S3M/IT: editing the order list (`add_to_sequence`, `remove_pattern`, `set_sequence`, ...) no longer drops the `+++` entries, which shifted the targets of `Bxx` jumps, or the orders after the first `---` (IT subsongs).
 - `copy_pattern_from` refuses a song of another format (`TypeError`) and fits the pattern to this song's channel count (empty channels are added or dropped; a `ValueError` if notes would be lost). It used to copy foreign cells and channel counts that failed at `save()` or broke playback.
 - `iter_effects(decoded=True)` decodes effects for the song's format: S3M/IT commands past `F` and XM's `G`-`Z` were reported with empty fields, and S3M/IT `Sxy` / XM `Xxy` were not marked as extended.
+- Clearer errors: reading an order that names a missing pattern; IT `add_pattern` past pattern 253 (it used to fail only at `save()`); `set_filter_cutoff` on MOD/XM/S3M (named the internal "midi macro" effect); `copy_instrument_from` / `copy_sample_from` with a song of another format (`AttributeError`s); saving a MOD with no orders (`OverflowError`); `sustain=True` in envelope setters (meant point 1). `detect_format` / `load_song` no longer report any file of 1084 bytes or more as a MOD with an unsupported tag.
 - Effect helpers wrote MOD/XM commands into S3M and IT songs (e.g. `set_volume_slide` wrote `Axx`, which is "set speed" in S3M/IT); IT `set_bpm` / `set_ticks_per_row` wrote `Fxx`.
 - IT timing ignores cells whose instrument maps the note to no sample, effects included, as Impulse Tracker and OpenMPT do; command bytes past `Z` are read as OpenMPT reads them, and saved unchanged instead of failing or turning into letter commands.
 - IT songs keep empty trailing channels when saved; playback rows report the tempo a `Txx` row plays at; used-sample and used-instrument scans leave out numbers that are not stored; `transpose_note` covers IT's C-0 to B-9; empty samples keep their stereo flag.

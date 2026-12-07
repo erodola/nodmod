@@ -12,7 +12,7 @@ from nodmod import Pattern
 from nodmod import S3MNote
 from nodmod import S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
-from .song import ORDER_END_MARKER, Song, _effect_helper, _rebuild_order_list
+from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup
 
@@ -161,6 +161,14 @@ class S3MSong(InstrumentMemoryMixin, Song):
         pat = Pattern(self.ROWS, self.n_channels)
         pat.data = [[S3MNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
         return pat
+
+    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        raw1, raw2 = self.compact_to_raw_channel[ch1], self.compact_to_raw_channel[ch2]
+        settings = self.channel_settings
+        settings[raw1], settings[raw2] = settings[raw2], settings[raw1]
+        if len(self.default_panning) == 32:
+            pans = self.default_panning
+            pans[raw1], pans[raw2] = pans[raw2], pans[raw1]
 
     def _resize_pattern_channels(self, pat: Pattern, n_channels: int) -> None:
         """Resize a pattern to the requested channel count using blank S3M notes."""
@@ -340,7 +348,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if len(data) < 96:
             raise NotImplementedError("Invalid S3M file format (header too short).")
 
-        self.artist = "Unknown Artist"
+        self.artist = ""  # S3M files store no artist
         self.songname = self._decode_text(data[:28])
 
         # Byte 28 is a DOS EOF marker (normally 0x1A). Some real-world modules store
@@ -791,6 +799,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         :param dst_sample_idx: Optional 1-based destination sample index.
         :return: The 1-based destination sample index.
         """
+        self._check_same_format(src, 'copy_sample_from')
         if src_sample_idx <= 0 or src_sample_idx > src.MAX_SAMPLES:
             raise IndexError(f"Invalid source sample index {src_sample_idx} (expected 1-{src.MAX_SAMPLES}).")
         if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > self.MAX_SAMPLES):
@@ -1053,8 +1062,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
     @staticmethod
     def _encode_text(text: str, length: int) -> bytes:
         """Encode fixed-width S3M text fields using latin-1 with NUL padding."""
-        raw = text.encode('latin-1', errors='replace')[:length]
-        return raw.ljust(length, b'\x00')
+        return _encode_name(text, length)
 
     def _sample_slot_used(self, sample: S3MSample) -> bool:
         """Return True if a sample slot contains any serializable S3M content."""
