@@ -1253,6 +1253,87 @@ class Song(ABC):
             dst_pat.data[dst_channel][row] = copy.deepcopy(src_pat.data[src_channel][row])
         self._on_mutation()
 
+    def transpose(
+        self,
+        semitones: int,
+        *,
+        sequence_idx: int | list[int] | None = None,
+        channels: list[int] | None = None,
+        rows: list[int] | range | None = None,
+        instruments: list[int] | None = None,
+        out_of_range: str = 'raise',
+    ) -> int:
+        """Move notes up (positive) or down (negative) by ``semitones``; return how many changed.
+
+        Each stored pattern is changed once, however often the order list plays
+        it. Effects, the volume column and note off / cut / fade stay as they are.
+
+        :param sequence_idx: Order-list position(s) whose patterns change; ``None`` (default) for every stored pattern.
+        :param channels: Only these channels (0-based); ``None`` for all.
+        :param rows: Only these rows (0-based), e.g. ``range(16)``; ``None`` for all.
+        :param instruments: Only notes playing these sample/instrument numbers. A note
+            without a number counts as the one its channel last used (see ``get_note``).
+        :param out_of_range: What to do with a note the format cannot go to (see
+            "Notes" in the README for each range): ``'raise'`` (default) raises
+            ``ValueError`` before anything changes, ``'clamp'`` uses the lowest /
+            highest note, ``'skip'`` leaves that note as it is.
+        """
+        if isinstance(semitones, bool) or not isinstance(semitones, int):
+            raise TypeError(f"semitones must be an int (got {semitones!r}).")
+        if out_of_range not in ('raise', 'clamp', 'skip'):
+            raise ValueError(f"Invalid out_of_range {out_of_range!r} (expected 'raise', 'clamp' or 'skip').")
+        if sequence_idx is None:
+            targets = list(range(len(self.patterns)))
+        else:
+            positions = [sequence_idx] if isinstance(sequence_idx, int) else list(sequence_idx)
+            for pos in positions:
+                self._get_sequence_pattern(pos)  # raises IndexError for a bad position
+            targets = list(dict.fromkeys(self.pattern_seq[pos] for pos in positions))  # each pattern once
+        wanted_channels = None if channels is None else set(channels)
+        wanted_rows = None if rows is None else set(rows)
+        wanted_instruments = None if instruments is None else set(instruments)
+        lo_octave, hi_octave = self._NOTE_OCTAVES
+        lowest, highest = lo_octave * 12, hi_octave * 12 + 11
+
+        changes = []  # (note object, new note text)
+        for pattern_idx in targets:
+            pat = self.patterns[pattern_idx]
+            # Notes without a number play the channel's last one; read it at the
+            # pattern's first order position (the order the song reaches it in).
+            first_pos = self.pattern_seq.index(pattern_idx) if pattern_idx in self.pattern_seq else None
+            for channel in range(pat.n_channels):
+                if wanted_channels is not None and channel not in wanted_channels:
+                    continue
+                for row in range(pat.n_rows):
+                    if wanted_rows is not None and row not in wanted_rows:
+                        continue
+                    note = pat.data[channel][row]
+                    text = note.period
+                    if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ:
+                        continue  # empty, off, cut, fade
+                    if wanted_instruments is not None:
+                        number = note.instrument_idx
+                        if number == 0 and first_pos is not None:
+                            number = self.get_note(first_pos, row, channel).instrument_idx
+                        if number not in wanted_instruments:
+                            continue
+                    index = int(text[2]) * 12 + Song.PERIOD_SEQ.index(text[:2]) + semitones
+                    if not lowest <= index <= highest:
+                        if out_of_range == 'skip':
+                            continue
+                        if out_of_range == 'raise':
+                            raise ValueError(
+                                f"Pattern {pattern_idx}, row {row}, channel {channel}: {text} moved by {semitones} "
+                                f"leaves the {self.file_extension.upper()} range C-{lo_octave} to B-{hi_octave} "
+                                f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
+                        index = min(max(index, lowest), highest)
+                    changes.append((note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
+        for note, text in changes:
+            note.period = text
+        if changes:
+            self._on_mutation()
+        return len(changes)
+
     def swap_channels(self, ch1: int, ch2: int):
         """
         Swaps two channels: their columns in every pattern, and in S3M and IT

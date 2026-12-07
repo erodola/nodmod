@@ -23,7 +23,7 @@ The project is built around direct programmatic editing. You load or create a so
 
 - Load MOD, XM, S3M, and IT files (including IT compressed and stereo samples)
 - Save edited or newly created MOD, XM, S3M, and IT files
-- Create, duplicate, resize, clear, and reorder patterns
+- Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
 - Import and export WAV samples at their original pitch (MOD, XM, IT; IT keeps stereo)

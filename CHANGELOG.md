@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 - XM songs with up to 127 channels (`XMSong.MAX_CHANNELS`), as OpenMPT writes them; saving more than 32 warns that FastTracker 2 plays only 32.
 - `song.view()` gives the same fields for every format: `default_speed`, `default_tempo`, `restart_position`, `tracker` (the program that wrote the file), `n_samples`, `n_instruments`, `n_used_samples`, `n_used_instruments`.
 - `iter_playback_rows(include_cells=True)`: each played row carries its cells, in the order they are heard (loops and jumps included); cells without a sample or instrument number report the one their channel last used in played order (`resolved=False` for the stored numbers).
+- `song.transpose(semitones, *, sequence_idx=None, channels=None, rows=None, instruments=None, out_of_range='raise')`: moves notes, each stored pattern once, keeping effects and note off / cut / fade; notes leaving the format's range raise (before anything changes), clamp or are skipped.
 
 ## [1.0.9] - 2026-12-07
 
