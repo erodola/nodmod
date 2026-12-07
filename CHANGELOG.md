@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `to_ascii()` no longer raises `IndexError` on songs whose order list refers to a pattern that is not stored; such entries are skipped, as in `iter_cells()` and `iter_rows()` (seen in real XMs, see #47).
+
 ## [1.0.7] - 2026-12-07
 
 ### Changed
@@ -19,11 +23,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+
 - S3M: `get_song_duration()` and `get_song_info()["duration_seconds"]` were one row short (including any `SEx` delay on that row) because of the row-start convention; they now match MOD/XM and the last `iter_playback_rows()` `end_sec` (#39).
 
 ## [1.0.6] - 2026-12-07
 
 ### Fixed
+
 
 - S3M: `timestamp()`, `iter_playback_rows()`, `get_song_duration()` and `get_song_info()` no longer hang on songs whose order list loops back to an earlier position (`Bxx` with a target below the current order). A backward jump now ends playback simulation, matching MOD and XM, so looping songs report a single pass. Self-jump repetition limits are unchanged. Reported in #36 by @petrisi.
 - S3M: modules with a non-standard DOS EOF marker at header byte 28 (e.g. `0x00` instead of `0x1A`) now load; the `SCRM` magic and type byte still identify the format. The original byte is preserved on save, and `probe_file()` reports it as a warning instead of an error. Example: "Starshine" by Purple Motion (ModArchive #60693).
@@ -83,6 +89,7 @@ All public APIs in this release are considered stable.
 
 ### Fixed
 
+
 - `artist_songname_from_filename(...)` now splits on the first separator only, preserving titles containing additional ` - ` substrings.
 - S3M timestamp tuples now preserve effective row speed/BPM values by removing a dead overwrite.
 - `XMSong.get_pattern_duration(...)` now raises `NotImplementedError` explicitly instead of returning `None`.
@@ -140,6 +147,7 @@ All public APIs in this release are considered stable.
 - Extended `CellView` parity fields for XM/S3M volume-column and S3M volume semantics.
 
 ### Fixed
+
 
 - Base traversal APIs now skip invalid sequence pattern indices instead of failing on malformed `pattern_seq` entries.
 - XM sample I/O test now uses temporary paths and no longer assumes a pre-existing `dev/` directory in CI.

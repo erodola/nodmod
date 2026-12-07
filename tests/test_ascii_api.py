@@ -50,3 +50,12 @@ if __name__ == "__main__":
     test_xm_ascii_matches_save(tmp_dir)
     test_ascii_determinism_and_pool_mode()
     print("OK: test_ascii_api.py")
+
+
+def test_ascii_skips_order_entries_without_stored_pattern() -> None:
+    # Real XMs can end their order list with a pattern index past the stored patterns.
+    for song in (MODSong(), XMSong(), S3MSong()):
+        song.set_note(0, 0, 0, 1, "C-4", "")
+        expected = song.to_ascii(include_headers=True)
+        song.pattern_seq.append(len(song.patterns))  # dangling order entry
+        assert_true(song.to_ascii(include_headers=True) == expected, f"{type(song).__name__} should skip it")
