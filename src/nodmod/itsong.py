@@ -24,6 +24,9 @@ _INSTRUMENT_SIZE = 554
 _SAMPLE_HEADER_SIZE = 80
 _MIDI_CONFIG_SIZE = 4896
 _HISTORY_ENTRY_SIZE = 8
+_PATTERN_NAME_SIZE = 32
+_CHANNEL_NAME_SIZE = 20
+_NOTE_FADE_BYTE = 0xF6  # any value 120-252 means note fade; OpenMPT writes this one
 
 # IT sample flags
 _SMP_DATA = 0x01
@@ -63,6 +66,16 @@ def _decode_volume_column(raw: int) -> tuple[str, int]:
         if lo <= raw <= hi:
             return cmd, raw - base
     return '', -1
+
+
+def _encode_volume_column(cmd: str, value: int) -> int:
+    """Convert ``(vol_cmd, vol_val)`` into an IT volume-column byte."""
+    for letter, lo, hi, base in _VOLUME_COLUMN:
+        if letter == cmd:
+            if not 0 <= value <= hi - base:
+                raise ValueError(f"Invalid IT volume-column value {cmd}{value} (expected 0-{hi - base}).")
+            return base + value
+    raise ValueError(f"Invalid IT volume-column command {cmd!r}.")
 
 
 def _decompress_it_channel(
@@ -171,10 +184,13 @@ class ITSong(InstrumentMemoryMixin, Song):
     table (:attr:`ITInstrument.keyboard`).
 
     Patterns have a variable row count. IT files always have 64 channel slots;
-    ``n_channels`` is the number of channels the patterns use.
+    ``n_channels`` is the number of channels the patterns use. Order entries
+    that refer to a pattern that is not stored are kept in ``pattern_seq`` and
+    skipped during traversal (OpenMPT skips them when playing).
 
-    Loading is supported, including IT 2.14/2.15 compressed and stereo samples.
-    Saving and playback timing are not implemented yet.
+    Loading and saving are supported, including IT 2.14/2.15 compressed and
+    stereo samples (samples are always saved uncompressed). Playback timing is
+    not implemented yet.
     """
 
     ROWS = 64
@@ -244,6 +260,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.order_list_raw: list[int] = []
         self.edit_history: list[bytes] = []
         self.midi_config: bytes | None = None
+        self.pattern_names: list[str] = []
+        self.channel_names: list[str] = []
         self.instruments: list[ITInstrument] = []
         self.samples: list[ITSample] = []
         self.load_warnings: list[str] = []
@@ -443,8 +461,311 @@ class ITSong(InstrumentMemoryMixin, Song):
     # not implemented yet
 
     def save(self, fname: str, verbose: bool = True):
-        """Saving IT files is not implemented yet."""
-        raise NotImplementedError("Saving IT files is not supported yet.")
+        """Save the song as an IT file.
+
+        Samples are written uncompressed (signed PCM). The order list is
+        written as loaded (keeping ``+++`` markers) when ``pattern_seq`` is
+        unchanged, and rebuilt from ``pattern_seq`` otherwise. Data nodmod does
+        not model (e.g. ModPlug plugin settings, see ``load_warnings``) is not saved.
+        """
+        if verbose:
+            print(f'Saving {fname}... ', end='', flush=True)
+        with open(fname, 'wb') as it_file:
+            it_file.write(self._build_file())
+        if verbose:
+            print('done.')
+
+    def _build_order_list_for_save(self) -> list[int]:
+        """Return the raw order list to write, ending with the 0xFF terminator."""
+        raw = list(self.order_list_raw)
+        loaded_seq = []
+        for order in raw:
+            if order == 0xFF:
+                break
+            if order != 0xFE:
+                loaded_seq.append(order)
+        if loaded_seq == self.pattern_seq and 0xFF in raw:
+            return raw
+        for pat_idx in self.pattern_seq:
+            if not 0 <= pat_idx < 0xFE:
+                raise ValueError(f"Invalid IT order entry {pat_idx} (expected 0-253).")
+        return list(self.pattern_seq) + [0xFF]
+
+    @staticmethod
+    def _encode_text(text: str, length: int) -> bytes:
+        """Encode text into a fixed-width, NUL-padded latin-1 field."""
+        return text.encode('latin-1', errors='replace')[:length].ljust(length, b'\x00')
+
+    @staticmethod
+    def _encode_note(period: str) -> int:
+        """Convert note text into an IT note byte."""
+        if period == 'off':
+            return 255
+        if period == 'cut':
+            return 254
+        if period == 'fade':
+            return _NOTE_FADE_BYTE
+        return ITSong.note_index(period)
+
+    @staticmethod
+    def _encode_effect(effect: str) -> tuple[int, int]:
+        """Convert effect text such as ``A06`` into ``(command, parameter)`` bytes."""
+        text = effect.strip().upper()
+        if len(text) != 3:
+            raise ValueError(f"Invalid IT effect {effect!r} (expected a letter and two hex digits, e.g. 'A06').")
+        command = ord(text[0]) - ord('A') + 1
+        if not 1 <= command <= 255:
+            raise ValueError(f"Invalid IT effect command in {effect!r}.")
+        try:
+            param = int(text[1:], 16)
+        except ValueError:
+            raise ValueError(f"Invalid IT effect parameter in {effect!r}.") from None
+        return command, param
+
+    def _encode_pattern(self, pat: Pattern) -> bytes:
+        """Pack one pattern using IT's mask and last-value compression."""
+        if pat.n_channels > self.MAX_CHANNELS:
+            raise ValueError(f"IT patterns support at most {self.MAX_CHANNELS} channels (got {pat.n_channels}).")
+        out = bytearray()
+        last_mask = [-1] * self.MAX_CHANNELS
+        last: list[list] = [[None, None, None, None] for _ in range(self.MAX_CHANNELS)]
+        for row in range(pat.n_rows):
+            for channel in range(pat.n_channels):
+                note = pat.data[channel][row]
+                fields = [None, None, None, None]
+                if note.period != '':
+                    fields[0] = (self._encode_note(note.period),)
+                if note.instrument_idx:
+                    if not 0 < note.instrument_idx <= 255:
+                        raise ValueError(f"Invalid IT instrument index {note.instrument_idx} (expected 1-255).")
+                    fields[1] = (note.instrument_idx,)
+                vol_cmd = getattr(note, 'vol_cmd', '')
+                vol_val = getattr(note, 'vol_val', -1)
+                if vol_cmd != '' and vol_val >= 0:
+                    fields[2] = (_encode_volume_column(vol_cmd, vol_val),)
+                if note.effect != '':
+                    fields[3] = self._encode_effect(note.effect)
+                if all(f is None for f in fields):
+                    continue
+                mask = 0
+                values = bytearray()
+                for bit, value in enumerate(fields):
+                    if value is None:
+                        continue
+                    if last[channel][bit] == value:
+                        mask |= 0x10 << bit
+                    else:
+                        mask |= 0x01 << bit
+                        last[channel][bit] = value
+                        values.extend(value)
+                if mask == last_mask[channel]:
+                    out.append(channel + 1)
+                else:
+                    out.append((channel + 1) | 0x80)
+                    out.append(mask)
+                    last_mask[channel] = mask
+                out.extend(values)
+            out.append(0)
+        if len(out) > 0xFFFF:
+            raise ValueError(f"IT pattern data too large ({len(out)} bytes packed, limit 65535).")
+        return bytes(out)
+
+    @staticmethod
+    def _encode_envelope(env: ITEnvelope) -> bytes:
+        """Encode an envelope into its 82-byte IT block."""
+        if len(env.nodes) > ITEnvelope.MAX_NODES:
+            raise ValueError(f"IT envelopes support at most {ITEnvelope.MAX_NODES} nodes (got {len(env.nodes)}).")
+        flags = (
+            (0x01 if env.enabled else 0) | (0x02 if env.loop else 0) | (0x04 if env.sustain_loop else 0)
+            | (0x08 if env.carry else 0) | (0x80 if env.filter else 0) | (env._flags_extra & 0x70)
+        )
+        out = bytearray(82)
+        out[0:6] = bytes([flags, len(env.nodes), env.loop_start, env.loop_end, env.sustain_start, env.sustain_end])
+        for i, (tick, value) in enumerate(env.nodes):
+            struct.pack_into('<bH', out, 6 + 3 * i, value, tick)
+        out[81] = env._reserved
+        return bytes(out)
+
+    def _encode_instrument(self, inst: ITInstrument) -> bytes:
+        """Encode an instrument into its 554-byte IT 2.x block."""
+        out = bytearray(_INSTRUMENT_SIZE)
+        out[0:4] = b'IMPI'
+        out[4:16] = self._encode_text(inst.filename, 12)
+        dfp = (inst.panning & 0x7F) | (0 if inst.use_panning else 0x80)
+        struct.pack_into(
+            '<BBBHbBBBBBHB', out, 0x11,
+            inst.new_note_action, inst.duplicate_check_type, inst.duplicate_check_action, inst.fadeout,
+            inst.pitch_pan_separation, inst.pitch_pan_center, inst.global_volume, dfp,
+            inst.random_volume, inst.random_panning, inst._tracker_version, inst._num_samples,
+        )
+        out[0x20:0x3A] = self._encode_text(inst.name, 26)
+        out[0x3A] = (inst.filter_cutoff & 0x7F) | (0x80 if inst.use_filter_cutoff else 0)
+        out[0x3B] = (inst.filter_resonance & 0x7F) | (0x80 if inst.use_filter_resonance else 0)
+        out[0x3C], out[0x3D] = inst.midi_channel, inst.midi_program
+        struct.pack_into('<H', out, 0x3E, inst.midi_bank)
+        if len(inst.keyboard) != 120:
+            raise ValueError(f"IT keyboard maps must have 120 entries (got {len(inst.keyboard)}).")
+        for i, (note, sample_idx) in enumerate(inst.keyboard):
+            out[0x40 + 2 * i], out[0x41 + 2 * i] = note, sample_idx
+        out[0x130:0x182] = self._encode_envelope(inst.volume_envelope)
+        out[0x182:0x1D4] = self._encode_envelope(inst.panning_envelope)
+        out[0x1D4:0x226] = self._encode_envelope(inst.pitch_envelope)
+        out[0x226:_INSTRUMENT_SIZE] = bytes(inst._padding).ljust(4, b'\x00')[:4]
+        return bytes(out)
+
+    def _encode_sample_header(self, smp: ITSample, data_ptr: int) -> bytes:
+        """Encode a sample header (always describing uncompressed signed PCM)."""
+        frames = len(smp.waveform)
+        flags = 0
+        if frames:
+            flags |= _SMP_DATA
+        if smp.is_16bit:
+            flags |= _SMP_16BIT
+        if smp.is_stereo and frames:
+            flags |= _SMP_STEREO
+        if smp.loop_type != Sample.LOOP_NONE:
+            flags |= _SMP_LOOP | (_SMP_BIDI_LOOP if smp.loop_type == Sample.LOOP_PINGPONG else 0)
+        else:
+            flags |= smp._flags & _SMP_BIDI_LOOP  # dormant ping-pong bit, kept as loaded
+        if smp.sustain_loop_type != Sample.LOOP_NONE:
+            flags |= _SMP_SUSTAIN | (_SMP_BIDI_SUSTAIN if smp.sustain_loop_type == Sample.LOOP_PINGPONG else 0)
+        else:
+            flags |= smp._flags & _SMP_BIDI_SUSTAIN
+        out = bytearray(_SAMPLE_HEADER_SIZE)
+        out[0:4] = b'IMPS'
+        out[4:16] = self._encode_text(smp.filename, 12)
+        out[0x11], out[0x12], out[0x13] = smp.global_volume, flags, smp.volume
+        out[0x14:0x2E] = self._encode_text(smp.name, 26)
+        out[0x2E] = _CVT_SIGNED
+        out[0x2F] = (smp.panning & 0x7F) | (0x80 if smp.use_panning else 0)
+        struct.pack_into(
+            '<7I', out, 0x30, frames,
+            smp.repeat_point, smp.repeat_point + smp.repeat_len, smp.c5speed,
+            smp.sustain_loop_start, smp.sustain_loop_start + smp.sustain_loop_len,
+            data_ptr if frames else 0,
+        )
+        out[0x4C:0x50] = bytes([smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate, smp.vibrato_type])
+        return bytes(out)
+
+    @staticmethod
+    def _encode_sample_data(smp: ITSample) -> bytes:
+        """Encode sample PCM as little-endian signed data (left then right for stereo)."""
+        expected = 'h' if smp.is_16bit else 'b'
+        channels = [smp.waveform]
+        if smp.is_stereo and len(smp.waveform):
+            if smp.waveform_right is None or len(smp.waveform_right) != len(smp.waveform):
+                raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
+            channels.append(smp.waveform_right)
+        out = bytearray()
+        for wave in channels:
+            if wave.typecode != expected:
+                raise ValueError(f"IT {'16' if smp.is_16bit else '8'}-bit samples need array('{expected}') data.")
+            chunk = array.array(expected, wave)
+            if sys.byteorder != 'little':
+                chunk.byteswap()
+            out += chunk.tobytes()
+        return bytes(out)
+
+    def _build_file(self) -> bytes:
+        """Serialize the whole song into IT file bytes."""
+        orders = self._build_order_list_for_save()
+        n_ins, n_smp, n_pat = len(self.instruments), len(self.samples), len(self.patterns)
+        if n_pat > 0xFFFF or n_ins > 0xFFFF or n_smp > 0xFFFF:
+            raise ValueError("Too many IT patterns, instruments, or samples.")
+
+        special = self.special & ~0x0B  # message / history / MIDI bits are recomputed below
+        flags = self.flags & ~0x80
+        if self.message:
+            special |= 0x01
+        if self.edit_history or self.special & 0x02:
+            special |= 0x02
+        if self.midi_config is not None:
+            if len(self.midi_config) != _MIDI_CONFIG_SIZE:
+                raise ValueError(f"IT MIDI configuration must be {_MIDI_CONFIG_SIZE} bytes.")
+            special |= 0x08
+            flags |= self.flags & 0x80
+        created_with = self.created_with
+        if created_with < 0x214 and any(s.is_stereo for s in self.samples):
+            created_with = 0x214  # older versions' stereo flag is ignored on load
+        compatible_with = max(self.compatible_with, 0x200)  # instruments are written in the IT 2.x layout
+
+        extras = bytearray()
+        if special & 0x02:
+            extras += struct.pack('<H', len(self.edit_history))
+            for entry in self.edit_history:
+                if len(entry) != _HISTORY_ENTRY_SIZE:
+                    raise ValueError(f"IT edit history entries must be {_HISTORY_ENTRY_SIZE} bytes.")
+                extras += entry
+        if self.midi_config is not None:
+            extras += self.midi_config
+        for tag, names, size in ((b'PNAM', self.pattern_names, _PATTERN_NAME_SIZE),
+                                 (b'CNAM', self.channel_names, _CHANNEL_NAME_SIZE)):
+            if any(names):
+                chunk = b''.join(self._encode_text(name, size) for name in names)
+                extras += tag + struct.pack('<I', len(chunk)) + chunk
+
+        tables_pos = _HEADER_SIZE + len(orders)
+        pos = tables_pos + 4 * (n_ins + n_smp + n_pat) + len(extras)
+        body = bytearray()
+
+        message_bytes = b''
+        message_offset = 0
+        if self.message:
+            message_bytes = self.message.replace('\n', '\r').encode('latin-1', errors='replace') + b'\x00'
+            if len(message_bytes) > 0xFFFF:
+                raise ValueError("IT song message is too long.")
+            message_offset = pos
+            body += message_bytes
+            pos += len(message_bytes)
+
+        instrument_ptrs = []
+        for inst in self.instruments:
+            instrument_ptrs.append(pos)
+            body += self._encode_instrument(inst)
+            pos += _INSTRUMENT_SIZE
+
+        sample_data = [self._encode_sample_data(smp) for smp in self.samples]
+        sample_ptrs = []
+        data_pos = pos + _SAMPLE_HEADER_SIZE * n_smp
+        for smp, blob in zip(self.samples, sample_data):
+            sample_ptrs.append(pos)
+            body += self._encode_sample_header(smp, data_pos)
+            pos += _SAMPLE_HEADER_SIZE
+            data_pos += len(blob)
+        for blob in sample_data:
+            body += blob
+            pos += len(blob)
+
+        pattern_ptrs = []
+        for pat in self.patterns:
+            if pat.n_rows < self.MIN_ROWS or pat.n_rows > self.MAX_ROWS:
+                raise ValueError(f"Invalid IT pattern row count {pat.n_rows}.")
+            packed = self._encode_pattern(pat)
+            if pat.n_rows == self.ROWS and len(packed) == pat.n_rows:
+                pattern_ptrs.append(0)  # empty 64-row pattern
+                continue
+            pattern_ptrs.append(pos)
+            block = struct.pack('<HH4x', len(packed), pat.n_rows) + packed
+            body += block
+            pos += len(block)
+
+        header = bytearray(_HEADER_SIZE)
+        header[0:4] = b'IMPM'
+        header[4:30] = self._encode_text(self.songname, 26)
+        header[30], header[31] = self.highlight_minor, self.highlight_major
+        struct.pack_into('<8H', header, 0x20, len(orders), n_ins, n_smp, n_pat,
+                         created_with, compatible_with, flags, special)
+        struct.pack_into('<6B', header, 0x30, self.global_volume, self.mix_volume, self.initial_speed,
+                         self.initial_tempo, self.panning_separation, self.pitch_wheel_depth)
+        struct.pack_into('<HI', header, 0x36, len(message_bytes), message_offset)
+        header[0x3C:0x40] = self._reserved
+        if len(self.channel_panning) != self.MAX_CHANNELS or len(self.channel_volume) != self.MAX_CHANNELS:
+            raise ValueError("IT channel panning and volume tables must have 64 entries.")
+        header[0x40:0x80] = bytes(self.channel_panning)
+        header[0x80:0xC0] = bytes(self.channel_volume)
+
+        tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
+        return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
 
     def timestamp(self) -> list[list[tuple[float, int, int]]]:
         """IT playback timing is not implemented yet."""
@@ -502,6 +823,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         offset += 4 * sample_count
         pattern_offsets = list(struct.unpack_from(f'<{pattern_count}I', data, offset))
         offset += 4 * pattern_count
+        # (start, end) of every block read, to detect data nodmod does not understand.
+        self._blocks: list[tuple[int, int]] = [(0, offset)]
 
         # Edit history: only trusted if it ends before the first data block (as OpenMPT does).
         pointers = [p for p in instrument_offsets + sample_offsets + pattern_offsets if p]
@@ -517,26 +840,42 @@ class ITSong(InstrumentMemoryMixin, Song):
                     bytes(data[offset + 2 + i * _HISTORY_ENTRY_SIZE:offset + 2 + (i + 1) * _HISTORY_ENTRY_SIZE])
                     for i in range(n_entries)
                 ]
+                self._blocks.append((offset, history_end))
                 offset = history_end
 
         self.midi_config = None
         if (self.flags & 0x80 or self.special & 0x08) and offset + _MIDI_CONFIG_SIZE <= len(data):
             self.midi_config = bytes(data[offset:offset + _MIDI_CONFIG_SIZE])
+            self._blocks.append((offset, offset + _MIDI_CONFIG_SIZE))
+
+        self.pattern_names = []
+        self.channel_names = []
+        for tag, size, target in ((b'PNAM', _PATTERN_NAME_SIZE, self.pattern_names),
+                                  (b'CNAM', _CHANNEL_NAME_SIZE, self.channel_names)):
+            if data[offset:offset + 4] == tag and offset + 8 <= len(data):
+                chunk_len = struct.unpack_from('<I', data, offset + 4)[0]
+                chunk = data[offset + 8:offset + 8 + chunk_len]
+                target.extend(self._decode_text(chunk[i:i + size]) for i in range(0, len(chunk) - size + 1, size))
+                self._blocks.append((offset, offset + 8 + chunk_len))
+                offset += 8 + chunk_len
+        if offset < min_ptr <= len(data) and data[offset:min_ptr].strip(b'\x00'):
+            self.load_warnings.append(
+                f"{min_ptr - offset} bytes of extra header data (e.g. ModPlug/OpenMPT plugin settings) "
+                "are ignored and not saved."
+            )
 
         self.message = ""
         if self.special & 0x01 and message_length and message_offset < len(data):
             raw = data[message_offset:message_offset + message_length].split(b'\x00', 1)[0]
+            self._blocks.append((message_offset, min(len(data), message_offset + message_length)))
             self.message = raw.decode('latin-1').replace('\r\n', '\n').replace('\r', '\n')
 
         old_instruments = self.compatible_with < 0x200
         self.instruments = [self._load_instrument(data, ptr, old_instruments) for ptr in instrument_offsets]
         self.samples = [self._load_sample(data, ptr, idx, name) for idx, ptr in enumerate(sample_offsets, start=1)]
 
-        # Every order entry below 200 refers to a pattern; missing ones are empty 64-row patterns.
-        highest_order = max((o for o in self.order_list_raw if o < 0xFE), default=-1)
-        if highest_order >= len(pattern_offsets):
-            pattern_offsets.extend([0] * (highest_order + 1 - len(pattern_offsets)))
-
+        # Order entries may refer to patterns that are not stored. They stay in pattern_seq
+        # and are skipped during traversal, as OpenMPT skips them when playing.
         decoded = [self._load_pattern_cells(data, ptr, idx) for idx, ptr in enumerate(pattern_offsets)]
         used_channels = max((max(cells, default=-1) + 1 for _, cells in decoded), default=0)
         self._n_channels = max(1, used_channels)
@@ -597,6 +936,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         env.carry = bool(flags & 0x08)
         env.filter = bool(flags & 0x80)
         env._flags_extra = flags & 0x70
+        env._reserved = raw[81]
         for i in range(min(num, ITEnvelope.MAX_NODES)):
             value, tick = struct.unpack_from('<bH', raw, 6 + 3 * i)
             env.nodes.append((tick, value))
@@ -608,6 +948,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         if ptr == 0 or ptr + 4 > len(data) or data[ptr:ptr + 4] != b'IMPI':
             return inst
         raw = bytes(data[ptr:ptr + _INSTRUMENT_SIZE]).ljust(_INSTRUMENT_SIZE, b'\x00')
+        self._blocks.append((ptr, ptr + _INSTRUMENT_SIZE))
         inst.filename = self._decode_text(raw[4:16])
         inst.name = self._decode_text(raw[0x20:0x3A])
         keyboard = []
@@ -656,6 +997,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         inst.volume_envelope = self._decode_envelope(raw[0x130:0x182])
         inst.panning_envelope = self._decode_envelope(raw[0x182:0x1D4])
         inst.pitch_envelope = self._decode_envelope(raw[0x1D4:0x226])
+        inst._padding = raw[0x226:_INSTRUMENT_SIZE]
         return inst
 
     def _load_sample(self, data: bytes, ptr: int, sample_idx: int, name: str) -> ITSample:
@@ -664,6 +1006,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         if ptr == 0 or ptr + 4 > len(data) or data[ptr:ptr + 4] != b'IMPS':
             return smp
         raw = bytes(data[ptr:ptr + _SAMPLE_HEADER_SIZE]).ljust(_SAMPLE_HEADER_SIZE, b'\x00')
+        self._blocks.append((ptr, ptr + _SAMPLE_HEADER_SIZE))
         smp.filename = self._decode_text(raw[4:16])
         smp.global_volume, flags, smp.volume = raw[0x11:0x14]
         smp.name = self._decode_text(raw[0x14:0x2E])
@@ -701,6 +1044,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             for _ in range(n_channels):
                 values, pos = _decompress_it_channel(data, pos, length, smp.is_16bit, bool(cvt & _CVT_DELTA))
                 channels.append(array.array(typecode, values))
+            self._blocks.append((data_ptr, pos))
         else:
             if not smp.is_16bit and cvt == _CVT_ADPCM:
                 raise NotImplementedError(f"ADPCM-compressed IT samples are not supported (sample {sample_idx} in {name}).")
@@ -716,6 +1060,7 @@ class ITSong(InstrumentMemoryMixin, Song):
                     self.load_warnings.append(f"Sample {sample_idx} data is truncated; the missing part is silent.")
                     chunk = chunk.ljust(channel_bytes, b'\x00')
                 channels.append(self._decode_pcm(chunk, smp.is_16bit, cvt))
+            self._blocks.append((data_ptr, data_ptr + n_channels * channel_bytes))
 
         smp.waveform = channels[0]
         if smp.is_stereo:
@@ -725,6 +1070,13 @@ class ITSong(InstrumentMemoryMixin, Song):
     @staticmethod
     def _decode_pcm(chunk: bytes, is_16bit: bool, cvt: int) -> array.array:
         """Decode uncompressed IT PCM data into a signed array."""
+        if cvt & (_CVT_SIGNED | _CVT_BIG_ENDIAN | _CVT_DELTA) == _CVT_SIGNED:
+            # Fast path: plain signed little-endian PCM (the common case).
+            wave = array.array('h' if is_16bit else 'b')
+            wave.frombytes(chunk)
+            if is_16bit and sys.byteorder != 'little':
+                wave.byteswap()
+            return wave
         if is_16bit:
             wave = array.array('H')
             wave.frombytes(chunk)
@@ -756,6 +1108,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             self.load_warnings.append(f"Pattern {pat_idx} has an invalid row count {n_rows}; loaded as empty.")
             return self.ROWS, {}
         packed = data[ptr + 8:ptr + 8 + packed_len]
+        self._blocks.append((ptr, ptr + 8 + packed_len))
         cells: dict[int, dict[int, ITNote]] = {}
         # "Last value" memory starts empty: reusing it before a value was stored yields nothing.
         last_mask = [0] * 64

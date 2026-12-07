@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from nodmod import ITSong, MODSong, S3MSong, XMSong, load_song
-from .test_helpers import assert_true, compare_mod_songs, compare_s3m_songs, compare_xm_songs
+from .test_helpers import assert_true, compare_it_songs, compare_mod_songs, compare_s3m_songs, compare_xm_songs
 
 CORPUS_DIR = os.environ.get("NODMOD_CORPUS_DIR", "")
 EXTENSIONS = {".mod", ".xm", ".s3m", ".it"}
@@ -95,7 +95,6 @@ def test_corpus_playback_terminates_and_duration_matches(path: Path) -> None:
 @pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
 def test_corpus_save_reload_preserves_music(path: Path, tmp_path: Path) -> None:
     song = _load(path)
-    _skip_if_not_yet_supported(song, "saving")
     out = tmp_path / f"roundtrip{path.suffix.lower()}"
     song.save(str(out), verbose=False)
     reloaded = load_song(str(out), verbose=False)
@@ -105,6 +104,12 @@ def test_corpus_save_reload_preserves_music(path: Path, tmp_path: Path) -> None:
         compare_xm_songs(song, reloaded)
     elif isinstance(song, S3MSong):
         compare_s3m_songs(song, reloaded)
+    elif isinstance(song, ITSong):
+        compare_it_songs(song, reloaded)
+        again = tmp_path / "roundtrip-again.it"
+        reloaded.save(str(again), verbose=False)
+        assert_true(again.read_bytes() == out.read_bytes(), "re-saving nodmod's own IT output changed its bytes")
+        return  # IT durations need playback timing, which is not implemented yet
     assert_true(
         abs(_with_timeout(reloaded.get_song_duration, "reloaded duration") - song.get_song_duration()) < 1e-6,
         "duration changed after save/reload",

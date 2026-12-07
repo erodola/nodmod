@@ -2,7 +2,7 @@ import os
 import random
 import wave
 from typing import List
-from nodmod import MODSong, S3MSong, XMSong
+from nodmod import ITSong, MODSong, S3MSong, XMSong
 from nodmod.types import S3MNote, S3MSample
 
 
@@ -196,3 +196,58 @@ def compare_s3m_songs(a: S3MSong, b: S3MSong) -> None:
 
 if __name__ == "__main__":
     print("OK: test_helpers.py")
+
+
+_IT_SONG_FIELDS = (
+    "songname", "highlight_minor", "highlight_major", "created_with", "flags", "global_volume",
+    "mix_volume", "initial_speed", "initial_tempo", "panning_separation", "pitch_wheel_depth",
+    "message", "channel_panning", "channel_volume", "edit_history", "midi_config", "pattern_names",
+    "channel_names", "pattern_seq", "n_channels",
+)
+_IT_INSTRUMENT_FIELDS = (
+    "name", "filename", "new_note_action", "duplicate_check_type", "duplicate_check_action", "fadeout",
+    "pitch_pan_separation", "pitch_pan_center", "global_volume", "panning", "use_panning",
+    "random_volume", "random_panning", "filter_cutoff", "use_filter_cutoff", "filter_resonance",
+    "use_filter_resonance", "midi_channel", "midi_program", "midi_bank", "keyboard",
+)
+_IT_ENVELOPE_FIELDS = (
+    "enabled", "loop", "sustain_loop", "carry", "filter", "nodes",
+    "loop_start", "loop_end", "sustain_start", "sustain_end",
+)
+_IT_SAMPLE_FIELDS = (
+    "name", "filename", "global_volume", "volume", "panning", "use_panning", "c5speed",
+    "repeat_point", "repeat_len", "loop_type", "sustain_loop_start", "sustain_loop_len",
+    "sustain_loop_type", "vibrato_speed", "vibrato_depth", "vibrato_rate", "vibrato_type",
+    "is_16bit", "is_stereo",
+)
+
+
+def compare_it_songs(a: ITSong, b: ITSong) -> None:
+    """Assert that two IT songs hold the same music and metadata (everything nodmod models)."""
+    for field in _IT_SONG_FIELDS:
+        assert_true(getattr(a, field) == getattr(b, field), f"IT song field {field!r} mismatch")
+    assert_true(len(a.patterns) == len(b.patterns), "IT pattern count mismatch")
+    for p, (pa, pb) in enumerate(zip(a.patterns, b.patterns)):
+        assert_true((pa.n_rows, pa.n_channels) == (pb.n_rows, pb.n_channels), f"IT pattern {p} shape mismatch")
+        for c in range(pa.n_channels):
+            for r in range(pa.n_rows):
+                na, nb = pa.data[c][r], pb.data[c][r]
+                if (na.period, na.instrument_idx, na.vol_cmd, na.vol_val, na.effect) != (
+                    nb.period, nb.instrument_idx, nb.vol_cmd, nb.vol_val, nb.effect
+                ):
+                    raise AssertionError(f"IT cell mismatch at pattern {p}, channel {c}, row {r}: {na!r} != {nb!r}")
+    assert_true(len(a.instruments) == len(b.instruments), "IT instrument count mismatch")
+    for i, (ia, ib) in enumerate(zip(a.instruments, b.instruments), start=1):
+        for field in _IT_INSTRUMENT_FIELDS:
+            assert_true(getattr(ia, field) == getattr(ib, field), f"IT instrument {i} field {field!r} mismatch")
+        for env in ("volume_envelope", "panning_envelope", "pitch_envelope"):
+            ea, eb = getattr(ia, env), getattr(ib, env)
+            for field in _IT_ENVELOPE_FIELDS + ("_reserved",):
+                assert_true(getattr(ea, field) == getattr(eb, field), f"IT instrument {i} {env}.{field} mismatch")
+        assert_true(ia._padding == ib._padding, f"IT instrument {i} padding bytes mismatch")
+    assert_true(len(a.samples) == len(b.samples), "IT sample count mismatch")
+    for i, (sa, sb) in enumerate(zip(a.samples, b.samples), start=1):
+        for field in _IT_SAMPLE_FIELDS:
+            assert_true(getattr(sa, field) == getattr(sb, field), f"IT sample {i} field {field!r} mismatch")
+        assert_true(sa.waveform == sb.waveform, f"IT sample {i} PCM mismatch")
+        assert_true(sa.waveform_right == sb.waveform_right, f"IT sample {i} right-channel PCM mismatch")
