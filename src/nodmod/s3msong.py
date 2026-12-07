@@ -11,7 +11,7 @@ import sys
 from nodmod import Pattern
 from nodmod import S3MNote
 from nodmod import S3MSample
-from nodmod import Song
+from .song import Song, _effect_helper
 from .instrument_memory import InstrumentMemoryMixin
 from .views import PlaybackRowView
 
@@ -27,7 +27,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
     ROWS = 64
     MAX_CHANNELS = 32
     MAX_SAMPLES = 99
-    PRESERVED_EFFECT_PREFIXES = frozenset({'A', 'B', 'C', 'T'})
+    GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'V'})  # see Song.GLOBAL_EFFECTS
 
     @staticmethod
     def get_bpm(note_or_effect) -> int | None:
@@ -43,6 +43,24 @@ class S3MSong(InstrumentMemoryMixin, Song):
         """Return the speed (ticks per row) set by an ``Axx`` effect, or ``None`` (``A00`` does nothing)."""
         command, value = Song._letter_effect(note_or_effect)
         return value if command == 'A' and value else None
+
+    @property
+    def default_speed(self) -> int:
+        """Ticks per row at the start of the song (stored as ``initial_speed``; XM's name)."""
+        return self.initial_speed
+
+    @default_speed.setter
+    def default_speed(self, value: int) -> None:
+        self.initial_speed = value
+
+    @property
+    def default_tempo(self) -> int:
+        """Tempo (BPM) at the start of the song (stored as ``initial_tempo``; XM's name)."""
+        return self.initial_tempo
+
+    @default_tempo.setter
+    def default_tempo(self, value: int) -> None:
+        self.initial_tempo = value
 
     @property
     def file_extension(self) -> str:
@@ -180,7 +198,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         new_song._rebuild_channel_mappings()
         return new_song
 
-    def save(self, fname: str, verbose: bool = True):
+    def save(self, fname: str, verbose: bool = False):
         """Save the song as a standard PCM S3M file."""
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
@@ -294,7 +312,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if verbose:
             print('done.')
 
-    def load(self, fname: str, verbose: bool = True):
+    def load(self, fname: str, verbose: bool = False):
         """Load an S3M file, preserving S3M-specific metadata where possible."""
         self._on_mutation()  # loading replaces all pattern data
         if verbose:
@@ -704,13 +722,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
         row: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         volume: int | None = None,
     ) -> None:
         """Write a note into a pattern slot.
 
-        If ``effect`` is omitted, only structural S3M effects such as tempo,
-        order jumps, and pattern breaks are preserved from the existing note.
+        Without ``effect`` the cell keeps its current effect.
         If ``volume`` is ``None``, the existing S3M volume-column value is kept.
 
         :param sequence_idx: The 0-based sequence index to modify.
@@ -718,7 +735,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         :param row: The 0-based row index to modify.
         :param instrument_idx: The 1-based sample index to write, or 0 for none.
         :param period: Note text such as ``C-5`` or ``off``.
-        :param effect: S3M effect text, or ``''`` to preserve only structural effects.
+        :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
         :param volume: S3M volume-column value in ``0..64``, or ``None`` to preserve it.
         """
         pat = self._get_sequence_pattern(sequence_idx)
@@ -729,8 +746,10 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if instrument_idx < 0 or instrument_idx > self.MAX_SAMPLES:
             raise IndexError(f"Invalid sample index {instrument_idx} (expected 0-{self.MAX_SAMPLES}).")
         cur_note = pat.data[channel][row]
-        if effect == '':
-            effect = self._preserved_effect(cur_note.effect)
+        if effect is None:
+            effect = cur_note.effect  # not given: the cell keeps its effect
+        elif effect == '':
+            effect = self._preserved_effect(cur_note.effect)  # keep only global effects
         new_note = S3MNote(
             instrument_idx=instrument_idx,
             period=period,
@@ -747,16 +766,17 @@ class S3MSong(InstrumentMemoryMixin, Song):
         channel: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         volume: int | None = None,
     ) -> None:
         """Write an S3M note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
 
-    def set_volume(self, pattern: int, channel: int, row: int, volume: int):
+    @_effect_helper
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
         """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
         self._check_range("volume", volume, 0, 64)
-        self.get_note_raw(pattern, row, channel).volume = volume
+        self.get_note_raw(sequence_idx, row, channel).volume = volume
         self._on_mutation()
 
     def add_channel(self, count: int = 1) -> None:
@@ -812,21 +832,40 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 pat.data[channel][row] = S3MNote()
         self._on_mutation()
 
-    def mute_channel(self, channel: int) -> None:
-        """Silence a channel while preserving structural effects such as jumps and tempo changes.
+    def set_channel_enabled(self, channel: int, enabled: bool) -> None:
+        """Enable or disable (mute) a channel at playback, keeping its notes.
 
-        :param channel: 0-based compact channel index to mute.
+        Sets bit 7 of the channel's setting byte. Scream Tracker 3 does not
+        process any effect on a disabled channel, so disabling a channel that
+        holds speed, tempo, jump or loop effects changes the song's timing too.
+        """
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
+        raw = self.compact_to_raw_channel[channel]
+        value = self.channel_settings[raw]
+        self.channel_settings[raw] = (value & 0x7F) if enabled else (value | 0x80)
+        self._on_mutation()
+
+    def is_channel_enabled(self, channel: int) -> bool:
+        """Return False if the channel is disabled (muted) in the channel settings."""
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
+        return not self.channel_settings[self.compact_to_raw_channel[channel]] & 0x80
+
+    def clear_channel_notes(self, channel: int) -> None:
+        """Remove a channel's notes, instruments and channel effects in every pattern.
+
+        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
+        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
+        unchanged. This edits the patterns; it is not a reversible mute. To silence a channel without editing
+        patterns, use :meth:`set_channel_enabled`.
+
+        :param channel: 0-based channel index.
         """
         if channel < 0 or channel >= self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
         for pat in self.patterns:
-            for row in range(pat.n_rows):
-                note = pat.data[channel][row]
-                preserved = self._preserved_effect(note.effect)
-                new_note = S3MNote()
-                if preserved:
-                    new_note.effect = preserved
-                pat.data[channel][row] = new_note
+            pat.data[channel] = [S3MNote(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
         self._on_mutation()
 
     def copy_sample_from(self, src: 'S3MSong', src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
@@ -1267,13 +1306,3 @@ class S3MSong(InstrumentMemoryMixin, Song):
         """Decode an S3M fixed-width text field."""
         return raw.split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
 
-    def _preserved_effect(self, effect: str) -> str:
-        """Return only the structural effects that must survive destructive edits."""
-        effect = self._effect_text(effect)
-        if effect == '':
-            return ''
-        if effect[0] in {'A', 'B', 'C', 'T'}:
-            return effect
-        if effect.startswith('SB') or effect.startswith('SE'):
-            return effect
-        return ''

@@ -89,14 +89,14 @@ def test_s3m_mute_channel_preserves_global_effects() -> None:
     song.set_effect(0, 0, 4, "SB2")
     song.set_effect(0, 0, 5, "SE3")
     song.set_effect(0, 0, 6, "D0F")
-    song.mute_channel(0)
-    assert_true(song.get_note(0, 0, 0).effect == "A03", "S3M mute_channel should preserve Axx")
-    assert_true(song.get_note(0, 1, 0).effect == "B01", "S3M mute_channel should preserve Bxx")
-    assert_true(song.get_note(0, 2, 0).effect == "C12", "S3M mute_channel should preserve Cxx")
-    assert_true(song.get_note(0, 3, 0).effect == "T96", "S3M mute_channel should preserve Txx")
-    assert_true(song.get_note(0, 4, 0).effect == "SB2", "S3M mute_channel should preserve SBx")
-    assert_true(song.get_note(0, 5, 0).effect == "SE3", "S3M mute_channel should preserve SEx")
-    assert_true(song.get_note(0, 6, 0).effect == "", "S3M mute_channel should clear channel-local effects")
+    song.clear_channel_notes(0)
+    assert_true(song.get_note(0, 0, 0).effect == "A03", "S3M clear_channel_notes should preserve Axx")
+    assert_true(song.get_note(0, 1, 0).effect == "B01", "S3M clear_channel_notes should preserve Bxx")
+    assert_true(song.get_note(0, 2, 0).effect == "C12", "S3M clear_channel_notes should preserve Cxx")
+    assert_true(song.get_note(0, 3, 0).effect == "T96", "S3M clear_channel_notes should preserve Txx")
+    assert_true(song.get_note(0, 4, 0).effect == "SB2", "S3M clear_channel_notes should preserve SBx")
+    assert_true(song.get_note(0, 5, 0).effect == "SE3", "S3M clear_channel_notes should preserve SEx")
+    assert_true(song.get_note(0, 6, 0).effect == "", "S3M clear_channel_notes should clear channel-local effects")
 
 
 def _build_s3m_header_bytes() -> bytes:
@@ -176,3 +176,18 @@ if __name__ == '__main__':
     test_s3m_header_load_synthetic()
     test_s3m_header_load_real_files()
     print("OK: test_s3m_basic.py")
+
+def test_s3m_set_channel_enabled_round_trips(tmp_path) -> None:
+    song = S3MSong()
+    song.set_n_channels(4)
+    song.set_note(0, 2, 0, 1, "C-5")
+    song.set_channel_enabled(2, False)
+    assert_true(not song.is_channel_enabled(2) and song.is_channel_enabled(1), "flag set")
+    path = tmp_path / "muted.s3m"
+    song.save(str(path), verbose=False)
+    loaded = S3MSong()
+    loaded.load(str(path), verbose=False)
+    assert_true(loaded.n_channels == 4 and not loaded.is_channel_enabled(2), "disabled channel kept")
+    assert_true(loaded.get_note_raw(0, 0, 2).period == "C-5", "notes kept")
+    loaded.set_channel_enabled(2, True)
+    assert_true(loaded.is_channel_enabled(2), "enabled again")

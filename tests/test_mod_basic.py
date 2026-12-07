@@ -29,9 +29,9 @@ def test_mod_basic_ops() -> None:
     assert_true(song.get_note(0, 0, 0).is_empty(), "clear_channel should empty notes")
 
     song.set_effect(0, 0, 0, "F06")
-    song.mute_channel(0)
+    song.clear_channel_notes(0)
     note = song.get_note(0, 0, 0)
-    assert_true(note.effect == "F06", "mute_channel should preserve global effect")
+    assert_true(note.effect == "F06", "clear_channel_notes should preserve global effect")
 
     song.add_pattern()
     assert_true(len(song.patterns) >= 2, "add_pattern failed")
@@ -189,12 +189,12 @@ def test_mod_mute_channel_global_effects() -> None:
     song.set_effect(0, 0, 2, "D02")
     song.set_effect(0, 0, 3, "C20")
     song.set_effect(0, 0, 4, "E60")
-    song.mute_channel(0)
-    assert_true(song.get_note(0, 0, 0).effect == "F06", "mute_channel should preserve Fxx")
-    assert_true(song.get_note(0, 1, 0).effect == "B01", "mute_channel should preserve Bxx")
-    assert_true(song.get_note(0, 2, 0).effect == "D02", "mute_channel should preserve Dxx")
-    assert_true(song.get_note(0, 3, 0).effect == "C20", "mute_channel should preserve Cxx")
-    assert_true(song.get_note(0, 4, 0).effect == "E60", "mute_channel should preserve Exx")
+    song.clear_channel_notes(0)
+    assert_true(song.get_note(0, 0, 0).effect == "F06", "clear_channel_notes should preserve Fxx")
+    assert_true(song.get_note(0, 1, 0).effect == "B01", "clear_channel_notes should preserve Bxx")
+    assert_true(song.get_note(0, 2, 0).effect == "D02", "clear_channel_notes should preserve Dxx")
+    assert_true(song.get_note(0, 3, 0).effect == "", "volume is a channel effect: cleared")
+    assert_true(song.get_note(0, 4, 0).effect == "E60", "clear_channel_notes should preserve Exx")
 
 
 

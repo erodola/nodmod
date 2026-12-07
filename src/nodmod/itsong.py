@@ -15,7 +15,7 @@ from nodmod import ITNote
 from nodmod import ITSample
 from nodmod import Pattern
 from nodmod import Sample
-from nodmod import Song
+from .song import Song, _effect_helper
 from .instrument_memory import InstrumentMemoryMixin
 from .views import PlaybackRowView
 
@@ -221,7 +221,25 @@ class ITSong(InstrumentMemoryMixin, Song):
     MIN_ROWS = 1
     MAX_ROWS = 1024
     MAX_CHANNELS = 64
-    PRESERVED_EFFECT_PREFIXES = frozenset({'A', 'B', 'C', 'T'})
+    GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'S6', 'V', 'W'})  # see Song.GLOBAL_EFFECTS
+
+    @property
+    def default_speed(self) -> int:
+        """Ticks per row at the start of the song (stored as ``initial_speed``; XM's name)."""
+        return self.initial_speed
+
+    @default_speed.setter
+    def default_speed(self, value: int) -> None:
+        self.initial_speed = value
+
+    @property
+    def default_tempo(self) -> int:
+        """Tempo (BPM) at the start of the song (stored as ``initial_tempo``; XM's name)."""
+        return self.initial_tempo
+
+    @default_tempo.setter
+    def default_tempo(self, value: int) -> None:
+        self.initial_tempo = value
 
     @property
     def file_extension(self) -> str:
@@ -354,25 +372,26 @@ class ITSong(InstrumentMemoryMixin, Song):
         row: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         vol_cmd: str | None = None,
         vol_val: int | None = None,
     ):
         """Write an IT note in the given sequence pattern, channel, and row.
 
-        If no effect is given and the current cell has a structural effect
-        (speed, tempo, jump, break, ``SBx``/``SEx``), it is kept. If ``vol_cmd``
+        Without ``effect`` the cell keeps its current effect. If ``vol_cmd``
         and ``vol_val`` are both omitted, the existing volume column is kept.
 
         :param instrument_idx: 1-based instrument (sample in sample mode) index, or 0.
         :param period: Note such as ``C-5``, or ``'off'``, ``'cut'``, ``'fade'``, ``''``.
-        :param effect: Effect text such as ``A06``.
+        :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
         :param vol_cmd: Volume-column command letter (see :class:`ITNote`), or None to keep.
         :param vol_val: Volume-column value, or None to keep.
         """
         cur_note = self.get_note_raw(sequence_idx, row, channel)
-        if effect == '':
-            effect = self._preserved_effect(cur_note.effect)
+        if effect is None:
+            effect = cur_note.effect  # not given: the cell keeps its effect
+        elif effect == '':
+            effect = self._preserved_effect(cur_note.effect)  # keep only global effects
         new_note = ITNote(instrument_idx, period, effect)
         if vol_cmd is None and vol_val is None:
             new_note.vol_cmd = cur_note.vol_cmd
@@ -390,30 +409,21 @@ class ITSong(InstrumentMemoryMixin, Song):
         channel: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         vol_cmd: str | None = None,
         vol_val: int | None = None,
     ):
         """Write a note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, vol_cmd, vol_val)
 
-    def set_volume(self, pattern: int, channel: int, row: int, volume: int):
+    @_effect_helper
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
         """Set the note volume, 0-64, in the cell's volume column (IT has no set-volume effect)."""
         self._check_range("volume", volume, 0, 64)
-        note = self.get_note_raw(pattern, row, channel)
+        note = self.get_note_raw(sequence_idx, row, channel)
         note.vol_cmd, note.vol_val = 'v', volume
         self._on_mutation()
 
-    def _preserved_effect(self, effect: str) -> str:
-        """Return only the structural effects that must survive note overwrites."""
-        effect = self._effect_text(effect)
-        if effect == '':
-            return ''
-        if effect[0] in self.PRESERVED_EFFECT_PREFIXES:
-            return effect
-        if effect.startswith('SB') or effect.startswith('SE'):
-            return effect
-        return ''
 
     # ------------------------------------------------------------------
     # instruments and samples
@@ -565,13 +575,15 @@ class ITSong(InstrumentMemoryMixin, Song):
             pat.data[channel] = [ITNote() for _ in range(pat.n_rows)]
         self._on_mutation()
 
-    def mute_channel(self, channel: int) -> None:
-        """Remove a channel's notes everywhere, keeping its song-structure effects.
+    def clear_channel_notes(self, channel: int) -> None:
+        """Remove a channel's notes, instruments and channel effects in every pattern.
 
-        Speed, tempo, jumps, breaks, pattern loops and row delays (``A``, ``T``,
-        ``B``, ``C``, ``SBx``, ``SEx``) stay, so the song's timing is unchanged.
-        To silence a channel without touching the patterns, use
-        :meth:`set_channel_enabled` instead.
+        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
+        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
+        unchanged. This edits the patterns; it is not a reversible mute. To silence a channel without editing
+        patterns, use :meth:`set_channel_enabled`.
+
+        :param channel: 0-based channel index.
         """
         self._check_channel(channel)
         for pat in self.patterns:
@@ -583,6 +595,11 @@ class ITSong(InstrumentMemoryMixin, Song):
         self._check_channel(channel)
         pan = self.channel_panning[channel]
         self.channel_panning[channel] = (pan & 0x7F) if enabled else (pan | 0x80)
+
+    def is_channel_enabled(self, channel: int) -> bool:
+        """Return False if the channel is disabled (muted) in the header."""
+        self._check_channel(channel)
+        return not self.channel_panning[channel] & 0x80
 
     def set_default_channel_panning(self, channel: int, panning: int | str) -> None:
         """Set a channel's panning at the start of the song: 0 (left) to 64 (right), or ``'surround'``."""
@@ -626,20 +643,29 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Use linear (True, the default) or Amiga-style (False) frequency slides."""
         self.flags = (self.flags | 0x08) if enabled else (self.flags & ~0x08)
 
-    def set_instrument_mode(self, enabled: bool, *, create_instruments: bool = True) -> None:
+    def set_instrument_mode(self, enabled: bool, *, create_instruments: bool | None = None) -> None:
         """Switch between instrument mode (notes play instruments) and sample mode.
 
-        In instrument mode, note cells reference instruments, which map notes
-        to samples. When switching on with ``create_instruments=True`` and the
-        song has no instruments yet, one instrument is created per sample
-        (instrument N plays sample N on every note), so the song sounds the same.
+        In instrument mode, note cells reference instruments, which map notes to
+        samples, so notes written in sample mode would point at instruments that
+        do not exist. When switching on in a song without instruments, one
+        instrument per sample can be created first (instrument N plays sample N
+        on every note), so the song sounds the same.
+
+        :param create_instruments: ``None`` (default) creates them only if some
+            note cell references a sample; ``True`` / ``False`` force the choice.
         """
-        if enabled and create_instruments and not self.instruments:
-            for sample_idx, sample in enumerate(self.samples, start=1):
-                inst = ITInstrument()
-                inst.name = sample.name
-                inst.keyboard = [(note, sample_idx) for note in range(120)]
-                self.instruments.append(inst)
+        if enabled and not self.instruments:
+            if create_instruments is None:
+                create_instruments = any(
+                    note.instrument_idx for pat in self.patterns for column in pat.data for note in column
+                )
+            if create_instruments:
+                for sample_idx, sample in enumerate(self.samples, start=1):
+                    inst = ITInstrument()
+                    inst.name = sample.name
+                    inst.keyboard = [(note, sample_idx) for note in range(120)]
+                    self.instruments.append(inst)
         self.flags = (self.flags | 0x04) if enabled else (self.flags & ~0x04)
         self._on_mutation()
 
@@ -1060,7 +1086,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: str, verbose: bool = True):
+    def save(self, fname: str, verbose: bool = False):
         """Save the song as an IT file.
 
         Samples are written uncompressed (signed PCM). The order list is
@@ -1680,7 +1706,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # loading
 
-    def load(self, fname: str, verbose: bool = True):
+    def load(self, fname: str, verbose: bool = False):
         """Load an IT file."""
         self._on_mutation()  # loading replaces all song data
         if verbose:

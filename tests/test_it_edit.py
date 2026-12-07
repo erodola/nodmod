@@ -41,7 +41,7 @@ def test_channels(tmp_path) -> None:
                 "settings move with the channel")
     song.add_channel(2)
     assert_true(song.n_channels == 5, "channels added")
-    song.mute_channel(2)
+    song.clear_channel_notes(2)
     assert_true(song.get_note_raw(0, 0, 2).effect == 'A04' and song.get_note_raw(0, 0, 2).period == '',
                 "mute keeps structural effects")
     song.set_channel_enabled(0, False)
@@ -245,3 +245,18 @@ def test_song_built_from_scratch_plays(tmp_path) -> None:
     rendered = tmp_path / "scratch.it.wav"
     data = rendered.read_bytes() if rendered.exists() else wav_path.read_bytes()
     assert_true(any(b not in (0,) for b in data[100:20000]), "OpenMPT renders non-silent audio")
+
+
+def test_instrument_mode_creates_instruments_only_when_notes_need_them() -> None:
+    fresh = ITSong()
+    smp = fresh.load_sample_from_raw(sine(), 1)
+    assert_true(fresh.new_instrument("lead", sample_idx=smp) == 1 and len(fresh.instruments) == 1,
+                "no notes yet: no extra instruments")
+    used = ITSong()
+    smp = used.load_sample_from_raw(sine(), 1)
+    used.set_note(0, 0, 0, smp, 'C-5')
+    assert_true(used.new_instrument("lead") == 2, "notes reference sample 1: instrument 1 keeps playing it")
+    forced = ITSong()
+    forced.load_sample_from_raw(sine(), 1)
+    forced.set_instrument_mode(True, create_instruments=True)
+    assert_true(len(forced.instruments) == 1, "explicit request")

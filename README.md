@@ -68,38 +68,16 @@ uv pip install -e .
 ## Quick Start
 
 ```python
-from nodmod import MODSong
+from nodmod import load_song
 
-song = MODSong()
-song.load("music/spice_it_up.mod")
+song = load_song("music/spice_it_up.mod")   # MOD, XM, S3M or IT, detected from the file
+print(song.songname, song.get_song_duration())
 
-# MOD channels are 0-based (0-3)
-song.mute_channel(2)
-song.mute_channel(3)
-
+# Channels and rows are 0-based. Remove the notes of channels 2 and 3, keeping
+# speed, tempo, jumps and loops so the song's timing does not change:
+song.clear_channel_notes(2)
+song.clear_channel_notes(3)
 song.save("music/ch1_2.mod")
-```
-
-```python
-from nodmod import XMSong
-from nodmod.types import XMSample
-
-song = XMSong()
-song.set_n_channels(4)
-
-inst = song.new_instrument("Lead")
-smp = XMSample()
-import array
-
-smp.waveform = array.array('b', [0, 10, -10, 0])
-song.add_sample(inst, smp)
-song.set_sample_map_all(inst, 1)
-
-song.set_note(0, 0, 0, inst, "C-4", "")
-song.set_sample_panning(inst, 1, 192)
-song.set_global_volume(0, 0, 0, 64)
-
-song.save("music/lead.xm")
 ```
 
 ```python
@@ -108,8 +86,11 @@ from nodmod import S3MSong
 song = S3MSong()
 song.set_n_channels(8)
 
-song.set_note(0, 0, 0, 1, "C-4", effect="A03", volume=32)
-song.set_note(0, 1, 4, 2, "G-4", effect="T96", volume=40)
+# Cells are addressed by sequence (order-list) position, channel and row.
+# Naming them avoids mixing up the order (see "Indices and coordinates").
+song.set_note(0, channel=0, row=0, instrument_idx=1, period="C-4", effect="A03", volume=32)
+song.set_note(0, channel=1, row=4, instrument_idx=2, period="G-4", volume=40)
+song.set_tempo(0, channel=2, row=0, bpm=150)        # writes T96 (S3M effect values are hex)
 
 song.save("music/sketch.s3m")
 ```
@@ -132,14 +113,47 @@ song.set_volume_envelope(lead, [(0, 64), (20, 40), (60, 0)], sustain=1)
 song.set_instrument_new_note_action(lead, "fade")      # let notes ring into each other
 
 for step, note in enumerate(["C-5", "E-5", "G-5", "C-6"]):
-    song.set_note(0, 0, step * 4, lead, note)          # (sequence position, channel, row, ...)
-song.set_vibrato(0, 0, 8, speed=6, depth=3)              # written as H63 in IT
-song.set_reverb(0, 0, 0)                                 # S99
-song.set_filter_cutoff(0, 1, 0, 90)                      # Z5A
+    song.set_note(0, channel=0, row=step * 4, instrument_idx=lead, period=note)
+song.set_vibrato(0, channel=0, row=8, speed=6, depth=3)  # written as H63 in IT
+song.set_reverb(0, channel=1, row=0)                     # S99
+song.set_filter_cutoff(0, channel=2, row=0, cutoff=90)   # Z5A
 
 song.save("music/sketch.it")
-print(song.get_song_duration())
 ```
+
+```python
+from nodmod import XMSong
+from nodmod.types import XMSample
+import array
+
+song = XMSong()
+song.set_n_channels(4)
+
+inst = song.new_instrument("Lead")
+smp = XMSample()
+smp.waveform = array.array('b', [0, 10, -10, 0])
+song.add_sample(inst, smp)
+song.set_sample_map_all(inst, 1)
+
+song.set_note(0, channel=0, row=0, instrument_idx=inst, period="C-4")
+song.set_volume(0, channel=0, row=0, volume=48)        # XM volume column
+song.set_global_volume(0, channel=1, row=0, volume=64)
+
+song.save("music/lead.xm")
+```
+
+## Indices and coordinates
+
+- **Sequence position vs pattern.** `song.pattern_seq` is the order list: position `i` plays stored pattern `pattern_seq[i]`. Cell functions (`set_note`, `set_effect`, `get_note`, the effect helpers) take a *sequence position* and edit the stored pattern behind it, so every position that plays the same pattern changes too. `add_pattern()` appends a new pattern *and* a new sequence position and returns the pattern's index in `song.patterns`; `insert_pattern()` and `duplicate_pattern()` copy an existing pattern.
+- **Argument order.** Writers take `(sequence_idx, channel, row, ...)`: `set_note`, `set_effect`, `clear_note` and every effect helper. Readers take `(sequence_idx, row, channel)`: `get_note`, `get_note_raw`. The `*_rc` variants (`set_note_rc`, `set_effect_rc`, `clear_note_rc`, `get_note_rc`) all take `(sequence_idx, row, channel)`. Passing `channel=` and `row=` by name works everywhere and avoids mix-ups.
+- **Index bases.** Sequence positions, channels and rows are 0-based. Sample and instrument numbers are 1-based, as in trackers (`0` in a cell means "none"); `song.samples[0]` is sample 1.
+- **Notes.** A cell's `period` field holds the note name (`"C-5"`, or `"off"` / `"cut"` / `"fade"`). Pitches follow each tracker's own octave numbering.
+- **Effect values are hexadecimal**, as in trackers: `T96` is tempo 150, `A06` is speed 6. The named helpers take plain integers and write the hex text for you.
+- **Panning.** The panning effect helper (`set_panning`) takes 0-255 in every format. Header and sample settings use each format's own scale: IT channel, sample and instrument panning 0-64; XM sample panning 0-255.
+- **Global effects.** Speed, tempo, jumps, breaks, pattern loops and delays, and global volume act on the whole song (`Song.GLOBAL_EFFECTS` lists them per format). `set_note` without an `effect` keeps the cell's effect; `clear_channel_notes` keeps global effects; the effect helpers refuse to replace a global effect with a different command.
+- **Removing samples and instruments.** IT `remove_sample` / `remove_instrument` empty the slot and keep the numbering, so other references stay valid.
+- **Sample files.** `load_sample` / `save_sample` read and write WAV files; their arguments follow each format's structure: MOD `load_sample(fname, sample_idx)`, XM `load_sample(instrument_idx, fname)` (samples live inside instruments), IT `load_sample(fname, name=None)` (returns the new sample's number).
+- **Muting.** `clear_channel_notes(ch)` edits the patterns. IT and S3M can also mute a channel reversibly with `set_channel_enabled(ch, False)`; MOD and XM have no such flag. `mute_channel` is a deprecated alias of `clear_channel_notes`.
 
 ## Core Model
 
@@ -199,11 +213,11 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 
 ## Writing Effects
 
-Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) or through named helpers that write the right command for the song's format. Every helper takes `(sequence_position, channel, row, ...)`:
+Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) or through named helpers that write the right command for the song's format. Every helper takes `(sequence_idx, channel, row, ...)` (see "Indices and coordinates"), checks its arguments, and documents them in `help()`:
 
 | Helper | What it does | MOD / XM | S3M / IT |
 | --- | --- | --- | --- |
-| `set_ticks_per_row(…, ticks)` / `set_bpm(…, bpm)` | speed / tempo | `Fxx` | `Axx` / `Txx` |
+| `set_speed(…, ticks)` / `set_tempo(…, bpm)` (aliases `set_ticks_per_row` / `set_bpm`) | speed / tempo | `Fxx` | `Axx` / `Txx` |
 | `set_volume(…, volume)` | note volume 0-64 | `Cxx` | volume column |
 | `set_volume_slide(…, slide)`, `set_fine_volume_slide` | volume up (+) or down (−) | `Axy`, `EAx`/`EBx` | `Dxy`, `DxF`/`DFx` |
 | `set_portamento(…, slide)`, `set_fine_portamento`, `set_extra_fine_portamento` | pitch up (+) or down (−) | `1xx`/`2xx`, `E1x`/`E2x`, XM `X1x`/`X2x` | `Fxx`/`Exx`, `FFx`/`EFx`, `FEx`/`EEx` |
@@ -249,7 +263,7 @@ raw = song.get_restart_position(raw=True)  # exact MOD header byte
 ```
 
 ```python
-# Canonical coordinate order: (sequence_idx, row, channel, ...)
+# The *_rc variants take (sequence_idx, row, channel), like the readers
 song.set_note_rc(0, 8, 1, 4, "C-4", "F06")
 song.set_effect_rc(0, 8, 1, "B01")
 cell = song.get_note_rc(0, 8, 1)

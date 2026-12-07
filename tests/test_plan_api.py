@@ -250,9 +250,9 @@ class SongPlanTests(unittest.TestCase):
         song.set_panning_slide(0, 0, 3, 3)
         song.set_note(0, 0, 4, 2, "C-4", "A0F", "v", 48)
 
-        song.mute_channel(0)
+        song.clear_channel_notes(0)
 
-        self.assertEqual(song.get_note(0, 0, 0).effect, "C20")
+        self.assertTrue(song.get_note(0, 0, 0).is_empty())  # volume is a channel setting
         self.assertEqual(song.get_note(0, 1, 0).effect, "F7D")
         self.assertEqual(song.get_note(0, 2, 0).effect, "G40")
         self.assertEqual(song.get_note(0, 3, 0).effect, "")
@@ -279,3 +279,15 @@ class SongPlanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_mute_channel_is_a_deprecated_alias() -> None:
+    import warnings
+    from nodmod import ITSong
+    song = ITSong()
+    song.set_note(0, 0, 0, 1, "C-5", "A03")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        song.mute_channel(0)
+    assert any(issubclass(w.category, DeprecationWarning) for w in caught)
+    assert song.get_note_raw(0, 0, 0).effect == "A03" and song.get_note_raw(0, 0, 0).period == ""

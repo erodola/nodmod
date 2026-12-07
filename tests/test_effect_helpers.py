@@ -74,16 +74,16 @@ def test_helper_writes_the_format_command(fmt, method, args, expected) -> None:
     assert_true(got == want, f"{fmt} {method}{args}: wrote {got!r}, expected {want!r}")
 
 
-def test_set_volume_uses_the_volume_column_in_s3m_and_it() -> None:
-    for song_cls, read in ((S3MSong, lambda n: n.volume), (ITSong, lambda n: (n.vol_cmd, n.vol_val))):
+def test_set_volume_uses_the_volume_column_where_there_is_one() -> None:
+    for song_cls, read in ((S3MSong, lambda n: n.volume), (ITSong, lambda n: (n.vol_cmd, n.vol_val)),
+                           (XMSong, lambda n: (n.vol_cmd, n.vol_val))):
         song = song_cls()
         song.set_volume(0, 0, 2, 40)
         note = song.get_note_raw(0, 2, 0)
         assert_true(note.effect == '' and read(note) in (40, ('v', 40)), f"{song_cls.__name__}: {note!r}")
-    for song_cls in (MODSong, XMSong):
-        song = song_cls()
-        song.set_volume(0, 0, 2, 40)
-        assert_true(song.patterns[0].data[0][2].effect == 'C28', song_cls.__name__)
+    song = MODSong()  # MOD has no volume column
+    song.set_volume(0, 0, 2, 40)
+    assert_true(song.patterns[0].data[0][2].effect == 'C28', "MOD Cxx")
 
 
 @pytest.mark.parametrize("fmt", list(FORMATS))

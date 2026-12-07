@@ -4,7 +4,7 @@ import array
 import copy
 import warnings
 
-from nodmod import Song
+from .song import Song, _effect_helper
 from nodmod import XMSample
 from nodmod import Sample
 from nodmod import Instrument
@@ -40,7 +40,7 @@ class XMSong(InstrumentMemoryMixin, Song):
     instruments by index, and the instrument determines which sample(s) to play.
     """
 
-    PRESERVED_EFFECT_PREFIXES = Song.PRESERVED_EFFECT_PREFIXES | frozenset({'G', 'H'})
+    GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E6', 'EE', 'G', 'H'})  # see Song.GLOBAL_EFFECTS
     
     @property
     def file_extension(self) -> str:
@@ -186,7 +186,7 @@ class XMSong(InstrumentMemoryMixin, Song):
     -------------------------------------
     '''
 
-    def save_ascii(self, fname: str, verbose: bool = True):
+    def save_ascii(self, fname: str, verbose: bool = False):
         """
         Writes the song as readable text with ASCII encoding.
         
@@ -194,7 +194,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         Example: | C-5 01 v64 A00 | --- -- -- --- |
         
         :param fname: Complete file path.
-        :param verbose: False for silent saving.
+        :param verbose: True to print progress messages (default: quiet).
         :return: None.
         """
         if verbose:
@@ -206,12 +206,12 @@ class XMSong(InstrumentMemoryMixin, Song):
         if verbose:
             print('done.')
 
-    def save(self, fname: str, verbose: bool = True):
+    def save(self, fname: str, verbose: bool = False):
         """
         Saves the song as a standard XM file.
         
         :param fname: Complete file path.
-        :param verbose: False for silent saving.
+        :param verbose: True to print progress messages (default: quiet).
         :return: None.
         """
         if verbose:
@@ -604,12 +604,12 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Return the byte that pads a fixed-width text field: 0x00 if it ends in zeros, else a space."""
         return 0x00 if field.endswith(b'\x00') else 0x20
 
-    def load(self, fname: str, verbose: bool = True):
+    def load(self, fname: str, verbose: bool = False):
         """
         Loads a song from a standard XM file.
 
         :param fname: The path to the module file.
-        :param verbose: False for silent loading.
+        :param verbose: True to print progress messages (default: quiet).
         :return: None.
         """
         self._on_mutation()  # loading replaces all pattern data
@@ -1628,13 +1628,13 @@ class XMSong(InstrumentMemoryMixin, Song):
         row: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         vol_cmd: str | None = None,
         vol_val: int | None = None,
     ):
         """
         Writes an XM note in the given sequence pattern, channel, and row.
-        If no effect is given and the current note already has a speed effect, leaves it unchanged.
+        Without ``effect`` the cell keeps its current effect.
         If ``vol_cmd`` and ``vol_val`` are both omitted, the existing volume column is preserved.
         XM volume-column commands are format-specific shorthands such as ``'v'``
         (set volume), ``'d'``/``'c'`` (slides), ``'p'`` (set panning), and ``'g'``
@@ -1645,7 +1645,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         :param row: The row index to write to, 0-based.
         :param instrument_idx: The 1-based instrument index to write.
         :param period: The note period (pitch) to write, e.g. "C-4".
-        :param effect: The note effect, e.g. "ED1".
+        :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
         :param vol_cmd: Volume-column command, or ``None`` to keep the existing command.
         :param vol_val: Volume-column parameter, or ``None`` to keep the existing value.
         :return: None.
@@ -1665,8 +1665,10 @@ class XMSong(InstrumentMemoryMixin, Song):
         cur_note = pat.data[channel][row]
 
         cur_efx = cur_note.effect
-        if effect == '':
-            effect = self._preserved_effect(cur_efx)
+        if effect is None:
+            effect = cur_efx  # not given: the cell keeps its effect
+        elif effect == '':
+            effect = self._preserved_effect(cur_efx)  # keep only global effects
 
         new_note = XMNote()
         new_note.instrument_idx = instrument_idx
@@ -1690,7 +1692,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         channel: int,
         instrument_idx: int,
         period: str,
-        effect: str = "",
+        effect: str | None = None,
         vol_cmd: str | None = None,
         vol_val: int | None = None,
     ):
@@ -1729,25 +1731,20 @@ class XMSong(InstrumentMemoryMixin, Song):
         self._n_channels -= 1
         self._on_mutation()
 
-    def mute_channel(self, channel: int) -> None:
-        """
-        Mutes a specified channel in the entire song while preserving global effects.
-        This clears notes, instruments, and channel-specific effects but keeps global effects
-        like speed/BPM changes (Fxx), pattern breaks (Bxx), position jumps (Dxx), and extended effects (E**).
+    def clear_channel_notes(self, channel: int) -> None:
+        """Remove a channel's notes, instruments and channel effects in every pattern.
 
-        :param channel: The 0-based channel index to mute.
+        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
+        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
+        unchanged. This edits the patterns; it is not a reversible mute. XM has no channel mute flag, so this
+        is the way to silence a channel in a saved file.
+
+        :param channel: 0-based channel index.
         """
         if channel < 0 or channel >= self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
-
         for pat in self.patterns:
-            for r in range(pat.n_rows):
-                note = pat.data[channel][r]
-                global_effect = self._preserved_effect(note.effect)
-                new_note = XMNote()
-                if global_effect:
-                    new_note.effect = global_effect
-                pat.data[channel][r] = new_note
+            pat.data[channel] = [XMNote(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
         self._on_mutation()
 
     def clear_channel(self, channel: int) -> None:
@@ -1816,15 +1813,28 @@ class XMSong(InstrumentMemoryMixin, Song):
     -------------------------------------
     '''
 
-    def set_key_off(self, pattern: int, channel: int, row: int, ticks: int):
+    @_effect_helper
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+        """Set the note volume, 0-64, in the cell's volume column (leaving the effect column free).
+
+        To write the ``Cxx`` effect instead, use ``set_effect(..., 'C20')``.
+        """
+        self._check_range("volume", volume, 0, 64)
+        note = self.get_note_raw(sequence_idx, row, channel)
+        note.vol_cmd, note.vol_val = 'v', volume
+        self._on_mutation()
+
+    @_effect_helper
+    def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int):
         """Release the note (like a key-off note) after ``ticks`` ticks (XM ``Kxx``)."""
         self._check_range("key-off tick", ticks, 0, 255)
-        self._write_named_effect(pattern, channel, row, 'key_off', ticks)
+        self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks)
 
-    def set_envelope_position(self, pattern: int, channel: int, row: int, pos: int):
+    @_effect_helper
+    def set_envelope_position(self, sequence_idx: int, channel: int, row: int, pos: int):
         """Jump the instrument's envelopes to tick ``pos`` (XM ``Lxx``)."""
         self._check_range("envelope position", pos, 0, 255)
-        self._write_named_effect(pattern, channel, row, 'envelope_position', pos)
+        self._write_named_effect(sequence_idx, channel, row, 'envelope_position', pos)
 
     '''
     -------------------------------------

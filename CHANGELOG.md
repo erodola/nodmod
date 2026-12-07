@@ -9,6 +9,19 @@ All notable changes to this project will be documented in this file.
 - IT editing API on `ITSong`: channels (`add_channel`, `remove_channel`, `clear_channel`, `set_channel_enabled`, `set_default_channel_panning`, `set_default_channel_volume`, `set_channel_name`), patterns (`resize_pattern`, `clear_pattern`), song settings (`set_default_speed`, `set_default_tempo`, `set_linear_slides`, `set_instrument_mode`), samples (`load_sample` / `save_sample` for WAV files with stereo and sample rate, `load_sample_from_raw`, `new_sample`, `duplicate_sample`, `copy_sample_from`, loops, sustain loops, volume, panning, C-5 rate, auto-vibrato) and instruments (`new_instrument`, `duplicate_instrument`, `copy_instrument_from`, keyboard maps, volume / panning / pitch envelopes, new note action, fadeout, filter, random variation).
 - Named effect helpers on every song (`set_vibrato`, `set_volume_slide`, `set_portamento`, `set_reverb`, `set_surround`, `set_filter_cutoff`, `set_new_note_action`, `set_channel_volume`, `set_panbrello`, ...) that write the right command for the song's format, check their arguments, and raise `NotImplementedError` when the format lacks the effect. `nodmod.effects.EFFECT_CODES` and `format_named_effect()` expose the per-format command table.
 - S3M and IT `get_bpm()` / `get_ticks_per_row()` read `Txx` / `Axx`.
+- `clear_channel_notes(channel)` on every format: removes a channel's notes and channel effects, keeping global effects (speed, tempo, jumps, breaks, loops, delays, global volume) so the timing does not change. S3M gets `set_channel_enabled` / `is_channel_enabled` (IT gets `is_channel_enabled`) for a reversible mute.
+- `set_speed` / `set_tempo` as the names of the speed and tempo helpers (`set_ticks_per_row` / `set_bpm` remain as aliases); `default_speed` / `default_tempo` properties on IT and S3M (XM's names).
+- Every effect helper's `help()` describes its arguments; README section "Indices and coordinates".
+
+### Changed
+
+- The effect helpers' first parameter is now called `sequence_idx` (it is an order-list position, as in `set_note`); `pattern=` still works with a `DeprecationWarning`.
+- `mute_channel` is deprecated (it deletes notes): use `clear_channel_notes`, or `set_channel_enabled` for a reversible mute on IT and S3M.
+- `set_note` without an `effect` now keeps the cell's effect (it used to keep only some effects, differently per format); `effect=''` clears channel effects and keeps global ones.
+- One rule per format decides which effects are global (`Song.GLOBAL_EFFECTS`): MOD/XM no longer treat `Cxx` and every `Exx` as global, S3M keeps `SBx`/`SEx`/`Vxx`, IT keeps `S6x`/`Vxx`/`Wxx`. The effect helpers refuse to replace a global effect with a different command (`ValueError`) instead of silently changing the song.
+- XM `set_volume` writes the volume column, as in IT and S3M, leaving the effect column free (MOD still writes `Cxx`).
+- IT instrument mode creates one instrument per sample only when note cells reference samples (a fresh song gets exactly the instruments you add).
+- `load()`, `save()`, `save_ascii()` and `render()` no longer print unless `verbose=True`.
 
 ### Fixed
 

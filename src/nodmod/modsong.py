@@ -255,12 +255,12 @@ class MODSong(Song):
     -------------------------------------
     '''
 
-    def load(self, fname: str, verbose: bool = True, *, metadata_from_filename: bool = False):
+    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
         """
         Loads a song from a standard MOD file.
 
         :param fname: The path to the module file.
-        :param verbose: False for silent loading.
+        :param verbose: True to print progress messages (default: quiet).
         :param metadata_from_filename: When True, override metadata after load
             using ``artist - title`` parsing from the file path. By default,
             metadata is read from MOD file bytes.
@@ -417,12 +417,12 @@ class MODSong(Song):
         if verbose:
             print('done.')
 
-    def save(self, fname: str, verbose: bool = True, *, validate_samples: bool = False):
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
         """
         Saves the song as a standard MOD file.
 
         :param fname: Complete file path.
-        :param verbose: False for silent saving.
+        :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds.
         :return: None.
@@ -1597,37 +1597,20 @@ class MODSong(Song):
                 self.patterns[p].data[channel][r] = Note()
         self._on_mutation()
 
-    def mute_channel(self, channel: int):
-        """
-        Mutes a specified channel in the entire song while preserving global effects.
-        This clears notes, instruments, and channel-specific effects but keeps global effects
-        like speed/BPM changes (Fxx), pattern breaks (Bxx), position jumps (Dxx), volume set (Cxx), and extended effects (E**).
+    def clear_channel_notes(self, channel: int) -> None:
+        """Remove a channel's notes, instruments and channel effects in every pattern.
 
-        :param channel: The channel index to mute, 0 to 3.
-        :return: None.
+        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
+        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
+        unchanged. This edits the patterns; it is not a reversible mute. MOD has no channel mute flag, so this
+        is the way to silence a channel in a saved file.
+
+        :param channel: 0-based channel index.
         """
         if channel < 0 or channel >= MODSong.CHANNELS:
             raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
-
-        for p in range(len(self.patterns)):
-            for r in range(MODSong.ROWS):
-                note = self.patterns[p].data[channel][r]
-                
-                # Check if this note has a global effect that should be preserved
-                global_effect = ""
-                if note.effect != "":
-                    effect_type = note.effect[0]
-                    # Preserve global effects: F (speed/BPM), B (pattern break), D (position jump)
-                    if effect_type in ['F', 'B', 'D', 'C', 'E']:
-                        global_effect = note.effect
-                
-                # Create a new empty note
-                new_note = Note()
-                # Restore the global effect if there was one
-                if global_effect:
-                    new_note.effect = global_effect
-                
-                self.patterns[p].data[channel][r] = new_note
+        for pat in self.patterns:
+            pat.data[channel] = [Note(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
         self._on_mutation()
 
     '''
