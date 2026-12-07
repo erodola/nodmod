@@ -43,7 +43,10 @@ _TICK_SECONDS_AT_TEMPO_1 = 2.5
 class TimingSetup:
     """What :func:`simulate` needs to know about a song.
 
-    :param family: ``'mod'``, ``'xm'``, ``'s3m'`` or ``'it'``: whose rules apply.
+    :param family: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'`` or ``'stm'``: whose rules apply.
+        For ``'stm'`` the commands are the ones OpenMPT plays after loading
+        the file: ``A`` (speed in the high nibble, tick length from the whole
+        byte), ``B`` (position jump) and ``C`` (break, row in hex).
     :param orders: The order list. Entries are pattern indices or
         :data:`ORDER_SKIP`; an index without a stored pattern is skipped too.
         It ends where playback wraps around (S3M/IT: before the first ``---``).
@@ -96,6 +99,25 @@ def tick_seconds(tempo: int) -> float:
     return _TICK_SECONDS_AT_TEMPO_1 / tempo
 
 
+_ST2_TEMPO_FACTOR = (140, 50, 25, 15, 10, 7, 6, 4, 3, 3, 2, 2, 2, 2, 1, 1)
+
+
+def st2_tempo(param: int) -> float:
+    """The tempo (BPM) Scream Tracker 2's ``Axy`` byte gives, as OpenMPT computes it (``ConvertST2Tempo``).
+
+    ST2 ties the tick length to the speed: it divides its mixing rate, 23863 Hz,
+    by ``50`` minus a factor of ``x`` times ``y``. ``A60`` is about 125 BPM.
+    """
+    rate = 23863
+    divisor = 50 - ((_ST2_TEMPO_FACTOR[param >> 4] * (param & 0x0F)) >> 4)
+    # In OpenMPT the rate is unsigned, so a negative divisor gives 0 samples, then 65536.
+    samples_per_tick = rate // divisor if divisor > 0 else 0
+    if samples_per_tick <= 0:
+        samples_per_tick += 65536
+    denominator = samples_per_tick * 2
+    return ((rate * 5 * 10000 + denominator // 2) // denominator) / 10000
+
+
 def _decimal_row(param: int) -> int:
     """Row number of a ``Dxx`` / S3M ``Cxx`` break: the two digits are read as decimal."""
     return (param >> 4) * 10 + (param & 0x0F)
@@ -113,6 +135,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
     orders = list(setup.orders)
     patterns = setup.patterns
     min_tempo, max_tempo = (1, 255) if mod_like else (32, 255)
+    if family == 'stm':
+        min_tempo, max_tempo = 0, 1 << 30   # Scream Tracker 2 tempos are not limited
 
     def playable(order_idx: int) -> bool:
         pat_idx = orders[order_idx]
@@ -191,6 +215,11 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                 elif letter == 'E' and param >> 4 == 0xE:
                     row_delay = param & 0x0F          # the rightmost EEx wins
             elif letter == 'A':
+                if family == 'stm':
+                    if param:
+                        speed = max(param >> 4, 1)
+                        resolved.append((channel, 'T', st2_tempo(param)))
+                    continue
                 if param:
                     speed = param
                 continue
@@ -218,7 +247,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                     break_row = 0                    # Bxx after Dxx: FT2/ProTracker go to row 0
                 jump_order = param
             elif letter == ('D' if mod_like else 'C'):
-                row_target = param if family == 'it' else _decimal_row(param)
+                row_target = param if family in ('it', 'stm') else _decimal_row(param)
                 if family == 's3m' and row_target >= 64:
                     continue                         # ST3 ignores invalid breaks
                 next_pattern_start_row = 0

@@ -6,7 +6,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M%20%7C%20IT-4c8bf5)](https://github.com/erodola/nodmod)
+[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M%20%7C%20IT%20%7C%20STM-4c8bf5)](https://github.com/erodola/nodmod)
 
 NodMOD is a Python library for reading, editing, and writing tracker modules.
 
@@ -16,13 +16,14 @@ It currently focuses on these classic formats:
 - XM
 - S3M
 - IT
+- STM (Scream Tracker 2)
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk.
 
 ## What It Does
 
-- Load MOD, XM, S3M, and IT files (including IT compressed and stereo samples)
-- Save edited or newly created MOD, XM, S3M, and IT files
+- Load MOD, XM, S3M, IT and STM files (including IT compressed and stereo samples)
+- Save edited or newly created MOD, XM, S3M, IT and STM files
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
@@ -75,7 +76,7 @@ uv pip install -e .
 ```python
 from nodmod import load_song
 
-song = load_song("music/spice_it_up.mod")   # MOD, XM, S3M or IT, detected from the file
+song = load_song("music/spice_it_up.mod")   # MOD, XM, S3M, IT or STM, detected from the file
 print(song.songname, song.get_song_duration())
 
 # Channels and rows are 0-based. Remove the notes of channels 2 and 3, keeping
@@ -171,6 +172,7 @@ At a high level, the library exposes a small set of central objects:
 - `XMSong` for XM modules
 - `S3MSong` for S3M modules
 - `ITSong` for IT modules
+- `STMSong` for Scream Tracker 2 modules (an `S3MSong` with STM's limits)
 - `Pattern` for pattern data
 - `Note`, `XMNote`, `S3MNote`, and `ITNote` for note cells
 - `Sample`, `XMSample`, `S3MSample`, and `ITSample` for waveform data
@@ -217,6 +219,14 @@ Current IT scope:
 - As in Impulse Tracker, a cell whose instrument maps its note to no sample is ignored, effects included. Effect command bytes past `Z` (meaningless in IT, but stored by some trackers) load as private-use characters (`U+E000` + command) so they save unchanged.
 - ADPCM-compressed samples (a rare ModPlug extension) are rejected explicitly.
 
+Current STM scope (Scream Tracker 2):
+
+- `STMSong` is an `S3MSong` with Scream Tracker 2's limits: 4 channels, 31 8-bit samples, up to 64 patterns of 64 rows, notes `C-0`-`B-5`, effects `A`-`J` (S3M's letters; `K`-`O` load and save but do nothing). Cells, samples and the editing API are S3M's; adding channels, panning and 16-bit samples are refused (`load_sample` reduces a 16-bit WAV to 8 bits).
+- `Axy` sets both the speed (`x`) and the tick length, which Scream Tracker 2 works out from both digits (`A60`, the default, plays at about 125 BPM; `nodmod.playback.st2_tempo(0x60)` gives the tempo). There is no tempo command: `set_tempo`, `set_default_tempo` and `scale_tempo` raise `NotImplementedError`; `set_speed(..., ticks)` writes `Ax0` and `set_default_speed` changes the header's `tempo_byte`.
+- Files from Scream Tracker 2.0-2.1 (`version_minor` below 21) store `Axy` and `tempo_byte` as decimal digits; cells keep the stored byte, and the helpers write it the way the file's version reads it.
+- `Bxx` jumps when the pattern ends (or at the pattern's first `Cxx` break), not at once, as OpenMPT plays STM files.
+- STX files (Scream Tracker Music Interface Kit) are rejected with a message saying so.
+
 For most day-to-day use, the practical rule is simple: sequence positions, rows, and channels behave like normal Python indices, while tracker sample and instrument slots follow tracker conventions.
 
 ## Playback Timing
@@ -228,7 +238,7 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 
 `iter_playback_rows()` yields one view per played row with `sequence_idx`, `pattern_idx`, `row`, start and end time, `speed` and `tempo`. `timestamp()` returns lists of `(end_time, speed, tempo)`, one list per stretch of rows played in a row (a new list starts at every order change, jump, break or loop).
 
-Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 291 S3M and 528 IT files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: S3M Adlib instruments and IT ADPCM samples. Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
+Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 291 S3M, 528 IT and 231 STM files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: S3M Adlib instruments, IT ADPCM samples and STX files. OpenMPT rounds each tick down to whole samples at 48 kHz; with STM's fractional tempos this makes its lengths up to 0.1% shorter than nodmod's (the STM comparison applies the same rounding, and then matches exactly). Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
 
 ## Performance
 

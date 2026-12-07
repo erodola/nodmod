@@ -145,14 +145,15 @@ _EFFECT_COMMANDS = {
     'xm': '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     's3m': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     'it': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
 }
-_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S'}
+_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': ''}
 
 
 def _check_format(fmt: str) -> str:
     key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
     if key not in _EFFECT_COMMANDS:
-        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m' or 'it').")
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it' or 'stm').")
     return key
 
 
@@ -198,9 +199,9 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
 
 
 def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
-    """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT."""
+    """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT/STM."""
     info = decode_effect(effect, fmt)
-    if _check_format(fmt) in ('s3m', 'it'):
+    if _check_format(fmt) in ('s3m', 'it', 'stm'):
         return info.command == 'A' and info.arg >= 1
     return info.command == 'F' and 1 <= info.arg <= 31
 
@@ -208,9 +209,12 @@ def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
 def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the tempo (BPM): ``F20``-``FFF`` in MOD/XM, ``T20``-``TFF`` in S3M/IT.
 
-    S3M/IT tempo slides (``T0x``, ``T1x``) are not counted.
+    S3M/IT tempo slides (``T0x``, ``T1x``) are not counted. STM ``Axx`` sets the
+    speed and, with it, the tick length (so the tempo): it counts as both.
     """
     info = decode_effect(effect, fmt)
+    if _check_format(fmt) == 'stm':
+        return info.command == 'A' and info.arg >= 1
     if _check_format(fmt) in ('s3m', 'it'):
         return info.command == 'T' and info.arg >= 0x20
     return info.command == 'F' and info.arg >= 32
@@ -325,11 +329,27 @@ _IT_CODES: dict[str, str] = {
     'midi_macro': 'Z{:02X}',              # Z00-Z7F: filter cutoff with IT's default macros
 }
 
+# Scream Tracker 2: S3M's letters A-J, without effect memory or fine slides. ``Axy``
+# sets the speed (x) and the tick length (from both digits); see ``STMSong``.
+_STM_CODES: dict[str, str] = {
+    'speed': 'A{:02X}',
+    'position_jump': 'B{:02X}',
+    'pattern_break': 'C{:02X}',           # row written as two decimal digits
+    'volume_slide': 'D{:02X}',            # x = up, y = down (y wins)
+    'portamento_down': 'E{:02X}',
+    'portamento_up': 'F{:02X}',
+    'tone_portamento': 'G{:02X}',
+    'vibrato': 'H{:02X}',
+    'tremor': 'I{:02X}',
+    'arpeggio': 'J{:02X}',
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
     's3m': _S3M_CODES,
     'it': _IT_CODES,
+    'stm': _STM_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -340,6 +360,7 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
     's3m': {'amiga_filter': 'S0{:X}', 'stereo_control': 'SA{:X}', 'fine_panning': 'X{:02X}',
             'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
     'it': {'amiga_filter': 'S0{:X}', 'coarse_panning': 'S8{:X}', 'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
+    'stm': {},
 }
 
 
@@ -388,7 +409,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
 
 
 # Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
-_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m'})
+_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm'})
 
 
 # How errors name effects whose table name is not the helper's name.

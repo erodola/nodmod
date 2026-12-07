@@ -6,6 +6,7 @@ from .modsong import MODSong
 from .probe import detect_format, probe_file
 from .itsong import ITSong
 from .s3msong import S3MSong
+from .stmsong import STMSong
 from .xmsong import XMSong
 
 __all__ = ["load_song"]
@@ -40,6 +41,8 @@ def load_song(path: str, *, verbose: bool = False):
         song = S3MSong()
     elif detected == "it":
         song = ITSong()
+    elif detected == "stm":
+        song = STMSong()
     else:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
 

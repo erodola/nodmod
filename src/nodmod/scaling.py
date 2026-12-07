@@ -232,7 +232,7 @@ class _S3MVolumes(_Volumes):
 
 
 def _volumes_for(song) -> _Volumes:
-    return {'xm': _XMVolumes, 's3m': _S3MVolumes}.get(song.file_extension, _Volumes)(song)
+    return {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes}.get(song.file_extension, _Volumes)(song)
 
 
 def _cell_keys(song, vol: _Volumes) -> dict[tuple[int, int, int], set]:
