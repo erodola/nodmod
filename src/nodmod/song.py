@@ -27,9 +27,13 @@ __all__ = ['Song']
 _EFFECT_HELPER_ARGS = """
 
         Arguments: ``sequence_idx`` is the order-list position (as in
-        ``set_note``), ``channel`` and ``row`` are 0-based. The effect is written
-        into the stored pattern, so every order position that plays that
-        pattern changes, and it replaces the effect already in the cell.
+        ``set_note``), ``channel`` and ``row`` are 0-based. Values are plain
+        integers (the helper writes the effect's hexadecimal text). The effect
+        is written into the stored pattern, so every order position that plays
+        that pattern changes. It replaces the effect already in the cell,
+        except a global effect of another kind (speed, tempo, jump, break,
+        loop, row delay, global volume): that raises ``ValueError`` instead of
+        being lost.
         Out-of-range values raise ``ValueError``; effects the format lacks
         raise ``NotImplementedError``.
         """

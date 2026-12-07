@@ -1429,6 +1429,16 @@ class XMSong(InstrumentMemoryMixin, Song):
         loop_enabled: bool | None = None,
         raw_type: int | None = None,
     ) -> None:
+        """Shape each note's volume over time with the instrument's volume envelope.
+
+        :param inst_idx: Instrument number (1-based).
+        :param points: Up to 12 ``(tick, volume)`` points (or ``EnvelopePoint``), volume 0-64, ticks increasing from 0.
+        :param sustain: Index of the point held while the note is held (until note off), or ``None``.
+        :param loop: ``(first, last)`` point indices looped while the note plays, or ``None``.
+        :param enabled: Whether the envelope is active.
+        :param sustain_enabled: Override the sustain flag (default: on when ``sustain`` is given).
+        :param loop_enabled: Override the loop flag (default: on when ``loop`` is given).
+        :param raw_type: Raw envelope type byte, for exact round trips (overrides the three flags)."""
         inst = self.get_instrument(inst_idx)
         inst.set_volume_envelope(
             points,
@@ -1451,6 +1461,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         loop_enabled: bool | None = None,
         raw_type: int | None = None,
     ) -> None:
+        """Move each note's panning over time; values 0 (left) to 64 (right), 32 = centre. See :meth:`set_volume_envelope`."""
         inst = self.get_instrument(inst_idx)
         inst.set_panning_envelope(
             points,
@@ -1463,28 +1474,37 @@ class XMSong(InstrumentMemoryMixin, Song):
         )
 
     def clear_volume_envelope(self, inst_idx: int) -> None:
+        """Remove the instrument's volume envelope (no points, disabled)."""
         inst = self.get_instrument(inst_idx)
         inst.set_volume_envelope([], enabled=False, sustain_enabled=False, loop_enabled=False)
 
     def clear_panning_envelope(self, inst_idx: int) -> None:
+        """Remove the instrument's panning envelope (no points, disabled)."""
         inst = self.get_instrument(inst_idx)
         inst.set_panning_envelope([], enabled=False, sustain_enabled=False, loop_enabled=False)
 
     def set_sample_for_note(self, inst_idx: int, note: str | int, sample_idx: int) -> None:
+        """Make ``note`` (``'C-5'`` or a 0-based note index 0-95) play sample ``sample_idx`` of the instrument.
+
+        For a range of notes use :meth:`set_sample_map_range`."""
         inst = self.get_instrument(inst_idx)
         inst.set_sample_for_note(note, sample_idx)
 
     def duplicate_instrument(self, inst_idx: int) -> int:
+        """Append a copy of an instrument, samples included, and return the copy's number."""
         return self.copy_instrument_from(self, inst_idx)
 
     def duplicate_sample(self, inst_idx: int, sample_idx: int) -> int:
+        """Append a copy of a sample to the same instrument and return the copy's number within it."""
         return self.copy_sample_from(self, inst_idx, sample_idx, inst_idx)
 
     def set_sample_name(self, inst_idx: int, sample_idx: int, name: str) -> None:
+        """Set a sample's name (22 characters are saved)."""
         smp = self.get_sample(inst_idx, sample_idx)
         smp.name = name
 
     def set_sample_volume(self, inst_idx: int, sample_idx: int, volume: int) -> None:
+        """Set a sample's default volume, 0-64."""
         if volume < 0 or volume > 64:
             raise ValueError(f"Invalid volume {volume} (expected 0-64).")
         smp = self.get_sample(inst_idx, sample_idx)
@@ -1500,28 +1520,38 @@ class XMSong(InstrumentMemoryMixin, Song):
         smp.finetune = finetune
 
     def set_sample_panning(self, inst_idx: int, sample_idx: int, panning: int) -> None:
+        """Set a sample's default panning, 0 (left) to 255 (right), 128 = centre."""
         if panning < 0 or panning > 255:
             raise ValueError(f"Invalid panning {panning} (expected 0-255).")
         smp = self.get_sample(inst_idx, sample_idx)
         smp.panning = panning
 
     def set_sample_relative_note(self, inst_idx: int, sample_idx: int, rel: int) -> None:
+        """Transpose a sample by ``rel`` semitones (-96 to 95): with 0, the note ``C-5`` plays it at 8363 Hz (see ``finetune``)."""
         if rel < -96 or rel > 95:
             raise ValueError(f"Invalid relative note {rel} (expected -96 to 95).")
         smp = self.get_sample(inst_idx, sample_idx)
         smp.relative_note = rel
 
     def set_instrument_name(self, inst_idx: int, name: str) -> None:
+        """Set an instrument's name (22 characters are saved)."""
         inst = self.get_instrument(inst_idx)
         inst.name = name
 
     def set_instrument_fadeout(self, inst_idx: int, fadeout: int) -> None:
+        """Set how fast a note fades out after note off, 0-65535: larger values fade faster (0 = no fade)."""
         if fadeout < 0 or fadeout > 65535:
             raise ValueError(f"Invalid fadeout {fadeout} (expected 0-65535).")
         inst = self.get_instrument(inst_idx)
         inst.volume_fadeout = fadeout
 
     def set_instrument_vibrato(self, inst_idx: int, vib_type: int, sweep: int, depth: int, rate: int) -> None:
+        """Set the instrument's automatic vibrato.
+
+        :param vib_type: Waveform: 0 sine, 1 square, 2 ramp down, 3 ramp up.
+        :param sweep: Ticks to reach full depth (0 = at once), 0-255.
+        :param depth: Vibrato depth, 0-255 (FastTracker 2 uses 0-15).
+        :param rate: Vibrato speed, 0-255 (FastTracker 2 uses 0-63)."""
         if vib_type < 0 or vib_type > 3:
             raise ValueError(f"Invalid vibrato type {vib_type} (expected 0-3).")
         if sweep < 0 or sweep > 255 or depth < 0 or depth > 255 or rate < 0 or rate > 255:
@@ -1541,6 +1571,11 @@ class XMSong(InstrumentMemoryMixin, Song):
         length: int,
         loop_type: int,
     ) -> None:
+        """Set a sample's loop.
+
+        :param start: First looped sample frame.
+        :param length: Number of looped frames (negative values become 0).
+        :param loop_type: 0 no loop, 1 forward, 2 ping-pong."""
         if loop_type not in (0, 1, 2):
             raise ValueError(f"Invalid loop_type {loop_type}. Expected 0, 1, or 2.")
         smp = self.get_sample(inst_idx, sample_idx)
@@ -1549,6 +1584,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         smp.loop_type = loop_type
 
     def validate_sample_loop(self, inst_idx: int, sample_idx: int) -> None:
+        """Raise ValueError if a sample's loop is enabled but empty or reaches past the end of the sample."""
         smp = self.get_sample(inst_idx, sample_idx)
         n = len(smp.waveform)
         if smp.loop_type == Sample.LOOP_NONE:
@@ -1561,6 +1597,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Loop end {smp.repeat_point + smp.repeat_len} exceeds sample length {n}.")
 
     def validate_instrument(self, inst_idx: int) -> None:
+        """Raise ValueError if an instrument's envelopes or any of its sample loops are invalid."""
         inst = self.get_instrument(inst_idx)
         inst.validate_envelopes()
         for sidx in range(1, len(inst.samples) + 1):

@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 - S3M and IT `get_bpm()` / `get_ticks_per_row()` read `Txx` / `Axx`.
 - `clear_channel_notes(channel)` on every format: removes a channel's notes and channel effects, keeping global effects (speed, tempo, jumps, breaks, loops, delays, global volume) so the timing does not change. S3M gets `set_channel_enabled` / `is_channel_enabled` (IT gets `is_channel_enabled`) for a reversible mute.
 - `set_speed` / `set_tempo` as the names of the speed and tempo helpers (`set_ticks_per_row` / `set_bpm` remain as aliases); `default_speed` / `default_tempo` properties on IT and S3M (XM's names).
-- Every effect helper's `help()` describes its arguments; README section "Indices and coordinates".
+- Every effect helper's `help()` describes its arguments; README sections "Indices and coordinates" (octave numbers and sample tuning per format, direct `pattern.data` edits, what the iterators visit) and "Playback Timing"; docstrings for the XM instrument and sample setters.
 - `decode_effect(effect, fmt)` decodes an effect of any format (command, argument, nibbles, extended sub-command); `is_speed_effect` / `is_tempo_effect` take a `fmt` argument, and every song has `is_speed_effect(effect)` / `is_tempo_effect(effect)` for its own format.
 
 ### Changed
