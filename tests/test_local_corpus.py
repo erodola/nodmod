@@ -1,0 +1,93 @@
+"""Opt-in checks over a local folder of real-world modules.
+
+The repository only ships a few fixture modules, which is not enough to catch
+problems such as playback-simulation hangs that only real songs trigger. Point
+``NODMOD_CORPUS_DIR`` at a folder (searched recursively) of ``.mod``, ``.xm``
+and ``.s3m`` files to run these checks on every module there:
+
+    NODMOD_CORPUS_DIR=~/modules pytest tests/test_local_corpus.py
+
+Without the variable every test is skipped, so CI is unaffected. Modules the
+library rejects as unsupported (``NotImplementedError``, e.g. Adlib S3M or
+packed samples) are skipped with the loader's reason.
+"""
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+from nodmod import MODSong, S3MSong, XMSong, load_song
+from .test_helpers import assert_true, compare_mod_songs, compare_s3m_songs, compare_xm_songs
+
+CORPUS_DIR = os.environ.get("NODMOD_CORPUS_DIR", "")
+EXTENSIONS = {".mod", ".xm", ".s3m"}
+TIMEOUT_S = float(os.environ.get("NODMOD_CORPUS_TIMEOUT", "30"))
+
+
+def _corpus_files() -> list[Path]:
+    if not CORPUS_DIR:
+        return []
+    root = Path(CORPUS_DIR).expanduser()
+    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in EXTENSIONS)
+
+
+FILES = _corpus_files()
+pytestmark = pytest.mark.skipif(not CORPUS_DIR, reason="set NODMOD_CORPUS_DIR to run local corpus checks")
+
+
+def _with_timeout(fn, what: str):
+    """Run fn in a daemon thread so a hang fails the test instead of the session."""
+    result: dict = {}
+
+    def run() -> None:
+        try:
+            result["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            result["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(TIMEOUT_S)
+    assert_true(not thread.is_alive(), f"{what} did not finish within {TIMEOUT_S:.0f}s")
+    if "error" in result:
+        raise result["error"]
+    return result["value"]
+
+
+def _load(path: Path):
+    try:
+        return load_song(str(path), verbose=False)
+    except NotImplementedError as exc:
+        pytest.skip(f"unsupported module: {exc}")
+
+
+@pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
+def test_corpus_playback_terminates_and_duration_matches(path: Path) -> None:
+    song = _load(path)
+    rows = _with_timeout(lambda: list(song.iter_playback_rows()), "iter_playback_rows()")
+    duration = _with_timeout(song.get_song_duration, "get_song_duration()")
+    if rows:
+        assert_true(abs(duration - rows[-1].end_sec) < 1e-6, f"duration {duration} != last row end {rows[-1].end_sec}")
+    info = _with_timeout(song.get_song_info, "get_song_info()")
+    assert_true(abs(info["duration_seconds"] - duration) < 1e-6, "get_song_info duration mismatch")
+
+
+@pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
+def test_corpus_save_reload_preserves_music(path: Path, tmp_path: Path) -> None:
+    song = _load(path)
+    out = tmp_path / f"roundtrip{path.suffix.lower()}"
+    song.save(str(out), verbose=False)
+    reloaded = load_song(str(out), verbose=False)
+    if isinstance(song, MODSong):
+        compare_mod_songs(song, reloaded)
+    elif isinstance(song, XMSong):
+        compare_xm_songs(song, reloaded)
+    elif isinstance(song, S3MSong):
+        compare_s3m_songs(song, reloaded)
+    assert_true(
+        abs(_with_timeout(reloaded.get_song_duration, "reloaded duration") - song.get_song_duration()) < 1e-6,
+        "duration changed after save/reload",
+    )

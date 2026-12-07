@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 
 - `XMSong.get_note_raw()` and `S3MSong.get_note_raw()` return the stored cell exactly as in the file.
 - `Song.invalidate_caches()` refreshes resolved views (MOD sample memory, XM/S3M instrument memory) after editing `pattern.data` directly; nodmod's own mutators already do this.
+- Opt-in local corpus tests (`tests/test_local_corpus.py`): set `NODMOD_CORPUS_DIR` to a folder of real `.mod`/`.xm`/`.s3m` files to check that playback simulation terminates, durations are consistent, and save/reload preserves the music. Skipped by default.
 
 ### Fixed
 

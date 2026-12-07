@@ -100,8 +100,10 @@ def compare_xm_songs(a: XMSong, b: XMSong) -> None:
     max_pat = max(a.pattern_seq) if a.pattern_seq else -1
     max_pat_b = max(b.pattern_seq) if b.pattern_seq else -1
     assert_true(max_pat == max_pat_b, "XM max pattern index mismatch")
+    assert_true(len(a.patterns) == len(b.patterns), "XM pattern count mismatch")
 
-    for p in range(max_pat + 1):
+    # Real files may list a pattern index past the stored patterns in the order list.
+    for p in range(min(max_pat + 1, len(a.patterns))):
         pa = a.patterns[p]
         pb = b.patterns[p]
         assert_true(pa.n_rows == pb.n_rows, "XM pattern rows mismatch")
