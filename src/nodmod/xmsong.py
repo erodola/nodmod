@@ -45,6 +45,10 @@ class XMSong(InstrumentMemoryMixin, Song):
     instruments by index, and the instrument determines which sample(s) to play.
     """
 
+    # Channels: FastTracker 2 plays up to 32; OpenMPT writes and plays XM files with up to 127.
+    MAX_CHANNELS = 127
+    FT2_CHANNELS = 32
+
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (1, 8)
     _NOTE_SPECIALS = ('off',)
@@ -73,8 +77,8 @@ class XMSong(InstrumentMemoryMixin, Song):
     @n_channels.setter
     def n_channels(self, n: int) -> None:
         """Resize all patterns to the requested XM channel count."""
-        if n < 1 or n > 32:
-            raise ValueError(f"Invalid channel count {n} (expected 1-32).")
+        if n < 1 or n > self.MAX_CHANNELS:
+            raise ValueError(f"Invalid channel count {n} (expected 1-{self.MAX_CHANNELS}).")
         self._n_channels = n
         for pat in self.patterns:
             if pat.n_channels < n:
@@ -110,7 +114,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         self.flags = 0             # bit 0: 0 = Amiga frequency table, 1 = Linear frequency table
         self.default_speed = 6     # Default ticks per row
         self.default_tempo = 125   # Default BPM
-        self.n_channels = 8        # Number of channels (XM supports 2-32)
+        self.n_channels = 8        # Number of channels (1-MAX_CHANNELS)
         self.add_pattern()
 
     def set_default_speed(self, speed: int) -> None:
@@ -164,7 +168,7 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         Resizing the channel count also resizes every pattern in the song.
 
-        :param n: New XM channel count in ``1..32``.
+        :param n: New XM channel count, 1-127 (FastTracker 2 plays up to 32; see ``MAX_CHANNELS``).
         """
         self.n_channels = n
         
@@ -299,6 +303,9 @@ class XMSong(InstrumentMemoryMixin, Song):
         data += self.song_restart.to_bytes(2, byteorder='little')
         
         # Number of channels (2 bytes)
+        if self.n_channels > self.FT2_CHANNELS:
+            warnings.warn(f"This XM has {self.n_channels} channels: FastTracker 2 plays only {self.FT2_CHANNELS} "
+                          "(OpenMPT and most modern players play them all).", UserWarning, stacklevel=2)
         data += self.n_channels.to_bytes(2, byteorder='little')
         
         # Number of patterns (2 bytes)
@@ -672,8 +679,9 @@ class XMSong(InstrumentMemoryMixin, Song):
 
             # number of channels
             n_channels = int.from_bytes(data[68:70], byteorder='little', signed=False)
-            if not 1 <= n_channels <= 32:
-                raise NotImplementedError(f"Invalid XM channel count {n_channels} (XM supports 1-32).")
+            if not 1 <= n_channels <= self.MAX_CHANNELS:
+                raise NotImplementedError(
+                    f"Invalid XM channel count {n_channels} (nodmod supports 1-{self.MAX_CHANNELS}, as OpenMPT).")
             self.n_channels = n_channels
 
             # number of instruments (note : some instruments may be empty)
@@ -1265,8 +1273,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         """
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        if self.n_channels + count > 32:
-            raise ValueError(f"Too many channels: {self.n_channels + count} (XM supports 1-32).")
+        if self.n_channels + count > self.MAX_CHANNELS:
+            raise ValueError(f"Too many channels: {self.n_channels + count} (XM supports 1-{self.MAX_CHANNELS}).")
         for pat in self.patterns:
             for _ in range(count):
                 pat.data.append([XMNote() for _ in range(pat.n_rows)])
