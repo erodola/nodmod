@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - XM `set_sample_rate(instrument, sample, hz)` / `get_sample_rate(...)`: tune a sample by the rate at which `C-5` plays it (nodmod sets the relative note and finetune); IT `get_sample_rate(sample)`.
+- MOD `set_default_speed` / `set_default_tempo` (write or update the `Fxx` on the first row; MOD files store no starting speed or tempo) and `default_speed` / `default_tempo`, as XM, S3M and IT have.
 
 ## [1.0.9] - 2026-12-07
 

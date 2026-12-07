@@ -314,3 +314,19 @@ def test_mod_unlisted_period_plays_as_the_nearest_note() -> None:
     assert_true(MODSong.get_period_from_note(note_with_period(509)) == 'A-4', "509 is next to A-4 (508)")
     assert_true(MODSong.get_period_from_note(note_with_period(494)) == 'A#4', "a tie (508/480) goes to the higher note")
     assert_true(MODSong.get_period_from_note(note_with_period(0xFFF)) == '', "0xFFF is no note")
+
+
+def test_mod_default_speed_and_tempo() -> None:
+    song = MODSong()
+    assert_true((song.default_speed, song.default_tempo) == (6, 125), "ProTracker defaults")
+    song.set_effect(0, 0, 0, "C20")
+    song.set_default_tempo(150)
+    song.set_default_speed(3)
+    assert_true([song.get_note_raw(0, 0, ch).effect for ch in range(4)] == ["C20", "F96", "F03", ""], "free channels")
+    song.set_default_tempo(140)
+    assert_true(song.get_note_raw(0, 0, 1).effect == "F8C", "the existing tempo effect is updated")
+    assert_true((song.default_speed, song.default_tempo) == (3, 140), "read back through playback")
+    song.set_effect(0, 3, 0, "A01")
+    song.set_effect(0, 2, 0, "A02")
+    assert_raises_msg(ValueError, "every channel", song.set_default_speed, 4)
+    assert_raises_msg(ValueError, "expected 32-255", song.set_default_tempo, 20)

@@ -250,6 +250,54 @@ class MODSong(Song):
             return None
         return value
 
+    # MOD has no header speed or tempo: a song starts at speed 6, tempo 125, and
+    # `Fxx` effects on its first row set other values.
+
+    @property
+    def default_speed(self) -> int:
+        """Ticks per row the song starts with (6 unless the first row sets another with ``Fxx``)."""
+        first = next(self.iter_playback_rows(), None)
+        return first.speed if first is not None else 6
+
+    @property
+    def default_tempo(self) -> int:
+        """Tempo (BPM) the song starts with (125 unless the first row sets another with ``Fxx``)."""
+        first = next(self.iter_playback_rows(), None)
+        return first.tempo if first is not None else 125
+
+    def set_default_speed(self, speed: int) -> None:
+        """Make the song start at ``speed`` ticks per row (1-31) with an ``Fxx`` on its first row.
+
+        See :meth:`set_default_tempo`.
+        """
+        self._set_first_row_f(speed, 1, 31, "speed")
+
+    def set_default_tempo(self, bpm: int) -> None:
+        """Make the song start at ``bpm`` (32-255) with an ``Fxx`` on its first row.
+
+        MOD files store no starting speed or tempo, so this writes the effect on
+        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
+        the tempo there, or uses the first channel with an empty effect. That
+        pattern sets the tempo again each time it is played.
+
+        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds another effect.
+        """
+        self._set_first_row_f(bpm, 32, 255, "tempo")
+
+    def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+            raise ValueError(f"Invalid MOD {what} {value!r} (expected {lo}-{hi}).")
+        pat = self._get_sequence_pattern(0)
+        same_kind = [ch for ch in range(pat.n_channels)
+                     if pat.data[ch][0].effect[:1] == 'F' and lo <= int(pat.data[ch][0].effect[1:], 16) <= hi]
+        free = [ch for ch in range(pat.n_channels) if pat.data[ch][0].effect == '']
+        if not same_kind and not free:
+            raise ValueError(f"Row 0 of the first pattern has an effect on every channel; "
+                             f"free one to set the starting {what}.")
+        channel = same_kind[-1] if same_kind else free[0]  # with several, the rightmost acts last
+        pat.data[channel][0].effect = f"F{value:02X}"
+        self._on_mutation()
+
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set MOD restart position as normalized value or raw header byte."""
         if position is None:
