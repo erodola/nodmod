@@ -14,7 +14,8 @@ import warnings
 from abc import ABC, abstractmethod
 from difflib import SequenceMatcher
 
-from .effects import EFFECT_CODES, _unnamed_effect_command, decode_mod_effect, format_named_effect
+from .effects import EFFECT_CODES, _unnamed_effect_command, decode_effect, format_named_effect
+from . import effects as _effects
 from .playback import TimingSetup, simulate
 from .types import Note
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongView
@@ -305,6 +306,14 @@ class Song(ABC):
                     cells=cells,
                 )
 
+    def is_speed_effect(self, effect: str) -> bool:
+        """Return True if ``effect`` sets the speed in this song's format (``Fxx`` below 0x20 in MOD/XM, ``Axx`` in S3M/IT)."""
+        return _effects.is_speed_effect(effect, self.file_extension)
+
+    def is_tempo_effect(self, effect: str) -> bool:
+        """Return True if ``effect`` sets the tempo in this song's format (``Fxx`` from 0x20 in MOD/XM, ``Txx`` in S3M/IT)."""
+        return _effects.is_tempo_effect(effect, self.file_extension)
+
     def iter_effects(
         self,
         *,
@@ -312,7 +321,13 @@ class Song(ABC):
         include_empty: bool = False,
         decoded: bool = True,
     ):
-        """Yield immutable effect snapshots in deterministic sequence,row,channel order."""
+        """Yield immutable effect snapshots in deterministic sequence,row,channel order.
+
+        With ``decoded=True`` each effect is decoded for the song's format (see
+        ``nodmod.decode_effect``): command, argument, nibbles and, for extended
+        commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``. Effects
+        the format cannot store have ``None`` fields.
+        """
         for cell in self.iter_cells(sequence_only=sequence_only):
             raw = cell.effect
             if not include_empty and raw == '':
@@ -325,7 +340,7 @@ class Song(ABC):
             extended_cmd = None
             if decoded and raw != '':
                 try:
-                    info = decode_mod_effect(raw)
+                    info = decode_effect(raw, self.file_extension)
                 except (TypeError, ValueError):
                     info = None
                 if info is not None:

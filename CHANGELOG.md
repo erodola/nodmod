@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - `clear_channel_notes(channel)` on every format: removes a channel's notes and channel effects, keeping global effects (speed, tempo, jumps, breaks, loops, delays, global volume) so the timing does not change. S3M gets `set_channel_enabled` / `is_channel_enabled` (IT gets `is_channel_enabled`) for a reversible mute.
 - `set_speed` / `set_tempo` as the names of the speed and tempo helpers (`set_ticks_per_row` / `set_bpm` remain as aliases); `default_speed` / `default_tempo` properties on IT and S3M (XM's names).
 - Every effect helper's `help()` describes its arguments; README section "Indices and coordinates".
+- `decode_effect(effect, fmt)` decodes an effect of any format (command, argument, nibbles, extended sub-command); `is_speed_effect` / `is_tempo_effect` take a `fmt` argument, and every song has `is_speed_effect(effect)` / `is_tempo_effect(effect)` for its own format.
 
 ### Changed
 
@@ -43,6 +44,7 @@ All notable changes to this project will be documented in this file.
 - WAV import keeps the original pitch in every format (the note `C-5` plays the sample at the WAV's rate, as in IT): MOD `load_sample` resamples to the C-5 rate (`NTSC_SR`), XM `load_sample` sets the relative note and finetune from the rate, and XM `save_sample` writes the sample's own rate instead of 8363 Hz. XM no longer corrupts 24- and 32-bit WAVs (they become 16-bit). A WAV too long for a MOD sample fails at `load_sample` instead of at `save()`, and `save()` names an over-long sample instead of failing with `OverflowError`; saving no longer pads odd-length samples inside the song.
 - S3M/IT: editing the order list (`add_to_sequence`, `remove_pattern`, `set_sequence`, ...) no longer drops the `+++` entries, which shifted the targets of `Bxx` jumps, or the orders after the first `---` (IT subsongs).
 - `copy_pattern_from` refuses a song of another format (`TypeError`) and fits the pattern to this song's channel count (empty channels are added or dropped; a `ValueError` if notes would be lost). It used to copy foreign cells and channel counts that failed at `save()` or broke playback.
+- `iter_effects(decoded=True)` decodes effects for the song's format: S3M/IT commands past `F` and XM's `G`-`Z` were reported with empty fields, and S3M/IT `Sxy` / XM `Xxy` were not marked as extended.
 - Effect helpers wrote MOD/XM commands into S3M and IT songs (e.g. `set_volume_slide` wrote `Axx`, which is "set speed" in S3M/IT); IT `set_bpm` / `set_ticks_per_row` wrote `Fxx`.
 - IT timing ignores cells whose instrument maps the note to no sample, effects included, as Impulse Tracker and OpenMPT do; command bytes past `Z` are read as OpenMPT reads them, and saved unchanged instead of failing or turning into letter commands.
 - IT songs keep empty trailing channels when saved; playback rows report the tempo a `Txx` row plays at; used-sample and used-instrument scans leave out numbers that are not stored; `transpose_note` covers IT's C-0 to B-9; empty samples keep their stereo flag.

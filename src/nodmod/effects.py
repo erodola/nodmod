@@ -2,6 +2,8 @@
 
 Two families of helpers live here:
 
+- ``decode_effect(effect, fmt)``: an effect's command, parameter and nibbles
+  in any format; ``is_speed_effect`` / ``is_tempo_effect`` take ``fmt`` too.
 - MOD-style codecs (``decode_mod_effect``, ``encode_mod_effect``, ...) for the
   ``0``-``F`` command set shared by MOD and XM.
 - ``EFFECT_CODES``: for every format, how each *named* effect (``'vibrato'``,
@@ -42,6 +44,7 @@ def _played_effect_letter(effect: str) -> str:
 
 __all__ = [
     'EffectInfo',
+    'decode_effect',
     'decode_mod_effect',
     'encode_mod_effect',
     'split_xy',
@@ -127,15 +130,77 @@ def decode_mod_effect(effect: str) -> EffectInfo:
     )
 
 
-def is_speed_effect(effect: str) -> bool:
-    """Return True if effect is a classic Fxx speed command (1..31)."""
-    info = decode_mod_effect(effect)
+# Effect column of each format: the command characters, and the commands whose
+# parameter is a sub-command (high nibble) and its value (low nibble).
+_EFFECT_COMMANDS = {
+    'mod': '0123456789ABCDEF',
+    'xm': '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    's3m': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    'it': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+}
+_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S'}
+
+
+def _check_format(fmt: str) -> str:
+    key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
+    if key not in _EFFECT_COMMANDS:
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m' or 'it').")
+    return key
+
+
+def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
+    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'`` or ``'it'``).
+
+    ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
+    nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
+    Extended commands are ``Exy`` in MOD, ``Exy`` and ``Xxy`` in XM, ``Sxy`` in S3M and IT.
+    Commands past the format's last letter (see ``_unnamed_effect_command``) decode
+    with that character as the command.
+
+    :raises ValueError: The format cannot store ``effect``.
+    """
+    key = _check_format(fmt)
+    if not isinstance(effect, str):
+        raise TypeError(f"Invalid effect type {type(effect).__name__} (expected str).")
+    raw = effect.strip()
+    if len(raw) != 3:
+        raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key != 'mod'
+    cmd = raw[0] if unnamed else raw[0].upper()
+    if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
+        raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
+    if any(c not in '0123456789ABCDEF' for c in raw[1:].upper()):
+        raise ValueError(f"Invalid {key.upper()} effect argument {raw[1:]!r} in {effect!r}.")
+    arg = int(raw[1:], 16)
+    x, y = split_xy(arg)
+    is_extended = cmd in _EXTENDED_COMMANDS[key]
+    return EffectInfo(
+        raw=cmd + raw[1:].upper(),
+        command=cmd,
+        arg=arg,
+        x=x,
+        y=y,
+        is_extended=is_extended,
+        extended_cmd=f"{cmd}{x:X}" if is_extended else None,
+    )
+
+
+def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
+    """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT."""
+    info = decode_effect(effect, fmt)
+    if _check_format(fmt) in ('s3m', 'it'):
+        return info.command == 'A' and info.arg >= 1
     return info.command == 'F' and 1 <= info.arg <= 31
 
 
-def is_tempo_effect(effect: str) -> bool:
-    """Return True if effect is a classic Fxx tempo command (32..255)."""
-    info = decode_mod_effect(effect)
+def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
+    """Return True if ``effect`` sets the tempo (BPM): ``F20``-``FFF`` in MOD/XM, ``T20``-``TFF`` in S3M/IT.
+
+    S3M/IT tempo slides (``T0x``, ``T1x``) are not counted.
+    """
+    info = decode_effect(effect, fmt)
+    if _check_format(fmt) in ('s3m', 'it'):
+        return info.command == 'T' and info.arg >= 0x20
     return info.command == 'F' and info.arg >= 32
 
 
