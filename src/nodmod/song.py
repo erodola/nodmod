@@ -22,7 +22,7 @@ from .effects import EFFECT_CODES, _unnamed_effect_command, decode_effect, forma
 from . import effects as _effects
 from .playback import TimingSetup, simulate
 from .types import Note, Sample
-from .pcm import as_pcm, pcm_to_floats
+from .pcm import _integer_width, as_pcm, pcm_to_floats
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
 
 __all__ = ['Song']
@@ -1664,7 +1664,7 @@ class Song(ABC):
     def _set_pcm(self, target: Sample, pcm, sample_width: int | None) -> None:
         """Put new sample data into ``target``, keeping its name, volume, tuning and loop (cut to the new length)."""
         fmt = self.file_extension.upper()
-        if sample_width is None and not (isinstance(pcm, array.array) and pcm.typecode in 'bh'):
+        if sample_width is None and _integer_width(pcm) is None:
             sample_width = 2 if getattr(target, 'is_16bit', False) else 1  # the sample's own width
         data = as_pcm(pcm, sample_width)
         if data.typecode == 'h' and not hasattr(target, 'is_16bit'):

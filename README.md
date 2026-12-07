@@ -373,6 +373,20 @@ song.set_sample_pcm(1, [v * 0.5 for v in floats])   # 6 dB quieter
 # XM, S3M and IT can store floats as 16-bit: set_sample_pcm(..., floats, sample_width=2)
 ```
 
+### Numeric sample workflows (NumPy)
+
+NumPy is optional (`pip install nodmod[numpy]`). `sample.to_numpy()` gives the data as a `float32` array in `[-1.0, 1.0)` (`normalized=False`: the integers as `int8` / `int16`; `right=True`: an IT stereo sample's right channel), and `set_sample_pcm` takes NumPy arrays: `int8` / `int16` arrays are integer samples, float arrays normalized ones, quantized with the rule above (`float32` and `float64` give the same integers as plain Python floats). Arrays convert without a Python loop:
+
+```python
+import numpy as np
+
+song = load_song("music/spice_it_up.mod")
+audio = song.get_sample(1).to_numpy()            # float32, one value per frame
+fade = np.linspace(1.0, 0.0, len(audio))
+song.set_sample_pcm(1, audio * fade)             # quantized back to the sample's 8 bits
+raw = song.get_sample(1).to_numpy(normalized=False)   # int8
+```
+
 ```python
 # MOD raw signed 8-bit PCM helpers
 pcm = song.get_sample_pcm_i8(1)

@@ -25,6 +25,9 @@ dependencies = [
     'audioop-lts; python_version >= "3.13"',
 ]
 
+[project.optional-dependencies]
+numpy = ["numpy"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

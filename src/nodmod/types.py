@@ -335,6 +335,23 @@ class Sample:
         decode, args, _ = self.__dict__.pop('_pending')
         self._waveform = decode(*args)[0]
 
+    def to_numpy(self, *, normalized: bool = True, dtype=None, right: bool = False):
+        """The sample data as a new 1-D NumPy array (needs NumPy).
+
+        Floats in ``[-1.0, 1.0)`` by default (``float32``; values divided by 128
+        or 32768), or with ``normalized=False`` the integers as ``int8`` /
+        ``int16``. ``right=True`` gives the right channel of a stereo IT
+        sample. To write data back, use the song's ``set_sample_pcm``, which
+        takes NumPy arrays (see :mod:`nodmod.pcm`).
+        """
+        from .pcm import pcm_to_numpy
+        data = self.waveform
+        if right:
+            data = getattr(self, 'waveform_right', None)
+            if data is None:
+                raise ValueError("This sample is mono; it has no right channel.")
+        return pcm_to_numpy(data, normalized=normalized, dtype=dtype)
+
     def _frame_count(self) -> int:
         """The number of frames, without decoding data that is still pending."""
         pending = self.__dict__.get('_pending')
