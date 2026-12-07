@@ -36,6 +36,10 @@ def _require_pydub():
     return pydub
 
 
+
+# Number of fields a packed XM cell's flag byte announces (bits 0-4).
+_FIELD_COUNT = [bin(flags).count('1') for flags in range(32)]
+
 class XMSong(InstrumentMemoryMixin, Song):
     """
     XM (FastTracker 2 Extended Module) song format.
@@ -608,22 +612,30 @@ class XMSong(InstrumentMemoryMixin, Song):
         ``length`` is the size in bytes the header gives; bytes missing from
         ``raw`` (a file cut short) decode as silence.
         """
-        if is_16bit:
-            deltas = array.array('h', raw[:len(raw) // 2 * 2])
-            if sys.byteorder == 'big':
-                deltas.byteswap()  # stored little-endian
-            out = array.array('h', (((v + 0x8000) & 0xFFFF) - 0x8000 for v in itertools.accumulate(deltas)))
-            out.extend([0] * (length // 2 - len(out)))
-        else:
-            out = array.array('b', (((v + 0x80) & 0xFF) - 0x80 for v in itertools.accumulate(array.array('b', raw))))
-            out.extend([0] * (length - len(out)))
+        # The running sum wraps around (8 or 16 bits). Summing into 64-bit integers
+        # and keeping the low bytes of each does that without a Python-level loop.
+        width = 2 if is_16bit else 1
+        deltas = array.array('h' if is_16bit else 'b')
+        deltas.frombytes(raw[:len(raw) // width * width])
+        if is_16bit and sys.byteorder == 'big':
+            deltas.byteswap()  # stored little-endian
+        sums = array.array('q', itertools.accumulate(deltas))
+        if sys.byteorder == 'big':
+            sums.byteswap()  # so each value's low bytes come first
+        wide = sums.tobytes()
+        low = bytearray(len(sums) * width)
+        for i in range(width):
+            low[i::width] = wide[i::8]
+        out = array.array('h' if is_16bit else 'b')
+        out.frombytes(bytes(low))
+        if is_16bit and sys.byteorder == 'big':
+            out.byteswap()
+        out.extend([0] * (length // width - len(out)))
         return out
 
     def _empty_pattern(self, n_rows: int) -> Pattern:
         """Return a pattern of empty XM cells with the song's channel count."""
-        pat = Pattern(n_rows, self.n_channels)
-        pat.data = [[XMNote() for _ in range(n_rows)] for _ in range(self.n_channels)]
-        return pat
+        return Pattern(n_rows, self.n_channels, XMNote)
 
     @staticmethod
     def _padding_byte(field: bytes) -> int:
@@ -896,14 +908,10 @@ class XMSong(InstrumentMemoryMixin, Song):
                 if chunk_end > len(pattern_data):
                     self.load_warnings.append(f"The file ends inside pattern {p}; the rest of it is empty.")
                 chunk = pattern_data[chunk_start:chunk_end]
-                pos = 0
-
-                def next_byte() -> int:
-                    # Bytes past the packed size read as 0, as in FT2 and OpenMPT.
-                    nonlocal pos
-                    value = chunk[pos] if pos < len(chunk) else 0
-                    pos += 1
-                    return value
+                chunk_len = len(chunk)
+                pos = 0  # where the next cell starts
+                # A cell is at most 5 bytes; bytes past the packed size read as 0, as in FT2 and OpenMPT.
+                next_byte = iter(bytes(chunk) + bytes(5)).__next__
 
                 # Cells are stored row by row: every channel of row 0, then row 1, ...
                 # Each starts with a byte: with bit 7 set, it says which fields follow
@@ -911,14 +919,16 @@ class XMSong(InstrumentMemoryMixin, Song):
                 # it is the note and all four other fields follow.
                 for r in range(n_rows):
                     for c in range(self.n_channels):
-                        if pos >= len(chunk):
+                        if pos >= chunk_len:
                             break
                         packed_byte = next_byte()
                         if packed_byte & 0x80:
                             flags = packed_byte
+                            pos += 1 + _FIELD_COUNT[flags & 0x1F]
                             note_byte = next_byte() if flags & 0x01 else None
                         else:
                             flags = 0x1E
+                            pos += 5
                             note_byte = packed_byte
                         period = get_period(note_byte, p, r, c) if note_byte is not None else ''
                         instrument = get_instrument(next_byte(), p, r, c) if flags & 0x02 else 0
@@ -2100,11 +2110,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows}. XM supports 1-256 rows.")
         
-        # Create pattern with XMNote objects
-        pat = Pattern(n_rows, self.n_channels)
-        for c in range(self.n_channels):
-            for r in range(n_rows):
-                pat.data[c][r] = XMNote()
+        pat = self._empty_pattern(n_rows)
         
         self.patterns.append(pat)
         n = len(self.patterns) - 1

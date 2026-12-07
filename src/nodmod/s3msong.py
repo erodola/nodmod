@@ -172,9 +172,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     def _new_pattern(self) -> Pattern:
         """Create a new empty S3M pattern using S3M note objects."""
-        pat = Pattern(self.ROWS, self.n_channels)
-        pat.data = [[S3MNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
-        return pat
+        return Pattern(self.ROWS, self.n_channels, S3MNote)
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         raw1, raw2 = self.compact_to_raw_channel[ch1], self.compact_to_raw_channel[ch2]

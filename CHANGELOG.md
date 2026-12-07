@@ -20,6 +20,10 @@ All notable changes to this project will be documented in this file.
 - Multi-channel MODs: files tagged `xCHN`, `xxCH`, `xxCN`, `TDZx`, `FLT8` (StarTrekker's split patterns), `OKTA`, `OCTA`, `CD61`, `CD81`, `M&K!` and `N.T.` load and save back with their tag; `MODSong.n_channels` is 1-32, and `add_channel` / `remove_channel` / `set_n_channels` change it. `probe_file` reports the channel count. Song lengths match OpenMPT's on the 15 multi-channel MODs of the test corpus.
 - 15-sample Soundtracker MODs: recognized by OpenMPT's header and pattern checks (also by `probe_file`, and for files without an extension), with the Soundtracker version guessed as OpenMPT does (`MODSong.soundtracker_version`, also `view().tracker`). Timing follows each version's effect meanings and the header's CIA tempo (`soundtracker_tempo`). Saving writes the 15-sample layout back (loop starts in bytes, orders past the song length kept); `convert_to_31_samples()` turns one into an `M.K.` module that plays the same. New module `nodmod.soundtracker` holds the heuristics.
 
+### Changed
+
+- XM files load about twice as fast (a 17 MB file in 0.26 s): sample deltas are decoded without a Python loop per sample value, pattern cells are unpacked without a call per byte, and patterns are no longer filled twice. `Pattern(n_rows, n_channels, note_class)` takes the class of its empty cells.
+
 ### Fixed
 
 - XM: a volume-column panning of 64 (`p64`) was saved as a panning slide; it is now saved as the rightmost position (`p60`).

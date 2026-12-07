@@ -312,9 +312,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Create an empty pattern filled with IT notes."""
         if n_channels is None:
             n_channels = self.n_channels
-        pat = Pattern(n_rows, n_channels)
-        pat.data = [[ITNote() for _ in range(n_rows)] for _ in range(n_channels)]
-        return pat
+        return Pattern(n_rows, n_channels, ITNote)
 
     @staticmethod
     def _resize_pattern_channels(pat: Pattern, n_channels: int) -> None:
