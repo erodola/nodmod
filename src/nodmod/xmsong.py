@@ -40,6 +40,9 @@ def _require_pydub():
 # Number of fields a packed XM cell's flag byte announces (bits 0-4).
 _FIELD_COUNT = [bin(flags).count('1') for flags in range(32)]
 
+# Effect letters the playback simulation acts on (speed/tempo, jumps, breaks, E6x / EEx).
+_TIMING_LETTERS = frozenset('BDEF')
+
 class XMSong(InstrumentMemoryMixin, Song):
     """
     XM (FastTracker 2 Extended Module) song format.
@@ -91,6 +94,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             elif pat.n_channels > n:
                 pat.data = pat.data[:n]
             pat.n_channels = n
+        self._muted_channels = frozenset(c for c in self._muted_channels if c < n)
         self._on_mutation()
     
     def _note_str_to_idx(self, note: str | int) -> int:
@@ -185,6 +189,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         """
         self.n_channels = n
         
+    _DIFF_SKIP = Song._DIFF_SKIP | {'n_instruments'}
+
     def copy(self) -> 'XMSong':
         """
         Creates a deep copy of this song.
@@ -209,7 +215,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         new_song.default_speed = self.default_speed
         new_song.default_tempo = self.default_tempo
         new_song.n_channels = self.n_channels
-        
+        new_song._muted_channels = self._muted_channels
+
         return new_song
 
     '''
@@ -1172,7 +1179,9 @@ class XMSong(InstrumentMemoryMixin, Song):
                                 self.load_warnings.append(
                                     f"Sample {s + 1} of instrument {i + 1} is cut short by the end of the file; "
                                     "the missing part is silent.")
-                            sample.waveform = self._decode_delta_samples(raw_data, sample_length, is_16bit)
+                            # Decoded when the sample data is first read (see Sample.waveform).
+                            sample._pending = (_decode_xm_sample, (raw_data, sample_length, is_16bit),
+                                               sample_length // (2 if is_16bit else 1))
                             sample_data_offset += sample_length
                     
                         total_inst_size = inst_header_size + n_samples * sample_header_size + total_sample_data_size
@@ -1313,6 +1322,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             pat.data.pop(channel)
             pat.n_channels -= 1
         self._n_channels -= 1
+        self._channel_removed(channel)
         self._on_mutation()
 
     def clear_channel_notes(self, channel: int) -> None:
@@ -1766,6 +1776,27 @@ class XMSong(InstrumentMemoryMixin, Song):
 
     _SAMPLE_TUNING_FIELDS = ('relative_note', 'finetune')
 
+    def get_sample_pcm(self, inst_idx: int, sample_idx: int, *, normalized: bool = False):
+        """Return the data of an instrument's sample (8- or 16-bit).
+
+        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
+        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
+        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
+        """
+        return self._get_pcm(self.get_sample(inst_idx, sample_idx), normalized)
+
+    def set_sample_pcm(self, inst_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
+        """Replace the data of an instrument's sample.
+
+        ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
+        or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
+        see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
+        and of the stored result for floats; it defaults to the sample's own.
+        Name, volume, tuning and everything that uses the sample stay; the loop
+        stays too, cut to the new length.
+        """
+        self._set_pcm(self.get_sample(inst_idx, sample_idx), pcm, sample_width)
+
     def replace_sample(self, inst_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
@@ -2167,8 +2198,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                 seen.add(flat_sample_idx)
                 first_use.append(flat_sample_idx)
 
-        for note in self._memory_notes_by_scope(scope, resolved):
-            inst_idx = getattr(note, 'instrument_idx', 0)
+        for inst_idx, period in self._memory_instrument_notes(scope, resolved):
             if inst_idx <= 0 or inst_idx > len(self.instruments):
                 continue
             inst = self.instruments[inst_idx - 1]
@@ -2180,7 +2210,6 @@ class XMSong(InstrumentMemoryMixin, Song):
                 continue
 
             mapped_flat = None
-            period = getattr(note, 'period', '')
             if period not in {'', 'off'} and len(inst.sample_map) == 96:
                 try:
                     note_idx = Song.note_to_index(period)
@@ -2208,12 +2237,17 @@ class XMSong(InstrumentMemoryMixin, Song):
         order list plays pattern 0, as in FT2. After the last order, playback
         continues at ``song_restart``. A default speed or tempo of 0 means 6 / 125.
         """
+        parse = self._timing_effect
+
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
+            data = pat.data
             for channel in range(pat.n_channels):
-                parsed = self._timing_effect(pat.data[channel][row].effect)
-                if parsed:
-                    out.append((channel, *parsed))
+                effect = data[channel][row].effect
+                if effect:
+                    parsed = parse(effect)
+                    if parsed and parsed[0] in _TIMING_LETTERS:  # the only ones that affect timing
+                        out.append((channel, *parsed))
             return out
 
         tempo = min(max(self.default_tempo, 32), 1000) if self.default_tempo else 125
@@ -2281,3 +2315,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         :return: The pattern duration in seconds.
         """
         raise NotImplementedError("XMSong.get_pattern_duration() is not implemented.")
+
+
+def _decode_xm_sample(raw: bytes, length: int, is_16bit: bool) -> list[array.array]:
+    """Decode one stored XM sample (for Sample's deferred decoding)."""
+    return [XMSong._decode_delta_samples(raw, length, is_16bit)]

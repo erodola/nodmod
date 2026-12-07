@@ -5,6 +5,7 @@ The Song class defines the common interface for all tracker formats (MOD, XM, et
 Format-specific implementations are in modsong.py, xmsong.py, etc.
 """
 
+import array
 import copy
 import dataclasses
 import functools
@@ -14,13 +15,15 @@ import subprocess
 import sys
 import warnings
 from abc import ABC, abstractmethod
+from typing import Any
 from difflib import SequenceMatcher
 
 from .effects import EFFECT_CODES, _unnamed_effect_command, decode_effect, format_named_effect
 from . import effects as _effects
 from .playback import TimingSetup, simulate
 from .types import Note, Sample
-from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongView
+from .pcm import as_pcm, pcm_to_floats
+from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
 
 __all__ = ['Song']
 
@@ -31,14 +34,45 @@ _EFFECT_HELPER_ARGS = """
         ``set_note``), ``channel`` and ``row`` are 0-based. Values are plain
         integers (the helper writes the effect's hexadecimal text). The effect
         is written into the stored pattern, so every order position that plays
-        that pattern changes. It replaces the effect already in the cell,
-        except a global effect of another kind (speed, tempo, jump, break,
-        loop, row delay, global volume): that raises ``ValueError`` instead of
-        being lost.
-        Out-of-range values raise ``ValueError``; effects the format lacks
-        raise ``NotImplementedError``.
+        that pattern changes. Out-of-range values raise ``ValueError``; effects
+        the format lacks raise ``NotImplementedError``.
+
+        ``if_occupied`` (keyword only) says what to do when the cell already holds
+        another effect:
+
+        - ``'replace'`` (default): overwrite it, except a global effect of another
+          kind (speed, tempo, jump, break, loop, row delay, global volume), which
+          raises ``ValueError`` instead of being lost.
+        - ``'raise'``: raise ``ValueError``.
+        - ``'volume_column'``: write the effect into the cell's volume column
+          instead (XM, IT), when that column is free and has the exact same
+          effect: volume, volume slides, fine volume slides, panning slides,
+          portamento (IT), tone portamento, and vibrato with speed 0 (depth
+          only). Values of 0 ("repeat the last one") cannot move there, as the
+          volume column does not remember them. Otherwise ``ValueError``.
+        - ``'free_channel'``: write it on the same row of the first channel to
+          the right (then to the left) whose effect column is free. Only for
+          global effects, which work from any channel; others raise ``ValueError``.
+
+        The helpers return the channel written to, or ``None`` when the effect
+        went into the volume column.
         """
 
+
+_IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel')
+
+
+@functools.lru_cache(maxsize=8192)
+def _parse_effect(effect: str, upper: bool) -> tuple[str, int] | None:
+    """``'F06'`` -> ``('F', 6)`` (see Song._timing_effect); cached, as songs repeat the same few effects."""
+    try:
+        return (effect[0].upper() if upper else effect[0]), int(effect[1:], 16)
+    except ValueError:
+        return None
+_NOT_WRITTEN = object()
+
+# IT volume-column tone portamento: speeds for gx (x = index).
+_IT_VOLUME_TONE_PORTAMENTO = (0, 1, 4, 8, 16, 32, 64, 96, 128, 255)
 
 ORDER_SKIP_MARKER = 0xFE  # S3M/IT "+++": an order entry that is skipped when playing
 ORDER_END_MARKER = 0xFF   # S3M/IT "---": the end of the song
@@ -115,7 +149,9 @@ def _effect_helper(method):
     with a ``DeprecationWarning``.
     """
     @functools.wraps(method)
-    def wrapper(self, *args, **kwargs):
+    def wrapper(self, *args, if_occupied: str = 'replace', **kwargs):
+        if if_occupied not in _IF_OCCUPIED:
+            raise ValueError(f"Invalid if_occupied {if_occupied!r} (expected one of {', '.join(_IF_OCCUPIED)}).")
         if 'pattern' in kwargs:
             if 'sequence_idx' in kwargs:
                 raise TypeError(f"{method.__name__}() got both 'pattern' and 'sequence_idx'.")
@@ -126,9 +162,92 @@ def _effect_helper(method):
                 stacklevel=2,
             )
             kwargs['sequence_idx'] = kwargs.pop('pattern')
-        return method(self, *args, **kwargs)
+        # The policy and the channel written to live on the song while the helper runs
+        # (helpers may call each other, so the caller's values are put back after).
+        saved = {key: self.__dict__[key] for key in ('_if_occupied', '_written_channel') if key in self.__dict__}
+        self._if_occupied = if_occupied
+        self._written_channel = _NOT_WRITTEN
+        try:
+            result = method(self, *args, **kwargs)
+            written = self._written_channel
+        finally:
+            for key in ('_if_occupied', '_written_channel'):
+                self.__dict__.pop(key, None)
+            self.__dict__.update(saved)
+        return result if result is not None or written is _NOT_WRITTEN else written
     wrapper.__doc__ = (method.__doc__ or '').rstrip() + _EFFECT_HELPER_ARGS
     return wrapper
+
+
+
+class _DiffFull(Exception):
+    """Raised inside Song.diff once max_differences are found."""
+
+
+class _DiffCollector:
+    """Collects Song.diff results, walking nested values field by field."""
+
+    def __init__(self, limit: int | None, waveforms: bool):
+        self.items: list[SongDifference] = []
+        self.limit = limit
+        self.waveforms = waveforms
+
+    def add(self, section: str, index: tuple, field: str, a: Any, b: Any) -> None:
+        self.items.append(SongDifference(section, index, field, a, b))
+        if self.limit is not None and len(self.items) >= self.limit:
+            raise _DiffFull
+
+    def item_fields(self, item: Any) -> dict[str, Any]:
+        """An instrument's or sample's public fields, minus file-layout ones."""
+        fields = {name: value for name, value in vars(item).items()
+                  if not name.startswith('_') and name not in Song._DIFF_SKIP_ITEM}
+        for name in ('waveform', 'waveform_right'):  # sample properties (data decoded when read)
+            if self.waveforms and name not in fields and isinstance(getattr(type(item), name, None), property):
+                fields[name] = getattr(item, name)
+        return fields
+
+    def compare_items(self, section: str, prefix: tuple, list_a: list, list_b: list) -> None:
+        for k in range(max(len(list_a), len(list_b))):
+            index = prefix + (k + 1,)
+            if k >= len(list_a) or k >= len(list_b):
+                self.add(section, index, 'present', k < len(list_a), k < len(list_b))
+            else:
+                self.compare_fields(section, index, self.item_fields(list_a[k]), self.item_fields(list_b[k]))
+
+    def compare_fields(self, section: str, index: tuple, a: dict, b: dict) -> None:
+        for name in list(a) + [n for n in b if n not in a]:
+            self.compare_value(section, index, name, a.get(name), b.get(name))
+
+    def compare_value(self, section: str, index: tuple, field: str, a: Any, b: Any) -> None:
+        if a is b:
+            return
+        if isinstance(a, (array.array, bytes, bytearray, memoryview)) and isinstance(b, type(a)):
+            if not field.startswith('waveform') or self.waveforms:
+                self._compare_buffer(section, index, field, a, b)
+            return
+        if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+            if len(a) != len(b):
+                self.add(section, index, field, a, b)
+                return
+            if a == b:
+                return
+            for k, (x, y) in enumerate(zip(a, b)):
+                self.compare_value(section, index, f"{field}[{k}]", x, y)
+            return
+        if hasattr(a, '__dict__') and type(a) is type(b) and not isinstance(a, type):
+            for name, value in vars(a).items():
+                if not name.startswith('_'):
+                    self.compare_value(section, index, f"{field}.{name}", value, getattr(b, name, None))
+            return
+        if a != b:
+            self.add(section, index, field, a, b)
+
+    def _compare_buffer(self, section: str, index: tuple, field: str, a: Any, b: Any) -> None:
+        if len(a) != len(b):
+            self.add(section, index, f"{field}.length", len(a), len(b))
+        elif a != b:
+            k = next(k for k, (x, y) in enumerate(zip(a, b)) if x != y)
+            self.add(section, index, f"{field}[{k}]", a[k], b[k])
 
 
 class Song(ABC):
@@ -196,7 +315,7 @@ class Song(ABC):
             default_tempo=self.default_tempo,
             restart_position=self._view_restart_position(),
             tracker=self._tracker_text(),
-            n_samples=sum(1 for smp in self._all_samples() if len(smp.waveform) > 0),
+            n_samples=sum(1 for smp in self._all_samples() if smp._frame_count() > 0),
             n_instruments=len(getattr(self, 'instruments', [])),
             n_used_samples=len(self.get_used_samples()),
             n_used_instruments=len(used_instruments),
@@ -205,6 +324,93 @@ class Song(ABC):
     def _all_samples(self) -> list:
         """Every stored sample (XM: those of every instrument)."""
         return list(self.samples)
+
+    # Song attributes diff() compares: the public ones, minus those below
+    # (compared on their own, or derived from others), plus private ones under a public name.
+    _DIFF_SKIP: frozenset[str] = frozenset({'patterns', 'samples', 'instruments', 'load_warnings'})
+    _DIFF_PRIVATE: dict[str, str] = {'_n_channels': 'n_channels', '_muted_channels': 'muted_channels'}
+    # Sample / instrument attributes that describe the file's layout, not the music.
+    _DIFF_SKIP_ITEM: frozenset[str] = frozenset({'sample_offset', 'dsk', 'was_compressed'})
+
+    def diff(self, other: 'Song', *, waveforms: bool = True,
+             max_differences: int | None = None) -> list[SongDifference]:
+        """List what differs between this song and ``other``, which must be of the same format.
+
+        Compares the song fields (title, speeds, order list, channel settings
+        and so on), every pattern cell, and every instrument and sample field.
+        File-layout details (pointers, counts, padding, end-of-song markers at
+        the end of the order list) and ``load_warnings`` are not compared. An empty list means the songs hold the same music::
+
+            before = song.copy()
+            song.transpose(12, channels=[0])
+            for difference in before.diff(song):
+                print(difference)   # cell (pattern 0, channel 0, row 4) period: 'C-4' != 'C-5'
+
+        :param waveforms: Also compare sample data (the slowest part on large songs).
+        :param max_differences: Stop after this many differences (``1``: just "do they differ?").
+        :return: :class:`SongDifference` items: song fields first, then patterns and cells,
+            instruments, samples.
+        :raises TypeError: ``other`` is not a song of the same format.
+        """
+        if type(other) is not type(self):
+            raise TypeError(f"Cannot diff {type(self).__name__} with {type(other).__name__}.")
+        if max_differences is not None and max_differences < 1:
+            raise ValueError(f"Invalid max_differences {max_differences!r} (expected >= 1 or None).")
+        found = _DiffCollector(max_differences, waveforms)
+        try:
+            self._diff_into(other, found)
+        except _DiffFull:
+            pass
+        return found.items
+
+    def _diff_fields(self) -> dict[str, Any]:
+        out = {name: value for name, value in vars(self).items()
+               if not name.startswith('_') and name not in self._DIFF_SKIP}
+        for name, public in self._DIFF_PRIVATE.items():
+            out[public] = getattr(self, name, None)
+        raw = out.get('order_list_raw')
+        if raw:  # a missing end marker and a trailing 0xFF mean the same (save adds one)
+            end = len(raw)
+            while end and raw[end - 1] == ORDER_END_MARKER:
+                end -= 1
+            out['order_list_raw'] = raw[:end]
+        return out
+
+    def _diff_into(self, other: 'Song', found: '_DiffCollector') -> None:
+        found.compare_fields('song', (), self._diff_fields(), other._diff_fields())
+        # Patterns and cells.
+        for p in range(max(len(self.patterns), len(other.patterns))):
+            if p >= len(self.patterns) or p >= len(other.patterns):
+                found.add('pattern', (p,), 'present', p < len(self.patterns), p < len(other.patterns))
+                continue
+            pa, pb = self.patterns[p], other.patterns[p]
+            if (pa.n_rows, pa.n_channels) != (pb.n_rows, pb.n_channels):
+                if pa.n_rows != pb.n_rows:
+                    found.add('pattern', (p,), 'n_rows', pa.n_rows, pb.n_rows)
+                if pa.n_channels != pb.n_channels:
+                    found.add('pattern', (p,), 'n_channels', pa.n_channels, pb.n_channels)
+                continue
+            for c, (column_a, column_b) in enumerate(zip(pa.data, pb.data)):
+                for r, (na, nb) in enumerate(zip(column_a, column_b)):
+                    if na is not nb and vars(na) != vars(nb):
+                        found.compare_fields('cell', (p, c, r), vars(na), vars(nb))
+        # Instruments (XM keeps its samples in them), then samples.
+        instruments_a, instruments_b = getattr(self, 'instruments', []), getattr(other, 'instruments', [])
+        for i in range(max(len(instruments_a), len(instruments_b))):
+            if i >= len(instruments_a) or i >= len(instruments_b):
+                found.add('instrument', (i + 1,), 'present', i < len(instruments_a), i < len(instruments_b))
+                continue
+            ia, ib = instruments_a[i], instruments_b[i]
+            nested = isinstance(getattr(ia, 'samples', None), list)
+            fields_a, fields_b = found.item_fields(ia), found.item_fields(ib)
+            if nested:
+                fields_a.pop('samples', None)
+                fields_b.pop('samples', None)
+            found.compare_fields('instrument', (i + 1,), fields_a, fields_b)
+            if nested:
+                found.compare_items('sample', (i + 1,), ia.samples, ib.samples)
+        if hasattr(self, 'samples'):
+            found.compare_items('sample', (), self.samples, other.samples)
 
     def _view_restart_position(self) -> int | None:
         """The order a finished song loops back to, or None if the format has none."""
@@ -432,7 +638,7 @@ class Song(ABC):
         if not isinstance(sample_slots, list):
             return
         for sample_idx, sample in enumerate(sample_slots, start=1):
-            length = len(getattr(sample, 'waveform', []))
+            length = sample._frame_count() if hasattr(sample, '_frame_count') else len(getattr(sample, 'waveform', []))
             if not include_empty and length == 0:
                 continue
             yield SampleView(
@@ -666,7 +872,7 @@ class Song(ABC):
         if os.path.isfile(temp_file):
             os.remove(temp_file)
 
-        self.save(temp_file, verbose=False)
+        self._render_source().save(temp_file, verbose=False)
 
         if os.path.isfile(temp_wav):
             os.remove(temp_wav)
@@ -714,10 +920,7 @@ class Song(ABC):
         """Split an effect such as ``'F06'`` into ``('F', 0x06)``; None if it is not a letter and two hex digits."""
         if len(effect) != 3:
             return None
-        try:
-            return (effect[0].upper() if upper else effect[0]), int(effect[1:], 16)
-        except ValueError:
-            return None
+        return _parse_effect(effect, upper)
 
     def _simulate(self, max_steps: int = 250_000):
         """Yield :class:`nodmod.playback.PlayedRow` for every row that plays, in order."""
@@ -1449,6 +1652,31 @@ class Song(ABC):
                         setattr(target, field, getattr(new, field, 0))
         self._on_mutation()
 
+    def _get_pcm(self, sample: Sample, normalized: bool, right: bool = False):
+        """A copy of a sample's data: ``array('b')`` / ``array('h')``, or floats (see :mod:`nodmod.pcm`)."""
+        data = sample.waveform
+        if right:
+            if getattr(sample, 'waveform_right', None) is None:
+                raise ValueError("This sample is mono; it has no right channel.")
+            data = sample.waveform_right
+        return pcm_to_floats(data) if normalized else array.array(data.typecode, data)
+
+    def _set_pcm(self, target: Sample, pcm, sample_width: int | None) -> None:
+        """Put new sample data into ``target``, keeping its name, volume, tuning and loop (cut to the new length)."""
+        fmt = self.file_extension.upper()
+        if sample_width is None and not (isinstance(pcm, array.array) and pcm.typecode in 'bh'):
+            sample_width = 2 if getattr(target, 'is_16bit', False) else 1  # the sample's own width
+        data = as_pcm(pcm, sample_width)
+        if data.typecode == 'h' and not hasattr(target, 'is_16bit'):
+            raise ValueError(f"{fmt} samples are 8-bit; give 8-bit data (sample_width=1).")
+        if not len(data):
+            raise ValueError("No sample data (a sample needs at least one value).")
+        new = type(target)()
+        new.waveform = data
+        if hasattr(new, 'is_16bit'):
+            new.is_16bit = data.typecode == 'h'
+        self._replace_sample_data(target, new, keep_loop=True, keep_tuning=True, load_wav=None)
+
     def swap_channels(self, ch1: int, ch2: int):
         """
         Swaps two channels: their columns in every pattern, and in S3M and IT
@@ -1462,6 +1690,9 @@ class Song(ABC):
         for pat in self.patterns:
             pat.data[ch1], pat.data[ch2] = pat.data[ch2], pat.data[ch1]
         self._swap_channel_settings(ch1, ch2)
+        if self._muted_channels:  # MOD/XM in-memory mutes follow their channel
+            swap = {ch1: ch2, ch2: ch1}
+            self._muted_channels = frozenset(swap.get(c, c) for c in self._muted_channels)
         self._on_mutation()
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
@@ -1606,14 +1837,84 @@ class Song(ABC):
         """
         new = format_named_effect(self.file_extension, name, value)
         current = self.get_note_raw(sequence_idx, row, channel).effect
-        current_kind = self._global_effect_kind(current)
-        if current_kind and current_kind != self._global_effect_kind(new):
-            raise ValueError(
-                f"Sequence position {sequence_idx}, channel {channel}, row {row} holds {current}, which affects "
-                f"the whole song; writing {new} there would remove it. Use a free channel, or clear the cell "
-                "with set_effect(..., '') first."
-            )
+        policy = self.__dict__.get('_if_occupied', 'replace')
+        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
+        same_kind = bool(self._global_effect_kind(new)) and self._global_effect_kind(current) == self._global_effect_kind(new)
+        if current and current != new and policy != 'replace' and not (policy == 'free_channel' and same_kind):
+            if policy == 'raise':
+                raise ValueError(f"{where} already holds {current}; not writing {new} (if_occupied='raise').")
+            if policy == 'volume_column':
+                self._write_in_volume_column(sequence_idx, channel, row, name, value, new)
+                self._written_channel = None
+                return
+            channel = self._free_effect_channel(sequence_idx, channel, row, new)
+        else:
+            current_kind = self._global_effect_kind(current)
+            if current_kind and current_kind != self._global_effect_kind(new):
+                raise ValueError(
+                    f"{where} holds {current}, which affects the whole song; writing {new} there would remove it. "
+                    "Use a free channel (if_occupied='free_channel'), or clear the cell with set_effect(..., '') first."
+                )
         self.set_effect(sequence_idx, channel, row, new)
+        self._written_channel = channel
+
+    def _free_effect_channel(self, sequence_idx: int, channel: int, row: int, new: str) -> int:
+        """The nearest channel (right first) whose effect column is free on this row, for a global effect."""
+        if not self._global_effect_kind(new):
+            raise ValueError(f"{new} acts on its own channel's note, so it cannot move to another channel "
+                             "(if_occupied='free_channel' is for speed, tempo, jumps, breaks and global volume).")
+        n = self.n_channels
+        for other in list(range(channel + 1, n)) + list(range(channel - 1, -1, -1)):
+            if not self.get_note_raw(sequence_idx, row, other).effect and self._channel_plays_effects(other):
+                return other
+        raise ValueError(f"Sequence position {sequence_idx}, row {row} has no channel with a free effect column for {new}.")
+
+    def _channel_plays_effects(self, channel: int) -> bool:
+        """Whether the tracker acts on this channel's effects (S3M: not on disabled channels)."""
+        return True
+
+    def _volume_column_equivalent(self, name: str, value: int) -> tuple[str, int] | None:
+        """The ``(VOLUME_COLUMN_COMMANDS name, value)`` that does exactly what effect ``name`` does, or None."""
+        fmt = self.file_extension
+        hi, lo = value >> 4, value & 0x0F
+        if value == 0 and name not in ('tone_portamento', 'volume'):
+            return None  # x00 repeats the last value; the volume column has no such memory
+        if name == 'volume' and value <= 64:
+            return 'volume', value
+        if name == 'volume_slide' and (hi == 0 or lo == 0) and (fmt == 'xm' or (hi, lo) != (0x0F, 0x0F)):
+            if fmt == 'it' and (hi == 0x0F or lo == 0x0F) and value not in (0x0F, 0xF0):
+                return None  # IT DxF / DFx are fine slides
+            return ('volume_slide_up', hi) if hi else ('volume_slide_down', lo)
+        if name in ('fine_volume_slide_up', 'fine_volume_slide_down'):
+            return name, value
+        if name == 'panning_slide' and fmt == 'xm' and (hi == 0 or lo == 0):
+            return ('panning_slide_right', hi) if hi else ('panning_slide_left', lo)
+        if name in ('portamento_up', 'portamento_down') and fmt == 'it' and value % 4 == 0:
+            return name, value // 4  # IT's volume-column portamento moves 4 times as far
+        if name == 'tone_portamento':
+            if fmt == 'xm' and lo == 0:
+                return 'tone_portamento', hi  # FT2: speed x * 16
+            if fmt == 'it' and value in _IT_VOLUME_TONE_PORTAMENTO:
+                return 'tone_portamento', _IT_VOLUME_TONE_PORTAMENTO.index(value)
+        if name == 'vibrato' and hi == 0:
+            return 'vibrato_depth', lo  # the speed is the last one used, as in 40y / H0y
+        return None
+
+    def _write_in_volume_column(self, sequence_idx: int, channel: int, row: int, name: str, value: int,
+                                new: str) -> None:
+        note = self.get_note_raw(sequence_idx, row, channel)
+        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
+        if not hasattr(note, 'vol_cmd'):
+            raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} has no "
+                             f"volume column that can play {new}.")
+        if note.vol_cmd:
+            raise ValueError(f"{where} already holds {note.effect} and a volume-column command; not writing {new}.")
+        equivalent = self._volume_column_equivalent(name, value)
+        if equivalent is None or self.file_extension not in self.VOLUME_COLUMN_COMMANDS[equivalent[0]][1] \
+                or equivalent[1] > self.VOLUME_COLUMN_COMMANDS[equivalent[0]][1][self.file_extension]:
+            raise ValueError(f"{where} already holds {note.effect}, and the {self.file_extension.upper()} volume "
+                             f"column has no exact equivalent of {new}.")
+        self.set_volume_column(sequence_idx, channel, row, *equivalent)
 
     def _supports_effect(self, name: str) -> bool:
         """Return True if this format has the named effect."""
@@ -2027,15 +2328,58 @@ class Song(ABC):
             raise TypeError(f"{method} needs a {type(self).__name__} source, got {type(src).__name__}: "
                             "samples, instruments and patterns differ between formats.")
 
+    # MOD and XM: channels muted in memory, as the formats have no mute flag (IT and S3M store one).
+    _muted_channels: frozenset[int] = frozenset()
+
+    def set_channel_enabled(self, channel: int, enabled: bool) -> None:
+        """Mute (``False``) or unmute a channel, keeping its notes.
+
+        MOD and XM files have nowhere to store a mute, so here it lives in
+        memory only: :meth:`render` leaves the channel's notes out (keeping its
+        speed, tempo and jump effects, as a tracker's mute does), while
+        :meth:`save`, the timing and the analysis calls still see every note.
+        Copies keep the mute. IT and S3M store the mute in the file.
+
+        :param channel: 0-based channel index.
+        """
+        if not 0 <= channel < self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        muted = set(self._muted_channels)
+        if enabled:
+            muted.discard(channel)
+        else:
+            muted.add(channel)
+        self._muted_channels = frozenset(muted)
+
+    def is_channel_enabled(self, channel: int) -> bool:
+        """Return False if the channel is muted (see :meth:`set_channel_enabled`)."""
+        if not 0 <= channel < self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        return channel not in self._muted_channels
+
+    def _channel_removed(self, channel: int) -> None:
+        """Keep in-memory mutes on the same channels after ``channel`` is removed."""
+        if self._muted_channels:
+            self._muted_channels = frozenset(c - (c > channel) for c in self._muted_channels if c != channel)
+
+    def _render_source(self) -> 'Song':
+        """The song render() plays: a copy without the muted channels' notes, if any are muted."""
+        muted = [c for c in sorted(self._muted_channels) if c < self.n_channels]
+        if not muted:
+            return self
+        song = self.copy()
+        for channel in muted:
+            song.clear_channel_notes(channel)
+        return song
+
     def mute_channel(self, channel: int) -> None:
         """Deprecated alias of :meth:`clear_channel_notes` (it removes the channel's notes).
 
-        For a reversible mute that keeps the notes, use ``set_channel_enabled``
-        (IT and S3M); MOD and XM have no channel mute flag.
+        For a reversible mute that keeps the notes, use :meth:`set_channel_enabled`.
         """
         warnings.warn(
             "mute_channel() removes the channel's notes; it is deprecated in favour of "
-            "clear_channel_notes() (or set_channel_enabled(channel, False) for a reversible mute on IT/S3M).",
+            "clear_channel_notes() (or set_channel_enabled(channel, False) for a reversible mute).",
             DeprecationWarning,
             stacklevel=2,
         )

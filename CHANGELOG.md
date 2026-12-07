@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `song.diff(other)` lists what differs between two songs of the same format: song fields, pattern shapes and cells, instrument fields (envelopes included) and samples (sample data: the first differing frame). Each difference is a `SongDifference(section, index, field, a, b)`; `max_differences=1` answers "do they differ?" quickly, `waveforms=False` skips sample data. File-layout details are not compared.
+- MOD and XM `set_channel_enabled(channel, enabled)` / `is_channel_enabled(channel)`, as IT and S3M have: a mute kept in memory (the formats cannot store one) that `render()` honours; saving, timing and analysis still see every note. `mute_channel` (deprecated) now points to it.
+- Effect helpers take `if_occupied='replace' | 'raise' | 'volume_column' | 'free_channel'` for cells that already hold an effect: refuse, move the effect to the volume column when it has an exact equivalent (XM, IT), or move a global effect (speed, tempo, jumps, global volume) to the nearest channel with a free effect column. Helpers now return the channel written to (`None` for the volume column); they used to return `None`.
+- `get_sample_pcm(...)` / `set_sample_pcm(...)` in every format (XM: `(instrument, sample, ...)`), without NumPy: integer data (`array('b')` / `array('h')`), raw little-endian bytes, or floats in `[-1.0, 1.0]` with one documented rule (divide or multiply by 128 / 32768, round halves up, clip), exact both ways. `set_sample_pcm` keeps the sample's name, volume, tuning and loop (cut to the new length). The conversions are in `nodmod.pcm` (`pcm_to_floats`, `floats_to_pcm`, `as_pcm`). The older `load_sample_from_raw` and `get/set_sample_pcm_i8` are unchanged.
+- `benchmarks/scan.py`: how fast nodmod scans a folder of modules (load, length, used samples; median CPU time per file and format), with `--profile FORMAT`.
+
+### Changed
+
+- Scanning is 1.5 to 4 times faster, with identical results on the whole test corpus (cells, samples, saved bytes, played rows and timing, used samples and instruments): median load + `get_song_duration()` + `get_used_samples()` per file went from 13 to 9 ms (MOD), 27 to 11.5 ms (XM), 33 to 17 ms (S3M) and 59 to 15 ms (IT).
+  - Sample data from XM files and compressed IT samples is decoded when first read (`Sample.waveform` is now a property; lengths, `view()` and used-sample queries do not decode). Songs still copy, pickle, compare and save as before.
+  - The IT decompressor reads 32-bit words instead of one bit at a time; S3M unsigned samples convert at C speed (load and save); S3M patterns no longer copy the rest of the file each.
+  - Used-sample and used-instrument queries (XM, S3M, IT) walk the pattern columns once instead of resolving every cell into a note object.
+  - The playback simulation parses each distinct effect once, skips empty cells and effects that do not affect timing, and no longer rebuilds its loop state on every row.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

@@ -23,6 +23,20 @@ class _CellError(ValueError):
     """A cell the S3M writer cannot encode (internal: gets the pattern number added)."""
 
 
+_SIGN_FLIP = bytes(b ^ 0x80 for b in range(256))
+
+
+def _flip_sign(raw: bytes, is_16bit: bool) -> bytes:
+    """Convert little-endian PCM between unsigned and signed (flip each value's top bit) at C speed."""
+    if not is_16bit:
+        return raw.translate(_SIGN_FLIP)
+    flipped = bytearray(raw)
+    flipped[1::2] = flipped[1::2].translate(_SIGN_FLIP)
+    return bytes(flipped)
+
+
+_UNPARSED = object()  # cache-miss marker
+
 class S3MSong(InstrumentMemoryMixin, Song):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
@@ -194,6 +208,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
     def _update_n_actual_samples(self) -> None:
         """Refresh the cached count of non-empty PCM sample slots."""
         self.n_actual_samples = sum(1 for sample in self.samples if len(sample.waveform) > 0)
+
+    # Counts, pointers and offsets are worked out again on save; the channel maps follow raw_channel_slots.
+    _DIFF_SKIP = Song._DIFF_SKIP | {
+        'order_count', 'instrument_count', 'pattern_count', 'instrument_parapointers', 'pattern_parapointers',
+        'instrument_offsets', 'pattern_offsets', 'n_actual_samples', 'compact_to_raw_channel', 'raw_to_compact_channel',
+    }
 
     def copy(self) -> 'S3MSong':
         """Create a deep copy of the song, including S3M-specific header state."""
@@ -508,16 +528,23 @@ class S3MSong(InstrumentMemoryMixin, Song):
             disabled = {compact for compact, raw in enumerate(self.compact_to_raw_channel)
                         if self.channel_settings[raw] & 0x80}
 
+        parsed_effects: dict[str, tuple[str, int] | None] = {}
+
+        def parse(effect: str) -> tuple[str, int] | None:
+            # The letter OpenMPT acts on: commands past Z act as `command | 0x40` (lowercase: none).
+            parsed = self._timing_effect(_played_effect_letter(effect) + effect[1:], upper=False)
+            return parsed if parsed and parsed[0] in 'ABCST' else None  # the letters that affect timing
+
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
+            data = pat.data
             for channel in range(pat.n_channels):
-                if channel in disabled:
+                effect = data[channel][row].effect
+                if len(effect) != 3 or channel in disabled:
                     continue
-                effect = pat.data[channel][row].effect
-                if len(effect) != 3:
-                    continue
-                # The letter OpenMPT acts on: commands past Z act as `command | 0x40` (lowercase: none).
-                parsed = self._timing_effect(_played_effect_letter(effect) + effect[1:], upper=False)
+                parsed = parsed_effects.get(effect, _UNPARSED)
+                if parsed is _UNPARSED:
+                    parsed = parsed_effects[effect] = parse(effect)
                 if parsed:
                     out.append((channel, *parsed))
             return out
@@ -781,6 +808,9 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.channel_settings[raw] = (value & 0x7F) if enabled else (value | 0x80)
         self._on_mutation()
 
+    def _channel_plays_effects(self, channel: int) -> bool:
+        return self.is_channel_enabled(channel)  # ST3 ignores disabled channels, effects included
+
     def is_channel_enabled(self, channel: int) -> bool:
         """Return False if the channel is disabled (muted) in the channel settings."""
         if channel < 0 or channel >= self.n_channels:
@@ -1016,6 +1046,35 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     _SAMPLE_TUNING_FIELDS = ('c2spd',)
 
+    def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False):
+        """Return a sample's data (8- or 16-bit).
+
+        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
+        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
+        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
+        """
+        return self._get_pcm(self.get_sample(sample_idx), normalized)
+
+    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
+        """Replace a sample's data; an empty slot becomes a sample (at 8363 Hz).
+
+        ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
+        or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
+        see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
+        and of the stored result for floats; it defaults to the sample's own.
+        Name, volume, tuning and everything that uses the sample stay; the loop
+        stays too, cut to the new length.
+        """
+        target = self.get_sample(sample_idx)
+        if target.instrument_type not in (0, 1):
+            raise ValueError(f"Sample {sample_idx} is an Adlib instrument, not a PCM sample.")
+        self._set_pcm(target, pcm, sample_width)
+        if target.instrument_type == 0:
+            target.instrument_type = 1
+            target.volume = target.volume or 64
+            target.c2spd = target.c2spd or 8363
+        self._update_n_actual_samples()
+
     def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 
@@ -1161,29 +1220,15 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if offset + byte_length > len(data):
             raise NotImplementedError("Invalid S3M sample data pointer (truncated sample data).")
         raw = data[offset:offset + byte_length]
-        if is_16bit:
-            if byte_length % 2 != 0:
-                raise NotImplementedError("Invalid S3M 16-bit sample length.")
-            if self.sample_type == 1:
-                waveform = array.array('h')
-                waveform.frombytes(raw)
-                if sys.byteorder != 'little':
-                    waveform.byteswap()
-                return waveform
-            unsigned_waveform = array.array('H')
-            unsigned_waveform.frombytes(raw)
-            if sys.byteorder != 'little':
-                unsigned_waveform.byteswap()
-            return array.array('h', (value - 32768 for value in unsigned_waveform))
-
-        if self.sample_type == 1:
-            waveform = array.array('b')
-            waveform.frombytes(raw)
-            return waveform
-
-        unsigned_waveform = array.array('B')
-        unsigned_waveform.frombytes(raw)
-        return array.array('b', (value - 128 for value in unsigned_waveform))
+        if is_16bit and byte_length % 2 != 0:
+            raise NotImplementedError("Invalid S3M 16-bit sample length.")
+        if self.sample_type != 1:
+            raw = _flip_sign(raw, is_16bit)  # unsigned -> signed
+        waveform = array.array('h' if is_16bit else 'b')
+        waveform.frombytes(raw)
+        if is_16bit and sys.byteorder != 'little':
+            waveform.byteswap()
+        return waveform
 
     def _load_patterns(self, data: bytes, fname: str) -> None:
         """Load all packed S3M patterns from the file image into in-memory patterns."""
@@ -1198,7 +1243,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
             # The pattern starts with its packed length, which trackers write
             # inconsistently (with or without the two length bytes, or wrong).
             # Like Scream Tracker and OpenMPT, ignore it and read until 64 rows end.
-            self._decode_pattern_data(self.patterns[pat_idx], data[pat_offset + 2:])
+            self._decode_pattern_data(self.patterns[pat_idx], memoryview(data)[pat_offset + 2:])  # no copy
 
     def _decode_pattern_data(self, pat: Pattern, packed_data: bytes) -> None:
         """Decode one packed S3M pattern block into note objects."""
@@ -1246,13 +1291,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
             if compact_channel is None:
                 continue
 
-            note = S3MNote()
+            # Fill the pattern's empty cell (every field, so a cell stored twice keeps the last one).
+            note = pat.data[compact_channel][row]
             note.instrument_idx = instrument_idx
             note.volume = volume
             note.effect = effect
-            if note_value is not None:
-                note.period = self._decode_note_value(note_value)
-            pat.data[compact_channel][row] = note
+            note.period = self._decode_note_value(note_value) if note_value is not None else ''
 
     @staticmethod
     def _align16(payload: bytearray) -> None:
@@ -1357,6 +1401,14 @@ class S3MSong(InstrumentMemoryMixin, Song):
         """Encode an in-memory waveform into S3M PCM bytes."""
         if len(sample.waveform) == 0:
             return b''
+        typecode = 'h' if sample.is_16bit else 'b'
+        if isinstance(sample.waveform, array.array) and sample.waveform.typecode == typecode:
+            # Fast path: the data is already signed 8/16-bit (any other sequence is clipped below).
+            waveform = array.array(typecode, sample.waveform)
+            if sample.is_16bit and sys.byteorder != 'little':
+                waveform.byteswap()
+            raw = waveform.tobytes()
+            return raw if self.sample_type == 1 else _flip_sign(raw, sample.is_16bit)
         if sample.is_16bit:
             if self.sample_type == 1:
                 waveform = array.array('h', (int(value) for value in sample.waveform))

@@ -4,6 +4,7 @@ from .types import *
 from .song import *
 from .effects import *
 from .views import *
+from .pcm import *
 from .probe import *
 from .loader import *
 from .modsong import *

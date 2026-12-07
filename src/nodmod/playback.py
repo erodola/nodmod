@@ -155,7 +155,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
         if row >= n_rows:
             row = 0
 
-        key = (order_idx, row, ignore_row, tuple((ch, n) for ch, n in enumerate(loop_count) if n))
+        key = (order_idx, row, ignore_row, tuple(loop_count) if any(loop_count) else ())
         if key in visited:
             return
         visited.add(key)
@@ -251,8 +251,14 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
         if tick_tempos:
             tempo = tick_tempos[-1]
         start = elapsed
-        for tick_tempo in tick_tempos:
-            elapsed += tick_duration(tick_tempo)
+        if tick_tempos and tick_tempos[0] == tick_tempos[-1] and tick_tempos.count(tick_tempos[0]) == len(tick_tempos):
+            # One tempo for the whole row: the same additions, with one tick_duration call.
+            seconds = tick_duration(tick_tempos[0])
+            for _ in tick_tempos:
+                elapsed += seconds
+        else:
+            for tick_tempo in tick_tempos:
+                elapsed += tick_duration(tick_tempo)
         yield PlayedRow(order_idx, seq_of_order[order_idx], pat_idx, row, start, elapsed, speed, row_tempo, jumped)
 
         # Decide where to go next (OpenMPT's HandleNextRow).

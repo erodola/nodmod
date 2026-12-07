@@ -525,3 +525,33 @@ def test_huge_claimed_sample_length_is_capped() -> None:
     decoded, _ = _decompress_it_channel(b"", 0, 1000, False, False)
     assert_true(len(decoded) == 1000 and not any(decoded), "missing data is silent")
     assert_true(_MAX_SAMPLE_LENGTH == 0x10000000, "OpenMPT's limit")
+
+
+def test_compressed_samples_are_decoded_when_first_read(tmp_path) -> None:
+    import copy
+    import pickle
+    rng = random.Random(8)
+    left = [rng.randint(-2000, 2000) for _ in range(400)]
+    right = [rng.randint(-2000, 2000) for _ in range(400)]
+    stereo = _encode_channel(left, True, True, rng) + _encode_channel(right, True, True, rng)
+    samples = [(sample_header(flags=0x01 | 0x02 | 0x04 | 0x08, cvt=0x05, length=400), stereo)]
+    path = write(tmp_path, build_it(samples=samples))
+    song = load_song(path, verbose=False)
+    smp = song.get_sample(1)
+    assert_true('_pending' in vars(smp), "not decoded by load")
+    assert_true(smp.length == 400 and smp.has_data and song.view().n_samples == 1, "length known without decoding")
+    assert_true('_pending' in vars(smp), "still not decoded")
+    # Copies, pickles and diffs see the same data.
+    for other in (copy.deepcopy(song), song.copy(), pickle.loads(pickle.dumps(song))):
+        assert_true(list(other.get_sample(1).waveform_right) == right, "copy decodes")
+        assert_true(song.diff(other) == [], "no differences")
+    # Replacing one channel before reading keeps the other as loaded.
+    smp.waveform_right = smp.waveform_right[:0] + smp.waveform_right
+    fresh = load_song(path, verbose=False).get_sample(1)
+    fresh.waveform_right = None
+    assert_true(list(fresh.waveform) == left, "left kept")
+    # Saving writes the decoded data.
+    out = str(tmp_path / "saved.it")
+    load_song(path, verbose=False).save(out)
+    back = load_song(out, verbose=False).get_sample(1)
+    assert_true(list(back.waveform) == left and list(back.waveform_right) == right, "saved")

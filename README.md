@@ -27,7 +27,10 @@ The project is built around direct programmatic editing. You load or create a so
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
 - Import and export WAV samples at their original pitch (every format; IT keeps stereo), and replace a sample's audio in place (`replace_sample`)
+- Read and write sample data as integers or normalized floats, the same way in every format and without NumPy (`get_sample_pcm`, `set_sample_pcm`)
 - Remove unused patterns, instruments and samples, renumbering everything that refers to them
+- Compare two songs field by field and cell by cell (`diff`)
+- Mute a channel without deleting its notes, in every format (`set_channel_enabled`)
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations, matching OpenMPT
 - Render modules to WAV through external tools when available
@@ -226,6 +229,31 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 
 Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 291 S3M and 528 IT files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: S3M Adlib instruments and IT ADPCM samples. Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
 
+## Performance
+
+Scanning a collection (load a file, then `get_song_duration()` and `get_used_samples()`) takes a median of 9-17 ms per file on one core, measured on the corpus above:
+
+| format | load | length | used samples | files per minute |
+|---|---|---|---|---|
+| MOD | 3.5 ms | 3.9 ms | 1.4 ms | ~5,900 |
+| XM | 6.6 ms | 3.8 ms | 1.1 ms | ~3,300 |
+| S3M | 10.5 ms | 4.5 ms | 1.1 ms | ~2,900 |
+| IT | 8.3 ms | 5.1 ms | 1.4 ms | ~1,800 |
+
+Sample data loaded from XM files and compressed IT samples is decoded the first time it is read, so a scan that never looks at the audio never pays for it (lengths, `view()` and the used-sample queries do not decode). `benchmarks/scan.py FOLDER` measures your own collection (`--profile it` shows where the time goes). Songs pickle, so a scan spreads over cores with a process pool:
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+from nodmod import load_song
+
+def scan(path):
+    song = load_song(path)
+    return path, song.get_song_duration(), song.get_used_samples()
+
+# with ProcessPoolExecutor() as pool:          # one process per core
+#     results = list(pool.map(scan, paths, chunksize=16))
+```
+
 ## Writing Effects
 
 Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) or through named helpers that write the right command for the song's format. Every helper takes `(sequence_idx, channel, row, ...)` (see "Indices and coordinates"), checks its arguments, and documents them in `help()`:
@@ -248,7 +276,12 @@ Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) o
 | `set_filter_cutoff(…, 0-127)`, `set_new_note_action` | IT resonant filter, overlapping notes | — | IT `Zxx`, `S73`-`S76` |
 | `set_sample_offset`, `set_finetune`, `set_vibrato_waveform`, `set_tremolo_waveform` | sample start, tuning, LFO shapes | `9xx`, `E5x`, `E4x`, `E7x` | `Oxx`, `S2x`, `S3x`, `S4x` |
 
-Helpers whose effect a format does not have raise `NotImplementedError`; out-of-range values raise `ValueError`. `nodmod.effects.EFFECT_CODES` lists the command used for every effect name and format. Helper values are plain integers (`set_tempo(..., 150)` writes `T96` in S3M/IT); raw effect text is hexadecimal. A helper overwrites the cell's effect, except a global effect of another kind (speed, tempo, jump, break, loop, delay, global volume), which it refuses to replace.
+Helpers whose effect a format does not have raise `NotImplementedError`; out-of-range values raise `ValueError`. `nodmod.effects.EFFECT_CODES` lists the command used for every effect name and format. Helper values are plain integers (`set_tempo(..., 150)` writes `T96` in S3M/IT); raw effect text is hexadecimal. A helper overwrites the cell's effect, except a global effect of another kind (speed, tempo, jump, break, loop, delay, global volume), which it refuses to replace. In dense songs, `if_occupied=` chooses what happens when the cell already holds an effect: `'raise'`, `'volume_column'` (XM/IT: put it in the volume column when that column has the exact same effect) or `'free_channel'` (speed, tempo, jumps and other global effects: use the nearest channel with a free effect column). Helpers return the channel they wrote to (`None` for the volume column):
+
+```python
+song.set_tempo(0, 0, 0, 140, if_occupied='free_channel')            # -> 2 if channels 0 and 1 are busy
+song.set_volume_slide(0, 3, 8, -4, if_occupied='volume_column')     # XM: d4 next to the cell's effect
+```
 
 The volume column (XM, IT; S3M holds only a volume) is written with `set_volume_column(…, command, value)`, which leaves the effect column alone, so a cell can carry both: for example `song.set_volume_column(0, 0, 8, 'vibrato_depth', 4)` next to a `Jxy` arpeggio. `Song.VOLUME_COLUMN_COMMANDS` lists the commands (`volume`, `panning`, volume slides, portamento, vibrato, panning slides) with each format's range; `None` empties the column.
 
@@ -266,6 +299,17 @@ Rendering can target mono or multi-channel output when `openmpt123` or a compati
 
 ```python
 song.render("music/render.wav", channels=2)
+song.set_channel_enabled(1, False)       # MOD/XM: a mute kept in memory, honoured by render()
+song.render("music/no_bass.wav")
+```
+
+`diff` lists what an edit changed:
+
+```python
+before = song.copy()
+song.transpose(12, channels=[0])
+for difference in before.diff(song):
+    print(difference)                    # cell (pattern 0, channel 0, row 4) period: 'C-4' != 'C-5'
 ```
 
 ## New API Additions
@@ -318,6 +362,15 @@ cells = list(song.iter_cells(sequence_only=True))
 rows = list(song.iter_rows(sequence_only=True))
 effects = list(song.iter_effects(sequence_only=True, include_empty=False))
 samples = list(song.iter_samples(include_empty=False))
+```
+
+Sample data, in every format and without NumPy: `get_sample_pcm` gives `array('b')` / `array('h')` or, with `normalized=True`, floats in `[-1.0, 1.0)`; `set_sample_pcm` takes either (or raw little-endian bytes) and keeps the sample's name, volume, tuning and loop. Integers become floats divided by 128 (8-bit) or 32768 (16-bit), and floats become integers multiplied back, rounded and clipped, so the round trip is exact (`nodmod.pcm` has the conversions):
+
+```python
+song = load_song("music/spice_it_up.mod")
+floats = song.get_sample_pcm(1, normalized=True)    # XM: get_sample_pcm(instrument, sample, ...)
+song.set_sample_pcm(1, [v * 0.5 for v in floats])   # 6 dB quieter
+# XM, S3M and IT can store floats as 16-bit: set_sample_pcm(..., floats, sample_width=2)
 ```
 
 ```python

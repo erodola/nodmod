@@ -31,6 +31,8 @@ def _require_pydub():
     return pydub
 
 
+_UNPARSED = object()  # cache-miss marker
+
 class MODSong(Song):
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
@@ -230,6 +232,10 @@ class MODSong(Song):
             raise ValueError(f"Unknown MOD note {note_str!r}.")
         return MODSong.INV_PERIOD_TABLE[note_str]
 
+    _DIFF_SKIP = Song._DIFF_SKIP | {'n_actual_samples'}
+    _DIFF_PRIVATE = {**Song._DIFF_PRIVATE, '_magic': 'format_tag', '_restart_position_raw': 'restart_position_raw',
+                     '_stk_version': 'soundtracker_version', '_stk_auto_slides': 'soundtracker_auto_slides'}
+
     def copy(self) -> MODSong:
         """
         Creates a deep copy of this song.
@@ -249,6 +255,7 @@ class MODSong(Song):
         new_song._stk_version = self._stk_version
         new_song._stk_auto_slides = self._stk_auto_slides
         new_song._stk_order_tail = self._stk_order_tail
+        new_song._muted_channels = self._muted_channels
 
         return new_song
 
@@ -954,6 +961,28 @@ class MODSong(Song):
                                   lambda path: MODSong().load_sample(path, 1)[1])
         self._update_n_actual_samples()
 
+    def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False):
+        """Return a sample's data (MOD samples are 8-bit).
+
+        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
+        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
+        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
+        """
+        return self._get_pcm(self.get_sample(sample_idx), normalized)
+
+    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
+        """Replace a sample's data (MOD samples are 8-bit: ``sample_width`` 1).
+
+        ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
+        or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
+        see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
+        and of the stored result for floats; it defaults to the sample's own.
+        Name, volume, tuning and everything that uses the sample stay; the loop
+        stays too, cut to the new length.
+        """
+        self._set_pcm(self.get_sample(sample_idx), pcm, sample_width)
+        self._update_n_actual_samples()
+
     def set_sample_name(self, sample_idx: int, name: str) -> None:
         """Set the name of one MOD sample slot."""
         smp = self.get_sample(sample_idx)
@@ -1482,22 +1511,35 @@ class MODSong(Song):
         startrekker = self._magic in self._STARTREKKER_TAGS
         noisetracker = self._is_noisetracker()
 
+        parsed_effects: dict[str, tuple[str, int] | None] = {}
+
+        def parse(effect: str) -> tuple[str, int] | None:
+            if stk is not None:  # what the Soundtracker version plays
+                effect = _stk.played_effect(effect, stk, self._stk_auto_slides)
+            parsed = self._timing_effect(effect)
+            if not parsed or parsed[0] not in 'BDEF':  # the letters that affect timing
+                return None
+            command, param = parsed
+            if startrekker and command == 'E':
+                return None  # StarTrekker has no Exy commands (OpenMPT ignores its macros)
+            if startrekker and command == 'F':
+                param = min(param, 0x1F)  # StarTrekker caps the speed at 31
+            if noisetracker and command == 'D':
+                param = 0  # NoiseTracker always breaks to row 0
+            return command, param
+
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
+            data = pat.data
             for channel in range(pat.n_channels):
-                effect = pat.data[channel][row].effect
-                if stk is not None:  # what the Soundtracker version plays
-                    effect = _stk.played_effect(effect, stk, self._stk_auto_slides)
-                parsed = self._timing_effect(effect)
+                effect = data[channel][row].effect
+                if not effect:
+                    continue
+                parsed = parsed_effects.get(effect, _UNPARSED)
+                if parsed is _UNPARSED:
+                    parsed = parsed_effects[effect] = parse(effect)
                 if parsed:
-                    command, param = parsed
-                    if startrekker and command == 'E':
-                        continue  # StarTrekker has no Exy commands (OpenMPT ignores its macros)
-                    if startrekker and command == 'F':
-                        param = min(param, 0x1F)  # StarTrekker caps the speed at 31
-                    if noisetracker and command == 'D':
-                        param = 0  # NoiseTracker always breaks to row 0
-                    out.append((channel, command, param))
+                    out.append((channel, *parsed))
             return out
 
         tempo = self.soundtracker_tempo if stk is not None else 125
@@ -1560,8 +1602,9 @@ class MODSong(Song):
         for pat in self.patterns:
             for row in range(pat.n_rows):
                 speed_on_row = tempo_on_row = False
-                for channel in range(pat.n_channels):
-                    parsed = self._timing_effect(pat.data[channel][row].effect)
+                for column in pat.data:
+                    effect = column[row].effect
+                    parsed = self._timing_effect(effect) if effect else None
                     if parsed and parsed[0] == 'F':
                         if parsed[1] < 0x20:
                             speed_on_row = True
@@ -1669,6 +1712,7 @@ class MODSong(Song):
             pat.data.pop(channel)
             pat.n_channels -= 1
         self._n_channels -= 1
+        self._channel_removed(channel)
         self._on_mutation()
 
     def set_n_channels(self, n: int) -> None:
