@@ -1629,6 +1629,39 @@ class XMSong(InstrumentMemoryMixin, Song):
             raise IndexError(f"Invalid instrument index {inst_idx} (expected 1-{len(self.instruments)}).")
         self.instruments[inst_idx - 1] = Instrument()
 
+    def remove_unused_instruments(self) -> dict[int, int]:
+        """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
+
+        Notes are renumbered to match. An instrument counts as used when a note in
+        any stored pattern names it (call ``remove_unused_patterns()`` first to
+        count only the patterns the song plays).
+        """
+        used = self._note_numbers_used(len(self.instruments))
+        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
+        self._renumber_notes(mapping)
+        self._on_mutation()
+        return mapping
+
+    def remove_unused_samples(self) -> dict[tuple[int, int], int]:
+        """Remove the samples of each instrument that its sample map never plays.
+
+        Returns ``{(instrument_idx, old_sample_idx): new_sample_idx}`` (1-based) for
+        the samples kept; sample maps are renumbered to match.
+        """
+        mapping: dict[tuple[int, int], int] = {}
+        for inst_idx, inst in enumerate(self.instruments, start=1):
+            if not inst.samples:
+                continue
+            sample_map = inst.sample_map or [0] * 96
+            used = sorted({v for v in sample_map if 0 <= v < len(inst.samples)})
+            renumber = {old: new for new, old in enumerate(used)}
+            inst.samples = [inst.samples[old] for old in used]
+            if inst.sample_map:
+                inst.sample_map = [renumber.get(v, v) for v in inst.sample_map]
+            mapping.update({(inst_idx, old + 1): new + 1 for old, new in renumber.items()})
+        self._on_mutation()
+        return mapping
+
     def add_sample(self, inst_idx: int, sample: XMSample) -> int:
         """
         Adds a sample to an instrument and returns its 1-based sample index within that instrument.

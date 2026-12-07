@@ -939,6 +939,43 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.instruments[instrument_idx - 1] = ITInstrument()
         self._on_mutation()
 
+    def remove_unused_instruments(self) -> dict[int, int]:
+        """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
+
+        Notes are renumbered to match. An instrument counts as used when a note in
+        any stored pattern names it (call ``remove_unused_patterns()`` first to
+        count only the patterns the song plays).
+
+        :raises ValueError: The song is in sample mode, where notes play samples.
+        """
+        if not self.uses_instruments:
+            raise ValueError("This IT song is in sample mode: notes play samples, not instruments.")
+        used = self._note_numbers_used(len(self.instruments))
+        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
+        self._renumber_notes(mapping)
+        self._on_mutation()
+        return mapping
+
+    def remove_unused_samples(self) -> dict[int, int]:
+        """Remove the samples nothing plays and renumber the rest; return ``{old: new}``.
+
+        In instrument mode a sample is used when an instrument's keyboard maps a
+        note to it (call ``remove_unused_instruments()`` first), and keyboards are
+        renumbered; in sample mode, when a note names it, and notes are renumbered.
+        """
+        if self.uses_instruments:
+            used = sorted({smp for inst in self.instruments for _, smp in inst.keyboard
+                           if 1 <= smp <= len(self.samples)})
+            self.samples, mapping = self._compact_note_slots(self.samples, used)
+            for inst in self.instruments:
+                inst.keyboard = [(note, mapping.get(smp, smp)) for note, smp in inst.keyboard]
+        else:
+            used = self._note_numbers_used(len(self.samples))
+            self.samples, mapping = self._compact_note_slots(self.samples, used)
+            self._renumber_notes(mapping)
+        self._on_mutation()
+        return mapping
+
     def duplicate_instrument(self, instrument_idx: int) -> int:
         """Append a copy of an instrument (sharing its samples) and return the copy's index."""
         return self.add_instrument(copy.deepcopy(self.get_instrument(instrument_idx)))

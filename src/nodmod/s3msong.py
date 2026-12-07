@@ -1039,6 +1039,20 @@ class S3MSong(InstrumentMemoryMixin, Song):
         target.instrument_type = 1
         self._update_n_actual_samples()
 
+    def remove_unused_samples(self) -> dict[int, int]:
+        """Empty the samples no note names and move the rest to the front; return ``{old: new}``.
+
+        Notes are renumbered to match. A sample counts as used when a note in any
+        stored pattern names it (call ``remove_unused_patterns()`` first to count
+        only the patterns the song plays).
+        """
+        used = self._note_numbers_used(self.MAX_SAMPLES)
+        self.samples, mapping = self._compact_note_slots(self.samples, used, S3MSample)
+        self._renumber_notes(mapping)
+        self._update_n_actual_samples()
+        self._on_mutation()
+        return mapping
+
     def remove_sample(self, sample_idx: int) -> None:
         """Empty a sample slot. Other slots keep their numbers, so notes still play the same samples."""
         self.get_sample(sample_idx)

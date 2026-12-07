@@ -1334,6 +1334,51 @@ class Song(ABC):
             self._on_mutation()
         return len(changes)
 
+    # Removing what the song does not use. Order: patterns first (their notes
+    # are what uses instruments and samples), then instruments, then samples.
+
+    def remove_unused_patterns(self) -> dict[int, int]:
+        """Remove the patterns no order plays and renumber the rest; return ``{old: new}`` (0-based).
+
+        A pattern counts as used when an order names it, including orders after the
+        end marker that S3M and IT keep (IT subsongs). The order list is renumbered
+        to match, so the song plays the same.
+        """
+        n = len(self.patterns)
+        raw = getattr(self, 'order_list_raw', None)
+        refs = list(self.pattern_seq) + [v for v in (raw or []) if v < ORDER_SKIP_MARKER]
+        used = sorted({p for p in refs if 0 <= p < n}) or list(range(min(n, 1)))
+        mapping = {old: new for new, old in enumerate(used)}
+        if len(used) == n:
+            return mapping
+        self.patterns = [self.patterns[old] for old in used]
+        self.pattern_seq = [mapping.get(p, p) for p in self.pattern_seq]  # missing patterns stay missing
+        if raw is not None:
+            self.order_list_raw = [mapping.get(v, v) if v < ORDER_SKIP_MARKER else v for v in raw]
+        self._on_mutation()
+        return mapping
+
+    def _note_numbers_used(self, highest: int) -> list[int]:
+        """Sample/instrument numbers 1..highest that some note of a stored pattern names."""
+        found = {note.instrument_idx for pat in self.patterns for column in pat.data for note in column}
+        return sorted(v for v in found if 1 <= v <= highest)
+
+    def _renumber_notes(self, mapping: dict[int, int]) -> None:
+        """Rewrite every note's sample/instrument number through ``mapping``."""
+        for pat in self.patterns:
+            for column in pat.data:
+                for note in column:
+                    if note.instrument_idx in mapping:
+                        note.instrument_idx = mapping[note.instrument_idx]
+
+    def _compact_note_slots(self, slots: list, used: list[int], empty=None) -> tuple[list, dict[int, int]]:
+        """Keep the 1-based ``used`` slots, first to last; pad with ``empty()`` to the old size if given."""
+        mapping = {old: new for new, old in enumerate(used, start=1)}
+        kept = [slots[old - 1] for old in used]
+        if empty is not None:
+            kept += [empty() for _ in range(len(slots) - len(kept))]
+        return kept, mapping
+
     # Fields that tune a sample (what keep_tuning=True keeps in replace_sample).
     _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ()
 

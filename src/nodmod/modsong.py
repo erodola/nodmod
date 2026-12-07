@@ -1065,6 +1065,20 @@ class MODSong(Song):
                 self.samples[s] = Sample()
         self._update_n_actual_samples()
 
+    def remove_unused_samples(self) -> dict[int, int]:
+        """Empty the samples no note names and move the rest to the front; return ``{old: new}``.
+
+        Notes are renumbered to match. A sample counts as used when a note in any
+        stored pattern names it (call ``remove_unused_patterns()`` first to count
+        only the patterns the song plays).
+        """
+        used = self._note_numbers_used(MODSong.SAMPLES)
+        self.samples, mapping = self._compact_note_slots(self.samples, used, Sample)
+        self._renumber_notes(mapping)
+        self._update_n_actual_samples()
+        self._on_mutation()
+        return mapping
+
     def get_used_samples(
         self,
         *,
