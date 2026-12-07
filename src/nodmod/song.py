@@ -22,6 +22,7 @@ from .effects import EFFECT_CODES, _unnamed_effect_command, decode_effect, forma
 from . import effects as _effects
 from .playback import TimingSetup, simulate
 from .types import Note, Sample
+from .pcm import as_pcm, pcm_to_floats
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
 
 __all__ = ['Song']
@@ -1641,6 +1642,31 @@ class Song(ABC):
                     if hasattr(target, field):
                         setattr(target, field, getattr(new, field, 0))
         self._on_mutation()
+
+    def _get_pcm(self, sample: Sample, normalized: bool, right: bool = False):
+        """A copy of a sample's data: ``array('b')`` / ``array('h')``, or floats (see :mod:`nodmod.pcm`)."""
+        data = sample.waveform
+        if right:
+            if getattr(sample, 'waveform_right', None) is None:
+                raise ValueError("This sample is mono; it has no right channel.")
+            data = sample.waveform_right
+        return pcm_to_floats(data) if normalized else array.array(data.typecode, data)
+
+    def _set_pcm(self, target: Sample, pcm, sample_width: int | None) -> None:
+        """Put new sample data into ``target``, keeping its name, volume, tuning and loop (cut to the new length)."""
+        fmt = self.file_extension.upper()
+        if sample_width is None and not (isinstance(pcm, array.array) and pcm.typecode in 'bh'):
+            sample_width = 2 if getattr(target, 'is_16bit', False) else 1  # the sample's own width
+        data = as_pcm(pcm, sample_width)
+        if data.typecode == 'h' and not hasattr(target, 'is_16bit'):
+            raise ValueError(f"{fmt} samples are 8-bit; give 8-bit data (sample_width=1).")
+        if not len(data):
+            raise ValueError("No sample data (a sample needs at least one value).")
+        new = type(target)()
+        new.waveform = data
+        if hasattr(new, 'is_16bit'):
+            new.is_16bit = data.typecode == 'h'
+        self._replace_sample_data(target, new, keep_loop=True, keep_tuning=True, load_wav=None)
 
     def swap_channels(self, ch1: int, ch2: int):
         """

@@ -27,6 +27,7 @@ The project is built around direct programmatic editing. You load or create a so
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
 - Import and export WAV samples at their original pitch (every format; IT keeps stereo), and replace a sample's audio in place (`replace_sample`)
+- Read and write sample data as integers or normalized floats, the same way in every format and without NumPy (`get_sample_pcm`, `set_sample_pcm`)
 - Remove unused patterns, instruments and samples, renumbering everything that refers to them
 - Compare two songs field by field and cell by cell (`diff`)
 - Mute a channel without deleting its notes, in every format (`set_channel_enabled`)
@@ -336,6 +337,15 @@ cells = list(song.iter_cells(sequence_only=True))
 rows = list(song.iter_rows(sequence_only=True))
 effects = list(song.iter_effects(sequence_only=True, include_empty=False))
 samples = list(song.iter_samples(include_empty=False))
+```
+
+Sample data, in every format and without NumPy: `get_sample_pcm` gives `array('b')` / `array('h')` or, with `normalized=True`, floats in `[-1.0, 1.0)`; `set_sample_pcm` takes either (or raw little-endian bytes) and keeps the sample's name, volume, tuning and loop. Integers become floats divided by 128 (8-bit) or 32768 (16-bit), and floats become integers multiplied back, rounded and clipped, so the round trip is exact (`nodmod.pcm` has the conversions):
+
+```python
+song = load_song("music/spice_it_up.mod")
+floats = song.get_sample_pcm(1, normalized=True)    # XM: get_sample_pcm(instrument, sample, ...)
+song.set_sample_pcm(1, [v * 0.5 for v in floats])   # 6 dB quieter
+# XM, S3M and IT can store floats as 16-bit: set_sample_pcm(..., floats, sample_width=2)
 ```
 
 ```python

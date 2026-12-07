@@ -1771,6 +1771,27 @@ class XMSong(InstrumentMemoryMixin, Song):
 
     _SAMPLE_TUNING_FIELDS = ('relative_note', 'finetune')
 
+    def get_sample_pcm(self, inst_idx: int, sample_idx: int, *, normalized: bool = False):
+        """Return the data of an instrument's sample (8- or 16-bit).
+
+        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
+        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
+        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
+        """
+        return self._get_pcm(self.get_sample(inst_idx, sample_idx), normalized)
+
+    def set_sample_pcm(self, inst_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
+        """Replace the data of an instrument's sample.
+
+        ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
+        or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
+        see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
+        and of the stored result for floats; it defaults to the sample's own.
+        Name, volume, tuning and everything that uses the sample stay; the loop
+        stays too, cut to the new length.
+        """
+        self._set_pcm(self.get_sample(inst_idx, sample_idx), pcm, sample_width)
+
     def replace_sample(self, inst_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.

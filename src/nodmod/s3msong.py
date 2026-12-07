@@ -1022,6 +1022,35 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     _SAMPLE_TUNING_FIELDS = ('c2spd',)
 
+    def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False):
+        """Return a sample's data (8- or 16-bit).
+
+        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
+        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
+        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
+        """
+        return self._get_pcm(self.get_sample(sample_idx), normalized)
+
+    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
+        """Replace a sample's data; an empty slot becomes a sample (at 8363 Hz).
+
+        ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
+        or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
+        see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
+        and of the stored result for floats; it defaults to the sample's own.
+        Name, volume, tuning and everything that uses the sample stay; the loop
+        stays too, cut to the new length.
+        """
+        target = self.get_sample(sample_idx)
+        if target.instrument_type not in (0, 1):
+            raise ValueError(f"Sample {sample_idx} is an Adlib instrument, not a PCM sample.")
+        self._set_pcm(target, pcm, sample_width)
+        if target.instrument_type == 0:
+            target.instrument_type = 1
+            target.volume = target.volume or 64
+            target.c2spd = target.c2spd or 8363
+        self._update_n_actual_samples()
+
     def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 

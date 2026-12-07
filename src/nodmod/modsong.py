@@ -959,6 +959,28 @@ class MODSong(Song):
                                   lambda path: MODSong().load_sample(path, 1)[1])
         self._update_n_actual_samples()
 
+    def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False):
+        """Return a sample's data (MOD samples are 8-bit).
+
+        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
+        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
+        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
+        """
+        return self._get_pcm(self.get_sample(sample_idx), normalized)
+
+    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
+        """Replace a sample's data (MOD samples are 8-bit: ``sample_width`` 1).
+
+        ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
+        or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
+        see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
+        and of the stored result for floats; it defaults to the sample's own.
+        Name, volume, tuning and everything that uses the sample stay; the loop
+        stays too, cut to the new length.
+        """
+        self._set_pcm(self.get_sample(sample_idx), pcm, sample_width)
+        self._update_n_actual_samples()
+
     def set_sample_name(self, sample_idx: int, name: str) -> None:
         """Set the name of one MOD sample slot."""
         smp = self.get_sample(sample_idx)
