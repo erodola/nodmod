@@ -134,6 +134,8 @@ The API is intentionally close to tracker structure rather than trying to hide i
 - Use `get_note_raw(...)` (and `resolved=False` where available) when you need exact raw MOD cell sample nibbles.
 - XM notes reference instruments, and instruments contain samples.
 - S3M notes reference sample / instrument slots directly for PCM modules.
+- XM and S3M read APIs (`get_note`, `iter_cells`, `iter_rows`, `get_used_samples`, and XM `get_used_instruments`) resolve instrument memory by default: a note cell without an instrument (`0`) reports the instrument last latched on that channel. Key-off (`off`) and empty cells never take the latched instrument; instrument-only cells update it. Pass `resolved=False`, or use `get_note_raw(...)`, for the stored cell values.
+- Resolved results are cached and refreshed by every nodmod mutator; if you edit `pattern.data` directly, call `song._on_mutation()` afterwards.
 - MOD sample slots are 1-based in the public API.
 - XM instrument indices and XM sample indices are 1-based in the public API.
 - S3M sample slots are 1-based in the public API.

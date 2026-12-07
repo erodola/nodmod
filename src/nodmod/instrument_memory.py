@@ -1,0 +1,272 @@
+"""Channel-local instrument memory for XM and S3M read APIs.
+
+In XM and S3M a cell may carry a note without restating its instrument
+(instrument ``0`` means "no instrument in this cell"). Playback then uses the
+instrument most recently latched on that channel. This module provides resolved
+("effective") read views on top of the raw stored cells, mirroring the
+sample-memory model already used by ``MODSong``.
+
+Resolution rules (shared by XM and S3M):
+
+1. A cell with ``instrument_idx > 0`` latches that instrument on its channel.
+2. A note-trigger cell is one whose period is a note (not ``''`` and not ``'off'``).
+3. A note-trigger cell with ``instrument_idx == 0`` resolves to the channel's
+   latched instrument.
+4. If nothing has been latched on that channel yet, it resolves to ``0``.
+5. Empty cells and ``'off'`` cells never take an instrument from the latch.
+6. Instrument-only cells (no note, ``instrument_idx > 0``) update the latch.
+
+The latch carries across rows and pattern boundaries in traversal order:
+order-list order for ``sequence`` scope, played order for ``reachable`` scope.
+Results are cached and invalidated through ``Song._on_mutation()``, which every
+nodmod mutator calls. Code that edits ``pattern.data`` directly should call
+``song._on_mutation()`` afterwards.
+"""
+from __future__ import annotations
+
+import copy
+from typing import Iterator
+
+from .views import PlaybackRowView, RowView
+
+__all__: list[str] = []
+
+_NON_TRIGGER_PERIODS = frozenset({'', 'off'})
+
+
+class InstrumentMemoryMixin:
+    """Resolved instrument-memory read APIs for formats with per-channel instrument recall.
+
+    Mix in before ``Song`` (``class XMSong(InstrumentMemoryMixin, Song)``). The
+    host class must provide ``get_note_raw(sequence_idx, row, channel)``.
+    """
+
+    # Class-level defaults so caches work regardless of __init__ ordering and
+    # for instances created through copy()/load().
+    _memory_version: int = 0
+    # (version, overrides {(sequence_idx, row, channel): effective}, first_use)
+    _memory_sequence_cache: tuple | None = None
+    # (version, played_rows, overrides {(visit_idx, channel): effective}, first_use)
+    _memory_reachable_cache: tuple | None = None
+
+    def _on_mutation(self) -> None:
+        """Invalidate resolved instrument-memory caches after a mutation."""
+        self._memory_version += 1
+        super()._on_mutation()
+
+    @staticmethod
+    def _resolve_effective_instrument(raw_instrument: int, period: str, latched: int) -> tuple[int, int]:
+        """Apply the module rules to one cell.
+
+        :return: ``(effective_instrument, new_latched_instrument)``.
+        """
+        if raw_instrument > 0:
+            return raw_instrument, raw_instrument
+        if period not in _NON_TRIGGER_PERIODS:
+            return latched, latched
+        return raw_instrument, latched
+
+    # -- cache builders -------------------------------------------------
+
+    def _memory_resolve_cells(self, rows) -> tuple[dict, list[int]]:
+        """Resolve cells for ``rows`` = iterable of ``(key, pattern, row)``.
+
+        Returns a sparse ``{(key, channel): effective}`` dict holding only cells
+        whose effective instrument differs from the raw one, plus first-use order.
+        """
+        latched: dict[int, int] = {}
+        overrides: dict[tuple, int] = {}
+        seen: set[int] = set()
+        first_use: list[int] = []
+        resolve = self._resolve_effective_instrument
+        for key, pat, row in rows:
+            for channel in range(pat.n_channels):
+                note = pat.data[channel][row]
+                raw = int(getattr(note, 'instrument_idx', 0) or 0)
+                effective, latched[channel] = resolve(raw, getattr(note, 'period', ''), latched.get(channel, 0))
+                if effective != raw:
+                    overrides[(key, channel)] = effective
+                if effective > 0 and effective not in seen:
+                    seen.add(effective)
+                    first_use.append(effective)
+        return overrides, first_use
+
+    def _memory_sequence(self) -> tuple[dict, list[int]]:
+        """Return ``(overrides keyed by (sequence_idx, row, channel), first_use)`` for sequence scope."""
+        cache = self._memory_sequence_cache
+        if cache is not None and cache[0] == self._memory_version:
+            return cache[1], cache[2]
+
+        def rows():
+            for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only=True):
+                pat = self.patterns[pattern_idx]
+                for row in range(pat.n_rows):
+                    yield (sequence_idx, row), pat, row
+
+        overrides, first_use = self._memory_resolve_cells(rows())
+        flat = {(k[0][0], k[0][1], k[1]): v for k, v in overrides.items()}
+        self._memory_sequence_cache = (self._memory_version, flat, first_use)
+        return flat, first_use
+
+    def _memory_reachable(self) -> tuple[tuple[PlaybackRowView, ...], dict, list[int]]:
+        """Return ``(played_rows, overrides keyed by (visit_idx, channel), first_use)`` for reachable scope."""
+        cache = self._memory_reachable_cache
+        if cache is not None and cache[0] == self._memory_version:
+            return cache[1], cache[2], cache[3]
+
+        played_rows = tuple(self._memory_valid_played_rows())
+
+        def rows():
+            for played in played_rows:
+                yield played.visit_idx, self.patterns[played.pattern_idx], played.row
+
+        overrides, first_use = self._memory_resolve_cells(rows())
+        self._memory_reachable_cache = (self._memory_version, played_rows, overrides, first_use)
+        return played_rows, overrides, first_use
+
+    def _memory_valid_played_rows(self) -> Iterator[PlaybackRowView]:
+        for played in self.iter_playback_rows():
+            if 0 <= played.pattern_idx < len(self.patterns) and 0 <= played.row < self.patterns[played.pattern_idx].n_rows:
+                yield played
+
+    @staticmethod
+    def _memory_view_note(raw_note, effective: int | None):
+        """Return ``raw_note`` itself, or a detached copy carrying the effective instrument."""
+        if effective is None:
+            return raw_note
+        resolved = copy.copy(raw_note)
+        resolved.instrument_idx = effective
+        return resolved
+
+    def _memory_notes_by_scope(self, scope: str, resolved: bool):
+        """Like ``Song._iter_notes_by_scope`` but optionally with effective instruments."""
+        if not resolved:
+            yield from self._iter_notes_by_scope(scope)
+            return
+        if scope == "sequence":
+            overrides, _ = self._memory_sequence()
+            for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only=True):
+                pat = self.patterns[pattern_idx]
+                for row in range(pat.n_rows):
+                    for channel in range(pat.n_channels):
+                        yield self._memory_view_note(pat.data[channel][row], overrides.get((sequence_idx, row, channel)))
+            return
+        played_rows, overrides, _ = self._memory_reachable()
+        for played in played_rows:
+            pat = self.patterns[played.pattern_idx]
+            for channel in range(pat.n_channels):
+                yield self._memory_view_note(pat.data[channel][played.row], overrides.get((played.visit_idx, channel)))
+
+    def _memory_used_instruments(self, scope: str, resolved: bool) -> list[int]:
+        """First-use list of instrument indices under ``scope``."""
+        if resolved:
+            if scope == "sequence":
+                return list(self._memory_sequence()[1])
+            return list(self._memory_reachable()[2])
+        seen: set[int] = set()
+        first_use: list[int] = []
+        for note in self._iter_notes_by_scope(scope):
+            inst_idx = int(getattr(note, 'instrument_idx', 0) or 0)
+            if inst_idx > 0 and inst_idx not in seen:
+                seen.add(inst_idx)
+                first_use.append(inst_idx)
+        return first_use
+
+    # -- public read APIs -----------------------------------------------
+
+    def get_note(self, sequence_idx: int, row: int, channel: int, *, resolved: bool = True):
+        """Return a note cell with raw or effective instrument semantics.
+
+        - ``resolved=True`` (default): a note cell without an instrument reports
+          the instrument latched on its channel in order-list (sequence) order.
+          See ``nodmod.instrument_memory`` for the exact rules.
+        - ``resolved=False``: the stored cell, identical to ``get_note_raw()``.
+
+        The stored (mutable) note object is returned whenever its raw and
+        effective instrument agree. Otherwise a detached copy carrying the
+        effective instrument is returned; edit cells through the setters or
+        ``get_note_raw()``, not through such a copy.
+        """
+        raw_note = self.get_note_raw(sequence_idx, row, channel)
+        if not resolved:
+            return raw_note
+        overrides, _ = self._memory_sequence()
+        return self._memory_view_note(raw_note, overrides.get((sequence_idx, row, channel)))
+
+    def iter_cells(self, *, sequence_only: bool = True, resolved: bool = True):
+        """Yield immutable cell snapshots.
+
+        With ``resolved=True`` (default) and ``sequence_only=True``,
+        ``CellView.instrument_idx`` is the effective instrument under channel
+        instrument memory. With ``resolved=False`` or ``sequence_only=False``
+        (pattern pool order has no playback context) raw stored values are used.
+        """
+        if not resolved or not sequence_only:
+            yield from super().iter_cells(sequence_only=sequence_only)
+            return
+        overrides, _ = self._memory_sequence()
+        for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only=True):
+            pat = self.patterns[pattern_idx]
+            for row in range(pat.n_rows):
+                for channel in range(pat.n_channels):
+                    yield self._make_cell_view(
+                        sequence_idx=sequence_idx,
+                        pattern_idx=pattern_idx,
+                        row=row,
+                        channel=channel,
+                        note=self._memory_view_note(pat.data[channel][row], overrides.get((sequence_idx, row, channel))),
+                    )
+
+    def iter_rows(self, *, sequence_only: bool = True, reachable_only: bool = False, resolved: bool = True):
+        """Yield immutable row snapshots.
+
+        With ``resolved=True`` (default), ``CellView.instrument_idx`` follows
+        channel instrument memory in sequence order, or in played order when
+        ``reachable_only=True``. With ``resolved=False`` raw stored values are used.
+        """
+        if not resolved or (not sequence_only and not reachable_only):
+            yield from super().iter_rows(sequence_only=sequence_only, reachable_only=reachable_only)
+            return
+
+        if reachable_only:
+            played_rows, overrides, _ = self._memory_reachable()
+            for played in played_rows:
+                pat = self.patterns[played.pattern_idx]
+                yield RowView(
+                    sequence_idx=played.sequence_idx,
+                    pattern_idx=played.pattern_idx,
+                    row=played.row,
+                    cells=tuple(
+                        self._make_cell_view(
+                            sequence_idx=played.sequence_idx,
+                            pattern_idx=played.pattern_idx,
+                            row=played.row,
+                            channel=channel,
+                            note=self._memory_view_note(
+                                pat.data[channel][played.row], overrides.get((played.visit_idx, channel))
+                            ),
+                        )
+                        for channel in range(pat.n_channels)
+                    ),
+                )
+            return
+
+        overrides, _ = self._memory_sequence()
+        for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only=True):
+            pat = self.patterns[pattern_idx]
+            for row in range(pat.n_rows):
+                yield RowView(
+                    sequence_idx=sequence_idx,
+                    pattern_idx=pattern_idx,
+                    row=row,
+                    cells=tuple(
+                        self._make_cell_view(
+                            sequence_idx=sequence_idx,
+                            pattern_idx=pattern_idx,
+                            row=row,
+                            channel=channel,
+                            note=self._memory_view_note(pat.data[channel][row], overrides.get((sequence_idx, row, channel))),
+                        )
+                        for channel in range(pat.n_channels)
+                    ),
+                )

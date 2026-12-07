@@ -11,6 +11,7 @@ from nodmod import Instrument
 from nodmod import EnvelopePoint
 from nodmod import Pattern
 from nodmod import XMNote
+from .instrument_memory import InstrumentMemoryMixin
 from .views import PlaybackRowView, SampleView
 
 
@@ -29,7 +30,7 @@ def _require_pydub():
     return pydub
 
 
-class XMSong(Song):
+class XMSong(InstrumentMemoryMixin, Song):
     """
     XM (FastTracker 2 Extended Module) song format.
     
@@ -68,6 +69,7 @@ class XMSong(Song):
             elif pat.n_channels > n:
                 pat.data = pat.data[:n]
             pat.n_channels = n
+        self._on_mutation()
     
     def _note_str_to_idx(self, note: str | int) -> int:
         """Convert a note string or index into a normalized numeric note index."""
@@ -599,6 +601,7 @@ class XMSong(Song):
         :param verbose: False for silent loading.
         :return: None.
         """
+        self._on_mutation()  # loading replaces all pattern data
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
@@ -1663,6 +1666,7 @@ class XMSong(Song):
             new_note.vol_val = vol_val if vol_val is not None else -1
 
         pat.data[channel][row] = new_note
+        self._on_mutation()
 
     def set_note_rc(
         self,
@@ -1708,6 +1712,7 @@ class XMSong(Song):
             pat.data.pop(channel)
             pat.n_channels -= 1
         self._n_channels -= 1
+        self._on_mutation()
 
     def mute_channel(self, channel: int) -> None:
         """
@@ -1728,6 +1733,7 @@ class XMSong(Song):
                 if global_effect:
                     new_note.effect = global_effect
                 pat.data[channel][r] = new_note
+        self._on_mutation()
 
     def clear_channel(self, channel: int) -> None:
         """Clear one channel across all patterns.
@@ -1741,10 +1747,15 @@ class XMSong(Song):
         for pat in self.patterns:
             for r in range(pat.n_rows):
                 pat.data[channel][r] = XMNote()
+        self._on_mutation()
 
-    def get_note(self, sequence_idx: int, row: int, channel: int) -> XMNote:
+    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> XMNote:
         """
-        Returns the XMNote object at the given sequence pattern, row, and channel.
+        Returns the stored XMNote object at the given sequence pattern, row, and channel.
+
+        The instrument is exactly what the cell stores (``0`` = no instrument in
+        this cell). ``get_note()`` (default ``resolved=True``) instead reports
+        the instrument recalled from channel memory for note cells without one.
 
         :param sequence_idx: The 0-based sequence index to read from.
         :param row: The row index to read from, 0-based.
@@ -2394,6 +2405,7 @@ class XMSong(Song):
             for c in range(pat.n_channels):
                 pat.data[c].extend([XMNote() for _ in range(n_rows - pat.n_rows)])
         pat.n_rows = n_rows
+        self._on_mutation()
 
 
     def clear_pattern(self, sequence_idx: int):
@@ -2412,6 +2424,7 @@ class XMSong(Song):
         for r in range(pat.n_rows):
             for c in range(pat.n_channels):
                 pat.data[c][r] = XMNote()
+        self._on_mutation()
 
     def add_pattern(self, n_rows: int = 64) -> int:
         """
@@ -2433,6 +2446,7 @@ class XMSong(Song):
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
 
+        self._on_mutation()
         return n
 
     def get_used_instruments(
@@ -2440,25 +2454,31 @@ class XMSong(Song):
         *,
         scope: str = "sequence",
         order: str = "sorted",
+        resolved: bool = True,
     ) -> list[int]:
-        """Return instrument indices referenced by notes under sequence or reachable scope."""
+        """Return instrument indices used under sequence or reachable scope.
+
+        With ``resolved=True`` (default), note cells without an instrument count
+        the instrument recalled from channel memory (see
+        ``nodmod.instrument_memory``). ``resolved=False`` only counts instrument
+        numbers stored in cells.
+        """
         self._validate_used_resource_args(scope, order)
-        seen: set[int] = set()
-        first_use: list[int] = []
-        for note in self._iter_notes_by_scope(scope):
-            inst_idx = getattr(note, 'instrument_idx', 0)
-            if inst_idx > 0 and inst_idx not in seen:
-                seen.add(inst_idx)
-                first_use.append(inst_idx)
-        return self._finalize_used_values(first_use, order)
+        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
     def get_used_samples(
         self,
         *,
         scope: str = "sequence",
         order: str = "sorted",
+        resolved: bool = True,
     ) -> list[int]:
-        """Return flattened XM sample indices referenced by notes under sequence/reachable scope."""
+        """Return flattened XM sample indices used under sequence/reachable scope.
+
+        With ``resolved=True`` (default), note cells without an instrument use
+        the instrument recalled from channel memory, mapped through its
+        keymap. ``resolved=False`` only considers instrument numbers stored in cells.
+        """
         self._validate_used_resource_args(scope, order)
 
         # Flatten sample numbering to match iter_samples() stable ordering.
@@ -2477,7 +2497,7 @@ class XMSong(Song):
                 seen.add(flat_sample_idx)
                 first_use.append(flat_sample_idx)
 
-        for note in self._iter_notes_by_scope(scope):
+        for note in self._memory_notes_by_scope(scope, resolved):
             inst_idx = getattr(note, 'instrument_idx', 0)
             if inst_idx <= 0 or inst_idx > len(self.instruments):
                 continue

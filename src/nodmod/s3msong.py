@@ -12,10 +12,11 @@ from nodmod import Pattern
 from nodmod import S3MNote
 from nodmod import S3MSample
 from nodmod import Song
+from .instrument_memory import InstrumentMemoryMixin
 from .views import PlaybackRowView
 
 
-class S3MSong(Song):
+class S3MSong(InstrumentMemoryMixin, Song):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
     The implementation currently supports PCM instruments only. OPL/Adlib,
@@ -47,6 +48,7 @@ class S3MSong(Song):
         self._rebuild_channel_mappings()
         for pat in self.patterns:
             self._resize_pattern_channels(pat, n)
+        self._on_mutation()
 
     def __init__(self):
         """Create an empty S3M song with one 64-row pattern and 16 channels."""
@@ -278,6 +280,7 @@ class S3MSong(Song):
 
     def load(self, fname: str, verbose: bool = True):
         """Load an S3M file, preserving S3M-specific metadata where possible."""
+        self._on_mutation()  # loading replaces all pattern data
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
@@ -614,17 +617,17 @@ class S3MSong(Song):
         *,
         scope: str = "sequence",
         order: str = "sorted",
+        resolved: bool = True,
     ) -> list[int]:
-        """Return sample indices referenced by notes under sequence or reachable scope."""
+        """Return sample (instrument) indices used under sequence or reachable scope.
+
+        With ``resolved=True`` (default), note cells without an instrument count
+        the instrument recalled from channel memory (see
+        ``nodmod.instrument_memory``). ``resolved=False`` only counts instrument
+        numbers stored in cells.
+        """
         self._validate_used_resource_args(scope, order)
-        seen: set[int] = set()
-        first_use: list[int] = []
-        for note in self._iter_notes_by_scope(scope):
-            sample_idx = getattr(note, 'instrument_idx', 0)
-            if sample_idx > 0 and sample_idx not in seen:
-                seen.add(sample_idx)
-                first_use.append(sample_idx)
-        return self._finalize_used_values(first_use, order)
+        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
         """Append a new 64-row pattern and add it to the order list."""
@@ -635,6 +638,7 @@ class S3MSong(Song):
         self.patterns.append(self._new_pattern())
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)
+        self._on_mutation()
         return pat_idx
 
     def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
@@ -655,6 +659,7 @@ class S3MSong(Song):
         for channel in range(pat.n_channels):
             for row in range(pat.n_rows):
                 pat.data[channel][row] = S3MNote()
+        self._on_mutation()
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """Validate pattern size requests for S3M's fixed 64-row patterns."""
@@ -662,8 +667,13 @@ class S3MSong(Song):
             raise ValueError(f"S3M patterns have fixed 64 rows (got {n_rows}).")
         self._get_sequence_pattern(sequence_idx)
 
-    def get_note(self, sequence_idx: int, row: int, channel: int) -> S3MNote:
-        """Return the note at a given sequence position, row, and compact channel."""
+    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> S3MNote:
+        """Return the stored note at a given sequence position, row, and compact channel.
+
+        The instrument is exactly what the cell stores (``0`` = no instrument in
+        this cell). ``get_note()`` (default ``resolved=True``) instead reports
+        the instrument recalled from channel memory for note cells without one.
+        """
         pat = self._get_sequence_pattern(sequence_idx)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
@@ -712,6 +722,7 @@ class S3MSong(Song):
             volume=cur_note.volume if volume is None else volume,
         )
         pat.data[channel][row] = new_note
+        self._on_mutation()
 
     def set_note_rc(
         self,
@@ -777,6 +788,7 @@ class S3MSong(Song):
             pat.n_channels -= 1
         self.channel_settings[raw_slot] = 255
         self._rebuild_channel_mappings()
+        self._on_mutation()
 
     def clear_channel(self, channel: int) -> None:
         """Clear a channel across every pattern in the song.
@@ -788,6 +800,7 @@ class S3MSong(Song):
         for pat in self.patterns:
             for row in range(pat.n_rows):
                 pat.data[channel][row] = S3MNote()
+        self._on_mutation()
 
     def mute_channel(self, channel: int) -> None:
         """Silence a channel while preserving structural effects such as jumps and tempo changes.
@@ -804,6 +817,7 @@ class S3MSong(Song):
                 if preserved:
                     new_note.effect = preserved
                 pat.data[channel][row] = new_note
+        self._on_mutation()
 
     def copy_sample_from(self, src: 'S3MSong', src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
         """Copy a sample slot from another S3M song.
