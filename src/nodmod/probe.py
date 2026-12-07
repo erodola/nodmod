@@ -158,8 +158,10 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
     metadata['pattern_count'] = pattern_count
     metadata['sample_type'] = sample_type
 
-    if sig1 != 0x1A or song_type != 0x10:
-        errors.append(f"Not an S3M module (sig1={sig1:#04x}, type={song_type:#04x}).")
+    if song_type != 0x10:
+        errors.append(f"Not an S3M module (type={song_type:#04x}, expected 0x10).")
+    if sig1 != 0x1A:
+        warnings.append(f"Non-standard S3M EOF marker at byte 28 ({sig1:#04x}, expected 0x1a); loading anyway.")
     if sig != b'SCRM':
         errors.append(f"Missing S3M signature 'SCRM' (found {sig!r}).")
     if sample_type not in (1, 2):

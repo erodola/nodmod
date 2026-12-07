@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - S3M: `timestamp()`, `iter_playback_rows()`, `get_song_duration()` and `get_song_info()` no longer hang on songs whose order list loops back to an earlier position (`Bxx` with a target below the current order). A backward jump now ends playback simulation, matching MOD and XM, so looping songs report a single pass. Self-jump repetition limits are unchanged. Reported in #36 by @petrisi.
+- S3M: modules with a non-standard DOS EOF marker at header byte 28 (e.g. `0x00` instead of `0x1A`) now load; the `SCRM` magic and type byte still identify the format. The original byte is preserved on save, and `probe_file()` reports it as a warning instead of an error. Example: "Starshine" by Purple Motion (ModArchive #60693).
 
 ## [1.0.5] - 2026-04-11
 
