@@ -86,6 +86,37 @@ def _encode_volume_column(cmd: str, value: int) -> int:
     raise ValueError(f"Invalid IT volume-column command {cmd!r}.")
 
 
+# 32-bit unsigned array type, and bit masks for 0-17 bits (IT sample decompression).
+_WORD32 = 'I' if array.array('I').itemsize == 4 else 'L'
+_BIT_MASKS = [(1 << n) - 1 for n in range(18)]
+
+def _compressed_channel_end(data: bytes, pos: int, length: int, is_16bit: bool) -> int:
+    """Where one compressed channel's blocks end, found from the block sizes alone (no decoding).
+
+    Walks the blocks exactly as :func:`_decompress_it_channel` consumes them.
+    """
+    block_samples = 0x4000 if is_16bit else 0x8000
+    written, end = 0, len(data)
+    while written < length and pos + 2 <= end:
+        block_size = data[pos] | (data[pos + 1] << 8)
+        pos += 2
+        if block_size == 0:
+            continue
+        pos += block_size
+        written += min(length - written, block_samples)
+    return pos
+
+
+def _decompress_it_sample(data: bytes, pos: int, length: int, is_16bit: bool, it215: bool,
+                          n_channels: int) -> list[array.array]:
+    """Decode the channels of a compressed IT sample (stored one after the other)."""
+    channels = []
+    for _ in range(n_channels):
+        values, pos = _decompress_it_channel(data, pos, length, is_16bit, it215)
+        channels.append(values)
+    return channels
+
+
 def _decompress_it_channel(
     data: bytes, pos: int, length: int, is_16bit: bool, it215: bool
 ) -> tuple[array.array, int]:
@@ -116,66 +147,72 @@ def _decompress_it_channel(
         pos += block_size
 
         target = min(length - written, block_samples)
-        produced = 0
-        n_bytes = len(block)
-        byte_pos = 0
-        bit_buf = 0
-        bit_count = 0
+        # The block as 64-bit windows starting every 32 bits, so reading the n
+        # (at most 17) bits at bit position p is one index, a shift and a mask.
+        words = array.array(_WORD32)
+        words.frombytes(block + bytes(8 - len(block) % 4))
+        if sys.byteorder == 'big':
+            words.byteswap()
+        windows = [low | high << 32 for low, high in zip(words, words[1:])]
+        n_bits = len(block) * 8
+        p = 0
         mem1 = mem2 = 0
+        values = []
+        append = values.append
+        produced = 0
+        # Per-width constants, recomputed only when the width changes.
         width = def_width
-
-        def read_bits(n: int) -> int | None:
-            nonlocal bit_buf, bit_count, byte_pos
-            while bit_count < n:
-                if byte_pos >= n_bytes:
-                    return None
-                bit_buf |= block[byte_pos] << bit_count
-                byte_pos += 1
-                bit_count += 8
-            value = bit_buf & ((1 << n) - 1)
-            bit_buf >>= n
-            bit_count -= n
-            return value
+        width_mask, top = _BIT_MASKS[width], 1 << (width - 1)
+        b_low, b_high = top + lower_b, top + upper_b
 
         while produced < target:
-            if width > def_width:
-                break  # invalid width: abandon the rest of this block
-            v = read_bits(width)
-            if v is None:
-                break
-            top = 1 << (width - 1)
+            if p + width > n_bits:
+                break  # the block ends: the rest of it stays silent
+            v = (windows[p >> 5] >> (p & 31)) & width_mask
+            p += width
             if width <= 6:
                 # Mode A: 1-6 bits; the top-bit value announces a width change.
                 if v == top:
-                    new_width = read_bits(fetch_a)
-                    if new_width is None:
+                    if p + fetch_a > n_bits:
                         break
-                    new_width += 1
+                    new_width = ((windows[p >> 5] >> (p & 31)) & _BIT_MASKS[fetch_a]) + 1
+                    p += fetch_a
                     width = new_width + 1 if new_width >= width else new_width
+                    width_mask, top = _BIT_MASKS[width], 1 << (width - 1)
+                    b_low, b_high = top + lower_b, top + upper_b
                     continue
+                if v & top:
+                    v -= top << 1
             elif width < def_width:
                 # Mode B: 7..8 (16) bits; a small window around the top bit changes width.
-                if top + lower_b <= v <= top + upper_b:
-                    new_width = v - (top + lower_b) + 1
+                if b_low <= v <= b_high:
+                    new_width = v - b_low + 1
                     width = new_width + 1 if new_width >= width else new_width
+                    width_mask, top = _BIT_MASKS[width], 1 << (width - 1)
+                    b_low, b_high = top + lower_b, top + upper_b
                     continue
-            else:
-                # Mode C: 9 (17) bits; the top bit announces a width change.
                 if v & top:
-                    width = (v & ~top) + 1
-                    continue
-                top = 0
-            if top and v & top:
-                v -= top << 1
+                    v -= top << 1
+            elif v & top:
+                # Mode C: 9 (17) bits; the top bit announces a width change.
+                width = (v & ~top) + 1
+                if width > def_width:
+                    break  # invalid width: abandon the rest of this block
+                width_mask, top = _BIT_MASKS[width], 1 << (width - 1)
+                b_low, b_high = top + lower_b, top + upper_b
+                continue
             mem1 = (mem1 + v) & mask
-            mem2 = (mem2 + mem1) & mask
-            value = mem2 if it215 else mem1
-            out.append((value ^ sign) - sign)
+            if it215:
+                mem2 = (mem2 + mem1) & mask
+                append((mem2 ^ sign) - sign)
+            else:
+                append((mem1 ^ sign) - sign)
             produced += 1
 
+        out.extend(array.array(out.typecode, values))
         # Positions a broken block did not fill stay silent.
-        if produced < target:
-            out.frombytes(bytes((target - produced) * out.itemsize))
+        if len(values) < target:
+            out.frombytes(bytes((target - len(values)) * out.itemsize))
         written += target
 
     if written < length:
@@ -183,6 +220,13 @@ def _decompress_it_channel(
         out.frombytes(bytes((length - written) * out.itemsize))
     return out, pos
 
+
+_UNPARSED = object()  # cache-miss marker
+_NOTE_STOPS = frozenset({'off', 'cut', 'fade'})
+# Note text -> IT note number (C-0 = 0), as ITSong.note_index gives it for well-formed notes.
+_NOTE_INDEX = {f"{name}{octave}": index * 1 + 12 * octave
+               for index, name in enumerate(('C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-'))
+               for octave in range(10)}
 
 class ITSong(InstrumentMemoryMixin, Song):
     """Impulse Tracker song.
@@ -506,13 +550,10 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         seen: set[int] = set()
         first_use: list[int] = []
-        for note in self._memory_notes_by_scope(scope, resolved):
-            inst_idx = note.instrument_idx
-            if inst_idx <= 0 or inst_idx > len(self.instruments):
+        for inst_idx, period in self._memory_instrument_notes(scope, resolved):
+            if inst_idx > len(self.instruments) or period in ('', 'off', 'cut', 'fade'):
                 continue
-            if note.period in ('', 'off', 'cut', 'fade'):
-                continue
-            sample_idx = self.instruments[inst_idx - 1].keyboard[self.note_index(note.period)][1]
+            sample_idx = self.instruments[inst_idx - 1].keyboard[self.note_index(period)][1]
             if 0 < sample_idx <= len(self.samples) and sample_idx not in seen:
                 seen.add(sample_idx)
                 first_use.append(sample_idx)
@@ -1517,17 +1558,46 @@ class ITSong(InstrumentMemoryMixin, Song):
         if 0xFF in orders:
             orders = orders[:orders.index(0xFF)]
         last_note: list[int | None] = [0] * self.MAX_CHANNELS  # note memory starts at C-0
+        parsed_effects: dict[str, tuple[str, int] | None] = {}
+        instruments = self.instruments if self.uses_instruments else []
+
+        def parse(effect: str) -> tuple[str, int] | None:
+            # The letter OpenMPT acts on (lowercase: none).
+            parsed = self._timing_effect(_played_effect_letter(effect) + effect[1:], upper=False)
+            return parsed if parsed and parsed[0] in 'ABCST' else None  # the letters that affect timing
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
+            # Inlines _cell_is_ignored: note memory follows every cell, the
+            # no-sample check only matters for cells with a timing command.
             out = []
+            data = pat.data
             for channel in range(pat.n_channels):
-                cell = pat.data[channel][row]
-                if self._cell_is_ignored(cell, channel, last_note) or len(cell.effect) != 3:
+                cell = data[channel][row]
+                period = cell.period
+                if period:
+                    if period in _NOTE_STOPS:
+                        last_note[channel] = None
+                        continue_check = False
+                    else:
+                        index = _NOTE_INDEX.get(period)
+                        last_note[channel] = index if index is not None else self.note_index(period)
+                        continue_check = True
+                else:
+                    continue_check = True
+                effect = cell.effect
+                if len(effect) != 3:
                     continue
-                # The letter OpenMPT acts on (lowercase: none).
-                parsed = self._timing_effect(_played_effect_letter(cell.effect) + cell.effect[1:], upper=False)
-                if parsed:
-                    out.append((channel, *parsed))
+                parsed = parsed_effects.get(effect, _UNPARSED)
+                if parsed is _UNPARSED:
+                    parsed = parsed_effects[effect] = parse(effect)
+                if not parsed:
+                    continue
+                if continue_check and 1 <= cell.instrument_idx <= len(instruments):
+                    inst = instruments[cell.instrument_idx - 1]
+                    note = last_note[channel]
+                    if note is not None and not 1 <= inst.midi_channel <= 17 and inst.keyboard[note][1] == 0:
+                        continue  # Impulse Tracker skips the cell, effects included
+                out.append((channel, *parsed))
             return out
 
         return TimingSetup(
@@ -1883,13 +1953,15 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         n_channels = 2 if smp.is_stereo else 1
         if flags & _SMP_COMPRESSED:
+            # Decoded when the sample data is first read (see ITSample.waveform).
             smp.was_compressed = True
             pos = data_ptr
-            channels = []
             for _ in range(n_channels):
-                values, pos = _decompress_it_channel(data, pos, length, smp.is_16bit, bool(cvt & _CVT_DELTA))
-                channels.append(values)
+                pos = _compressed_channel_end(data, pos, length, smp.is_16bit)
             self._blocks.append((data_ptr, pos))
+            smp._pending = (_decompress_it_sample,
+                            (bytes(data), data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA), n_channels), length)
+            return smp
         else:
             if not smp.is_16bit and cvt == _CVT_ADPCM:
                 raise NotImplementedError(f"ADPCM-compressed IT samples are not supported (sample {sample_idx} in {name}).")

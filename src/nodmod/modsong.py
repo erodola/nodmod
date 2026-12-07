@@ -31,6 +31,8 @@ def _require_pydub():
     return pydub
 
 
+_UNPARSED = object()  # cache-miss marker
+
 class MODSong(Song):
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
@@ -1509,22 +1511,35 @@ class MODSong(Song):
         startrekker = self._magic in self._STARTREKKER_TAGS
         noisetracker = self._is_noisetracker()
 
+        parsed_effects: dict[str, tuple[str, int] | None] = {}
+
+        def parse(effect: str) -> tuple[str, int] | None:
+            if stk is not None:  # what the Soundtracker version plays
+                effect = _stk.played_effect(effect, stk, self._stk_auto_slides)
+            parsed = self._timing_effect(effect)
+            if not parsed or parsed[0] not in 'BDEF':  # the letters that affect timing
+                return None
+            command, param = parsed
+            if startrekker and command == 'E':
+                return None  # StarTrekker has no Exy commands (OpenMPT ignores its macros)
+            if startrekker and command == 'F':
+                param = min(param, 0x1F)  # StarTrekker caps the speed at 31
+            if noisetracker and command == 'D':
+                param = 0  # NoiseTracker always breaks to row 0
+            return command, param
+
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
+            data = pat.data
             for channel in range(pat.n_channels):
-                effect = pat.data[channel][row].effect
-                if stk is not None:  # what the Soundtracker version plays
-                    effect = _stk.played_effect(effect, stk, self._stk_auto_slides)
-                parsed = self._timing_effect(effect)
+                effect = data[channel][row].effect
+                if not effect:
+                    continue
+                parsed = parsed_effects.get(effect, _UNPARSED)
+                if parsed is _UNPARSED:
+                    parsed = parsed_effects[effect] = parse(effect)
                 if parsed:
-                    command, param = parsed
-                    if startrekker and command == 'E':
-                        continue  # StarTrekker has no Exy commands (OpenMPT ignores its macros)
-                    if startrekker and command == 'F':
-                        param = min(param, 0x1F)  # StarTrekker caps the speed at 31
-                    if noisetracker and command == 'D':
-                        param = 0  # NoiseTracker always breaks to row 0
-                    out.append((channel, command, param))
+                    out.append((channel, *parsed))
             return out
 
         tempo = self.soundtracker_tempo if stk is not None else 125
@@ -1587,8 +1602,9 @@ class MODSong(Song):
         for pat in self.patterns:
             for row in range(pat.n_rows):
                 speed_on_row = tempo_on_row = False
-                for channel in range(pat.n_channels):
-                    parsed = self._timing_effect(pat.data[channel][row].effect)
+                for column in pat.data:
+                    effect = column[row].effect
+                    parsed = self._timing_effect(effect) if effect else None
                     if parsed and parsed[0] == 'F':
                         if parsed[1] < 0x20:
                             speed_on_row = True

@@ -23,6 +23,20 @@ class _CellError(ValueError):
     """A cell the S3M writer cannot encode (internal: gets the pattern number added)."""
 
 
+_SIGN_FLIP = bytes(b ^ 0x80 for b in range(256))
+
+
+def _flip_sign(raw: bytes, is_16bit: bool) -> bytes:
+    """Convert little-endian PCM between unsigned and signed (flip each value's top bit) at C speed."""
+    if not is_16bit:
+        return raw.translate(_SIGN_FLIP)
+    flipped = bytearray(raw)
+    flipped[1::2] = flipped[1::2].translate(_SIGN_FLIP)
+    return bytes(flipped)
+
+
+_UNPARSED = object()  # cache-miss marker
+
 class S3MSong(InstrumentMemoryMixin, Song):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
@@ -514,16 +528,23 @@ class S3MSong(InstrumentMemoryMixin, Song):
             disabled = {compact for compact, raw in enumerate(self.compact_to_raw_channel)
                         if self.channel_settings[raw] & 0x80}
 
+        parsed_effects: dict[str, tuple[str, int] | None] = {}
+
+        def parse(effect: str) -> tuple[str, int] | None:
+            # The letter OpenMPT acts on: commands past Z act as `command | 0x40` (lowercase: none).
+            parsed = self._timing_effect(_played_effect_letter(effect) + effect[1:], upper=False)
+            return parsed if parsed and parsed[0] in 'ABCST' else None  # the letters that affect timing
+
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
+            data = pat.data
             for channel in range(pat.n_channels):
-                if channel in disabled:
+                effect = data[channel][row].effect
+                if len(effect) != 3 or channel in disabled:
                     continue
-                effect = pat.data[channel][row].effect
-                if len(effect) != 3:
-                    continue
-                # The letter OpenMPT acts on: commands past Z act as `command | 0x40` (lowercase: none).
-                parsed = self._timing_effect(_played_effect_letter(effect) + effect[1:], upper=False)
+                parsed = parsed_effects.get(effect, _UNPARSED)
+                if parsed is _UNPARSED:
+                    parsed = parsed_effects[effect] = parse(effect)
                 if parsed:
                     out.append((channel, *parsed))
             return out
@@ -1196,29 +1217,15 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if offset + byte_length > len(data):
             raise NotImplementedError("Invalid S3M sample data pointer (truncated sample data).")
         raw = data[offset:offset + byte_length]
-        if is_16bit:
-            if byte_length % 2 != 0:
-                raise NotImplementedError("Invalid S3M 16-bit sample length.")
-            if self.sample_type == 1:
-                waveform = array.array('h')
-                waveform.frombytes(raw)
-                if sys.byteorder != 'little':
-                    waveform.byteswap()
-                return waveform
-            unsigned_waveform = array.array('H')
-            unsigned_waveform.frombytes(raw)
-            if sys.byteorder != 'little':
-                unsigned_waveform.byteswap()
-            return array.array('h', (value - 32768 for value in unsigned_waveform))
-
-        if self.sample_type == 1:
-            waveform = array.array('b')
-            waveform.frombytes(raw)
-            return waveform
-
-        unsigned_waveform = array.array('B')
-        unsigned_waveform.frombytes(raw)
-        return array.array('b', (value - 128 for value in unsigned_waveform))
+        if is_16bit and byte_length % 2 != 0:
+            raise NotImplementedError("Invalid S3M 16-bit sample length.")
+        if self.sample_type != 1:
+            raw = _flip_sign(raw, is_16bit)  # unsigned -> signed
+        waveform = array.array('h' if is_16bit else 'b')
+        waveform.frombytes(raw)
+        if is_16bit and sys.byteorder != 'little':
+            waveform.byteswap()
+        return waveform
 
     def _load_patterns(self, data: bytes, fname: str) -> None:
         """Load all packed S3M patterns from the file image into in-memory patterns."""
@@ -1233,7 +1240,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
             # The pattern starts with its packed length, which trackers write
             # inconsistently (with or without the two length bytes, or wrong).
             # Like Scream Tracker and OpenMPT, ignore it and read until 64 rows end.
-            self._decode_pattern_data(self.patterns[pat_idx], data[pat_offset + 2:])
+            self._decode_pattern_data(self.patterns[pat_idx], memoryview(data)[pat_offset + 2:])  # no copy
 
     def _decode_pattern_data(self, pat: Pattern, packed_data: bytes) -> None:
         """Decode one packed S3M pattern block into note objects."""
@@ -1281,13 +1288,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
             if compact_channel is None:
                 continue
 
-            note = S3MNote()
+            # Fill the pattern's empty cell (every field, so a cell stored twice keeps the last one).
+            note = pat.data[compact_channel][row]
             note.instrument_idx = instrument_idx
             note.volume = volume
             note.effect = effect
-            if note_value is not None:
-                note.period = self._decode_note_value(note_value)
-            pat.data[compact_channel][row] = note
+            note.period = self._decode_note_value(note_value) if note_value is not None else ''
 
     @staticmethod
     def _align16(payload: bytearray) -> None:
@@ -1392,6 +1398,14 @@ class S3MSong(InstrumentMemoryMixin, Song):
         """Encode an in-memory waveform into S3M PCM bytes."""
         if len(sample.waveform) == 0:
             return b''
+        typecode = 'h' if sample.is_16bit else 'b'
+        if isinstance(sample.waveform, array.array) and sample.waveform.typecode == typecode:
+            # Fast path: the data is already signed 8/16-bit (any other sequence is clipped below).
+            waveform = array.array(typecode, sample.waveform)
+            if sample.is_16bit and sys.byteorder != 'little':
+                waveform.byteswap()
+            raw = waveform.tobytes()
+            return raw if self.sample_type == 1 else _flip_sign(raw, sample.is_16bit)
         if sample.is_16bit:
             if self.sample_type == 1:
                 waveform = array.array('h', (int(value) for value in sample.waveform))

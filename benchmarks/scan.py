@@ -1,0 +1,96 @@
+"""Benchmark: how fast nodmod scans a folder of modules.
+
+Usage::
+
+    uv run python benchmarks/scan.py FOLDER [FOLDER ...] [--repeat N] [--profile FORMAT]
+
+For every module found (recursively; .mod .xm .s3m .it), it times what a
+scanner typically does: ``load_song``, ``get_song_duration()`` and
+``get_used_samples()``. It prints the median time per file and
+format, and the files per minute that gives on one core. Files nodmod
+refuses are counted and skipped. ``--profile it`` prints the top functions
+of a cProfile run over that format's files instead.
+"""
+
+from __future__ import annotations
+
+import argparse
+import cProfile
+import os
+import pstats
+import statistics
+import sys
+import time
+import warnings
+
+from nodmod import load_song
+
+EXTENSIONS = ('.mod', '.xm', '.s3m', '.it')
+
+
+def find_modules(folders: list[str]) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {ext[1:]: [] for ext in EXTENSIONS}
+    for folder in folders:
+        for root, _, files in os.walk(folder, followlinks=True):
+            for name in files:
+                ext = os.path.splitext(name)[1].lower()
+                if ext in EXTENSIONS:
+                    found[ext[1:]].append(os.path.join(root, name))
+    return {fmt: sorted(paths) for fmt, paths in found.items() if paths}
+
+
+def scan(path: str) -> tuple[float, float, float]:
+    t0 = time.process_time()
+    song = load_song(path)
+    t1 = time.process_time()
+    song.get_song_duration()
+    t2 = time.process_time()
+    song.get_used_samples()
+    t3 = time.process_time()
+    return t1 - t0, t2 - t1, t3 - t2
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('folders', nargs='+')
+    parser.add_argument('--repeat', type=int, default=1, help="scan each file N times, keep the fastest")
+    parser.add_argument('--profile', metavar='FORMAT', help="profile one format (mod, xm, s3m, it)")
+    args = parser.parse_args()
+    warnings.simplefilter('ignore')
+    modules = find_modules(args.folders)
+    if args.profile:
+        paths = modules.get(args.profile, [])
+        profiler = cProfile.Profile()
+        profiler.enable()
+        for path in paths:
+            try:
+                scan(path)
+            except Exception:
+                pass
+        profiler.disable()
+        pstats.Stats(profiler).sort_stats('tottime').print_stats(15)
+        return 0
+    print(f"{'format':6} {'files':>6} {'MB':>6} {'load':>8} {'length':>8} {'samples':>8} {'total':>8} {'files/min':>10}")
+    print(f"{'':6} {'':>6} {'':>6} {'(median ms per file)':>35} {'':>8}")
+    for fmt, paths in modules.items():
+        times, size, refused = [], 0, 0
+        for path in paths:
+            try:
+                best = min((scan(path) for _ in range(args.repeat)), key=sum)
+            except Exception:
+                refused += 1
+                continue
+            times.append(best)
+            size += os.path.getsize(path)
+        if not times:
+            continue
+        load, length, used = (statistics.median(t[k] for t in times) * 1000 for k in range(3))
+        total = sum(sum(t) for t in times)
+        print(f"{fmt:6} {len(times):>6} {size / 1e6:>6.0f} {load:>8.1f} {length:>8.1f} {used:>8.1f} "
+              f"{statistics.median(sum(t) for t in times) * 1000:>8.1f} {60 * len(times) / total:>10.0f}"
+              + (f"  ({refused} refused)" if refused else ''))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -92,8 +92,10 @@ class XMNote(Note):
         :param vol_cmd: XM volume-column command, or ``''`` for none.
         :param vol_val: XM volume-column value, or ``-1`` for none.
         """
-        super().__init__(instrument_idx, period, effect)
-        
+        # Set directly rather than through Note.__init__: patterns create many cells.
+        self.instrument_idx = instrument_idx
+        self.period = period
+        self.effect = effect
         # XM-specific: volume column command and value
         # vol_cmd is a single character (v, d, c, b, a, u, h, p, l, r, g) or empty
         # vol_val is 0-64 for most commands, or -1 if no volume column data
@@ -150,7 +152,10 @@ class S3MNote(Note):
         :param effect: Main effect-column text.
         :param volume: Volume-column value in ``0..64``, or ``-1`` for none.
         """
-        super().__init__(instrument_idx, period, effect)
+        # Set directly rather than through Note.__init__: patterns create many cells.
+        self.instrument_idx = instrument_idx
+        self.period = period
+        self.effect = effect
         self.volume = volume
 
     def __repr__(self):
@@ -217,7 +222,10 @@ class ITNote(Note):
         :param vol_cmd: IT volume-column command letter, or ``''`` for none.
         :param vol_val: Volume-column value, or ``-1`` for none.
         """
-        super().__init__(instrument_idx, period, effect)
+        # Set directly rather than through Note.__init__: patterns create many cells.
+        self.instrument_idx = instrument_idx
+        self.period = period
+        self.effect = effect
         self.vol_cmd = vol_cmd
         self.vol_val = vol_val
 
@@ -304,7 +312,33 @@ class Sample:
     @property
     def length(self) -> int:
         """Return sample length in samples (not bytes)."""
-        return len(self.waveform)
+        return self._frame_count()
+
+    # Sample data a loader has not decoded yet is decoded when first read: the
+    # loader stores ``_pending = (decode, args, frames)``, where ``decode(*args)``
+    # returns the channels. Scanning songs (lengths, used samples) then never
+    # pays for decoding audio it does not look at.
+    @property
+    def waveform(self) -> array.array:
+        """The PCM data (the left channel of a stereo IT sample)."""
+        if '_pending' in self.__dict__:
+            self._decode_pending()
+        return self._waveform
+
+    @waveform.setter
+    def waveform(self, value) -> None:
+        if '_pending' in self.__dict__:
+            self._decode_pending()  # keep any other channel as loaded
+        self._waveform = value
+
+    def _decode_pending(self) -> None:
+        decode, args, _ = self.__dict__.pop('_pending')
+        self._waveform = decode(*args)[0]
+
+    def _frame_count(self) -> int:
+        """The number of frames, without decoding data that is still pending."""
+        pending = self.__dict__.get('_pending')
+        return pending[2] if pending is not None else len(self.waveform)
 
     def validate_loop(self) -> None:
         """Validate loop metadata against waveform bounds.
@@ -479,7 +513,28 @@ class ITSample(Sample):
     @property
     def has_data(self) -> bool:
         """Return True if the sample slot holds PCM data."""
-        return len(self.waveform) > 0
+        return self._frame_count() > 0
+
+    # Compressed sample data is decoded when first read (see Sample.waveform).
+    @property
+    def waveform_right(self) -> 'array.array | None':
+        """The right channel of a stereo sample, or ``None``."""
+        if '_pending' in self.__dict__:
+            self._decode_pending()
+        return self._waveform_right
+
+    @waveform_right.setter
+    def waveform_right(self, value) -> None:
+        if '_pending' in self.__dict__:
+            self._decode_pending()
+        self._waveform_right = value
+
+    def _decode_pending(self) -> None:
+        decode, args, _ = self.__dict__.pop('_pending')
+        channels = decode(*args)
+        self._waveform = channels[0]
+        if len(channels) > 1:
+            self._waveform_right = channels[1]
 
 
 class ITEnvelope:

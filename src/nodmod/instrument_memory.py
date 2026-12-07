@@ -162,18 +162,59 @@ class InstrumentMemoryMixin:
 
     def _memory_used_instruments(self, scope: str, resolved: bool) -> list[int]:
         """First-use list of instrument indices under ``scope``."""
-        if resolved:
-            if scope == "sequence":
-                return list(self._memory_sequence()[1])
-            return list(self._memory_reachable()[2])
-        seen: set[int] = set()
-        first_use: list[int] = []
-        for note in self._iter_notes_by_scope(scope):
-            inst_idx = int(getattr(note, 'instrument_idx', 0) or 0)
-            if inst_idx > 0 and inst_idx not in seen:
-                seen.add(inst_idx)
-                first_use.append(inst_idx)
-        return first_use
+        return list(dict.fromkeys(instrument for instrument, _ in self._memory_instrument_notes(scope, resolved)))
+
+    def _memory_instrument_notes(self, scope: str, resolved: bool) -> list[tuple[int, str]]:
+        """The distinct ``(instrument, period)`` pairs of cells with an instrument, in first-use order.
+
+        The instrument is the effective one when ``resolved`` (see the module
+        rules), else the stored one; cells whose instrument is 0 are left out.
+        This is what used-instrument and used-sample queries need, found in one
+        pass over the pattern columns (cached until the next mutation).
+        """
+        key = (scope, resolved)
+        cache = self.__dict__.get('_memory_pairs_cache')
+        if cache is not None and cache[0] == self._memory_version and key in cache[1]:
+            return cache[1][key]
+        if scope == "sequence":
+            # Runs of consecutive rows: every row of each pattern in the order list.
+            runs = [(self.patterns[pattern_idx], range(self.patterns[pattern_idx].n_rows))
+                    for _, pattern_idx in self._iter_pattern_entries(sequence_only=True)]
+        else:
+            runs = [(self.patterns[played.pattern_idx], (played.row,)) for played in self._memory_valid_played_rows()]
+        n_channels = max((pat.n_channels for pat, _ in runs), default=0)
+        first: dict[tuple[int, str], tuple[int, int]] = {}  # pair -> (row position, channel) of its first use
+        non_trigger = _NON_TRIGGER_PERIODS
+        for channel in range(n_channels):
+            latched = 0
+            position = 0
+            for pat, rows in runs:
+                if channel >= pat.n_channels:
+                    position += len(rows)
+                    continue
+                column = pat.data[channel]
+                for row in rows:
+                    note = column[row]
+                    instrument = note.instrument_idx
+                    if instrument:
+                        latched = instrument
+                    elif resolved and latched and note.period not in non_trigger:
+                        instrument = latched
+                    else:
+                        position += 1
+                        continue
+                    pair = (instrument, note.period)
+                    where = (position, channel)
+                    known = first.get(pair)
+                    if known is None or where < known:  # channels are walked one after another
+                        first[pair] = where
+                    position += 1
+        pairs = sorted(first, key=first.__getitem__)
+        if cache is None or cache[0] != self._memory_version:
+            cache = (self._memory_version, {})
+            self._memory_pairs_cache = cache
+        cache[1][key] = pairs
+        return pairs
 
     # -- public read APIs -----------------------------------------------
 

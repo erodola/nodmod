@@ -229,6 +229,31 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 
 Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 291 S3M and 528 IT files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: S3M Adlib instruments and IT ADPCM samples. Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
 
+## Performance
+
+Scanning a collection (load a file, then `get_song_duration()` and `get_used_samples()`) takes a median of 9-17 ms per file on one core, measured on the corpus above:
+
+| format | load | length | used samples | files per minute |
+|---|---|---|---|---|
+| MOD | 3.5 ms | 3.9 ms | 1.4 ms | ~5,900 |
+| XM | 6.6 ms | 3.8 ms | 1.1 ms | ~3,300 |
+| S3M | 10.5 ms | 4.5 ms | 1.1 ms | ~2,900 |
+| IT | 8.3 ms | 5.1 ms | 1.4 ms | ~1,800 |
+
+Sample data loaded from XM files and compressed IT samples is decoded the first time it is read, so a scan that never looks at the audio never pays for it (lengths, `view()` and the used-sample queries do not decode). `benchmarks/scan.py FOLDER` measures your own collection (`--profile it` shows where the time goes). Songs pickle, so a scan spreads over cores with a process pool:
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+from nodmod import load_song
+
+def scan(path):
+    song = load_song(path)
+    return path, song.get_song_duration(), song.get_used_samples()
+
+# with ProcessPoolExecutor() as pool:          # one process per core
+#     results = list(pool.map(scan, paths, chunksize=16))
+```
+
 ## Writing Effects
 
 Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) or through named helpers that write the right command for the song's format. Every helper takes `(sequence_idx, channel, row, ...)` (see "Indices and coordinates"), checks its arguments, and documents them in `help()`:

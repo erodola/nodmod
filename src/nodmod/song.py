@@ -60,6 +60,15 @@ _EFFECT_HELPER_ARGS = """
 
 
 _IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel')
+
+
+@functools.lru_cache(maxsize=8192)
+def _parse_effect(effect: str, upper: bool) -> tuple[str, int] | None:
+    """``'F06'`` -> ``('F', 6)`` (see Song._timing_effect); cached, as songs repeat the same few effects."""
+    try:
+        return (effect[0].upper() if upper else effect[0]), int(effect[1:], 16)
+    except ValueError:
+        return None
 _NOT_WRITTEN = object()
 
 # IT volume-column tone portamento: speeds for gx (x = index).
@@ -191,8 +200,12 @@ class _DiffCollector:
     @staticmethod
     def item_fields(item: Any) -> dict[str, Any]:
         """An instrument's or sample's public fields, minus file-layout ones."""
-        return {name: value for name, value in vars(item).items()
-                if not name.startswith('_') and name not in Song._DIFF_SKIP_ITEM}
+        fields = {name: value for name, value in vars(item).items()
+                  if not name.startswith('_') and name not in Song._DIFF_SKIP_ITEM}
+        for name in ('waveform', 'waveform_right'):  # properties on ITSample (decoded when read)
+            if name not in fields and isinstance(getattr(type(item), name, None), property):
+                fields[name] = getattr(item, name)
+        return fields
 
     def compare_items(self, section: str, prefix: tuple, list_a: list, list_b: list) -> None:
         for k in range(max(len(list_a), len(list_b))):
@@ -303,7 +316,7 @@ class Song(ABC):
             default_tempo=self.default_tempo,
             restart_position=self._view_restart_position(),
             tracker=self._tracker_text(),
-            n_samples=sum(1 for smp in self._all_samples() if len(smp.waveform) > 0),
+            n_samples=sum(1 for smp in self._all_samples() if smp._frame_count() > 0),
             n_instruments=len(getattr(self, 'instruments', [])),
             n_used_samples=len(self.get_used_samples()),
             n_used_instruments=len(used_instruments),
@@ -626,7 +639,7 @@ class Song(ABC):
         if not isinstance(sample_slots, list):
             return
         for sample_idx, sample in enumerate(sample_slots, start=1):
-            length = len(getattr(sample, 'waveform', []))
+            length = sample._frame_count() if hasattr(sample, '_frame_count') else len(getattr(sample, 'waveform', []))
             if not include_empty and length == 0:
                 continue
             yield SampleView(
@@ -908,10 +921,7 @@ class Song(ABC):
         """Split an effect such as ``'F06'`` into ``('F', 0x06)``; None if it is not a letter and two hex digits."""
         if len(effect) != 3:
             return None
-        try:
-            return (effect[0].upper() if upper else effect[0]), int(effect[1:], 16)
-        except ValueError:
-            return None
+        return _parse_effect(effect, upper)
 
     def _simulate(self, max_steps: int = 250_000):
         """Yield :class:`nodmod.playback.PlayedRow` for every row that plays, in order."""
