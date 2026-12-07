@@ -500,6 +500,7 @@ class ITEnvelope:
         self.sustain_start = 0
         self.sustain_end = 0
         self._flags_extra: int = 0   # unknown flag bits as loaded
+        self._reserved: int = 0      # trailing reserved byte as loaded
 
     def __repr__(self) -> str:
         """Return a short summary of the envelope."""
@@ -545,6 +546,7 @@ class ITInstrument:
         self._tracker_version: int = 0
         self._num_samples: int = 0
         self._old_format: bool = False    # loaded from an IT 1.x (cmwt < 0x200) instrument
+        self._padding: bytes = b'\x00' * 4  # trailing bytes (OpenMPT stores extension data here)
 
     def get_sample_for_note(self, note_idx: int) -> int:
         """Return the 1-based sample index mapped to a note index (0 = none)."""

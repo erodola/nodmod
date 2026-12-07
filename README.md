@@ -15,14 +15,14 @@ It currently focuses on these classic formats:
 - MOD
 - XM
 - S3M
-- IT (loading and inspection; saving and playback timing are in progress)
+- IT (load and save; playback timing is in progress)
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk.
 
 ## What It Does
 
 - Load MOD, XM, S3M, and IT files (including IT compressed and stereo samples)
-- Save edited or newly created MOD, XM, and S3M files
+- Save edited or newly created MOD, XM, S3M, and IT files
 - Create, duplicate, resize, clear, and reorder patterns
 - Edit notes, effects, rows, channels, samples, and XM instruments
 - Import WAV audio into MOD samples or XM instrument samples
@@ -154,10 +154,12 @@ Current S3M scope:
 
 Current IT scope:
 
-- IT modules load with their header, order list, song message, edit history, MIDI configuration, instruments (IT 2.x and IT 1.x layouts), samples, and patterns.
-- IT 2.14 / 2.15 compressed samples and stereo samples are decoded (`ITSample.waveform`, plus `waveform_right` for stereo).
+- IT modules load and save with their header, order list, song message, edit history, MIDI configuration, pattern and channel names, instruments (IT 2.x and IT 1.x layouts; always saved in the IT 2.x layout), samples, and patterns.
+- IT 2.14 / 2.15 compressed samples and stereo samples are decoded (`ITSample.waveform`, plus `waveform_right` for stereo). Samples are saved uncompressed, so saved files can be larger than the originals.
+- Order entries that refer to a pattern that is not stored are kept and skipped during traversal, as OpenMPT skips them when playing.
+- Data nodmod does not model (such as ModPlug / OpenMPT plugin settings) is reported in `ITSong.load_warnings` and not saved.
 - Read APIs, instrument memory, used-resource scans (sequence scope), and note editing work.
-- Saving and playback timing (`save`, `timestamp`, `iter_playback_rows`, durations) are not implemented yet and raise `NotImplementedError`.
+- Playback timing (`timestamp`, `iter_playback_rows`, durations) is not implemented yet and raises `NotImplementedError`.
 - ADPCM-compressed samples (a rare ModPlug extension) are rejected explicitly.
 
 For most day-to-day use, the practical rule is simple: sequence positions, rows, and channels behave like normal Python indices, while tracker sample and instrument slots follow tracker conventions.

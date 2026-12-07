@@ -209,8 +209,9 @@ def test_volume_column_decoding(tmp_path, raw, expected) -> None:
 def test_missing_patterns_and_null_offsets(tmp_path) -> None:
     data = build_it(patterns=[None], orders=(0, 3, 0xFF))
     song = load_song(write(tmp_path, data), verbose=False)
-    assert_true(len(song.patterns) == 4, "orders past the stored patterns get empty patterns")
-    assert_true(all(p.n_rows == 64 for p in song.patterns), "empty patterns have 64 rows")
+    assert_true(len(song.patterns) == 1 and song.patterns[0].n_rows == 64, "a null offset is an empty 64-row pattern")
+    assert_true(song.pattern_seq == [0, 3], "orders past the stored patterns are kept (OpenMPT skips them)")
+    assert_true(sum(1 for _ in song.iter_rows()) == 64, "traversal skips the missing pattern")
     assert_true(song.n_channels == 1, "no notes at all -> one channel")
 
 
@@ -498,13 +499,13 @@ def test_note_index_covers_it_range() -> None:
         ITSong.note_index("off")
 
 
-def test_detection_probe_and_not_yet_supported_features(tmp_path) -> None:
+def test_detection_probe_and_timing_not_yet_supported(tmp_path) -> None:
     path = write(tmp_path, build_it(), "noext.bin")
     assert_true(detect_format(path) == "it", "IMPM signature detects IT regardless of extension")
     result = probe_file(path)
     assert_true(result.supported and result.loader == "ITSong", "probe")
     song = load_song(path, verbose=False)
-    for call in (lambda: song.save(str(tmp_path / "x.it"), verbose=False), song.timestamp, lambda: list(song.iter_playback_rows())):
+    for call in (song.timestamp, lambda: list(song.iter_playback_rows())):
         with pytest.raises(NotImplementedError):
             call()
 
