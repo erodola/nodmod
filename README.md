@@ -148,7 +148,7 @@ song.save("music/lead.xm")
 - **Argument order.** Writers take `(sequence_idx, channel, row, ...)`: `set_note`, `set_effect`, `clear_note` and every effect helper. Readers take `(sequence_idx, row, channel)`: `get_note`, `get_note_raw`. The `*_rc` variants (`set_note_rc`, `set_effect_rc`, `clear_note_rc`, `get_note_rc`) all take `(sequence_idx, row, channel)`. Passing `channel=` and `row=` by name works everywhere and avoids mix-ups.
 - **Index bases.** Sequence positions, channels and rows are 0-based. Sample and instrument numbers are 1-based, as in trackers (`0` in a cell means "none"); `song.samples[0]` is sample 1.
 - **Notes.** A cell's `period` field holds the note name (`"C-5"`, or `"off"` / `"cut"` / `"fade"`). `set_note` accepts lower case and checks the note against the format's range: MOD `C-2`-`B-8`, XM `C-1`-`B-8` and `off`, S3M `C-0`-`B-9` and `off`, IT `C-0`-`B-9`, `off`, `cut` and `fade`. MOD, XM and IT use OpenMPT's octave numbers, where `C-5` is the note that plays a sample at its base rate (ProTracker calls it `C-2`, FastTracker 2 `C-4`). S3M uses Scream Tracker 3's numbers, where that note is `C-4` (OpenMPT shows it as `C-5`).
-- **Sample pitch.** Each format tunes samples differently: MOD by `finetune` (-8 to 7 eighths of a semitone; `C-5` plays at `MODSong.NTSC_SR` = 8287 Hz), XM by `relative_note` and `finetune` (1/128 semitone; `C-5` plays at 8363 Hz when both are 0), S3M by `c2spd` (the rate of ST3's `C-4`), IT by `c5speed` (the rate of `C-5`). `load_sample` sets these from the WAV's rate, so `C-5` plays a loaded WAV at its own pitch.
+- **Sample pitch.** Each format tunes samples differently: MOD by `finetune` (-8 to 7 eighths of a semitone; `C-5` plays at `MODSong.NTSC_SR` = 8287 Hz), XM by `relative_note` and `finetune` (1/128 semitone; `C-5` plays at 8363 Hz when both are 0), S3M by `c2spd` (the rate of ST3's `C-4`), IT by `c5speed` (the rate of `C-5`). `load_sample` sets these from the WAV's rate, so `C-5` (S3M: `C-4`) plays a loaded WAV at its own pitch.
 - **Effect values are hexadecimal**, as in trackers: `T96` is tempo 150, `A06` is speed 6. The named helpers take plain integers and write the hex text for you.
 - **Panning.** The panning effect helper (`set_panning`) takes 0-255 in every format. Header and sample settings use each format's own scale: IT channel, sample and instrument panning 0-64; XM sample panning 0-255.
 - **Global effects.** Speed, tempo, jumps, breaks, pattern loops and delays, and global volume act on the whole song (`Song.GLOBAL_EFFECTS` lists them per format). `set_note` without an `effect` keeps the cell's effect; `clear_channel_notes` keeps global effects; the effect helpers refuse to replace a global effect with a different command.
@@ -196,6 +196,7 @@ The API is intentionally close to tracker structure rather than trying to hide i
 Current S3M scope:
 
 - PCM S3M modules are supported for load, edit, save, and round-trip tests.
+- Samples are edited with the same calls as in the other formats: `load_sample` / `save_sample` (WAV; stereo is mixed to mono), `load_sample_from_raw`, `remove_sample`, `set_sample_name` / `_volume` / `_loop` / `_rate`; the song with `set_default_speed` / `set_default_tempo` and `set_default_channel_panning`.
 - Adlib / OPL S3M instruments are detected and rejected explicitly; they are not supported yet.
 
 Current IT scope:
