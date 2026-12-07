@@ -303,7 +303,7 @@ song.scale_volume(0.5, instrument=3)           # instrument 3 at half volume
 notes = song.scale_volume(0.7, channel=0)      # XM: sample=(instrument, sample)
 ```
 
-Tested by rendering with OpenMPT: with only the scaled sample or channel audible, halving gives half the level (median 0.50, MOD channels 0.51) on 100 files of each format.
+Tested by rendering with OpenMPT, with only the scaled sample or channel audible, on 100 files of each format (the 32 to 88 per format and test where that sample or channel plays in the first minute): halving a sample gives a median level of 0.500 in every format, halving a channel 0.500 to 0.502 (MOD: 0.534, as MOD notes with no free effect column keep their volume).
 
 ## Extras
 
