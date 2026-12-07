@@ -842,6 +842,8 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.initial_speed = speed
         self._on_mutation()
 
+    _INITIAL_TEMPO_MIN = 33  # Scream Tracker 3's range
+
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo in BPM (33-255, Scream Tracker 3's range) the song starts with."""
         self._check_range("tempo", bpm, 33, 255)

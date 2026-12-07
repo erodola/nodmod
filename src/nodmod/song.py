@@ -23,6 +23,7 @@ from . import effects as _effects
 from .playback import TimingSetup, simulate
 from .types import Note, Sample
 from .pcm import _integer_width, as_pcm, pcm_to_floats
+from . import scaling as _scaling
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
 
 __all__ = ['Song']
@@ -1676,6 +1677,95 @@ class Song(ABC):
         if hasattr(new, 'is_16bit'):
             new.is_16bit = data.typecode == 'h'
         self._replace_sample_data(target, new, keep_loop=True, keep_tuning=True, load_wav=None)
+
+    def scale_tempo(self, factor: float) -> list[str]:
+        """Play the whole song ``factor`` times as fast: multiply the starting tempo and every tempo command.
+
+        Every set-tempo command (``Fxx`` from ``F20`` in MOD/XM, ``Txx`` from
+        ``T20`` in S3M/IT) and the starting tempo become ``tempo * factor``,
+        rounded to the nearest BPM; S3M/IT tempo slides (``T0x`` / ``T1x``)
+        are scaled too (1-15). Speeds (ticks per row) are not changed, so the
+        same rows play and each lasts about ``1 / factor`` as long (within
+        the rounding: half a BPM).
+
+        MOD files store no starting tempo: when the first row sets none, a
+        ``Fxx`` for ``125 * factor`` is written there (see ``set_default_tempo``),
+        or on the first row with a free effect column.
+
+        :return: Notes on what did not scale exactly (empty when everything
+            did): the song's duration is compared before and after.
+        :raises ValueError: A tempo would leave the format's range (the song
+            is not changed), or a MOD file plays with VBlank timing (every
+            ``Fxx`` sets the speed, so it has no tempo).
+        """
+        return _scaling.scale_tempo(self, factor)
+
+    def _check_tempo_scalable(self) -> None:
+        """Raise if this song's tempo cannot be scaled (MOD: VBlank timing)."""
+
+    def _check_tempo_scaled(self) -> None:
+        """Raise (the change is undone) if the scaled song no longer times as before (MOD: now VBlank)."""
+
+    def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
+        """Return a function that sets the scaled starting tempo, or note why it cannot be set in ``errors``."""
+        tempo = self.initial_tempo or 125
+        new = _scaling.scaled(tempo, factor)
+        lo = self._INITIAL_TEMPO_MIN
+        if not lo <= new <= 255:
+            errors.append(f"the starting tempo {tempo} would become {new} (expected {lo}-255)")
+            return None
+        return lambda: setattr(self, 'initial_tempo', new)
+
+    _INITIAL_TEMPO_MIN = 32
+
+    def scale_volume(self, factor: float, *, sample=None, instrument=None, channel: int | None = None) -> list[str]:
+        """Make one sample, instrument or channel louder or quieter by ``factor`` (0.5: half the volume).
+
+        Give exactly one of ``sample=`` (XM: ``(instrument, sample)``),
+        ``instrument=`` (XM, IT) or ``channel=``.
+
+        MOD, XM and S3M: a note plays at its sample's default volume unless a
+        set-volume value overrides it (the volume column, ``Cxx`` in MOD/XM).
+        For a sample or instrument, its default volume and every set-volume
+        value that applies to its notes are multiplied; for a channel, the
+        set-volume values in that channel, the default volume of samples only
+        that channel plays, and where an instrument number resets the volume
+        to another sample's default, the scaled default is written in the
+        volume column (MOD: as ``Cxx``, when the effect column is free). Which
+        sample a ``Cxx`` or volume applies to is followed through the order
+        list, as the channel's instrument carries across rows. Volume slides
+        are scaled with the volumes they slide (their speed, 1-15, rounded and
+        kept at least 1), so fades keep their shape.
+
+        IT has volume controls of its own, which are scaled instead: the
+        sample's global volume (0-64), the instrument's (0-128), or the
+        channel's starting volume and its ``Mxx`` commands (0-64).
+
+        Values are rounded to the nearest integer and stop at the maximum, so
+        a factor above 1 can only raise volumes below it (``set_sample_pcm``
+        can make the sample data itself louder). Tremolo is left as it is.
+
+        :return: Notes on what was not scaled exactly (values that reached the
+            maximum, cells that also set the volume of other samples, notes
+            with no free column); empty when everything was.
+        """
+        factor = _scaling.check_factor(factor, "volume", allow_zero=True)
+        given = [name for name, value in (('sample', sample), ('instrument', instrument), ('channel', channel))
+                 if value is not None]
+        if len(given) != 1:
+            raise TypeError("Give one of sample=, instrument= or channel=.")
+        if channel is not None:
+            if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
+                raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
+            return _scaling.scale_volume(self, factor, None, channel)
+        return _scaling.scale_volume(self, factor, self._volume_targets(sample, instrument), None)
+
+    def _volume_targets(self, sample, instrument) -> set:
+        """The samples ``scale_volume`` scales (MOD and S3M: by 1-based number)."""
+        if instrument is not None:
+            raise ValueError(f"{self.file_extension.upper()} files have no instruments; give sample=.")
+        self.get_sample(sample)  # checks the number
+        return {sample}
 
     def swap_channels(self, ch1: int, ch2: int):
         """

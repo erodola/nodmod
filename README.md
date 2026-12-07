@@ -27,9 +27,10 @@ The project is built around direct programmatic editing. You load or create a so
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
 - Import and export WAV samples at their original pitch (every format; IT keeps stereo), and replace a sample's audio in place (`replace_sample`)
-- Read and write sample data as integers or normalized floats, the same way in every format and without NumPy (`get_sample_pcm`, `set_sample_pcm`)
+- Read and write sample data as integers or normalized floats, the same way in every format, with NumPy arrays or without NumPy (`get_sample_pcm`, `set_sample_pcm`, `sample.to_numpy()`)
 - Remove unused patterns, instruments and samples, renumbering everything that refers to them
 - Compare two songs field by field and cell by cell (`diff`)
+- Make a sample, instrument or channel louder or quieter, or the whole song faster or slower (`scale_volume`, `scale_tempo`)
 - Mute a channel without deleting its notes, in every format (`set_channel_enabled`)
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations, matching OpenMPT
@@ -286,6 +287,23 @@ song.set_volume_slide(0, 3, 8, -4, if_occupied='volume_column')     # XM: d4 nex
 The volume column (XM, IT; S3M holds only a volume) is written with `set_volume_column(…, command, value)`, which leaves the effect column alone, so a cell can carry both: for example `song.set_volume_column(0, 0, 8, 'vibrato_depth', 4)` next to a `Jxy` arpeggio. `Song.VOLUME_COLUMN_COMMANDS` lists the commands (`volume`, `panning`, volume slides, portamento, vibrato, panning slides) with each format's range; `None` empties the column.
 
 To read effects back, `decode_effect(text, fmt)` (or `song.decode_effect(text)`, and `iter_effects(decoded=True)`) gives the command, the argument and its nibbles, the sub-command of extended effects (`Exy`, XM `Xxy`, S3M/IT `Sxy`), and what the effect does: its `name` as in `EFFECT_CODES` (`'speed'` or `'tempo'` for MOD/XM `Fxx` by value, `'surround'` or `'reverb'` for `S9x`, ...) and its `value`, such that `format_named_effect(fmt, name, value)` writes the same text; `song.is_speed_effect(text)` / `song.is_tempo_effect(text)` know each format's commands.
+
+## Tempo and Volume
+
+`scale_tempo(factor)` plays the whole song `factor` times as fast: the starting tempo and every tempo command are multiplied (S3M/IT tempo slides too), speeds stay, so the same rows play and each lasts `1 / factor` as long. A tempo that would leave 32-255 raises `ValueError` and leaves the song unchanged. MOD files store no starting tempo, so a `Fxx` is written on the first row.
+
+`scale_volume(factor, sample=... | instrument=... | channel=...)` makes one sample, instrument or channel louder or quieter. In MOD, XM and S3M a note plays at its sample's default volume unless the volume column or `Cxx` sets another, so both are scaled: for a sample, its default volume and every set-volume value that applies to its notes (followed through the order list, as each channel's instrument carries across rows); for a channel, the values in that channel, plus the default volume of samples only that channel plays, or a scaled volume written where an instrument number resets it. Volume slides are scaled with them, so fades keep their shape. IT has volume controls for this, which are scaled instead: the sample's or instrument's global volume, or the channel volume and its `Mxx` / `Nxy` commands.
+
+Both return a list of notes on anything not scaled exactly, empty when everything was: values that reached the maximum (64 for volumes, so a factor above 1 can only raise volumes below it), cells that set the volume of other samples too when their pattern plays again, MOD notes with no free effect column, or a song whose duration did not scale by the factor (tempo slides and tempos held at the limits):
+
+```python
+song = load_song("music/catch_22.xm")
+song.scale_tempo(1.1)                          # 10% faster
+song.scale_volume(0.5, instrument=3)           # instrument 3 at half volume
+notes = song.scale_volume(0.7, channel=0)      # XM: sample=(instrument, sample)
+```
+
+Tested by rendering with OpenMPT: with only the scaled sample or channel audible, halving gives half the level (median 0.50, MOD channels 0.51) on 100 files of each format.
 
 ## Extras
 

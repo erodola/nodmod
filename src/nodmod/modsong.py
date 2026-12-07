@@ -12,6 +12,7 @@ import struct
 from .playback import TimingSetup, simulate
 from .probe import mod_tag_channels
 from . import soundtracker as _stk
+from .scaling import scaled as _scaling_scaled
 from .views import CellView, PlaybackRowView, RowView
 
 __all__ = ['MODSong']
@@ -339,6 +340,45 @@ class MODSong(Song):
         """
         self._refuse_soundtracker("set_default_tempo")
         self._set_first_row_f(bpm, 32, 255, "tempo")
+
+    def _check_tempo_scalable(self) -> None:
+        self._refuse_soundtracker("scale_tempo")
+        if self._uses_vblank_timing():
+            raise ValueError("This module plays with VBlank timing (every Fxx sets the speed), "
+                             "so it has no tempo to scale.")
+
+    def _check_tempo_scaled(self) -> None:
+        if self._uses_vblank_timing():
+            raise ValueError("With the scaled tempos this module would play with VBlank timing "
+                             "(see the timing notes in the README); try a factor closer to 1.")
+
+    def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
+        if not self.pattern_seq:
+            return None
+        pat = self._get_sequence_pattern(0)
+        effects = [pat.data[ch][0].effect for ch in range(pat.n_channels)]
+        if any(e[:1] == 'F' and int(e[1:], 16) >= 0x20 for e in effects if len(e) == 3):
+            return None  # the first row sets the tempo: scaled with the other commands
+        new = _scaling_scaled(125, factor)
+        if new == 125:
+            return None
+        if not 32 <= new <= 255:
+            errors.append(f"the starting tempo 125 would become {new} (expected 32-255)")
+            return None
+        if not all(effects):
+            return lambda: self._set_first_row_f(new, 32, 255, "tempo")
+        free = next(((row, ch) for row in range(1, pat.n_rows) for ch in range(pat.n_channels)
+                     if not pat.data[ch][row].effect), None)
+        if free is None:
+            errors.append("the first pattern has no free effect column for the starting tempo")
+            return None
+        row, ch = free
+        notes.append(f"row 0 of the first pattern has an effect on every channel: the starting tempo ({new}) "
+                     f"is set on row {row} (channel {ch}), so the rows before it keep tempo 125")
+
+        def write() -> None:
+            pat.data[ch][row].effect = f"F{new:02X}"
+        return write
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
         if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:

@@ -145,6 +145,24 @@ class XMSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid default speed {speed} (expected 1-31).")
         self.default_speed = speed
 
+    @property
+    def initial_tempo(self) -> int:
+        """The starting tempo (``default_tempo``; the name S3M and IT use)."""
+        return self.default_tempo
+
+    @initial_tempo.setter
+    def initial_tempo(self, value: int) -> None:
+        self.default_tempo = value
+
+    def _volume_targets(self, sample, instrument) -> set:
+        if instrument is not None:
+            inst = self.get_instrument(instrument)
+            return {(instrument, s + 1) for s in range(len(inst.samples))}
+        if not (isinstance(sample, tuple) and len(sample) == 2):
+            raise TypeError("XM samples are (instrument, sample) pairs: give sample=(instrument, sample).")
+        self.get_sample(*sample)  # checks the numbers
+        return {tuple(sample)}
+
     def set_default_tempo(self, bpm: int) -> None:
         """Set the XM default tempo in BPM.
 

@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - NumPy support for sample data (optional: `pip install nodmod[numpy]`): `sample.to_numpy(normalized=True, dtype=None, right=False)` and `nodmod.pcm.pcm_to_numpy`; `set_sample_pcm`, `as_pcm` and `floats_to_pcm` take NumPy arrays and convert them without a Python loop, with the same rounding as plain floats (`int8` / `int16` arrays are integer samples, float arrays normalized ones).
 
+- `song.scale_tempo(factor)`: the whole song `factor` times as fast (starting tempo and every tempo command; S3M/IT tempo slides). `song.scale_volume(factor, sample= | instrument= | channel=)`: one sample, instrument or channel louder or quieter (MOD/XM/S3M: default volumes, set-volume values in the volume column and `Cxx`, and volume slides, following which sample each cell plays; IT: sample, instrument or channel volume and `Mxx` / `Nxy`). Both return notes on what did not scale exactly.
+
 ### Changed
 
 - NumPy arrays of other integer types (`int32`, `uint8`, ...) given as sample data are refused with a message (cast to `int8` / `int16`, or to floats); in 1.1.1 they were read as normalized floats.

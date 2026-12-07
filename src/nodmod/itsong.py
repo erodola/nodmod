@@ -16,6 +16,7 @@ from nodmod import ITSample
 from nodmod import Pattern
 from nodmod import Sample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
+from . import scaling as _scaling
 from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup
@@ -690,6 +691,62 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Set the speed (ticks per row, 1-255) the song starts with."""
         self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
+
+    def scale_volume(self, factor: float, *, sample=None, instrument=None, channel: int | None = None) -> list[str]:
+        """Make one sample, instrument or channel louder or quieter by ``factor``.
+
+        IT scales its own volume controls, which multiply everything the
+        sample, instrument or channel plays: the sample's global volume
+        (0-64), the instrument's (0-128, instrument mode), or the channel's
+        starting volume and every ``Mxx`` in it (0-64; ``Nxy`` slides are
+        scaled with them). See
+        :meth:`Song.scale_volume` for the arguments and the notes returned.
+        """
+        factor = _scaling.check_factor(factor, "volume", allow_zero=True)
+        given = [v for v in (sample, instrument, channel) if v is not None]
+        if len(given) != 1:
+            raise TypeError("Give one of sample=, instrument= or channel=.")
+        capped = []
+
+        def scale(value: int, top: int) -> int:
+            new = _scaling.scaled(value, factor)
+            if new > top:
+                capped.append(top)
+                new = top
+            return new
+
+        if sample is not None:
+            smp = self.get_sample(sample)
+            smp.global_volume = scale(smp.global_volume, 64)
+        elif instrument is not None:
+            if not self.uses_instruments:
+                raise ValueError("This song does not use instruments; give sample=.")
+            inst = self.get_instrument(instrument)
+            inst.global_volume = scale(inst.global_volume, 128)
+        else:
+            if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
+                raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
+            self.channel_volume[channel] = scale(self.channel_volume[channel], 64)
+            for pat in self.patterns:
+                if channel >= pat.n_channels:
+                    continue
+                for note in pat.data[channel]:
+                    if note.effect[:1] not in ('M', 'N') or len(note.effect) != 3:
+                        continue
+                    try:
+                        arg = int(note.effect[1:], 16)
+                    except ValueError:
+                        continue
+                    if note.effect[0] == 'M':
+                        note.effect = f"M{scale(min(arg, 64), 64):02X}"
+                    else:  # channel volume slide: its speed, as the volumes it slides
+                        note.effect = f"N{_scaling.scale_slide_arg(arg, factor, True):02X}"
+        self._on_mutation()
+        if not capped:
+            return []
+        n, top = len(capped), capped[0]
+        return [f"{n} volume{'s' if n > 1 else ''} reached the maximum, {top}, and "
+                f"{'are' if n > 1 else 'is'} louder by less than {factor:g}x"]
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo in BPM (32-255) the song starts with."""
