@@ -290,11 +290,14 @@ class S3MSong(Song):
         self.artist = "Unknown Artist"
         self.songname = self._decode_text(data[:28])
 
+        # Byte 28 is a DOS EOF marker (normally 0x1A). Some real-world modules store
+        # 0x00 here; 'SCRM' (checked below) is the identifying magic, so accept any
+        # value and keep it as-is so saves round-trip the original header.
         self.sig1 = data[28]
         self.song_type = data[29]
-        if self.sig1 != 0x1A or self.song_type != 0x10:
+        if self.song_type != 0x10:
             raise NotImplementedError(
-                f"Not an S3M module. Signature/type mismatch: sig1={self.sig1:#04x}, type={self.song_type:#04x}."
+                f"Not an S3M module. Type mismatch: type={self.song_type:#04x} (expected 0x10)."
             )
 
         self.reserved1 = struct.unpack_from('<H', data, 30)[0]
