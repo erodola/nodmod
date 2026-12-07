@@ -7,6 +7,12 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - S3M: `timestamp()` now reports cumulative **row-end** times, like MOD and XM (it used to report row-start times). Code that read S3M timestamps as row starts should use `iter_playback_rows()` (`start_sec` / `end_sec`) or subtract the row duration.
+- XM and S3M read APIs now resolve channel instrument memory by default, like MOD sample memory: `get_note()`, `get_note_rc()`, `iter_cells()`, `iter_rows()` (sequence and reachable), `get_used_samples()` and XM `get_used_instruments()` report the instrument a note cell without one actually plays with (the last instrument latched on its channel). Each takes `resolved=False` for the previous raw behavior. `get_note()` returns a detached copy when the resolved instrument differs from the stored one; use the setters or the new `get_note_raw()` to edit cells (#19, #20).
+
+### Added
+
+- `XMSong.get_note_raw()` and `S3MSong.get_note_raw()` return the stored cell exactly as in the file.
+- `Song.invalidate_caches()` refreshes resolved views (MOD sample memory, XM/S3M instrument memory) after editing `pattern.data` directly; nodmod's own mutators already do this.
 
 ### Fixed
 
