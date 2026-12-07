@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - XM `set_sample_rate(instrument, sample, hz)` / `get_sample_rate(...)`: tune a sample by the rate at which `C-5` plays it (nodmod sets the relative note and finetune); IT `get_sample_rate(sample)`.
 - MOD `set_default_speed` / `set_default_tempo` (write or update the `Fxx` on the first row; MOD files store no starting speed or tempo) and `default_speed` / `default_tempo`, as XM, S3M and IT have.
 - XM songs with up to 127 channels (`XMSong.MAX_CHANNELS`), as OpenMPT writes them; saving more than 32 warns that FastTracker 2 plays only 32.
+- `song.view()` gives the same fields for every format: `default_speed`, `default_tempo`, `restart_position`, `tracker` (the program that wrote the file), `n_samples`, `n_instruments`, `n_used_samples`, `n_used_instruments`.
 
 ## [1.0.9] - 2026-12-07
 

@@ -76,6 +76,18 @@ class S3MSong(InstrumentMemoryMixin, Song):
     def default_tempo(self, value: int) -> None:
         self.initial_tempo = value
 
+    # Tracker IDs in the high nibble of the "created with" field (as OpenMPT reads them).
+    _TRACKERS = {1: "Scream Tracker", 2: "Imago Orpheus", 3: "Impulse Tracker", 4: "Schism Tracker",
+                 5: "OpenMPT", 6: "BeRoTracker", 7: "CreamTracker"}
+
+    def _tracker_text(self) -> str:
+        name = self._TRACKERS.get(self.tracker_version >> 12)
+        if name is None:
+            return f"unknown tracker 0x{self.tracker_version:04X}"
+        if name in ("Scream Tracker", "Impulse Tracker"):
+            return f"{name} {(self.tracker_version >> 8) & 0x0F}.{self.tracker_version & 0xFF:02X}"
+        return name
+
     @property
     def file_extension(self) -> str:
         """File extension used when saving S3M songs."""

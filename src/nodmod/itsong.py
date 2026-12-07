@@ -335,6 +335,12 @@ class ITSong(InstrumentMemoryMixin, Song):
             names.pop()
         self.channel_names = names
 
+    def _tracker_text(self) -> str:
+        version = self.created_with
+        if version >> 12 == 0:
+            return f"Impulse Tracker {(version >> 8) & 0x0F}.{version & 0xFF:02X}"
+        return {1: "Schism Tracker", 5: "OpenMPT"}.get(version >> 12, f"unknown tracker 0x{version:04X}")
+
     def copy(self) -> 'ITSong':
         """Return a deep copy of the song."""
         return copy.deepcopy(self)

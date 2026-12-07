@@ -250,6 +250,16 @@ class MODSong(Song):
             return None
         return value
 
+    def _view_restart_position(self) -> int | None:
+        return self._played_restart()
+
+    def _played_restart(self) -> int:
+        """The order playback restarts at, as OpenMPT reads the header byte."""
+        restart = self._restart_position_raw
+        if restart > len(self.pattern_seq) - 1 or restart == 0x78:
+            return 0  # 0x78 is Soundtracker's tempo byte, 127 means "none"
+        return restart
+
     # MOD has no header speed or tempo: a song starts at speed 6, tempo 125, and
     # `Fxx` effects on its first row set other values.
 
@@ -1259,9 +1269,7 @@ class MODSong(Song):
         """
         if vblank is None:
             vblank = self._uses_vblank_timing()
-        restart = self._restart_position_raw
-        if restart > len(self.pattern_seq) - 1 or restart == 0x78:
-            restart = 0  # 0x78 is Soundtracker's tempo byte, 127 means "none"
+        restart = self._played_restart()
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []

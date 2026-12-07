@@ -117,6 +117,15 @@ class XMSong(InstrumentMemoryMixin, Song):
         self.n_channels = 8        # Number of channels (1-MAX_CHANNELS)
         self.add_pattern()
 
+    def _all_samples(self) -> list:
+        return [smp for inst in self.instruments for smp in inst.samples]
+
+    def _view_restart_position(self) -> int | None:
+        return self.song_restart
+
+    def _tracker_text(self) -> str:
+        return self.tracker_name.rstrip(' \x00')
+
     def set_default_speed(self, speed: int) -> None:
         """Set the XM default speed in ticks per row.
 

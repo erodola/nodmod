@@ -183,6 +183,7 @@ class Song(ABC):
     def view(self) -> SongView:
         """Return an immutable song-level snapshot."""
         n_channels = getattr(self, 'n_channels', self.patterns[0].n_channels if self.patterns else 0)
+        used_instruments = self.get_used_instruments() if hasattr(self, 'get_used_instruments') else []
         return SongView(
             format=self.file_extension,
             songname=self.songname,
@@ -190,7 +191,27 @@ class Song(ABC):
             sequence=tuple(self.pattern_seq),
             n_patterns=len(self.patterns),
             n_channels=n_channels,
+            default_speed=self.default_speed,
+            default_tempo=self.default_tempo,
+            restart_position=self._view_restart_position(),
+            tracker=self._tracker_text(),
+            n_samples=sum(1 for smp in self._all_samples() if len(smp.waveform) > 0),
+            n_instruments=len(getattr(self, 'instruments', [])),
+            n_used_samples=len(self.get_used_samples()),
+            n_used_instruments=len(used_instruments),
         )
+
+    def _all_samples(self) -> list:
+        """Every stored sample (XM: those of every instrument)."""
+        return list(self.samples)
+
+    def _view_restart_position(self) -> int | None:
+        """The order a finished song loops back to, or None if the format has none."""
+        return None
+
+    def _tracker_text(self) -> str:
+        """The program that wrote the file, as the file says, or ''."""
+        return ''
 
     def invalidate_caches(self) -> None:
         """Refresh derived data after editing ``pattern.data`` (or note objects) directly.
