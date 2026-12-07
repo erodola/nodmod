@@ -11,4 +11,4 @@ from .xmsong import *
 from .s3msong import *
 from .itsong import *
 
-__version__ = '1.0.9'
+__version__ = '1.1.0'
