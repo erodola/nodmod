@@ -213,6 +213,20 @@ def test_cache_invalidated_by_mutators() -> None:
         assert_true(_used(song) == [], f"{name}: channel resize should invalidate")
 
 
+def test_invalidate_caches_after_direct_pattern_edit() -> None:
+    from nodmod import MODSong
+
+    for cls in (XMSong, S3MSong, MODSong):
+        song = cls() if cls is MODSong else _song(cls)
+        song.set_note(0, 0, 0, 3, "C-5" if cls is not MODSong else "C-2")
+        song.set_note(0, 0, 1, 0, "D-5" if cls is not MODSong else "D-2")
+        name = cls.__name__
+        assert_true(_eff(song, 0, 1, 0) == 3, f"{name}: initial resolution")
+        song.patterns[song.pattern_seq[0]].data[0][0].instrument_idx = 5  # direct edit bypasses setters
+        song.invalidate_caches()
+        assert_true(_eff(song, 0, 1, 0) == 5, f"{name}: invalidate_caches should refresh resolution")
+
+
 # -- randomized cross-check against an independent oracle ------------------
 
 

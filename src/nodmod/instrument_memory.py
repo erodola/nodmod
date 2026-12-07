@@ -20,7 +20,7 @@ The latch carries across rows and pattern boundaries in traversal order:
 order-list order for ``sequence`` scope, played order for ``reachable`` scope.
 Results are cached and invalidated through ``Song._on_mutation()``, which every
 nodmod mutator calls. Code that edits ``pattern.data`` directly should call
-``song._on_mutation()`` afterwards.
+``song.invalidate_caches()`` afterwards.
 """
 from __future__ import annotations
 

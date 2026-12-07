@@ -74,6 +74,16 @@ class Song(ABC):
             n_channels=n_channels,
         )
 
+    def invalidate_caches(self) -> None:
+        """Refresh derived data after editing ``pattern.data`` (or note objects) directly.
+
+        nodmod's own setters and pattern/channel/order-list methods do this
+        automatically. Call it after changing cells by hand, for example
+        ``song.patterns[p].data[ch][row].instrument_idx = 3``, so resolved
+        views (MOD sample memory, XM/S3M instrument memory) see the change.
+        """
+        self._on_mutation()
+
     def _on_mutation(self) -> None:
         """Hook called after successful in-memory song mutations.
 

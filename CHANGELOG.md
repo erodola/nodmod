@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - `XMSong.get_note_raw()` and `S3MSong.get_note_raw()` return the stored cell exactly as in the file.
+- `Song.invalidate_caches()` refreshes resolved views (MOD sample memory, XM/S3M instrument memory) after editing `pattern.data` directly; nodmod's own mutators already do this.
 
 ### Fixed
 
