@@ -470,6 +470,9 @@ class S3MSong(Song):
 
                 if pending_jump_seq is not None or pending_break_row is not None:
                     if pending_jump_seq is not None:
+                        if pending_jump_seq < seq_idx:
+                            # Backward jump: the song loops; treat it as the end (same as MOD/XM).
+                            return
                         if pending_jump_seq == seq_idx:
                             self_jump_count += 1
                             if self_jump_count > self_jump_limit:
@@ -547,6 +550,9 @@ class S3MSong(Song):
                 if pending_jump_seq is not None or pending_break_row is not None:
                     timestamps.append(pat_rows)
                     if pending_jump_seq is not None:
+                        if pending_jump_seq < seq_idx:
+                            # Backward jump: the song loops; treat it as the end (same as MOD/XM).
+                            return timestamps
                         if pending_jump_seq == seq_idx:
                             self_jump_count += 1
                             if self_jump_count > self_jump_limit:
