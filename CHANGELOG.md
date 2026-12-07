@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-07
+
 ### Added
 
 - `song.diff(other)` lists what differs between two songs of the same format: song fields, pattern shapes and cells, instrument fields (envelopes included) and samples (sample data: the first differing frame). Each difference is a `SongDifference(section, index, field, a, b)`; `max_differences=1` answers "do they differ?" quickly, `waveforms=False` skips sample data. File-layout details are not compared.
