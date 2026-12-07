@@ -764,6 +764,22 @@ class MODSong(Song):
 
         return effective_sample_rate
     
+    _SAMPLE_TUNING_FIELDS = ('finetune',)
+
+    def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
+        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
+
+        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
+            new sample's (none, for a WAV).
+        :param keep_tuning: Keep the tuning (``finetune``; a WAV is resampled to ``NTSC_SR``); ``False`` (default) tunes it to the
+            WAV's rate, so the new audio plays at its own pitch.
+        """
+        target = self.get_sample(sample_idx)
+        self._replace_sample_data(target, source, keep_loop, keep_tuning,
+                                  lambda path: MODSong().load_sample(path, 1)[1])
+        self._update_n_actual_samples()
+
     def set_sample_name(self, sample_idx: int, name: str) -> None:
         """Set the name of one MOD sample slot."""
         smp = self.get_sample(sample_idx)

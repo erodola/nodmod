@@ -1721,6 +1721,27 @@ class XMSong(InstrumentMemoryMixin, Song):
         smp = self.get_sample(inst_idx, sample_idx)
         return self._rate_for_tuning(smp.relative_note, smp.finetune)
 
+    _SAMPLE_TUNING_FIELDS = ('relative_note', 'finetune')
+
+    def replace_sample(self, inst_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
+                       keep_tuning: bool = False) -> None:
+        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
+
+        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
+            new sample's (none, for a WAV).
+        :param keep_tuning: Keep the tuning (``relative_note`` and ``finetune``); ``False`` (default) tunes it to the
+            WAV's rate, so the new audio plays at its own pitch.
+        """
+        target = self.get_sample(inst_idx, sample_idx)
+
+        def load(path: str) -> XMSample:
+            scratch = XMSong()
+            inst = scratch.new_instrument("")
+            return scratch.get_sample(inst, scratch.load_sample(inst, path))
+
+        self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+
     def load_sample(self, inst_idx: int, fname: str) -> int:
         """
         Load a WAV file as a new sample of an instrument and return its 1-based index.

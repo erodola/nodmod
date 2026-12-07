@@ -1016,6 +1016,29 @@ class S3MSong(InstrumentMemoryMixin, Song):
             wav.setframerate(max(1, smp.c2spd))
             wav.writeframes(data)
 
+    _SAMPLE_TUNING_FIELDS = ('c2spd',)
+
+    def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
+        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
+
+        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
+            new sample's (none, for a WAV).
+        :param keep_tuning: Keep the tuning (``c2spd``); ``False`` (default) tunes it to the
+            WAV's rate, so the new audio plays at its own pitch.
+        """
+        target = self.get_sample(sample_idx)
+        if target.instrument_type not in (0, 1):
+            raise ValueError(f"Sample {sample_idx} is an Adlib instrument, not a PCM sample.")
+
+        def load(path: str) -> S3MSample:
+            scratch = S3MSong()
+            return scratch.get_sample(scratch.load_sample(path, 1))
+
+        self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+        target.instrument_type = 1
+        self._update_n_actual_samples()
+
     def remove_sample(self, sample_idx: int) -> None:
         """Empty a sample slot. Other slots keep their numbers, so notes still play the same samples."""
         self.get_sample(sample_idx)

@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 - `iter_playback_rows(include_cells=True)`: each played row carries its cells, in the order they are heard (loops and jumps included); cells without a sample or instrument number report the one their channel last used in played order (`resolved=False` for the stored numbers).
 - `song.transpose(semitones, *, sequence_idx=None, channels=None, rows=None, instruments=None, out_of_range='raise')`: moves notes, each stored pattern once, keeping effects and note off / cut / fade; notes leaving the format's range raise (before anything changes), clamp or are skipped.
 - S3M gets the editing calls the other formats have: `load_sample` / `save_sample` (WAV), `load_sample_from_raw`, `remove_sample`, `set_sample_name`, `set_sample_volume`, `set_sample_loop`, `set_sample_rate` / `get_sample_rate`, `set_default_speed`, `set_default_tempo` and `set_default_channel_panning` (0-64, as in IT).
+- `replace_sample(idx, wav_or_sample, *, keep_loop=True, keep_tuning=False)` (XM: `replace_sample(instrument_idx, sample_idx, ...)`): new audio in an existing sample, keeping its slot, name, volume and the notes and instruments that play it.
 
 ## [1.0.9] - 2026-12-07
 

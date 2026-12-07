@@ -799,6 +799,25 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.samples[sample_idx - 1] = ITSample()
         self._on_mutation()
 
+    _SAMPLE_TUNING_FIELDS = ('c5speed',)
+
+    def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
+        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
+
+        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
+            new sample's (none, for a WAV).
+        :param keep_tuning: Keep the tuning (``c5speed``); ``False`` (default) tunes it to the
+            WAV's rate, so the new audio plays at its own pitch.
+        """
+        target = self.get_sample(sample_idx)
+
+        def load(path: str) -> ITSample:
+            scratch = ITSong()
+            return scratch.get_sample(scratch.load_sample(path))
+
+        self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+
     def duplicate_sample(self, sample_idx: int) -> int:
         """Append a copy of a sample and return the copy's 1-based index."""
         return self.add_sample(copy.deepcopy(self.get_sample(sample_idx)))

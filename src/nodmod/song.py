@@ -19,7 +19,7 @@ from difflib import SequenceMatcher
 from .effects import EFFECT_CODES, _unnamed_effect_command, decode_effect, format_named_effect
 from . import effects as _effects
 from .playback import TimingSetup, simulate
-from .types import Note
+from .types import Note, Sample
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongView
 
 __all__ = ['Song']
@@ -1333,6 +1333,57 @@ class Song(ABC):
         if changes:
             self._on_mutation()
         return len(changes)
+
+    # Fields that tune a sample (what keep_tuning=True keeps in replace_sample).
+    _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ()
+
+    def _replace_sample_data(self, target: Sample, source, keep_loop: bool, keep_tuning: bool, load_wav) -> None:
+        """Put new audio into ``target`` in place, keeping its other settings.
+
+        ``source`` is a WAV path, read with ``load_wav(path) -> sample``, or a
+        sample object of the same class. The name, volume, panning and the like
+        stay; the loop stays too when ``keep_loop`` (cut to the new length), and
+        the tuning when ``keep_tuning``. Since the sample object stays the same,
+        whatever refers to it (notes, instruments, keyboard maps) is unchanged.
+        """
+        if isinstance(source, Sample):
+            if type(source) is not type(target):
+                raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
+            new = source
+        elif isinstance(source, (str, os.PathLike)):
+            new = load_wav(os.fspath(source))
+        else:
+            raise TypeError(f"Expected a WAV path or a {type(target).__name__}, got {type(source).__name__}.")
+        n = len(new.waveform)
+        if n == 0:
+            raise ValueError("The new sample has no waveform data.")
+        for field in ('waveform', 'waveform_right', 'is_16bit', 'is_stereo'):
+            if hasattr(new, field):
+                setattr(target, field, copy.copy(getattr(new, field)))
+        if not keep_tuning:
+            for field in self._SAMPLE_TUNING_FIELDS:
+                setattr(target, field, getattr(new, field))
+        loops = (('repeat_point', 'repeat_len', 'loop_type'),
+                 ('sustain_loop_start', 'sustain_loop_len', 'sustain_loop_type'))
+        for start_field, len_field, type_field in loops:
+            if not hasattr(target, start_field):
+                continue
+            if keep_loop:
+                start, length = getattr(target, start_field), getattr(target, len_field)
+                if start >= n:
+                    start = length = 0
+                length = min(length, n - start)
+                if length == 0:
+                    start = 0
+                    if hasattr(target, type_field):
+                        setattr(target, type_field, Sample.LOOP_NONE)
+                setattr(target, start_field, start)
+                setattr(target, len_field, length)
+            else:
+                for field in (start_field, len_field, type_field):
+                    if hasattr(target, field):
+                        setattr(target, field, getattr(new, field, 0))
+        self._on_mutation()
 
     def swap_channels(self, ch1: int, ch2: int):
         """
