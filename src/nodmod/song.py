@@ -513,9 +513,8 @@ class Song(ABC):
         Annotate playback timing per row as ``(seconds, speed, bpm)`` tuples.
 
         The outer list contains playback-group entries produced by the concrete
-        format implementation. Current behavior is intentionally format-
-        specific: MOD and XM return cumulative row-end timestamps, while S3M
-        currently reports row-start timestamps.
+        format implementation. Every format reports cumulative row-end
+        timestamps: the time at which the row has finished playing.
 
         :return: A nested list of per-row timing tuples for the concrete format.
         """

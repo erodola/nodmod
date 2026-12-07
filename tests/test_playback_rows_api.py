@@ -71,7 +71,7 @@ def test_s3m_playback_rows_linear_equivalence() -> None:
     assert_true(len(stamps) == len(rows), "S3M playback rows should align with timestamp row count")
     for idx, row in enumerate(rows):
         ts_sec, ts_speed, ts_tempo = stamps[idx]
-        assert_true(abs(row.start_sec - ts_sec) < 1e-12, "S3M playback/timestamp start time mismatch")
+        assert_true(abs(row.end_sec - ts_sec) < 1e-12, "S3M playback/timestamp end time mismatch")
         assert_true(row.speed == ts_speed and row.tempo == ts_tempo, "S3M playback/timestamp speed-tempo mismatch")
 
 

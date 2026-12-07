@@ -728,8 +728,7 @@ class MODSong(Song):
         Compute MOD row-end timestamps, speeds, and BPM values.
 
         Each tuple stores the cumulative end time after the row has finished
-        playing. This matches XM and differs from S3M, whose timestamp tuples
-        currently record row-start times.
+        playing, as in XM and S3M.
 
         :return: A list of visited sequence entries, each containing
                  ``(end_time_seconds, speed, bpm)`` tuples.
