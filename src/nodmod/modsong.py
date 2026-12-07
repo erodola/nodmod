@@ -8,6 +8,7 @@ from nodmod import Note
 import array
 import copy
 import struct
+from .playback import TimingSetup, simulate
 from .views import CellView, PlaybackRowView, RowView
 
 __all__ = ['MODSong']
@@ -81,6 +82,7 @@ class MODSong(Song):
         self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
         self.n_actual_samples = 0  # The number of non-empty samples present in the song.
         self._restart_position_raw = 127
+        self._magic = "M.K."  # format tag read from the file; decides the old-timing heuristic
 
         # Mutation-versioned caches for MOD sample-memory resolution.
         self._resolution_version = 0
@@ -218,6 +220,7 @@ class MODSong(Song):
         new_song.samples = copy.deepcopy(self.samples)
         new_song.n_actual_samples = self.n_actual_samples
         new_song._restart_position_raw = self._restart_position_raw
+        new_song._magic = self._magic
 
         return new_song
 
@@ -289,6 +292,7 @@ class MODSong(Song):
             accepted_magic = {"M.K.", "M!K!", "FLT4"}  # 4-channel variants
             if magic_string not in accepted_magic:  # non-standard mod file
                 raise NotImplementedError(f"Unsupported MOD format {magic_string}. Supported: M.K., M!K!, FLT4.")
+            self._magic = magic_string
 
             # ----------------------------
             # Load pattern preamble data
@@ -568,332 +572,6 @@ class MODSong(Song):
     -------------------------------------
     '''
 
-    def iter_playback_rows(
-        self,
-        *,
-        profile: str | None = None,  # noqa: ARG002
-        exact: bool = True,  # noqa: ARG002
-        max_steps: int = 250_000,
-    ):
-        """Yield visited MOD rows with source coordinates and timing metadata.
-
-        ``profile`` and ``exact`` are reserved compatibility parameters and
-        are currently accepted as explicit no-ops.
-        """
-        if max_steps <= 0:
-            raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
-
-        bpm = 125
-        speed = 6
-        d = Song.get_tick_duration(bpm)
-
-        jump_to_position = -1
-        jump_to_pattern = -1
-        stop_song = False
-        self_jump_count = 0
-        self_jump_limit = 5
-        start_row = 0
-        elapsed = 0.0
-        visit_idx = 0
-
-        seq_idx = 0
-        while seq_idx < len(self.pattern_seq):
-            p = self.pattern_seq[seq_idx]
-            loop_start_row = [0] * MODSong.CHANNELS
-            loop_count = [0] * MODSong.CHANNELS
-
-            r = start_row
-            while r < MODSong.ROWS:
-                if visit_idx >= max_steps:
-                    raise RuntimeError(
-                        f"iter_playback_rows exceeded max_steps={max_steps}; possible runaway playback loop."
-                    )
-
-                if jump_to_position != -1:
-                    jump_to_position = -1
-                    start_row = 0
-
-                row_delay = 0
-                loop_jump_row = None
-                pending_jump_row = None
-                pending_jump_pattern = None
-                saw_self_jump = False
-
-                for c in range(MODSong.CHANNELS):
-                    efx = self.patterns[p].data[c][r].effect
-                    if efx == "":
-                        continue
-
-                    if efx[0] == "F":
-                        v = int(efx[1:], 16)
-                        if v <= 31:
-                            if v != 0:
-                                speed = v
-                        else:
-                            bpm = v
-                        d = Song.get_tick_duration(bpm)
-
-                    elif efx[0] == "D":
-                        if len(efx) >= 3:
-                            hi = int(efx[1], 16)
-                            lo = int(efx[2], 16)
-                            if len(self.pattern_seq) > 1:
-                                pending_jump_row = hi * 10 + lo
-
-                    elif efx[0] == "B":
-                        dest = int(efx[1:], 16)
-                        if dest < len(self.pattern_seq):
-                            if dest > seq_idx:
-                                pending_jump_pattern = dest
-                            elif dest == seq_idx:
-                                saw_self_jump = True
-                            else:
-                                stop_song = True
-
-                    elif efx[0] == "E" and len(efx) >= 3:
-                        cmd = efx[1].upper()
-                        val = int(efx[2], 16)
-                        if cmd == "6":
-                            if val == 0:
-                                old_loop_start = loop_start_row[c]
-                                loop_start_row[c] = r
-                                if loop_count[c] == -1 and r > old_loop_start:
-                                    loop_count[c] = 0
-                            else:
-                                if loop_count[c] == 0:
-                                    loop_count[c] = val
-                                if loop_count[c] > 0 and loop_start_row[c] < r:
-                                    loop_count[c] -= 1
-                                    loop_jump_row = loop_start_row[c]
-                                    if loop_count[c] == 0:
-                                        loop_count[c] = -1
-                        elif cmd == "E":
-                            row_delay = val
-
-                row_duration = d * speed
-                if row_delay > 0:
-                    row_duration *= (row_delay + 1)
-                start_sec = elapsed
-                elapsed += row_duration
-                yield PlaybackRowView(
-                    visit_idx=visit_idx,
-                    sequence_idx=seq_idx,
-                    pattern_idx=p,
-                    row=r,
-                    start_sec=start_sec,
-                    end_sec=elapsed,
-                    speed=speed,
-                    tempo=bpm,
-                )
-                visit_idx += 1
-
-                if stop_song:
-                    break
-
-                if saw_self_jump and pending_jump_row is not None and self_jump_count < self_jump_limit:
-                    pending_jump_pattern = seq_idx
-                    self_jump_count += 1
-
-                if loop_jump_row is not None:
-                    r = loop_jump_row
-                    continue
-
-                if pending_jump_pattern is not None:
-                    jump_to_pattern = pending_jump_pattern
-                    if pending_jump_row is not None:
-                        start_row = pending_jump_row
-                    else:
-                        start_row = 0
-                    break
-
-                if pending_jump_row is not None:
-                    jump_to_position = pending_jump_row
-                    start_row = jump_to_position
-                    break
-
-                r += 1
-
-            if stop_song:
-                break
-
-            if jump_to_pattern != -1:
-                seq_idx = jump_to_pattern
-                jump_to_pattern = -1
-                start_row = 0
-                continue
-
-            seq_idx += 1
-
-    def timestamp(self) -> list[list[tuple[float, int, int]]]:
-        """
-        Compute MOD row-end timestamps, speeds, and BPM values.
-
-        Each tuple stores the cumulative end time after the row has finished
-        playing, as in XM and S3M.
-
-        :return: A list of visited sequence entries, each containing
-                 ``(end_time_seconds, speed, bpm)`` tuples.
-        """
-
-        # default timing for MOD files, if nothing is specified
-        bpm = 125
-        speed = 6  # ticks per row
-
-        d = Song.get_tick_duration(bpm)
-
-        timestamps = []
-        speeds = []
-        bpms = []
-
-        jump_to_position = -1  # modified by Dxx effect
-        jump_to_pattern = -1  # modified by Bxx effect (song order index)
-        stop_song = False
-        self_jump_count = 0
-        self_jump_limit = 5
-
-        start_row = 0
-
-        seq_idx = 0
-        while seq_idx < len(self.pattern_seq):
-
-            p = self.pattern_seq[seq_idx]
-
-            # we annotate each pattern separately
-            pattern_timestamps = []
-            pattern_speeds = []
-            pattern_bpms = []
-
-            loop_start_row = [0] * MODSong.CHANNELS
-            loop_count = [0] * MODSong.CHANNELS
-
-            r = start_row
-            while r < MODSong.ROWS:
-
-                # reset the jump flags
-                if jump_to_position != -1:
-                    jump_to_position = -1
-                    start_row = 0
-
-                row_delay = 0
-                loop_jump_row = None
-                pending_jump_row = None
-                pending_jump_pattern = None
-                saw_self_jump = False
-
-                for c in range(MODSong.CHANNELS):    
-
-                    efx = self.patterns[p].data[c][r].effect
-                    if efx != "":
-                     
-                        if efx[0] == "F":  # change of speed or bpm
-
-                            v = int(efx[1:], 16)
-                            if v <= 31:
-                                if v != 0:
-                                    speed = v
-                            else:
-                                bpm = v
-
-                            d = Song.get_tick_duration(bpm)
-                            # print(f"CHANGE: Pattern {p}, row {r}, channel {c}, speed {speed}, bpm {bpm}, tick duration {d}")
-
-                        elif efx[0] == "D":  # jump to a specific row in the next pattern
-                            if len(efx) >= 3:
-                                # MOD Dxx stores the destination row in decimal BCD, not plain hexadecimal.
-                                hi = int(efx[1], 16)
-                                lo = int(efx[2], 16)
-                                if len(self.pattern_seq) > 1:
-                                    pending_jump_row = hi * 10 + lo
-
-                        elif efx[0] == "B":  # break to a specific pattern
-                            dest = int(efx[1:], 16)
-                            if dest < len(self.pattern_seq):
-                                if dest > seq_idx:
-                                    pending_jump_pattern = dest
-                                elif dest == seq_idx:
-                                    saw_self_jump = True
-                                else:
-                                    stop_song = True
-                        
-                        elif efx[0] == "E" and len(efx) >= 3:
-                            cmd = efx[1].upper()
-                            val = int(efx[2], 16)
-                            if cmd == "6":  # pattern loop (per-channel)
-                                if val == 0:
-                                    old_loop_start = loop_start_row[c]
-                                    loop_start_row[c] = r
-                                    if loop_count[c] == -1 and r > old_loop_start:
-                                        loop_count[c] = 0
-                                else:
-                                    if loop_count[c] == 0:
-                                        loop_count[c] = val
-                                    if loop_count[c] > 0 and loop_start_row[c] < r:
-                                        loop_count[c] -= 1
-                                        loop_jump_row = loop_start_row[c]
-                                        if loop_count[c] == 0:
-                                            loop_count[c] = -1
-                            elif cmd == "E":  # pattern delay
-                                row_delay = val
-
-                row_duration = d * speed
-                if row_delay > 0:
-                    row_duration *= (row_delay + 1)
-                pattern_timestamps.append(row_duration)
-                pattern_speeds.append(speed)
-                pattern_bpms.append(bpm)
-
-                if stop_song:
-                    break
-
-                # Allow limited self-jumps only when combined with Dxx in the same row.
-                if saw_self_jump and pending_jump_row is not None and self_jump_count < self_jump_limit:
-                    pending_jump_pattern = seq_idx
-                    self_jump_count += 1
-
-                # If a pattern loop is triggered, it takes precedence over jumps.
-                if loop_jump_row is not None:
-                    r = loop_jump_row
-                    continue
-
-                if pending_jump_pattern is not None:
-                    jump_to_pattern = pending_jump_pattern
-                    if pending_jump_row is not None:
-                        start_row = pending_jump_row
-                    else:
-                        start_row = 0
-                    break
-
-                if pending_jump_row is not None:
-                    jump_to_position = pending_jump_row
-                    start_row = jump_to_position
-                    break
-
-                r += 1
-
-            timestamps.append(pattern_timestamps)
-            speeds.append(pattern_speeds)
-            bpms.append(pattern_bpms)
-
-            if stop_song:
-                break
-
-            if jump_to_pattern != -1:
-                seq_idx = jump_to_pattern
-                jump_to_pattern = -1
-                start_row = 0
-                continue
-
-            seq_idx += 1
-
-        # cumsum over the entire list of lists
-        cum = 0
-        for p in range(len(timestamps)):
-            for r in range(len(timestamps[p])):
-                cum += timestamps[p][r]
-                timestamps[p][r] = (cum, speeds[p][r], bpms[p][r])
-
-        return timestamps
-    
     '''
     -------------------------------------
     SAMPLES AND INSTRUMENTS
@@ -1514,6 +1192,72 @@ class MODSong(Song):
 
         return n
         
+    def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
+        """Describe the song for the playback simulation (ProTracker rules).
+
+        Speed 6 and tempo 125 at the start. After the last order, playback
+        continues at the restart position when the file sets a usable one.
+
+        :param vblank: Time ``Fxx`` >= 0x20 as speed (old Amiga VBlank timing)
+            rather than tempo. None decides as OpenMPT does: see
+            :meth:`_uses_vblank_timing`.
+        """
+        if vblank is None:
+            vblank = self._uses_vblank_timing()
+        restart = self._restart_position_raw
+        if restart > len(self.pattern_seq) - 1 or restart == 0x78:
+            restart = 0  # 0x78 is Soundtracker's tempo byte, 127 means "none"
+
+        def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
+            out = []
+            for channel in range(pat.n_channels):
+                parsed = self._timing_effect(pat.data[channel][row].effect)
+                if parsed:
+                    out.append((channel, *parsed))
+            return out
+
+        return TimingSetup(family='mod', orders=list(self.pattern_seq), patterns=self.patterns,
+                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=restart, vblank=vblank)
+
+    def _uses_vblank_timing(self) -> bool:
+        """Guess whether the module was written for VBlank timing, as OpenMPT does.
+
+        Old Amiga players had no tempo: every ``Fxx`` set the speed. A
+        ProTracker module (``M.K.`` / ``M!K!``) is played that way when it has
+        ``Fxx`` values 0x20-0x63, no row setting both speed and tempo, no
+        sample longer than 65535 bytes, and would last 8 minutes or more with
+        tempo timing but less with VBlank timing.
+        """
+        if self._magic not in ("M.K.", "M!K!"):
+            return False
+        if any(len(sample.waveform) > 65535 for sample in self.samples):
+            return False
+        low_tempo = False
+        for pat in self.patterns:
+            for row in range(pat.n_rows):
+                speed_on_row = tempo_on_row = False
+                for channel in range(pat.n_channels):
+                    parsed = self._timing_effect(pat.data[channel][row].effect)
+                    if parsed and parsed[0] == 'F':
+                        if parsed[1] < 0x20:
+                            speed_on_row = True
+                        else:
+                            tempo_on_row = True
+                            low_tempo = low_tempo or parsed[1] < 100
+                if speed_on_row and tempo_on_row:
+                    return False
+        if not low_tempo:
+            return False
+
+        def length(vblank: bool) -> float:
+            end = 0.0
+            for played in simulate(self._timing_setup(vblank)):
+                end = played.end
+            return end
+
+        tempo_length = length(False)
+        return tempo_length >= 480.0 and length(True) < tempo_length
+
     def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
         """
         Returns the effective number of rows that get played in a sequence pattern.

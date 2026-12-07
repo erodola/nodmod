@@ -191,3 +191,49 @@ def test_s3m_set_channel_enabled_round_trips(tmp_path) -> None:
     assert_true(loaded.get_note_raw(0, 0, 2).period == "C-5", "notes kept")
     loaded.set_channel_enabled(2, True)
     assert_true(loaded.is_channel_enabled(2), "enabled again")
+
+
+def _two_pattern_file(tmp_path) -> bytes:
+    song = S3MSong()
+    song.set_n_channels(4)
+    song.add_pattern()
+    song.patterns[1].data[0][63] = S3MNote(1, 'C-5', 'A03')  # last cell of the last row
+    path = tmp_path / "two.s3m"
+    song.save(str(path))
+    return path.read_bytes()
+
+
+def test_s3m_orders_to_unstored_patterns_are_skipped_and_not_saved(tmp_path) -> None:
+    data = bytearray(_two_pattern_file(tmp_path))
+    order_count = struct.unpack_from('<H', data, 32)[0]
+    assert_true(list(data[96:96 + 3]) == [0, 1, 0xFF], "fixture order list")
+    data[97] = 5  # order 1 now names pattern 5; the file stores patterns 0-1
+    path = tmp_path / "unstored.s3m"
+    path.write_bytes(bytes(data))
+
+    song = S3MSong()
+    song.load(str(path))
+    assert_true(song.pattern_seq == [0, 5] and len(song.patterns) == 6, "placeholders keep pattern 5 editable")
+    assert_true(abs(song.get_song_duration() - 64 * 6 * 0.02) < 1e-9, "order 1 is skipped, as in OpenMPT")
+    song.save(str(path))
+    assert_true(struct.unpack_from('<H', path.read_bytes(), 36)[0] == 2, "placeholders are not saved")
+    assert_true(order_count == 3, "fixture order count")
+
+    song.set_note(1, channel=0, row=0, instrument_idx=1, period='C-5')  # write into pattern 5
+    assert_true(abs(song.get_song_duration() - 2 * 64 * 6 * 0.02) < 1e-9, "an edited placeholder plays")
+    song.save(str(path))
+    assert_true(struct.unpack_from('<H', path.read_bytes(), 36)[0] == 6, "and is saved")
+
+
+def test_s3m_pattern_length_field_is_ignored(tmp_path) -> None:
+    data = bytearray(_two_pattern_file(tmp_path))
+    pattern_ptr_offset = 96 + 3 + 2 * struct.unpack_from('<H', data, 34)[0]
+    offset = struct.unpack_from('<H', data, pattern_ptr_offset + 2)[0] * 16
+    length = struct.unpack_from('<H', data, offset)[0]
+    struct.pack_into('<H', data, offset, length - 5)  # ModPlug wrote lengths that cut the last cell
+    path = tmp_path / "short_length.s3m"
+    path.write_bytes(bytes(data))
+    song = S3MSong()
+    song.load(str(path))
+    cell = song.patterns[1].data[0][63]
+    assert_true((cell.period, cell.effect) == ('C-5', 'A03'), "the whole pattern is read, as in ST3 and OpenMPT")

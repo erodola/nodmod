@@ -25,6 +25,16 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- MOD, XM and S3M playback timing (`timestamp`, `iter_playback_rows`, `get_song_duration`) now follows the same rules as OpenMPT, through one engine shared with IT (`nodmod.playback`). Song lengths now match OpenMPT's on every MOD/XM/S3M file tested, up from 14 mismatches. Fixed along the way:
+  - a jump back to rows already played ends the song (MOD used to stop, S3M played a self-jump 6 times);
+  - a jump past the order list continues at the restart position;
+  - `Bxx` to the right of `Dxx` goes to row 0;
+  - a break past the last row goes to row 0 of the next pattern (`D70` gave a length of 0);
+  - `Dxx` works in single-order songs;
+  - S3M: `SBx` pattern loops (one loop for all channels, reset at each new pattern), `Bxx` counting `+++` entries, the leftmost non-zero `SEx` winning, breaks past row 63 being ignored, and effects on disabled channels being ignored (as in Scream Tracker 3);
+  - XM: FT2's `E60` quirk (after a loop, the next pattern starts at the loop row), a loop overriding a `Dxx` to its left, the restart position, and orders naming missing patterns being skipped;
+  - MOD: a break on a row with `EEx` skips its target row, a loop after a row delay skips its first row, the restart position, and OpenMPT's VBlank-timing detection for old Amiga modules.
+- S3M: orders naming patterns the file does not store are skipped when playing and are not saved as empty patterns (re-saving used to make such songs longer); patterns are read until row 64 regardless of the packed-length field, which some trackers write wrong (ModPlug Tracker files lost the last cell).
 - Effect helpers wrote MOD/XM commands into S3M and IT songs (e.g. `set_volume_slide` wrote `Axx`, which is "set speed" in S3M/IT); IT `set_bpm` / `set_ticks_per_row` wrote `Fxx`.
 - IT timing ignores cells whose instrument maps the note to no sample, effects included, as Impulse Tracker and OpenMPT do; command bytes past `Z` are read as OpenMPT reads them, and saved unchanged instead of failing or turning into letter commands.
 - IT songs keep empty trailing channels when saved; playback rows report the tempo a `Txx` row plays at; used-sample and used-instrument scans leave out numbers that are not stored; `transpose_note` covers IT's C-0 to B-9; empty samples keep their stereo flag.

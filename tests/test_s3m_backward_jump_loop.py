@@ -75,9 +75,9 @@ def test_s3m_forward_then_backward_cycle_terminates() -> None:
     assert_true(_group_sizes(song) == [64, 64], "S3M forward+backward jump cycle should terminate")
 
 
-def test_s3m_self_jump_limit_preserved() -> None:
+def test_s3m_self_jump_ends_song() -> None:
     song = _song(S3MSong, 1, [(0, 63, 0)])
-    assert_true(len(_group_sizes(song)) == 6, "S3M self-jump should keep the existing limit of 5 repetitions")
+    assert_true(_group_sizes(song) == [64], "a jump back to a row already played ends the song (OpenMPT)")
 
 
 def test_s3m_backward_jump_playback_rows_match_timestamp() -> None:
@@ -102,7 +102,7 @@ if __name__ == "__main__":
     test_s3m_backward_jump_to_start_ends_song()
     test_s3m_backward_jump_to_middle_ends_song()
     test_s3m_forward_then_backward_cycle_terminates()
-    test_s3m_self_jump_limit_preserved()
+    test_s3m_self_jump_ends_song()
     test_s3m_backward_jump_playback_rows_match_timestamp()
     test_s3m_backward_jump_visits_same_rows_as_mod()
     print("OK: test_s3m_backward_jump_loop.py")

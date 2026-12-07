@@ -13,7 +13,7 @@ from nodmod import S3MNote
 from nodmod import S3MSample
 from .song import Song, _effect_helper
 from .instrument_memory import InstrumentMemoryMixin
-from .views import PlaybackRowView
+from .playback import ORDER_SKIP, TimingSetup
 
 __all__ = ['S3MSong']
 
@@ -205,7 +205,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
         order_list = self._build_order_list_for_save()
         instrument_count = self._instrument_count_for_save()
-        pattern_count = len(self.patterns)
+        pattern_count = self._stored_pattern_count()
         has_panning = len(self.default_panning) == 32 and self.default_pan_flag == 252
         default_pan_flag = 252 if has_panning else 0
 
@@ -232,7 +232,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
             instrument_header_positions.append(len(payload))
             payload.extend(b'\x00' * 80)
 
-        for pat in self.patterns:
+        for pat in self.patterns[:pattern_count]:
             self._align16(payload)
             pattern_parapointers.append(len(payload) >> 4)
             payload.extend(self._encode_pattern_block(pat))
@@ -361,6 +361,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         tempo = data[50]
         if tempo >= 33:
             self.initial_tempo = tempo
+        header_speed, header_tempo = data[49], tempo  # adjusted below, once the tracker is known
         self.master_volume = data[51]
         self.ultra_click_removal = data[52]
         self.default_pan_flag = data[53]
@@ -395,11 +396,18 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.pattern_offsets = [ptr << 4 for ptr in self.pattern_parapointers]
 
         highest_order = max((order for order in self.order_list_raw if order not in {0xFE, 0xFF}), default=-1)
+        stored_count = self.pattern_count
         if highest_order >= self.pattern_count:
             missing = highest_order + 1 - self.pattern_count
             self.pattern_parapointers.extend([0] * missing)
             self.pattern_offsets.extend([0] * missing)
             self.pattern_count = highest_order + 1
+
+        made_with_st3 = self._tracker_rules()[0]
+        if header_speed == 255 and made_with_st3:
+            self.initial_speed = 6        # ST3 fails to load a default speed of 255
+        if header_tempo < 33 and not made_with_st3:
+            self.initial_tempo = 32       # other trackers accept low tempos; ST3 uses 125
 
         self.default_panning = []
         if self.default_pan_flag == 252:
@@ -419,207 +427,86 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]
         self._load_pcm_instruments(data, fname)
         self._load_patterns(data, fname)
+        for pat in self.patterns[stored_count:]:
+            pat._unstored = True  # see _stored_pattern_count
 
         if verbose:
             print('done.')
 
-    def iter_playback_rows(
-        self,
-        *,
-        profile: str | None = None,  # noqa: ARG002
-        exact: bool = True,  # noqa: ARG002
-        max_steps: int = 250_000,
-    ):
-        """Yield visited S3M rows with source coordinates and timing metadata.
+    def _tracker_rules(self) -> tuple[bool, bool]:
+        """Return ``(made_with_st3, st3_channel_rules)`` from the header fields.
 
-        ``profile`` and ``exact`` are reserved compatibility parameters and
-        are currently accepted as explicit no-ops.
+        Follows OpenMPT's fingerprinting of the program that saved the file.
+        ``st3_channel_rules`` is False for files from Impulse Tracker, Schism
+        Tracker, Imago Orpheus and ModPlug Tracker, which play the effects of
+        disabled channels; Scream Tracker 3 (and the others) ignore them.
         """
-        if max_steps <= 0:
-            raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
+        tracker = self.tracker_version >> 12
+        if tracker in (2, 3, 4):          # Imago Orpheus, Impulse Tracker, Schism Tracker
+            return False, False
+        if tracker != 1:                  # OpenMPT, BeRoTracker, Akord, ...
+            return False, True
+        if self.reserved2 == b'SCLUB2.0':  # Sound Club 2
+            return False, True
+        if self.tracker_version == 0x1320 and self.special == 0 and self.ultra_click_removal == 0:
+            canonical = (bool(self.pattern_parapointers) and bool(self.instrument_parapointers)
+                         and self.pattern_parapointers[0] > self.instrument_parapointers[0])
+            if self.order_count % 2 == 0 and self.flags & ~0x50 == 0 and self.default_pan_flag == 252 and canonical:
+                return False, False       # ModPlug Tracker / early OpenMPT, saved as "ST3.20"
+            if self.default_pan_flag != 252 and self.flags in (0, 8):
+                return False, True        # PlayerPRO, Velvet Studio, Impulse Tracker < 1.03
+        return True, True
 
-        speed = self.initial_speed
-        bpm = self.initial_tempo
-        elapsed = 0.0
-        seq_idx = 0
-        start_row = 0
-        self_jump_count = 0
-        self_jump_limit = 5
-        visit_idx = 0
+    def _timing_setup(self) -> TimingSetup:
+        """Describe the song for the playback simulation (Scream Tracker 3 rules).
 
-        while seq_idx < len(self.pattern_seq):
-            pat_idx = self.pattern_seq[seq_idx]
-            if pat_idx < 0 or pat_idx >= len(self.patterns):
-                seq_idx += 1
-                start_row = 0
-                continue
-
-            pat = self.patterns[pat_idx]
-            r = start_row
-            start_row = 0
-
-            while r < pat.n_rows:
-                if visit_idx >= max_steps:
-                    raise RuntimeError(
-                        f"iter_playback_rows exceeded max_steps={max_steps}; possible runaway playback loop."
-                    )
-
-                pending_jump_seq = None
-                pending_break_row = None
-                row_delay = 0
-
-                for channel in range(pat.n_channels):
-                    effect = self._effect_text(pat.data[channel][r].effect)
-                    if effect == '':
-                        continue
-                    if effect.startswith('A') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value != 0:
-                            speed = value
-                    elif effect.startswith('T') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value >= 33:
-                            bpm = value
-                    elif effect.startswith('B') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value < len(self.pattern_seq):
-                            pending_jump_seq = value
-                    elif effect.startswith('C') and len(effect) == 3:
-                        hi = int(effect[1], 16)
-                        lo = int(effect[2], 16)
-                        row_target = hi * 10 + lo
-                        if row_target < pat.n_rows:
-                            pending_break_row = row_target
-                    elif effect.startswith('SE') and len(effect) == 3:
-                        row_delay = max(row_delay, int(effect[2], 16))
-
-                start_sec = elapsed
-                row_duration = (1 + row_delay) * self.get_tick_duration(bpm) * speed
-                elapsed += row_duration
-                yield PlaybackRowView(
-                    visit_idx=visit_idx,
-                    sequence_idx=seq_idx,
-                    pattern_idx=pat_idx,
-                    row=r,
-                    start_sec=start_sec,
-                    end_sec=elapsed,
-                    speed=speed,
-                    tempo=bpm,
-                )
-                visit_idx += 1
-
-                if pending_jump_seq is not None or pending_break_row is not None:
-                    if pending_jump_seq is not None:
-                        if pending_jump_seq < seq_idx:
-                            # Backward jump: the song loops; treat it as the end (same as MOD/XM).
-                            return
-                        if pending_jump_seq == seq_idx:
-                            self_jump_count += 1
-                            if self_jump_count > self_jump_limit:
-                                return
-                        else:
-                            self_jump_count = 0
-                    if pending_break_row is not None:
-                        start_row = pending_break_row
-                        seq_idx = pending_jump_seq if pending_jump_seq is not None else seq_idx + 1
-                    else:
-                        start_row = 0
-                        seq_idx = pending_jump_seq
-                    break
-
-                r += 1
-            else:
-                seq_idx += 1
-
-    def timestamp(self) -> list[list[tuple[float, int, int]]]:
+        The order list ends at its first ``---`` (255); ``+++`` (254) entries and
+        orders naming a pattern the file does not store are skipped. Effects on
+        disabled channels are ignored, as in ST3 (see :meth:`_tracker_rules`).
         """
-        Compute S3M row-end timestamps, speeds, and BPM values.
+        orders = self._build_order_list_for_save()
+        if 0xFF in orders:
+            orders = orders[:orders.index(0xFF)]
+        disabled: set[int] = set()
+        if self._tracker_rules()[1]:
+            disabled = {compact for compact, raw in enumerate(self.compact_to_raw_channel)
+                        if self.channel_settings[raw] & 0x80}
 
-        Each tuple stores the cumulative end time after the row has finished
-        playing (including ``SEx`` pattern delay), matching MOD and XM.
+        def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
+            out = []
+            for channel in range(pat.n_channels):
+                if channel in disabled:
+                    continue
+                parsed = self._timing_effect(pat.data[channel][row].effect)
+                if parsed:
+                    out.append((channel, *parsed))
+            return out
 
-        :return: A list of visited sequence entries, each containing
-                 ``(end_time_seconds, speed, bpm)`` tuples.
+        n_stored = self._stored_pattern_count()
+        patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
+        return TimingSetup(
+            family='s3m',
+            orders=[ORDER_SKIP if order == 0xFE else order for order in orders],
+            patterns=patterns,
+            commands=commands, tick_duration=self.get_tick_duration,
+            speed=self.initial_speed,
+            tempo=self.initial_tempo,
+            tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
+        )
+
+    def _stored_pattern_count(self) -> int:
+        """Number of patterns to store: all but trailing placeholders still blank.
+
+        When the order list names patterns past the ones a file stores, the
+        loader adds blank placeholder patterns so they can be edited. Players
+        skip those orders, so a placeholder counts as unstored (skipped by
+        playback, not saved) until something is written into it.
         """
-        timestamps: list[list[tuple[float, int, int]]] = []
-        speed = self.initial_speed
-        bpm = self.initial_tempo
-        elapsed = 0.0
-        seq_idx = 0
-        start_row = 0
-        self_jump_count = 0
-        self_jump_limit = 5
-
-        while seq_idx < len(self.pattern_seq):
-            pat_idx = self.pattern_seq[seq_idx]
-            if pat_idx < 0 or pat_idx >= len(self.patterns):
-                seq_idx += 1
-                start_row = 0
-                continue
-
-            pat = self.patterns[pat_idx]
-            pat_rows: list[tuple[float, int, int]] = []
-            r = start_row
-            start_row = 0
-
-            while r < pat.n_rows:
-                pending_jump_seq = None
-                pending_break_row = None
-                row_delay = 0
-
-                for channel in range(pat.n_channels):
-                    effect = self._effect_text(pat.data[channel][r].effect)
-                    if effect == '':
-                        continue
-                    if effect.startswith('A') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value != 0:
-                            speed = value
-                    elif effect.startswith('T') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value >= 33:
-                            bpm = value
-                    elif effect.startswith('B') and len(effect) == 3:
-                        value = int(effect[1:], 16)
-                        if value < len(self.pattern_seq):
-                            pending_jump_seq = value
-                    elif effect.startswith('C') and len(effect) == 3:
-                        hi = int(effect[1], 16)
-                        lo = int(effect[2], 16)
-                        row_target = hi * 10 + lo
-                        if row_target < pat.n_rows:
-                            pending_break_row = row_target
-                    elif effect.startswith('SE') and len(effect) == 3:
-                        row_delay = max(row_delay, int(effect[2], 16))
-
-                elapsed += (1 + row_delay) * self.get_tick_duration(bpm) * speed
-                pat_rows.append((elapsed, speed, bpm))
-
-                if pending_jump_seq is not None or pending_break_row is not None:
-                    timestamps.append(pat_rows)
-                    if pending_jump_seq is not None:
-                        if pending_jump_seq < seq_idx:
-                            # Backward jump: the song loops; treat it as the end (same as MOD/XM).
-                            return timestamps
-                        if pending_jump_seq == seq_idx:
-                            self_jump_count += 1
-                            if self_jump_count > self_jump_limit:
-                                return timestamps
-                        else:
-                            self_jump_count = 0
-                    if pending_break_row is not None:
-                        start_row = pending_break_row
-                        seq_idx = pending_jump_seq if pending_jump_seq is not None else seq_idx + 1
-                    else:
-                        start_row = 0
-                        seq_idx = pending_jump_seq
-                    break
-
-                r += 1
-            else:
-                timestamps.append(pat_rows)
-                seq_idx += 1
-        return timestamps
+        count = len(self.patterns)
+        while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
+                cell.is_empty() for column in self.patterns[count - 1].data for cell in column):
+            count -= 1
+        return count
 
     def get_effective_row_count(self, sequence_idx: int) -> int:
         """Return the played row count for a sequence position, including row delays."""
@@ -1042,13 +929,10 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 raise NotImplementedError(
                     f"Invalid S3M pattern pointer for pattern {pat_idx} in {os.path.basename(fname)}."
                 )
-            packed_len = struct.unpack_from('<H', data, pat_offset)[0]
-            if packed_len < 2 or pat_offset + packed_len > len(data):
-                raise NotImplementedError(
-                    f"Invalid S3M packed pattern length for pattern {pat_idx} in {os.path.basename(fname)}."
-                )
-            packed_data = data[pat_offset + 2:pat_offset + packed_len]
-            self._decode_pattern_data(self.patterns[pat_idx], packed_data)
+            # The pattern starts with its packed length, which trackers write
+            # inconsistently (with or without the two length bytes, or wrong).
+            # Like Scream Tracker and OpenMPT, ignore it and read until 64 rows end.
+            self._decode_pattern_data(self.patterns[pat_idx], data[pat_offset + 2:])
 
     def _decode_pattern_data(self, pat: Pattern, packed_data: bytes) -> None:
         """Decode one packed S3M pattern block into note objects."""

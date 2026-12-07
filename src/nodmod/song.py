@@ -14,8 +14,9 @@ import warnings
 from abc import ABC, abstractmethod
 
 from .effects import EFFECT_CODES, decode_mod_effect, format_named_effect
+from .playback import TimingSetup, simulate
 from .types import Note
-from .views import CellView, EffectView, RowView, SampleView, SongView
+from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongView
 
 __all__ = ['Song']
 
@@ -571,33 +572,75 @@ class Song(ABC):
         if verbose:
             print("done.")
 
-    @abstractmethod
+    # S3M/IT tempo slides (T0x/T1x) change the tempo tick by tick, as in real
+    # playback. OpenMPT's *reported* song length instead charges every tick of a
+    # row at the tempo reached at the end of the row; False reproduces that
+    # estimate (used by the corpus checks against ``openmpt123 --info``).
+    _SLIDE_TEMPO_PER_TICK = True
+
+    def _timing_setup(self) -> TimingSetup:
+        """Describe the song for the playback simulation (see :mod:`nodmod.playback`)."""
+        raise NotImplementedError("Playback timing is not implemented for this song format.")
+
+    @staticmethod
+    def _timing_effect(effect: str, upper: bool = True) -> tuple[str, int] | None:
+        """Split an effect such as ``'F06'`` into ``('F', 0x06)``; None if it is not a letter and two hex digits."""
+        if len(effect) != 3:
+            return None
+        try:
+            return (effect[0].upper() if upper else effect[0]), int(effect[1:], 16)
+        except ValueError:
+            return None
+
+    def _simulate(self, max_steps: int = 250_000):
+        """Yield :class:`nodmod.playback.PlayedRow` for every row that plays, in order."""
+        return simulate(self._timing_setup(), max_steps)
+
     def timestamp(self) -> list[list[tuple[float, int, int]]]:
-        """
-        Annotate playback timing per row as ``(seconds, speed, bpm)`` tuples.
+        """Return row-end times, speeds and tempos in playback order.
 
-        The outer list contains playback-group entries produced by the concrete
-        format implementation. Every format reports cumulative row-end
-        timestamps: the time at which the row has finished playing.
-
-        :return: A nested list of per-row timing tuples for the concrete format.
+        One list per stretch of consecutively played rows of a pattern (a new
+        list starts at every order change, jump, break or pattern loop), each
+        holding ``(end_time_seconds, speed, tempo)`` per row: the time at which
+        the row has finished playing, and the speed and tempo it starts with.
         """
-        pass
+        timestamps: list[list[tuple[float, int, int]]] = []
+        last_order = None
+        for played in self._simulate():
+            if played.jumped or played.order_idx != last_order or not timestamps:
+                timestamps.append([])
+                last_order = played.order_idx
+            timestamps[-1].append((played.end, played.speed, played.tempo))
+        return timestamps
 
     def iter_playback_rows(
         self,
         *,
         profile: str | None = None,  # noqa: ARG002
         exact: bool = True,  # noqa: ARG002
-        max_steps: int = 250_000,  # noqa: ARG002
+        max_steps: int = 250_000,
     ):
-        """Yield playback-order rows with timing metadata when supported.
+        """Yield the rows that play, in order, with source coordinates and timing.
 
-        ``profile`` and ``exact`` are reserved forward-compatible parameters.
-        Current implementations accept them to keep the playback API stable,
-        but they are no-op placeholders in this codebase today.
+        Follows the order list, jumps, breaks, pattern loops and row delays the
+        way the format's tracker does (as emulated by OpenMPT; see
+        :mod:`nodmod.playback`), and stops where the song starts repeating.
+        ``speed`` and ``tempo`` are the values at the start of each row.
+        ``profile`` and ``exact`` are accepted for compatibility and ignored.
+
+        :raises RuntimeError: More than ``max_steps`` rows were played.
         """
-        raise NotImplementedError("iter_playback_rows() is not implemented for this song format.")
+        for visit_idx, played in enumerate(self._simulate(max_steps)):
+            yield PlaybackRowView(
+                visit_idx=visit_idx,
+                sequence_idx=played.sequence_idx,
+                pattern_idx=played.pattern_idx,
+                row=played.row,
+                start_sec=played.start,
+                end_sec=played.end,
+                speed=played.speed,
+                tempo=played.tempo,
+            )
 
     def get_song_duration(self) -> float:
         """
