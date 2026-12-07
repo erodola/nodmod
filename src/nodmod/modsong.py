@@ -1,4 +1,4 @@
-"""Support for loading, editing, and saving classic 4-channel MOD modules."""
+"""Support for loading, editing, and saving MOD modules: ProTracker's 4 channels, and 1-32 channel variants."""
 
 from __future__ import annotations
 from nodmod import Song
@@ -10,6 +10,7 @@ import array
 import copy
 import struct
 from .playback import TimingSetup, simulate
+from .probe import mod_tag_channels
 from .views import CellView, PlaybackRowView, RowView
 
 __all__ = ['MODSong']
@@ -40,7 +41,8 @@ class MODSong(Song):
 
 
     ROWS = 64
-    CHANNELS = 4
+    CHANNELS = 4        # ProTracker's channel count, and new songs'
+    MAX_CHANNELS = 32   # the most a MOD format tag can name (32CH)
     SAMPLES = 31
     MAX_SAMPLE_BYTES = 2 * 65535  # sample lengths are stored in 16-bit words
     PAL_CLOCK = 7093789.2  # Hz, classic Amiga PAL clock used by ProTracker-style MOD timing and period math.
@@ -69,8 +71,8 @@ class MODSong(Song):
 
     @property
     def n_channels(self) -> int:
-        """MOD songs always expose four channels, even if the pattern pool is empty."""
-        return self.CHANNELS
+        """Number of channels: 4 for ProTracker modules, 1-32 for multi-channel ones (``6CHN``, ``8CHN``, ``16CH``, ...)."""
+        return self._n_channels
 
     @property
     def file_extension(self) -> str:
@@ -84,6 +86,7 @@ class MODSong(Song):
         """
         super().__init__()
 
+        self._n_channels = MODSong.CHANNELS
         self.patterns = [Pattern(n_rows=MODSong.ROWS, n_channels=MODSong.CHANNELS)]
         self.pattern_seq = [0]
         
@@ -138,7 +141,7 @@ class MODSong(Song):
         """Build or reuse the sequence-scope effective-sample cache."""
         if self._resolved_sequence_cache_version == self._resolution_version:
             return
-        latched = [0] * MODSong.CHANNELS
+        latched = [0] * self.n_channels
         cells: dict[tuple[int, int, int], int] = {}
         seen: set[int] = set()
         first_use: list[int] = []
@@ -147,7 +150,7 @@ class MODSong(Song):
             if pattern_idx < 0 or pattern_idx >= len(self.patterns):
                 continue
             pat = self.patterns[pattern_idx]
-            n_channels = min(pat.n_channels, MODSong.CHANNELS)
+            n_channels = min(pat.n_channels, self.n_channels)
             for row in range(pat.n_rows):
                 for channel in range(n_channels):
                     note = pat.data[channel][row]
@@ -173,7 +176,7 @@ class MODSong(Song):
         if self._resolved_reachable_cache_version == self._resolution_version:
             return
         played_rows = tuple(self.iter_playback_rows())
-        latched = [0] * MODSong.CHANNELS
+        latched = [0] * self.n_channels
         cells: dict[tuple[int, int], int] = {}
         seen: set[int] = set()
         first_use: list[int] = []
@@ -186,7 +189,7 @@ class MODSong(Song):
             row = played_row.row
             if row < 0 or row >= pat.n_rows:
                 continue
-            n_channels = min(pat.n_channels, MODSong.CHANNELS)
+            n_channels = min(pat.n_channels, self.n_channels)
             for channel in range(n_channels):
                 note = pat.data[channel][row]
                 raw_sample = int(getattr(note, 'instrument_idx', 0))
@@ -236,6 +239,7 @@ class MODSong(Song):
         new_song.n_actual_samples = self.n_actual_samples
         new_song._restart_position_raw = self._restart_position_raw
         new_song._magic = self._magic
+        new_song._n_channels = self._n_channels
 
         return new_song
 
@@ -361,11 +365,15 @@ class MODSong(Song):
             self.songname = _decode_header_bytes(bytes(data[:20])).rstrip('\x00')
 
             magic_string = _decode_header_bytes(data[1080:1080 + 4])
-            accepted_magic = {"M.K.", "M!K!", "FLT4"}  # 4-channel variants
-            if magic_string not in accepted_magic:  # non-standard mod file
+            n_channels = mod_tag_channels(magic_string)
+            if n_channels is None:  # non-standard mod file
                 raise NotImplementedError(f"Not a supported MOD file: the format tag at byte 1080 is {magic_string!r} "
-                                          "(supported: 'M.K.', 'M!K!', 'FLT4', i.e. 4-channel 31-sample MODs).")
+                                          "(supported: 31-sample MODs tagged M.K., M!K!, M&K!, N.T., FLT4, FLT8, "
+                                          "OKTA, OCTA, CD61, CD81, xCHN, xxCH, xxCN or TDZx).")
             self._magic = magic_string
+            self._n_channels = n_channels
+            flt8 = magic_string == 'FLT8'  # StarTrekker: each pattern is two 4-channel halves
+            pattern_bytes = MODSong.ROWS * n_channels * 4
 
             # ----------------------------
             # Load pattern preamble data
@@ -375,19 +383,22 @@ class MODSong(Song):
             self._restart_position_raw = data[951]
             self.pattern_seq = [0] * song_length
 
+            orders = list(data[952:952 + 128])
+            if flt8:
+                orders = [x // 2 for x in orders]  # FLT8 orders name 4-channel halves: 0, 2, 4, ...
             for p in range(song_length):
-                self.pattern_seq[p] = data[952 + p]
+                self.pattern_seq[p] = orders[p]
 
             # The file stores patterns 0 to the highest one the order table names. Like
             # OpenMPT, count all 128 entries (entries past the song length can name
             # "hidden" patterns), unless the file size fits only the patterns the song uses.
             used_patterns = max(self.pattern_seq, default=0) + 1
-            listed_patterns = max((x for x in data[952:952 + 128] if x < 128), default=0) + 1
+            listed_patterns = max((x for x in orders if x < 128), default=0) + 1
             sample_bytes = sum(2 * int.from_bytes(data[42 + i * 30:44 + i * 30], byteorder='big', signed=False)
                                for i in range(MODSong.SAMPLES))
-            fits_used = len(data) & ~1 == 1084 + used_patterns * 1024 + sample_bytes  # (odd sizes: a stray byte)
+            fits_used = len(data) & ~1 == 1084 + used_patterns * pattern_bytes + sample_bytes  # (odd sizes: a stray byte)
             n_unique_patterns = used_patterns if fits_used else listed_patterns
-            if 1084 + n_unique_patterns * 1024 > len(data):
+            if 1084 + n_unique_patterns * pattern_bytes > len(data):
                 self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
             
             self.patterns = []
@@ -402,7 +413,7 @@ class MODSong(Song):
             self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
 
             # all the waveforms are stored right after the pattern data
-            waveform_idx = 1084 + n_unique_patterns * MODSong.ROWS * MODSong.CHANNELS * 4
+            waveform_idx = 1084 + n_unique_patterns * pattern_bytes
 
             for i in range(MODSong.SAMPLES):
 
@@ -452,13 +463,16 @@ class MODSong(Song):
 
             for p in range(n_unique_patterns):
 
-                pat = Pattern(MODSong.ROWS, MODSong.CHANNELS)
+                pat = Pattern(MODSong.ROWS, n_channels)
 
                 for r in range(MODSong.ROWS):
-                    for c in range(MODSong.CHANNELS):
+                    for c in range(n_channels):
 
                         # byte index
-                        idx = p * MODSong.ROWS * MODSong.CHANNELS * 4 + r * MODSong.CHANNELS * 4 + c * 4
+                        if flt8:  # channels 0-3 of all rows, then channels 4-7
+                            idx = p * pattern_bytes + (c // 4) * 1024 + r * 16 + (c % 4) * 4
+                        else:
+                            idx = p * pattern_bytes + r * n_channels * 4 + c * 4
 
                         # a full 4-byte slot in the current channel, e.g. "C-5 11 F06"
                         note_raw = bytes(data[1084 + idx:1084 + idx + 4]).ljust(4, b'\x00')  # past the end: empty
@@ -558,8 +572,11 @@ class MODSong(Song):
 
         data += len(self.pattern_seq).to_bytes(1, byteorder='big', signed=False)
         data += int(self._restart_position_raw).to_bytes(1, byteorder='big', signed=False)
-        data += bytearray(self.pattern_seq) + bytearray(128 - len(self.pattern_seq))
-        data += bytes("M.K.", 'utf-8')
+        tag = self._tag_for_save()
+        flt8 = tag == 'FLT8'
+        orders = [2 * x for x in self.pattern_seq] if flt8 else list(self.pattern_seq)
+        data += bytearray(orders) + bytearray(128 - len(orders))
+        data += tag.encode('latin-1')
 
         # ----------------------------
         # Write the pattern data
@@ -572,36 +589,37 @@ class MODSong(Song):
 
             pat = self.patterns[p]
 
-            if len(pat.data) != MODSong.CHANNELS:
-                raise NotImplementedError(f"Cannot save MOD with {len(pat.data)} channels (expected 4).")
+            if len(pat.data) != self.n_channels:
+                raise NotImplementedError(f"Pattern {p} has {len(pat.data)} channels (the song has {self.n_channels}).")
 
             if len(pat.data[0]) != MODSong.ROWS:
                 raise NotImplementedError(f"Cannot save MOD with {len(pat.data[0])} rows (expected 64).")
 
-            for r in range(MODSong.ROWS):
-                for c in range(MODSong.CHANNELS):
+            # FLT8 stores channels 0-3 of all rows, then channels 4-7.
+            cells = ([(r, c) for half in (0, 4) for r in range(MODSong.ROWS) for c in range(half, half + 4)] if flt8
+                     else [(r, c) for r in range(MODSong.ROWS) for c in range(self.n_channels)])
+            for r, c in cells:
+                note = pat.data[c][r]
 
-                    note = pat.data[c][r]
+                try:
+                    effect = self._canonical_effect(note.effect)
+                    period = self._canonical_note(note.period)
+                    self._check_cell_instrument(note.instrument_idx)
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
+                # A cell is 4 bytes: sample number split over the high nibbles of
+                # bytes 0 and 2, 12-bit period, effect command nibble and parameter.
+                efx_type = int(effect[0], 16) if effect else 0
+                efx_param = int(effect[1:], 16) if effect else 0
+                pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
 
-                    try:
-                        effect = self._canonical_effect(note.effect)
-                        period = self._canonical_note(note.period)
-                        self._check_cell_instrument(note.instrument_idx)
-                    except (ValueError, TypeError) as exc:
-                        raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
-                    # A cell is 4 bytes: sample number split over the high nibbles of
-                    # bytes 0 and 2, 12-bit period, effect command nibble and parameter.
-                    efx_type = int(effect[0], 16) if effect else 0
-                    efx_param = int(effect[1:], 16) if effect else 0
-                    pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
+                note_raw = bytearray(4)
+                note_raw[0] = (note.instrument_idx & 0xF0) | ((pd & 0xF00) >> 8)
+                note_raw[1] = pd & 0xFF
+                note_raw[2] = ((note.instrument_idx & 0x0F) << 4) | efx_type
+                note_raw[3] = efx_param
 
-                    note_raw = bytearray(4)
-                    note_raw[0] = (note.instrument_idx & 0xF0) | ((pd & 0xF00) >> 8)
-                    note_raw[1] = pd & 0xFF
-                    note_raw[2] = ((note.instrument_idx & 0x0F) << 4) | efx_type
-                    note_raw[3] = efx_param
-
-                    data += note_raw
+                data += note_raw
 
         # ----------------------------
         # Write the sample data
@@ -1273,7 +1291,7 @@ class MODSong(Song):
 
         p = self.pattern_seq[sequence_idx]
         for r in range(MODSong.ROWS):
-            for c in range(MODSong.CHANNELS):
+            for c in range(self.n_channels):
                 self.patterns[p].data[c][r] = Note()
         self._on_mutation()
 
@@ -1283,7 +1301,7 @@ class MODSong(Song):
 
         :return: The new pattern pool index.
         """
-        self.patterns.append(Pattern(MODSong.ROWS, MODSong.CHANNELS))
+        self.patterns.append(Pattern(MODSong.ROWS, self.n_channels))
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
         self._on_mutation()
@@ -1373,13 +1391,13 @@ class MODSong(Song):
 
         data = copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]].data)
 
-        unrolled_data = [[] for _ in range(MODSong.CHANNELS)]
+        unrolled_data = [[] for _ in range(self.n_channels)]
 
         for r in range(MODSong.ROWS):
 
             interrupt = False  # if true, the pattern is cut short by Bxx or Dxx effects
 
-            for c in range(MODSong.CHANNELS):                
+            for c in range(self.n_channels):
 
                 unrolled_data[c].append(data[c][r])
 
@@ -1403,7 +1421,7 @@ class MODSong(Song):
             if interrupt:
                 break
     
-        return max([len(unrolled_data[c]) for c in range(MODSong.CHANNELS)])
+        return max([len(unrolled_data[c]) for c in range(self.n_channels)])
 
     '''
     -------------------------------------
@@ -1412,25 +1430,62 @@ class MODSong(Song):
     '''
 
     def add_channel(self, count: int = 1) -> None:
-        """Reject channel growth because standard MOD has a fixed 4-channel layout."""
+        """Append empty channels to every pattern (up to 32).
+
+        A song with other than 4 channels is saved with the tag that names its
+        count (``6CHN``, ``8CHN``, ``16CH``, ...): FastTracker 2 and OpenMPT play
+        those, ProTracker only plays 4-channel modules.
+        """
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        raise NotImplementedError("MOD format has fixed 4 channels; cannot add channels.")
+        if self.n_channels + count > self.MAX_CHANNELS:
+            raise ValueError(f"Too many channels: {self.n_channels + count} (MOD supports 1-{self.MAX_CHANNELS}).")
+        for pat in self.patterns:
+            for _ in range(count):
+                pat.data.append([Note() for _ in range(pat.n_rows)])
+            pat.n_channels += count
+        self._n_channels += count
+        self._on_mutation()
 
     def remove_channel(self, channel: int) -> None:
-        """Reject channel removal because standard MOD has a fixed 4-channel layout."""
-        raise NotImplementedError("MOD format has fixed 4 channels; cannot remove channels.")
+        """Remove a channel from every pattern (see :meth:`add_channel` for the saved tag)."""
+        if self.n_channels <= 1:
+            raise ValueError("Cannot remove the last channel.")
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        for pat in self.patterns:
+            pat.data.pop(channel)
+            pat.n_channels -= 1
+        self._n_channels -= 1
+        self._on_mutation()
+
+    def set_n_channels(self, n: int) -> None:
+        """Add or remove channels at the end so the song has ``n`` (1-32)."""
+        if not 1 <= n <= self.MAX_CHANNELS:
+            raise ValueError(f"Invalid channel count {n} (MOD supports 1-{self.MAX_CHANNELS}).")
+        if n > self.n_channels:
+            self.add_channel(n - self.n_channels)
+        while self.n_channels > n:
+            self.remove_channel(self.n_channels - 1)
+
+    def _tag_for_save(self) -> str:
+        """The format tag to write: the loaded one if it still names the channel count, else the usual one."""
+        if mod_tag_channels(self._magic) == self.n_channels:
+            return self._magic
+        if self.n_channels == 4:
+            return 'M.K.'
+        return f"{self.n_channels}CHN" if self.n_channels < 10 else f"{self.n_channels}CH"
 
     def clear_channel(self, channel: int):
         """
         Clears completely a specified channel in the entire song.
         WARNING: Don't use this as a way to mute channels, as it also removes global effects.
 
-        :param channel: The channel index to mute, 0 to 3.
+        :param channel: The 0-based channel index to clear.
         :return: None.
         """
-        if channel < 0 or channel >= MODSong.CHANNELS:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
 
         for p in range(len(self.patterns)):
             for r in range(MODSong.ROWS):
@@ -1447,8 +1502,8 @@ class MODSong(Song):
 
         :param channel: 0-based channel index.
         """
-        if channel < 0 or channel >= MODSong.CHANNELS:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
         for pat in self.patterns:
             pat.data[channel] = [Note(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
         self._on_mutation()
@@ -1514,8 +1569,8 @@ class MODSong(Song):
         if row < 0 or row >= MODSong.ROWS:
             raise IndexError(f"Invalid row index {row} (expected 0-63).")
 
-        if channel < 0 or channel >= MODSong.CHANNELS:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
 
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")

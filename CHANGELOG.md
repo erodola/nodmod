@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - `remove_unused_patterns()`, `remove_unused_instruments()` (XM, IT) and `remove_unused_samples()`: remove what the song does not use and renumber the rest and every reference to it; each returns the old-to-new mapping.
 - `set_volume_column(seq, channel, row, command, value)` writes named volume-column commands (`'vibrato_depth'`, `'panning'`, `'volume_slide_up'`, ...; see `Song.VOLUME_COLUMN_COMMANDS`) in XM and IT without touching the effect column.
 - `decode_effect` (and `iter_effects()`, and the new `song.decode_effect(text)`) also says what an effect does: `name` (as in `EFFECT_CODES`, e.g. `'vibrato'`; MOD/XM `Fxx` is `'speed'` or `'tempo'` by value, S3M/IT `DxF` / `DFy` fine slides, `S9x` surround or reverb) and `value`, with `format_named_effect(fmt, name, value)` writing the same text. Commands no helper writes have names too (`amiga_filter`, `coarse_panning`, `tempo_slide_up` / `_down`, ...).
+- Multi-channel MODs: files tagged `xCHN`, `xxCH`, `xxCN`, `TDZx`, `FLT8` (StarTrekker's split patterns), `OKTA`, `OCTA`, `CD61`, `CD81`, `M&K!` and `N.T.` load and save back with their tag; `MODSong.n_channels` is 1-32, and `add_channel` / `remove_channel` / `set_n_channels` change it. `probe_file` reports the channel count. Song lengths match OpenMPT's on the 15 multi-channel MODs of the test corpus.
 
 ### Fixed
 

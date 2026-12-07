@@ -60,7 +60,7 @@ def test_probe_unsupported_mod_magic(tmp_dir: str) -> None:
 
     with open(mod_path, "r+b") as handle:
         payload = bytearray(handle.read())
-        payload[1080:1084] = b"6CHN"
+        payload[1080:1084] = b"99CH"
         handle.seek(0)
         handle.write(payload)
         handle.truncate()
@@ -69,7 +69,7 @@ def test_probe_unsupported_mod_magic(tmp_dir: str) -> None:
     assert_true(res.detected_format == "mod", "unsupported MOD variant should still detect as mod")
     assert_true(res.supported is False, "unsupported MOD magic should be unsupported")
     assert_true(any("Unsupported MOD magic" in err for err in res.errors), "unsupported MOD magic reason missing")
-    assert_true(res.metadata.get("magic") == "6CHN", "probe metadata should expose MOD magic")
+    assert_true(res.metadata.get("magic") == "99CH", "probe metadata should expose MOD magic")
 
 
 def test_probe_unsupported_s3m_adlib(tmp_dir: str) -> None:

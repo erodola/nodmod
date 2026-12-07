@@ -177,6 +177,7 @@ The API is intentionally close to tracker structure rather than trying to hide i
 ## Format Notes
 
 - MOD notes reference samples directly.
+- MOD songs have 4 channels (ProTracker), or 1 to 32 in multi-channel modules tagged `xCHN`, `xxCH` / `xxCN`, `TDZx`, `FLT8`, `OKTA` / `OCTA`, `CD61` / `CD81` (written by FastTracker, TakeTracker, StarTrekker, Oktalyzer, Octalyser). `n_channels` gives the count, and `add_channel` / `remove_channel` / `set_n_channels` change it. A file is saved with the tag it was loaded with as long as that tag still names the channel count; otherwise 4 channels are saved as `M.K.` and others as `6CHN`, `12CH`, and so on. ProTracker itself plays only 4-channel modules.
 - MOD read APIs (`get_note`, `iter_cells`, `iter_rows`, `get_used_samples`) resolve sample-memory semantics by default: note rows with sample `00` inherit the last latched sample in the same channel.
 - In MOD, sample-only rows (sample set with empty note) are valid and update that channel's latched sample for later note rows.
 - MOD sample slots expose loop safety helpers (`Sample.validate_loop`, `Sample.sanitize_loop`, `MODSong.validate_samples`, `MODSong.sanitize_samples`) and `save(..., validate_samples=True)` for strict pre-save validation.

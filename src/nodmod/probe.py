@@ -8,11 +8,25 @@ from dataclasses import dataclass
 
 __all__ = ['ProbeResult', 'detect_format', 'probe_file']
 
+# Tags (bytes 1080-1083) with a fixed channel count. Others name the count:
+# xCHN (1-9 channels), xxCH / xxCN (10-32), TDZx (1-9).
 _MOD_MAGIC_CHANNELS = {
-    'M.K.': 4,
-    'M!K!': 4,
-    'FLT4': 4,
+    'M.K.': 4, 'M!K!': 4, 'M&K!': 4, 'N.T.': 4, 'FLT4': 4,   # ProTracker, NoiseTracker, StarTrekker
+    'FLT8': 8, 'OKTA': 8, 'OCTA': 8, 'CD81': 8, 'CD61': 6,   # StarTrekker 8-channel, Oktalyzer, Octalyser
 }
+
+
+def mod_tag_channels(tag: str) -> int | None:
+    """Return the channel count a MOD format tag gives, or None if it is not a MOD tag nodmod loads."""
+    if tag in _MOD_MAGIC_CHANNELS:
+        return _MOD_MAGIC_CHANNELS[tag]
+    if len(tag) == 4 and tag[0].isdigit() and tag[1:] == 'CHN' and tag[0] != '0':
+        return int(tag[0])
+    if len(tag) == 4 and tag[:2].isdigit() and tag[2:] in ('CH', 'CN') and 10 <= int(tag[:2]) <= 32:
+        return int(tag[:2])
+    if len(tag) == 4 and tag[:3] == 'TDZ' and tag[3].isdigit() and tag[3] != '0':
+        return int(tag[3])
+    return None
 
 
 @dataclass(frozen=True)
@@ -89,13 +103,14 @@ def _probe_mod(path: str, data: bytes) -> ProbeResult:
     metadata['song_length'] = song_length
     metadata['restart_raw'] = restart_raw
     metadata['max_pattern_index'] = max_pattern_index
-    metadata['n_channels'] = _MOD_MAGIC_CHANNELS.get(magic)
+    metadata['n_channels'] = mod_tag_channels(magic)
 
     if song_length > 128:
         errors.append(f"Invalid MOD song length {song_length} (expected 0-128).")
-    if magic not in _MOD_MAGIC_CHANNELS:
+    if mod_tag_channels(magic) is None:
         errors.append(
-            f"Unsupported MOD magic {magic!r}. Supported magics: {', '.join(sorted(_MOD_MAGIC_CHANNELS.keys()))}."
+            f"Unsupported MOD magic {magic!r}. Supported: {', '.join(sorted(_MOD_MAGIC_CHANNELS))}, "
+            "xCHN, xxCH, xxCN and TDZx."
         )
     if song_length == 0:
         warnings.append("MOD song length is 0.")

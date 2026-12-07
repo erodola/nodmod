@@ -45,7 +45,7 @@ def test_load_song_unsupported_variant(tmp_dir: str) -> None:
 
     with open(mod_path, "r+b") as handle:
         payload = bytearray(handle.read())
-        payload[1080:1084] = b"6CHN"
+        payload[1080:1084] = b"99CH"
         handle.seek(0)
         handle.write(payload)
         handle.truncate()

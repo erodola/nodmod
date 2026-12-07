@@ -176,9 +176,15 @@ def test_mod_random_edit_stress() -> None:
 
 def test_mod_channel_ops() -> None:
     song = MODSong()
-    assert_raises_msg(NotImplementedError, "fixed 4 channels", song.add_channel, 1)
-    assert_raises_msg(NotImplementedError, "fixed 4 channels", song.remove_channel, 0)
+    song.add_channel(2)
+    assert_true(song.n_channels == 6 and song.patterns[0].n_channels == 6, "6 channels")
+    song.remove_channel(0)
+    song.set_n_channels(10)
+    assert_true(song.n_channels == 10 and song._tag_for_save() == "10CH", "10CH")
+    song.set_n_channels(4)
+    assert_true(song._tag_for_save() == "M.K.", "back to M.K.")
     assert_raises_msg(ValueError, "channel count", song.add_channel, 0)
+    assert_raises_msg(ValueError, "Too many channels", song.add_channel, 29)
 
 
 
