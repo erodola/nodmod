@@ -2,6 +2,8 @@
 
 import array
 import copy
+import itertools
+import sys
 import warnings
 
 from .song import Song, _effect_helper
@@ -85,6 +87,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         # Each Instrument can contain multiple Sample objects
         self.instruments: list[Instrument] = []
         self.n_instruments = 0  # Number from header (includes empty instruments)
+        # Problems found while loading a damaged file (parts that are missing or cut short).
+        self.load_warnings: list[str] = []
         
         # XM header fields (needed for file re-saving)
         self.tracker_name = ""     # Name of tracker that created the file
@@ -601,6 +605,35 @@ class XMSong(InstrumentMemoryMixin, Song):
             print('done.')
 
     @staticmethod
+    def _range_text(kind: str, first: int, last: int) -> str:
+        """Return e.g. ``'pattern 3 is'`` or ``'patterns 3-7 are'`` for load warnings."""
+        return f"{kind} {first} is" if first == last else f"{kind}s {first}-{last} are"
+
+    @staticmethod
+    def _decode_delta_samples(raw: bytes, length: int, is_16bit: bool) -> array.array:
+        """Decode XM sample data: each value is stored as the difference from the previous one.
+
+        ``length`` is the size in bytes the header gives; bytes missing from
+        ``raw`` (a file cut short) decode as silence.
+        """
+        if is_16bit:
+            deltas = array.array('h', raw[:len(raw) // 2 * 2])
+            if sys.byteorder == 'big':
+                deltas.byteswap()  # stored little-endian
+            out = array.array('h', (((v + 0x8000) & 0xFFFF) - 0x8000 for v in itertools.accumulate(deltas)))
+            out.extend([0] * (length // 2 - len(out)))
+        else:
+            out = array.array('b', (((v + 0x80) & 0xFF) - 0x80 for v in itertools.accumulate(array.array('b', raw))))
+            out.extend([0] * (length - len(out)))
+        return out
+
+    def _empty_pattern(self, n_rows: int) -> Pattern:
+        """Return a pattern of empty XM cells with the song's channel count."""
+        pat = Pattern(n_rows, self.n_channels)
+        pat.data = [[XMNote() for _ in range(n_rows)] for _ in range(self.n_channels)]
+        return pat
+
+    @staticmethod
     def _padding_byte(field: bytes) -> int:
         """Return the byte that pads a fixed-width text field: 0x00 if it ends in zeros, else a space."""
         return 0x00 if field.endswith(b'\x00') else 0x20
@@ -614,19 +647,22 @@ class XMSong(InstrumentMemoryMixin, Song):
         :return: None.
         """
         self._on_mutation()  # loading replaces all pattern data
+        self.load_warnings = []
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
         with (open(fname, 'rb') as xm_file):
 
             data = bytearray(xm_file.read())
+            if len(data) < 80:
+                raise NotImplementedError(f"Invalid XM file (truncated header, {len(data)} bytes).")
 
             # ----------------------------
             # Load fixed-size header data
             # ----------------------------
 
             header = data[:60]
-            magic_string = header[:17].decode('ascii')
+            magic_string = header[:17].decode('latin-1')
 
             if magic_string != "Extended Module: ":  # non-standard xm file
                 raise NotImplementedError(f"Not an XM module. Magic string: {magic_string}.")
@@ -652,14 +688,17 @@ class XMSong(InstrumentMemoryMixin, Song):
 
             # Header size (4 bytes at offset 60) - relative to offset 60, not file start
             header_size = int.from_bytes(data[60:64], byteorder='little', signed=False)
+            if len(data) < 60 + header_size:
+                raise NotImplementedError("Invalid XM file (truncated header).")
 
             # song restart position (where to loop back to)
             self.song_restart = int.from_bytes(data[66:68], byteorder='little', signed=False)
 
             # number of channels
-            self.n_channels = int.from_bytes(data[68:70], byteorder='little', signed=False)
-            if self.n_channels > 32:
-                raise NotImplementedError(f"Too many channels: {self.n_channels} (XM supports 1-32).")
+            n_channels = int.from_bytes(data[68:70], byteorder='little', signed=False)
+            if not 1 <= n_channels <= 32:
+                raise NotImplementedError(f"Invalid XM channel count {n_channels} (XM supports 1-32).")
+            self.n_channels = n_channels
 
             # number of instruments (note : some instruments may be empty)
             self.n_instruments = int.from_bytes(data[72:74], byteorder='little', signed=False)
@@ -682,6 +721,8 @@ class XMSong(InstrumentMemoryMixin, Song):
 
             # song length in patterns
             song_length = int.from_bytes(data[64:66], byteorder='little', signed=False)
+            if song_length > 256 or 80 + song_length > len(data):
+                raise NotImplementedError(f"Invalid XM order list length {song_length}.")
 
             self.pattern_seq = [0] * song_length
             for p in range(song_length):
@@ -872,108 +913,80 @@ class XMSong(InstrumentMemoryMixin, Song):
             cur_pat_idx = 0
 
             for p in range(n_unique_patterns):
+                if cur_pat_idx + 9 > len(pattern_data):
+                    # The file ends before this pattern: it and the rest are empty.
+                    self.load_warnings.append(
+                        f"The file ends before pattern {p}; {self._range_text('pattern', p, n_unique_patterns - 1)} empty.")
+                    for _ in range(p, n_unique_patterns):
+                        self.patterns.append(self._empty_pattern(64))
+                    break
 
-                if pattern_data[cur_pat_idx:cur_pat_idx + 4][0] != 9:
-                    raise NotImplementedError(f"Unsupported pattern header length {pattern_data[cur_pat_idx:cur_pat_idx + 4][0]} (expected 9).")
-
-                if pattern_data[cur_pat_idx+4] != 0:
+                # Header: length (4 bytes, normally 9), packing type, row count, packed size.
+                header_len = int.from_bytes(pattern_data[cur_pat_idx:cur_pat_idx + 4], byteorder='little', signed=False)
+                if not 9 <= header_len <= len(pattern_data) - cur_pat_idx:
+                    raise NotImplementedError(f"Invalid XM pattern header length {header_len} in pattern {p}.")
+                if pattern_data[cur_pat_idx + 4] != 0:
                     raise NotImplementedError("Unsupported packing type (expected 0).")
 
-                n_rows = int.from_bytes(pattern_data[cur_pat_idx+5:cur_pat_idx+7], byteorder='little', signed=False)
-
+                # A row count of 0 means 64 (FT2 and OpenMPT read it so).
+                n_rows = int.from_bytes(pattern_data[cur_pat_idx+5:cur_pat_idx+7], byteorder='little', signed=False) or 64
                 # each pattern has a different size in bytes due to packing
                 pattern_data_size = int.from_bytes(pattern_data[cur_pat_idx+7:cur_pat_idx+9], byteorder='little', signed=False)
 
-                pat = Pattern(n_rows, self.n_channels)
+                pat = self._empty_pattern(n_rows)
+                chunk_start = cur_pat_idx + header_len  # longer headers: skip the extra bytes, as OpenMPT does
+                chunk_end = chunk_start + pattern_data_size
+                if chunk_end > len(pattern_data):
+                    self.load_warnings.append(f"The file ends inside pattern {p}; the rest of it is empty.")
+                chunk = pattern_data[chunk_start:chunk_end]
+                pos = 0
 
-                # Handle empty patterns (packed_size == 0 means no note data)
-                if pattern_data_size == 0:
-                    # Initialize all notes as empty XMNote objects
+                def next_byte() -> int:
+                    # Bytes past the packed size read as 0, as in FT2 and OpenMPT.
+                    nonlocal pos
+                    value = chunk[pos] if pos < len(chunk) else 0
+                    pos += 1
+                    return value
+
+                # Cells are stored row by row: every channel of row 0, then row 1, ...
+                # Each starts with a byte: with bit 7 set, it says which fields follow
+                # (bit 0 note, 1 instrument, 2 volume, 3 effect, 4 parameter); otherwise
+                # it is the note and all four other fields follow.
+                for r in range(n_rows):
                     for c in range(self.n_channels):
-                        for r in range(n_rows):
-                            pat.data[c][r] = XMNote()
-                    self.patterns.append(pat)
-                    cur_pat_idx += 9  # Skip pattern header only
-                    continue
+                        if pos >= len(chunk):
+                            break
+                        packed_byte = next_byte()
+                        if packed_byte & 0x80:
+                            flags = packed_byte
+                            note_byte = next_byte() if flags & 0x01 else None
+                        else:
+                            flags = 0x1E
+                            note_byte = packed_byte
+                        period = get_period(note_byte, p, r, c) if note_byte is not None else ''
+                        instrument = get_instrument(next_byte(), p, r, c) if flags & 0x02 else 0
+                        volume_cmd, volume_val = get_volume(next_byte()) if flags & 0x04 else ('', -1)
+                        effect = get_efx_type(next_byte(), p, r, c) if flags & 0x08 else ''
+                        if flags & 0x10:
+                            param_byte = next_byte()
+                            if effect == '' and not flags & 0x08:
+                                effect = '0'  # a parameter without an effect byte is arpeggio
+                            if effect != '':
+                                effect = f"{effect}{get_efx_param(effect, param_byte)}"
+                        elif effect != '':
+                            # Packed cells may omit a zero parameter byte (FT2 and nodmod's
+                            # own writer do). Normalize to the canonical 3-char form, e.g. 'C00'.
+                            effect = f"{effect}{get_efx_param(effect, 0)}"
 
-                # Read the pattern data byte by byte.
-                # Notes are stored row-wise: first all notes across all channels for row 0, then row 1, etc.
-
-                c = 0
-                r = 0
-
-                byte_idx = cur_pat_idx + 9
-                while True:
-
-                    packed_byte = pattern_data[byte_idx]
-
-                    instrument = 0
-                    effect = ''
-                    period = ''
-                    volume_cmd = ''
-                    volume_val = -1
-
-                    is_packed = packed_byte & 0x80  # MSB is set
-
-                    if is_packed:
-                        if packed_byte & 0x01:
-                            byte_idx += 1
-                            period = get_period(pattern_data[byte_idx], p, r, c)
-                    elif not is_packed:
-                        period = get_period(packed_byte, p, r, c)
-
-                    if not is_packed or (is_packed and packed_byte & 0x02):
-                        byte_idx += 1
-                        instrument = get_instrument(pattern_data[byte_idx], p, r, c)
-
-                    if not is_packed or (is_packed and packed_byte & 0x04):
-                        byte_idx += 1
-                        volume_cmd, volume_val = get_volume(pattern_data[byte_idx])
-
-                    has_effect_byte = not is_packed or (is_packed and packed_byte & 0x08)
-                    if has_effect_byte:
-                        byte_idx += 1
-                        effect = get_efx_type(pattern_data[byte_idx], p, r, c)
-
-                    if not is_packed or (is_packed and packed_byte & 0x10):
-                        byte_idx += 1
-                        # If we have a param but no effect type, use effect type 0 (arpeggio)
-                        # But only if we didn't just ignore a non-standard effect
-                        if effect == '' and not has_effect_byte:
-                            # No effect byte was present, but param is - use arpeggio
-                            effect = '0'
-                        if effect != '':
-                            effect = f"{effect}{get_efx_param(effect, pattern_data[byte_idx])}"
-                    elif effect != '':
-                        # Packed cells may omit a zero parameter byte (FT2 and nodmod's
-                        # own writer do). Normalize to the canonical 3-char form, e.g. 'C00'.
-                        effect = f"{effect}{get_efx_param(effect, 0)}"
-
-                    # Create XM note with all parsed data
-                    note = XMNote()
-                    note.instrument_idx = instrument
-                    note.period = period
-                    note.effect = effect
-                    note.vol_cmd = volume_cmd
-                    note.vol_val = volume_val
-                    
-                    pat.data[c][r] = note
-
-                    # move to the next note (next channel or row)
-                    byte_idx += 1
-
-                    c += 1  # move to the next channel
-                    if c == self.n_channels:
-                        c = 0
-                        r += 1
-
-                    if byte_idx == cur_pat_idx + 9 + pattern_data_size:
-                        break  # next pattern
+                        note = pat.data[c][r]
+                        note.instrument_idx = instrument
+                        note.period = period
+                        note.effect = effect
+                        note.vol_cmd = volume_cmd
+                        note.vol_val = volume_val
 
                 self.patterns.append(pat)
-
-                # next pattern
-                cur_pat_idx += 9 + pattern_data_size
+                cur_pat_idx += header_len + pattern_data_size
 
             # ----------------------------
             # Load instrument data
@@ -986,245 +999,224 @@ class XMSong(InstrumentMemoryMixin, Song):
             cur_inst_idx = 0
             
             for i in range(self.n_instruments):
-                # Read instrument header size (4 bytes)
-                inst_header_size = int.from_bytes(
-                    instrument_data[cur_inst_idx:cur_inst_idx + 4], 
-                    byteorder='little', signed=False
-                )
-                
-                # Store original header size for round-trip saving
-                self.instruments[i]._header_size = inst_header_size
-                
-                # Instrument name (22 bytes at offset +4)
-                name_bytes = instrument_data[cur_inst_idx + 4:cur_inst_idx + 26]
-                self.instruments[i].name = name_bytes.decode('latin-1').rstrip('\x00')
-                
-                # Instrument type at offset +26 (officially "always 0", but often random)
-                self.instruments[i]._type = instrument_data[cur_inst_idx + 26]
-                
-                # Number of samples in this instrument (2 bytes at offset +27)
-                n_samples = int.from_bytes(
-                    instrument_data[cur_inst_idx + 27:cur_inst_idx + 29], 
-                    byteorder='little', signed=False
-                )
-                
-                if verbose:
-                    print(f"Instrument {i + 1}: '{self.instruments[i].name}' ({n_samples} samples)")
-                
-                # Total bytes to skip for this instrument (header + sample headers + sample data)
-                total_inst_size = inst_header_size
-                
-                if n_samples > 0:
-                    # Extended header follows (starting at offset +29)
-                    ext_offset = cur_inst_idx + 29
-                    
-                    # Sample header size (4 bytes) - size of each sample header that follows
-                    sample_header_size = int.from_bytes(
-                        instrument_data[ext_offset:ext_offset + 4], 
+                if cur_inst_idx + 29 > len(instrument_data):
+                    self.load_warnings.append(
+                        f"The file ends before instrument {i + 1}; {self._range_text('instrument', i + 1, self.n_instruments)} empty.")
+                    break
+                try:
+                    # Read instrument header size (4 bytes)
+                    inst_header_size = int.from_bytes(
+                        instrument_data[cur_inst_idx:cur_inst_idx + 4], 
                         byteorder='little', signed=False
                     )
-                    
-                    # Internal 0-based sample_map for note indices 0-95 (96 bytes at offset +33)
-                    sample_map_bytes = instrument_data[ext_offset + 4:ext_offset + 100]
-                    self.instruments[i].sample_map = list(sample_map_bytes)
-                    
-                    # Volume envelope points (48 bytes at offset +129)
-                    # Each point is 2 words (4 bytes): frame (X), value (Y)
-                    vol_env_bytes = instrument_data[ext_offset + 100:ext_offset + 148]
-                    
-                    # Panning envelope points (48 bytes at offset +177)
-                    pan_env_bytes = instrument_data[ext_offset + 148:ext_offset + 196]
-                    
-                    # Number of volume points (1 byte at offset +225)
-                    n_vol_points = instrument_data[ext_offset + 196]
-                    
-                    # Number of panning points (1 byte at offset +226)
-                    n_pan_points = instrument_data[ext_offset + 197]
-                    
-                    # Parse volume envelope points
-                    for p in range(n_vol_points):
-                        frame = int.from_bytes(vol_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
-                        value = int.from_bytes(vol_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
-                        self.instruments[i].volume_envelope.append(EnvelopePoint(frame, value))
-                    
-                    # Parse panning envelope points
-                    for p in range(n_pan_points):
-                        frame = int.from_bytes(pan_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
-                        value = int.from_bytes(pan_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
-                        self.instruments[i].panning_envelope.append(EnvelopePoint(frame, value))
-                    
-                    # Envelope control points (offsets +227 to +232)
-                    self.instruments[i].volume_sustain_point = instrument_data[ext_offset + 198]
-                    self.instruments[i].volume_loop_start = instrument_data[ext_offset + 199]
-                    self.instruments[i].volume_loop_end = instrument_data[ext_offset + 200]
-                    self.instruments[i].panning_sustain_point = instrument_data[ext_offset + 201]
-                    self.instruments[i].panning_loop_start = instrument_data[ext_offset + 202]
-                    self.instruments[i].panning_loop_end = instrument_data[ext_offset + 203]
-                    
-                    # Envelope types (offset +233, +234)
-                    # bit 0: On, bit 1: Sustain, bit 2: Loop
-                    self.instruments[i].volume_type = instrument_data[ext_offset + 204]
-                    self.instruments[i].panning_type = instrument_data[ext_offset + 205]
-                    
-                    # Vibrato settings (offsets +235 to +238)
-                    self.instruments[i].vibrato_type = instrument_data[ext_offset + 206]
-                    self.instruments[i].vibrato_sweep = instrument_data[ext_offset + 207]
-                    self.instruments[i].vibrato_depth = instrument_data[ext_offset + 208]
-                    self.instruments[i].vibrato_rate = instrument_data[ext_offset + 209]
-                    
-                    # Volume fadeout (2 bytes at offset +239)
-                    self.instruments[i].volume_fadeout = int.from_bytes(
-                        instrument_data[ext_offset + 210:ext_offset + 212], 
+                
+                    # Store original header size for round-trip saving
+                    self.instruments[i]._header_size = inst_header_size
+                
+                    # Instrument name (22 bytes at offset +4)
+                    name_bytes = instrument_data[cur_inst_idx + 4:cur_inst_idx + 26]
+                    self.instruments[i].name = name_bytes.decode('latin-1').rstrip('\x00')
+                
+                    # Instrument type at offset +26 (officially "always 0", but often random)
+                    self.instruments[i]._type = instrument_data[cur_inst_idx + 26]
+                
+                    # Number of samples in this instrument (2 bytes at offset +27)
+                    n_samples = int.from_bytes(
+                        instrument_data[cur_inst_idx + 27:cur_inst_idx + 29], 
                         byteorder='little', signed=False
                     )
+                
+                    if verbose:
+                        print(f"Instrument {i + 1}: '{self.instruments[i].name}' ({n_samples} samples)")
+                
+                    # Total bytes to skip for this instrument (header + sample headers + sample data)
+                    total_inst_size = inst_header_size
+                
+                    if n_samples > 0:
+                        # Extended header follows (starting at offset +29)
+                        ext_offset = cur_inst_idx + 29
+                    
+                        # Sample header size (4 bytes) - size of each sample header that follows
+                        sample_header_size = int.from_bytes(
+                            instrument_data[ext_offset:ext_offset + 4], 
+                            byteorder='little', signed=False
+                        )
+                    
+                        # Internal 0-based sample_map for note indices 0-95 (96 bytes at offset +33)
+                        sample_map_bytes = instrument_data[ext_offset + 4:ext_offset + 100]
+                        self.instruments[i].sample_map = list(sample_map_bytes)
+                    
+                        # Volume envelope points (48 bytes at offset +129)
+                        # Each point is 2 words (4 bytes): frame (X), value (Y)
+                        vol_env_bytes = instrument_data[ext_offset + 100:ext_offset + 148]
+                    
+                        # Panning envelope points (48 bytes at offset +177)
+                        pan_env_bytes = instrument_data[ext_offset + 148:ext_offset + 196]
+                    
+                        # Number of volume points (1 byte at offset +225)
+                        n_vol_points = instrument_data[ext_offset + 196]
+                    
+                        # Number of panning points (1 byte at offset +226)
+                        n_pan_points = instrument_data[ext_offset + 197]
+                    
+                        # Parse volume envelope points
+                        for p in range(n_vol_points):
+                            frame = int.from_bytes(vol_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
+                            value = int.from_bytes(vol_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
+                            self.instruments[i].volume_envelope.append(EnvelopePoint(frame, value))
+                    
+                        # Parse panning envelope points
+                        for p in range(n_pan_points):
+                            frame = int.from_bytes(pan_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
+                            value = int.from_bytes(pan_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
+                            self.instruments[i].panning_envelope.append(EnvelopePoint(frame, value))
+                    
+                        # Envelope control points (offsets +227 to +232)
+                        self.instruments[i].volume_sustain_point = instrument_data[ext_offset + 198]
+                        self.instruments[i].volume_loop_start = instrument_data[ext_offset + 199]
+                        self.instruments[i].volume_loop_end = instrument_data[ext_offset + 200]
+                        self.instruments[i].panning_sustain_point = instrument_data[ext_offset + 201]
+                        self.instruments[i].panning_loop_start = instrument_data[ext_offset + 202]
+                        self.instruments[i].panning_loop_end = instrument_data[ext_offset + 203]
+                    
+                        # Envelope types (offset +233, +234)
+                        # bit 0: On, bit 1: Sustain, bit 2: Loop
+                        self.instruments[i].volume_type = instrument_data[ext_offset + 204]
+                        self.instruments[i].panning_type = instrument_data[ext_offset + 205]
+                    
+                        # Vibrato settings (offsets +235 to +238)
+                        self.instruments[i].vibrato_type = instrument_data[ext_offset + 206]
+                        self.instruments[i].vibrato_sweep = instrument_data[ext_offset + 207]
+                        self.instruments[i].vibrato_depth = instrument_data[ext_offset + 208]
+                        self.instruments[i].vibrato_rate = instrument_data[ext_offset + 209]
+                    
+                        # Volume fadeout (2 bytes at offset +239)
+                        self.instruments[i].volume_fadeout = int.from_bytes(
+                            instrument_data[ext_offset + 210:ext_offset + 212], 
+                            byteorder='little', signed=False
+                        )
 
-                    # ----------------------------
-                    # Load sample data
-                    # ----------------------------
+                        # ----------------------------
+                        # Load sample data
+                        # ----------------------------
                     
-                    # Pre-allocate sample slots for this instrument
-                    self.instruments[i].samples = [XMSample() for _ in range(n_samples)]
+                        # Pre-allocate sample slots for this instrument
+                        self.instruments[i].samples = [XMSample() for _ in range(n_samples)]
                     
-                    # Calculate total size: instrument header + all sample headers + all sample data
-                    # Sample headers follow the instrument header
-                    # Sample data follows all sample headers
-                    sample_headers_start = cur_inst_idx + inst_header_size
-                    total_sample_data_size = 0
+                        # Calculate total size: instrument header + all sample headers + all sample data
+                        # Sample headers follow the instrument header
+                        # Sample data follows all sample headers
+                        sample_headers_start = cur_inst_idx + inst_header_size
+                        total_sample_data_size = 0
                     
-                    # First pass: read all sample headers and calculate total data size
-                    sample_lengths = []  # Store lengths for second pass
-                    sample_is_16bit = []  # Store bit depth for second pass
+                        # First pass: read all sample headers and calculate total data size
+                        sample_lengths = []  # Store lengths for second pass
+                        sample_is_16bit = []  # Store bit depth for second pass
                     
-                    for s in range(n_samples):
-                        sample_hdr_offset = sample_headers_start + s * sample_header_size
+                        for s in range(n_samples):
+                            sample_hdr_offset = sample_headers_start + s * sample_header_size
                         
-                        # Sample length in bytes (4 bytes at offset 0)
-                        sample_length = int.from_bytes(
-                            instrument_data[sample_hdr_offset:sample_hdr_offset + 4],
-                            byteorder='little', signed=False
-                        )
+                            # Sample length in bytes (4 bytes at offset 0)
+                            sample_length = int.from_bytes(
+                                instrument_data[sample_hdr_offset:sample_hdr_offset + 4],
+                                byteorder='little', signed=False
+                            )
                         
-                        # Loop start in bytes (4 bytes at offset 4)
-                        loop_start = int.from_bytes(
-                            instrument_data[sample_hdr_offset + 4:sample_hdr_offset + 8],
-                            byteorder='little', signed=False
-                        )
+                            # Loop start in bytes (4 bytes at offset 4)
+                            loop_start = int.from_bytes(
+                                instrument_data[sample_hdr_offset + 4:sample_hdr_offset + 8],
+                                byteorder='little', signed=False
+                            )
                         
-                        # Loop length in bytes (4 bytes at offset 8)
-                        loop_length = int.from_bytes(
-                            instrument_data[sample_hdr_offset + 8:sample_hdr_offset + 12],
-                            byteorder='little', signed=False
-                        )
+                            # Loop length in bytes (4 bytes at offset 8)
+                            loop_length = int.from_bytes(
+                                instrument_data[sample_hdr_offset + 8:sample_hdr_offset + 12],
+                                byteorder='little', signed=False
+                            )
                         
-                        # Volume (1 byte at offset 12)
-                        volume = instrument_data[sample_hdr_offset + 12]
+                            # Volume (1 byte at offset 12)
+                            volume = instrument_data[sample_hdr_offset + 12]
                         
-                        # Finetune (1 signed byte at offset 13, -128 to +127)
-                        finetune = instrument_data[sample_hdr_offset + 13]
-                        if finetune > 127:
-                            finetune -= 256  # Convert to signed
+                            # Finetune (1 signed byte at offset 13, -128 to +127)
+                            finetune = instrument_data[sample_hdr_offset + 13]
+                            if finetune > 127:
+                                finetune -= 256  # Convert to signed
                         
-                        # Sample type (1 byte at offset 14)
-                        # Bits 0-1: loop type (0=none, 1=forward, 2=ping-pong)
-                        # Bit 4: 16-bit sample
-                        sample_type = instrument_data[sample_hdr_offset + 14]
-                        loop_type = sample_type & 0x03
-                        is_16bit = bool(sample_type & 0x10)
+                            # Sample type (1 byte at offset 14)
+                            # Bits 0-1: loop type (0=none, 1=forward, 2=ping-pong)
+                            # Bit 4: 16-bit sample
+                            sample_type = instrument_data[sample_hdr_offset + 14]
+                            loop_type = sample_type & 0x03
+                            is_16bit = bool(sample_type & 0x10)
                         
-                        # Panning (1 byte at offset 15, 0-255)
-                        panning = instrument_data[sample_hdr_offset + 15]
+                            # Panning (1 byte at offset 15, 0-255)
+                            panning = instrument_data[sample_hdr_offset + 15]
                         
-                        # Relative note (1 signed byte at offset 16, -96 to +95)
-                        relative_note = instrument_data[sample_hdr_offset + 16]
-                        if relative_note > 127:
-                            relative_note -= 256  # Convert to signed
+                            # Relative note (1 signed byte at offset 16, -96 to +95)
+                            relative_note = instrument_data[sample_hdr_offset + 16]
+                            if relative_note > 127:
+                                relative_note -= 256  # Convert to signed
                         
-                        # Reserved byte at offset 17 (used by ModPlug for ADPCM indicator)
-                        # Store for byte-perfect round-trip
-                        reserved = instrument_data[sample_hdr_offset + 17]
+                            # Reserved byte at offset 17 (used by ModPlug for ADPCM indicator)
+                            # Store for byte-perfect round-trip
+                            reserved = instrument_data[sample_hdr_offset + 17]
                         
-                        # Sample name (22 bytes at offset 18)
-                        sample_name = instrument_data[sample_hdr_offset + 18:sample_hdr_offset + 40]
+                            # Sample name (22 bytes at offset 18)
+                            sample_name = instrument_data[sample_hdr_offset + 18:sample_hdr_offset + 40]
                         
-                        # Store sample metadata
-                        sample = self.instruments[i].samples[s]
-                        sample.name = sample_name.decode('latin-1').rstrip('\x00')
-                        sample.volume = volume
-                        sample.finetune = finetune
-                        sample.panning = panning
-                        sample.relative_note = relative_note
-                        sample._reserved = reserved
-                        sample.loop_type = loop_type
-                        sample.is_16bit = is_16bit
+                            # Store sample metadata
+                            sample = self.instruments[i].samples[s]
+                            sample.name = sample_name.decode('latin-1').rstrip('\x00')
+                            sample.volume = volume
+                            sample.finetune = finetune
+                            sample.panning = panning
+                            sample.relative_note = relative_note
+                            sample._reserved = reserved
+                            sample.loop_type = loop_type
+                            sample.is_16bit = is_16bit
                         
-                        # Convert loop values from bytes to samples
-                        if is_16bit:
-                            sample.repeat_point = loop_start // 2
-                            sample.repeat_len = loop_length // 2
-                        else:
-                            sample.repeat_point = loop_start
-                            sample.repeat_len = loop_length
+                            # Convert loop values from bytes to samples
+                            if is_16bit:
+                                sample.repeat_point = loop_start // 2
+                                sample.repeat_len = loop_length // 2
+                            else:
+                                sample.repeat_point = loop_start
+                                sample.repeat_len = loop_length
                         
-                        sample_lengths.append(sample_length)
-                        sample_is_16bit.append(is_16bit)
-                        total_sample_data_size += sample_length
+                            sample_lengths.append(sample_length)
+                            sample_is_16bit.append(is_16bit)
+                            total_sample_data_size += sample_length
                     
-                    # Second pass: read sample data (comes after all sample headers)
-                    sample_data_start = sample_headers_start + n_samples * sample_header_size
-                    sample_data_offset = 0
+                        # Second pass: read sample data (comes after all sample headers)
+                        sample_data_start = sample_headers_start + n_samples * sample_header_size
+                        sample_data_offset = 0
                     
-                    for s in range(n_samples):
-                        sample = self.instruments[i].samples[s]
-                        sample_length = sample_lengths[s]
-                        is_16bit = sample_is_16bit[s]
+                        for s in range(n_samples):
+                            sample = self.instruments[i].samples[s]
+                            sample_length = sample_lengths[s]
+                            is_16bit = sample_is_16bit[s]
                         
-                        if sample_length == 0:
-                            continue
+                            if sample_length == 0:
+                                continue
                         
-                        raw_data = instrument_data[
-                            sample_data_start + sample_data_offset:
-                            sample_data_start + sample_data_offset + sample_length
-                        ]
-                        
-                        # Decode delta-encoded sample data
-                        if is_16bit:
-                            # 16-bit samples: signed 16-bit integers, little-endian
-                            n_samples_count = sample_length // 2
-                            sample.waveform = array.array('h')  # signed short
-                            old = 0
-                            for j in range(n_samples_count):
-                                # Read little-endian signed 16-bit value
-                                delta = int.from_bytes(
-                                    raw_data[j * 2:j * 2 + 2],
-                                    byteorder='little', signed=True
-                                )
-                                new_val = (old + delta) & 0xFFFF
-                                # Convert to signed
-                                if new_val > 32767:
-                                    new_val -= 65536
-                                sample.waveform.append(new_val)
-                                old = new_val
-                        else:
-                            # 8-bit samples: signed bytes
-                            sample.waveform = array.array('b')  # signed byte
-                            old = 0
-                            for j in range(sample_length):
-                                delta = raw_data[j]
-                                if delta > 127:
-                                    delta -= 256  # Convert to signed
-                                new_val = (old + delta) & 0xFF
-                                # Convert to signed for storage
-                                if new_val > 127:
-                                    new_val -= 256
-                                sample.waveform.append(new_val)
-                                old = new_val & 0xFF  # Keep as unsigned for delta calc
-                        
-                        sample_data_offset += sample_length
+                            data_start = sample_data_start + sample_data_offset
+                            raw_data = bytes(instrument_data[data_start:data_start + sample_length])
+                            if len(raw_data) < sample_length:
+                                self.load_warnings.append(
+                                    f"Sample {s + 1} of instrument {i + 1} is cut short by the end of the file; "
+                                    "the missing part is silent.")
+                            sample.waveform = self._decode_delta_samples(raw_data, sample_length, is_16bit)
+                            sample_data_offset += sample_length
                     
-                    total_inst_size = inst_header_size + n_samples * sample_header_size + total_sample_data_size
+                        total_inst_size = inst_header_size + n_samples * sample_header_size + total_sample_data_size
                 
-                # Move to next instrument
-                cur_inst_idx += total_inst_size
+                    # Move to next instrument
+                    cur_inst_idx += total_inst_size
+                except IndexError:
+                    self.instruments[i] = Instrument()
+                    self.load_warnings.append(
+                        f"The file ends inside instrument {i + 1}; {self._range_text('instrument', i + 1, self.n_instruments)} empty.")
+                    break
 
         if verbose:
             print('done.')
