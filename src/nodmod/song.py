@@ -587,7 +587,12 @@ class Song(ABC):
     def _ascii_pattern_entries(self, sequence_only: bool) -> list[tuple[int | None, int]]:
         """Build pattern references for ASCII rendering."""
         if sequence_only:
-            return [(seq_idx, pat_idx) for seq_idx, pat_idx in enumerate(self.pattern_seq)]
+            # Order entries without a stored pattern are skipped, as in iter_cells()/iter_rows().
+            return [
+                (seq_idx, pat_idx)
+                for seq_idx, pat_idx in enumerate(self.pattern_seq)
+                if 0 <= pat_idx < len(self.patterns)
+            ]
         return [(None, pat_idx) for pat_idx in range(len(self.patterns))]
 
     def to_ascii(self, *, sequence_only: bool = True, include_headers: bool = False) -> str:
