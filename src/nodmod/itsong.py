@@ -832,6 +832,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         self._check_range("C-5 speed", c5speed, 1, 9_999_999)
         self.get_sample(sample_idx).c5speed = c5speed
 
+    def get_sample_rate(self, sample_idx: int) -> int:
+        """Return the playback rate in Hz of the note ``C-5`` for a sample (its C5 speed)."""
+        return self.get_sample(sample_idx).c5speed
+
     @staticmethod
     def _loop_type(loop_type: int | str) -> int:
         """Accept ``Sample.LOOP_*`` constants or ``'none'`` / ``'forward'`` / ``'pingpong'``."""

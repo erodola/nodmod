@@ -1681,6 +1681,29 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Return the rate in Hz at which a note C-5 plays a sample with this tuning."""
         return round(XMSong.BASE_RATE * 2 ** ((relative_note + finetune / 128) / 12))
 
+    def set_sample_rate(self, inst_idx: int, sample_idx: int, hz: float) -> None:
+        """Tune a sample so the note ``C-5`` plays it at ``hz`` (sets its relative note and finetune).
+
+        XM stores no sample rate: pitch is a transpose (``relative_note``) plus a
+        finetune in 1/128 semitone, relative to 8363 Hz. The nearest tuning is
+        used, so :meth:`get_sample_rate` can differ from ``hz`` by up to 1/256 semitone.
+
+        :raises ValueError: ``hz`` is outside what XM can express (about 33 Hz to 2 MHz).
+        """
+        if isinstance(hz, bool) or not isinstance(hz, (int, float)) or not hz > 0:
+            raise ValueError(f"Invalid sample rate {hz!r} (expected a positive number of Hz).")
+        semitones = 12 * math.log2(hz / self.BASE_RATE)
+        if not -96.5 <= semitones < 95.5:
+            raise ValueError(f"Sample rate {hz} Hz is outside the XM range "
+                             f"({self._rate_for_tuning(-96, -64)}-{self._rate_for_tuning(95, 63)} Hz).")
+        smp = self.get_sample(inst_idx, sample_idx)
+        smp.relative_note, smp.finetune = self._tuning_for_rate(hz)
+
+    def get_sample_rate(self, inst_idx: int, sample_idx: int) -> int:
+        """Return the rate in Hz at which the note ``C-5`` plays a sample (from its relative note and finetune)."""
+        smp = self.get_sample(inst_idx, sample_idx)
+        return self._rate_for_tuning(smp.relative_note, smp.finetune)
+
     def load_sample(self, inst_idx: int, fname: str) -> int:
         """
         Load a WAV file as a new sample of an instrument and return its 1-based index.

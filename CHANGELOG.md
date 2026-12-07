@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- XM `set_sample_rate(instrument, sample, hz)` / `get_sample_rate(...)`: tune a sample by the rate at which `C-5` plays it (nodmod sets the relative note and finetune); IT `get_sample_rate(sample)`.
+
 ## [1.0.9] - 2026-12-07
 
 ### Added
