@@ -2,8 +2,8 @@
 
 The repository only ships a few fixture modules, which is not enough to catch
 problems such as playback-simulation hangs that only real songs trigger. Point
-``NODMOD_CORPUS_DIR`` at a folder (searched recursively) of ``.mod``, ``.xm``
-and ``.s3m`` files to run these checks on every module there:
+``NODMOD_CORPUS_DIR`` at a folder (searched recursively) of ``.mod``, ``.xm``,
+``.s3m`` and ``.it`` files to run these checks on every module there:
 
     NODMOD_CORPUS_DIR=~/modules pytest tests/test_local_corpus.py
 
@@ -19,11 +19,11 @@ from pathlib import Path
 
 import pytest
 
-from nodmod import MODSong, S3MSong, XMSong, load_song
+from nodmod import ITSong, MODSong, S3MSong, XMSong, load_song
 from .test_helpers import assert_true, compare_mod_songs, compare_s3m_songs, compare_xm_songs
 
 CORPUS_DIR = os.environ.get("NODMOD_CORPUS_DIR", "")
-EXTENSIONS = {".mod", ".xm", ".s3m"}
+EXTENSIONS = {".mod", ".xm", ".s3m", ".it"}
 TIMEOUT_S = float(os.environ.get("NODMOD_CORPUS_TIMEOUT", "30"))
 
 
@@ -64,9 +64,26 @@ def _load(path: Path):
         pytest.skip(f"unsupported module: {exc}")
 
 
+def _skip_if_not_yet_supported(song, what: str) -> None:
+    if isinstance(song, ITSong):
+        pytest.skip(f"IT {what} is not implemented yet")
+
+
+@pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
+def test_corpus_loads_and_reads(path: Path) -> None:
+    song = _load(path)
+    rows = _with_timeout(lambda: sum(1 for _ in song.iter_rows()), "iter_rows()")
+    assert_true(rows >= 0, "iter_rows() failed")
+    used = song.get_used_samples()
+    n_samples = sum(1 for _ in song.iter_samples())
+    assert_true(all(1 <= idx <= n_samples for idx in used), f"used samples out of range: {used}")
+    assert_true(isinstance(song.to_ascii(), str), "to_ascii() failed")
+
+
 @pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
 def test_corpus_playback_terminates_and_duration_matches(path: Path) -> None:
     song = _load(path)
+    _skip_if_not_yet_supported(song, "playback timing")
     rows = _with_timeout(lambda: list(song.iter_playback_rows()), "iter_playback_rows()")
     duration = _with_timeout(song.get_song_duration, "get_song_duration()")
     if rows:
@@ -78,6 +95,7 @@ def test_corpus_playback_terminates_and_duration_matches(path: Path) -> None:
 @pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
 def test_corpus_save_reload_preserves_music(path: Path, tmp_path: Path) -> None:
     song = _load(path)
+    _skip_if_not_yet_supported(song, "saving")
     out = tmp_path / f"roundtrip{path.suffix.lower()}"
     song.save(str(out), verbose=False)
     reloaded = load_song(str(out), verbose=False)

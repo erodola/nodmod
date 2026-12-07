@@ -1,4 +1,4 @@
-"""Channel-local instrument memory for XM and S3M read APIs.
+"""Channel-local instrument memory for XM, S3M and IT read APIs.
 
 In XM and S3M a cell may carry a note without restating its instrument
 (instrument ``0`` means "no instrument in this cell"). Playback then uses the
@@ -6,14 +6,14 @@ instrument most recently latched on that channel. This module provides resolved
 ("effective") read views on top of the raw stored cells, mirroring the
 sample-memory model already used by ``MODSong``.
 
-Resolution rules (shared by XM and S3M):
+Resolution rules (shared by XM, S3M and IT):
 
 1. A cell with ``instrument_idx > 0`` latches that instrument on its channel.
-2. A note-trigger cell is one whose period is a note (not ``''`` and not ``'off'``).
+2. A note-trigger cell is one whose period is a note (not ``''``, ``'off'``, or IT's ``'cut'``/``'fade'``).
 3. A note-trigger cell with ``instrument_idx == 0`` resolves to the channel's
    latched instrument.
 4. If nothing has been latched on that channel yet, it resolves to ``0``.
-5. Empty cells and ``'off'`` cells never take an instrument from the latch.
+5. Empty cells and ``'off'``/``'cut'``/``'fade'`` cells never take an instrument from the latch.
 6. Instrument-only cells (no note, ``instrument_idx > 0``) update the latch.
 
 The latch carries across rows and pattern boundaries in traversal order:
@@ -31,7 +31,7 @@ from .views import PlaybackRowView, RowView
 
 __all__: list[str] = []
 
-_NON_TRIGGER_PERIODS = frozenset({'', 'off'})
+_NON_TRIGGER_PERIODS = frozenset({'', 'off', 'cut', 'fade'})
 
 
 class InstrumentMemoryMixin:

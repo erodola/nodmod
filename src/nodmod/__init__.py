@@ -9,5 +9,6 @@ from .loader import *
 from .modsong import *
 from .xmsong import *
 from .s3msong import *
+from .itsong import *
 
 __version__ = '1.0.7'

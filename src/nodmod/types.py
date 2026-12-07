@@ -5,11 +5,15 @@ This module contains all the data classes used across different tracker formats:
 - Pattern, Note, MODNote, XMNote: musical content
 - Sample: audio waveform data
 - Instrument, EnvelopePoint: XM instrument containers and envelopes
+- ITNote, ITSample, ITEnvelope, ITInstrument: Impulse Tracker types
 """
 
 import array
 
-__all__ = ['Pattern', 'Sample', 'XMSample', 'S3MSample', 'EnvelopePoint', 'Instrument', 'Note', 'MODNote', 'XMNote', 'S3MNote']
+__all__ = [
+    'Pattern', 'Sample', 'XMSample', 'S3MSample', 'ITSample', 'EnvelopePoint', 'Instrument',
+    'ITEnvelope', 'ITInstrument', 'Note', 'MODNote', 'XMNote', 'S3MNote', 'ITNote',
+]
 
 
 class Note:
@@ -175,6 +179,63 @@ class S3MNote(Note):
     def is_empty(self) -> bool:
         """Return True if the S3M note has no note, instrument, volume, or effect data."""
         return self.instrument_idx == 0 and self.period == '' and self.effect == '' and self.volume < 0
+
+
+
+class ITNote(Note):
+    """
+    Note class for Impulse Tracker (IT) files.
+
+    ``period`` is a note such as ``C-5`` (IT notes span ``C-0`` to ``B-9``),
+    ``''`` for no note, or one of the special values ``'off'`` (note off),
+    ``'cut'`` (note cut) and ``'fade'`` (note fade).
+
+    The volume column uses ``vol_cmd``/``vol_val`` like :class:`XMNote`, with the
+    IT command letters (as shown by OpenMPT):
+
+        'v' - Set volume (0-64)
+        'p' - Set panning (0-64)
+        'a' - Fine volume slide up (0-9)
+        'b' - Fine volume slide down (0-9)
+        'c' - Volume slide up (0-9)
+        'd' - Volume slide down (0-9)
+        'e' - Pitch slide down (0-9)
+        'f' - Pitch slide up (0-9)
+        'g' - Tone portamento (0-9)
+        'h' - Vibrato depth (0-9)
+    """
+
+    SPECIAL_PERIODS = frozenset({'off', 'cut', 'fade'})
+
+    def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '',
+                 vol_cmd: str = '', vol_val: int = -1):
+        """Create an IT note.
+
+        :param instrument_idx: 1-based instrument (or sample, in sample mode) index, or 0 for none.
+        :param period: Note text such as ``C-5``, or ``'off'``, ``'cut'``, ``'fade'``, ``''``.
+        :param effect: Main effect-column text such as ``A06``.
+        :param vol_cmd: IT volume-column command letter, or ``''`` for none.
+        :param vol_val: Volume-column value, or ``-1`` for none.
+        """
+        super().__init__(instrument_idx, period, effect)
+        self.vol_cmd = vol_cmd
+        self.vol_val = vol_val
+
+    def __repr__(self):
+        """Return a compact textual representation including the IT volume column."""
+        special = {'': '--- ', 'off': '=== ', 'cut': '^^^ ', 'fade': '~~~ '}
+        s = special.get(self.period, self.period + ' ')
+        s += '-- ' if self.instrument_idx == 0 else f"{self.instrument_idx:02d} "
+        if self.vol_cmd == '' or self.vol_val < 0:
+            s += '--- '
+        else:
+            s += f"{self.vol_cmd}{self.vol_val:02d} "
+        s += '---' if self.effect == '' else self.effect
+        return s
+
+    def is_empty(self) -> bool:
+        """Return True if the IT note has no note, instrument, volume, or effect data."""
+        return self.instrument_idx == 0 and self.period == '' and self.effect == '' and self.vol_cmd == ''
 
 
 class Pattern:
@@ -369,6 +430,131 @@ class S3MSample(Sample):
         self._reserved_byte = 0
         self._internal: bytes = b'\x00' * 12
         self._signature = "SCRS"
+
+
+
+class ITSample(Sample):
+    """
+    Sample class for Impulse Tracker (IT) files.
+
+    ``waveform`` holds the PCM data (``array('b')`` for 8-bit, ``array('h')``
+    for 16-bit). For stereo samples ``waveform`` is the left channel and
+    ``waveform_right`` the right channel (``None`` for mono samples).
+
+    The regular loop uses ``repeat_point``/``repeat_len`` plus ``loop_type``;
+    the sustain loop uses ``sustain_loop_start``/``sustain_loop_len`` plus
+    ``sustain_loop_type``. Loop points are kept even when the loop is disabled.
+    """
+
+    def __init__(self):
+        """Create an empty IT sample with IT default settings."""
+        super().__init__()
+        self.filename = ""
+        self.global_volume = 64       # 0-64
+        self.volume = 64              # default volume, 0-64
+        self.panning = 32             # default panning, 0-64 (only applied when use_panning)
+        self.use_panning = False
+        self.c5speed = 8363           # playback rate of C-5, in Hz
+        self.loop_type = Sample.LOOP_NONE
+        self.sustain_loop_start = 0
+        self.sustain_loop_len = 0
+        self.sustain_loop_type = Sample.LOOP_NONE
+        self.vibrato_speed = 0
+        self.vibrato_depth = 0
+        self.vibrato_rate = 0
+        self.vibrato_type = 0         # 0=sine, 1=ramp down, 2=square, 3=random
+        self.is_16bit = False
+        self.is_stereo = False
+        self.waveform_right: array.array | None = None
+        # How the sample was stored in the loaded file (informational).
+        self.was_compressed = False
+        self._flags: int = 0          # raw IT sample flags byte as loaded
+        self._cvt: int = 0            # raw IT convert byte as loaded
+
+    @property
+    def has_data(self) -> bool:
+        """Return True if the sample slot holds PCM data."""
+        return len(self.waveform) > 0
+
+
+class ITEnvelope:
+    """An IT instrument envelope (volume, panning, or pitch/filter).
+
+    ``nodes`` is a list of ``(tick, value)`` pairs (at most 25). Volume values
+    are ``0..64``; panning and pitch values are signed ``-32..32``.
+    Loop and sustain-loop bounds are node indices.
+    """
+
+    MAX_NODES = 25
+
+    def __init__(self):
+        """Create an empty, disabled envelope."""
+        self.enabled = False
+        self.loop = False
+        self.sustain_loop = False
+        self.carry = False
+        self.filter = False          # pitch envelope only: acts as a filter envelope
+        self.nodes: list[tuple[int, int]] = []
+        self.loop_start = 0
+        self.loop_end = 0
+        self.sustain_start = 0
+        self.sustain_end = 0
+        self._flags_extra: int = 0   # unknown flag bits as loaded
+
+    def __repr__(self) -> str:
+        """Return a short summary of the envelope."""
+        state = 'on' if self.enabled else 'off'
+        return f"ITEnvelope({state}, {len(self.nodes)} nodes)"
+
+
+class ITInstrument:
+    """An Impulse Tracker instrument.
+
+    ``keyboard`` maps each of the 120 notes (index 0 = ``C-0``) to a
+    ``(note, sample_idx)`` pair: the note actually played (``0..119``) and the
+    1-based sample index (``0`` = no sample).
+    """
+
+    def __init__(self):
+        """Create an empty IT instrument with IT default settings."""
+        self.name = ""
+        self.filename = ""
+        self.new_note_action = 0          # 0=cut, 1=continue, 2=note off, 3=note fade
+        self.duplicate_check_type = 0     # 0=off, 1=note, 2=sample, 3=instrument
+        self.duplicate_check_action = 0   # 0=cut, 1=note off, 2=note fade
+        self.fadeout = 0
+        self.pitch_pan_separation = 0     # signed, -32..32
+        self.pitch_pan_center = 60        # note index (C-5)
+        self.global_volume = 128          # 0-128
+        self.panning = 32                 # 0-64 (only applied when use_panning)
+        self.use_panning = False
+        self.random_volume = 0            # 0-100 (percent)
+        self.random_panning = 0           # 0-64
+        self.filter_cutoff = 0            # 0-127
+        self.use_filter_cutoff = False
+        self.filter_resonance = 0         # 0-127
+        self.use_filter_resonance = False
+        self.midi_channel = 0
+        self.midi_program = 0xFF
+        self.midi_bank = 0xFFFF
+        self.keyboard: list[tuple[int, int]] = [(note, 0) for note in range(120)]
+        self.volume_envelope = ITEnvelope()
+        self.panning_envelope = ITEnvelope()
+        self.pitch_envelope = ITEnvelope()
+        # Internal fields kept as loaded (users can ignore these).
+        self._tracker_version: int = 0
+        self._num_samples: int = 0
+        self._old_format: bool = False    # loaded from an IT 1.x (cmwt < 0x200) instrument
+
+    def get_sample_for_note(self, note_idx: int) -> int:
+        """Return the 1-based sample index mapped to a note index (0 = none)."""
+        if note_idx < 0 or note_idx >= 120:
+            raise IndexError(f"Invalid note index {note_idx} (expected 0-119).")
+        return self.keyboard[note_idx][1]
+
+    def __repr__(self) -> str:
+        """Return a short summary of the instrument."""
+        return f"ITInstrument(name={self.name!r})"
 
 
 class EnvelopePoint:

@@ -1,0 +1,823 @@
+"""Support for loading and inspecting Impulse Tracker (IT) modules."""
+
+from __future__ import annotations
+
+import array
+import copy
+import os
+import struct
+import sys
+
+from nodmod import ITEnvelope
+from nodmod import ITInstrument
+from nodmod import ITNote
+from nodmod import ITSample
+from nodmod import Pattern
+from nodmod import Sample
+from nodmod import Song
+from .instrument_memory import InstrumentMemoryMixin
+
+__all__ = ['ITSong']
+
+_HEADER_SIZE = 0xC0
+_INSTRUMENT_SIZE = 554
+_SAMPLE_HEADER_SIZE = 80
+_MIDI_CONFIG_SIZE = 4896
+_HISTORY_ENTRY_SIZE = 8
+
+# IT sample flags
+_SMP_DATA = 0x01
+_SMP_16BIT = 0x02
+_SMP_STEREO = 0x04
+_SMP_COMPRESSED = 0x08
+_SMP_LOOP = 0x10
+_SMP_SUSTAIN = 0x20
+_SMP_BIDI_LOOP = 0x40
+_SMP_BIDI_SUSTAIN = 0x80
+
+# IT sample convert flags
+_CVT_SIGNED = 0x01
+_CVT_BIG_ENDIAN = 0x02
+_CVT_DELTA = 0x04
+_CVT_PTM8TO16 = 0x08
+_CVT_ADPCM = 0xFF
+
+# (command letter, first raw value, last raw value, value offset) for the volume column.
+_VOLUME_COLUMN = (
+    ('v', 0, 64, 0),
+    ('a', 65, 74, 65),
+    ('b', 75, 84, 75),
+    ('c', 85, 94, 85),
+    ('d', 95, 104, 95),
+    ('e', 105, 114, 105),
+    ('f', 115, 124, 115),
+    ('p', 128, 192, 128),
+    ('g', 193, 202, 193),
+    ('h', 203, 212, 203),
+)
+
+
+def _decode_volume_column(raw: int) -> tuple[str, int]:
+    """Convert an IT volume-column byte into ``(vol_cmd, vol_val)``."""
+    for cmd, lo, hi, base in _VOLUME_COLUMN:
+        if lo <= raw <= hi:
+            return cmd, raw - base
+    return '', -1
+
+
+def _decompress_it_channel(
+    data: bytes, pos: int, length: int, is_16bit: bool, it215: bool
+) -> tuple[list[int], int]:
+    """Decode one channel of an IT 2.14 / 2.15 compressed sample.
+
+    Mirrors OpenMPT's ``ITDecompression``: the data is a sequence of blocks,
+    each prefixed by its 16-bit compressed size and holding up to 0x8000 bytes
+    of decoded audio. Values are variable-width delta codes (twice integrated
+    for IT 2.15). Truncated or malformed blocks leave the rest of the block silent.
+
+    :return: ``(signed sample values, position after the consumed blocks)``.
+    """
+    if is_16bit:
+        block_samples, def_width, fetch_a, lower_b, upper_b, mask = 0x4000, 17, 4, -8, 7, 0xFFFF
+    else:
+        block_samples, def_width, fetch_a, lower_b, upper_b, mask = 0x8000, 9, 3, -4, 3, 0xFF
+    sign = (mask + 1) >> 1
+    out: list[int] = []
+    written = 0
+    end = len(data)
+
+    while written < length and pos + 2 <= end:
+        block_size = data[pos] | (data[pos + 1] << 8)
+        pos += 2
+        if block_size == 0:
+            continue
+        block = data[pos:pos + block_size]
+        pos += block_size
+
+        target = min(length - written, block_samples)
+        produced = 0
+        n_bytes = len(block)
+        byte_pos = 0
+        bit_buf = 0
+        bit_count = 0
+        mem1 = mem2 = 0
+        width = def_width
+
+        def read_bits(n: int) -> int | None:
+            nonlocal bit_buf, bit_count, byte_pos
+            while bit_count < n:
+                if byte_pos >= n_bytes:
+                    return None
+                bit_buf |= block[byte_pos] << bit_count
+                byte_pos += 1
+                bit_count += 8
+            value = bit_buf & ((1 << n) - 1)
+            bit_buf >>= n
+            bit_count -= n
+            return value
+
+        while produced < target:
+            if width > def_width:
+                break  # invalid width: abandon the rest of this block
+            v = read_bits(width)
+            if v is None:
+                break
+            top = 1 << (width - 1)
+            if width <= 6:
+                # Mode A: 1-6 bits; the top-bit value announces a width change.
+                if v == top:
+                    new_width = read_bits(fetch_a)
+                    if new_width is None:
+                        break
+                    new_width += 1
+                    width = new_width + 1 if new_width >= width else new_width
+                    continue
+            elif width < def_width:
+                # Mode B: 7..8 (16) bits; a small window around the top bit changes width.
+                if top + lower_b <= v <= top + upper_b:
+                    new_width = v - (top + lower_b) + 1
+                    width = new_width + 1 if new_width >= width else new_width
+                    continue
+            else:
+                # Mode C: 9 (17) bits; the top bit announces a width change.
+                if v & top:
+                    width = (v & ~top) + 1
+                    continue
+                top = 0
+            if top and v & top:
+                v -= top << 1
+            mem1 = (mem1 + v) & mask
+            mem2 = (mem2 + mem1) & mask
+            value = mem2 if it215 else mem1
+            out.append((value ^ sign) - sign)
+            produced += 1
+
+        # Positions a broken block did not fill stay silent.
+        if produced < target:
+            out.extend([0] * (target - produced))
+        written += target
+
+    if written < length:
+        out.extend([0] * (length - written))
+    return out, pos
+
+
+class ITSong(InstrumentMemoryMixin, Song):
+    """Impulse Tracker song.
+
+    Notes reference instruments when :attr:`uses_instruments` is True
+    (instrument mode, which most IT files use) and samples directly otherwise
+    (sample mode). Instruments map each note to a sample through their keyboard
+    table (:attr:`ITInstrument.keyboard`).
+
+    Patterns have a variable row count. IT files always have 64 channel slots;
+    ``n_channels`` is the number of channels the patterns use.
+
+    Loading is supported, including IT 2.14/2.15 compressed and stereo samples.
+    Saving and playback timing are not implemented yet.
+    """
+
+    ROWS = 64
+    MIN_ROWS = 1
+    MAX_ROWS = 1024
+    MAX_CHANNELS = 64
+    PRESERVED_EFFECT_PREFIXES = frozenset({'A', 'B', 'C', 'T'})
+
+    @property
+    def file_extension(self) -> str:
+        """File extension used when saving IT songs."""
+        return 'it'
+
+    @property
+    def n_channels(self) -> int:
+        """Number of channels exposed by the pattern editing API."""
+        return self._n_channels
+
+    @n_channels.setter
+    def n_channels(self, n: int) -> None:
+        """Resize all patterns to ``n`` channels (1-64)."""
+        if n < 1 or n > self.MAX_CHANNELS:
+            raise ValueError(f"Invalid channel count {n} (expected 1-{self.MAX_CHANNELS}).")
+        self._n_channels = n
+        for pat in self.patterns:
+            self._resize_pattern_channels(pat, n)
+        self._on_mutation()
+
+    @property
+    def uses_instruments(self) -> bool:
+        """True in instrument mode (notes reference instruments), False in sample mode."""
+        return bool(self.flags & 0x04)
+
+    @property
+    def uses_linear_slides(self) -> bool:
+        """True if the song uses linear frequency slides."""
+        return bool(self.flags & 0x08)
+
+    @property
+    def uses_old_effects(self) -> bool:
+        """True if the song uses IT's "old effects" (S3M-compatible) mode."""
+        return bool(self.flags & 0x10)
+
+    @property
+    def uses_compatible_gxx(self) -> bool:
+        """True if tone portamento (Gxx) uses IT's "compatible Gxx" mode."""
+        return bool(self.flags & 0x20)
+
+    def __init__(self):
+        """Create an empty IT song (sample mode, 16 channels, one 64-row pattern)."""
+        super().__init__()
+        self.highlight_minor = 4
+        self.highlight_major = 16
+        self.created_with = 0x0214
+        self.compatible_with = 0x0214
+        self.flags = 0x09          # stereo + linear slides, sample mode
+        self.special = 0x06        # edit history + pattern highlights
+        self.global_volume = 128   # 0-128
+        self.mix_volume = 48       # 0-128
+        self.initial_speed = 6
+        self.initial_tempo = 125
+        self.panning_separation = 128
+        self.pitch_wheel_depth = 0
+        self.message = ""
+        self.channel_panning: list[int] = [32] * self.MAX_CHANNELS
+        self.channel_volume: list[int] = [64] * self.MAX_CHANNELS
+        self.order_list_raw: list[int] = []
+        self.edit_history: list[bytes] = []
+        self.midi_config: bytes | None = None
+        self.instruments: list[ITInstrument] = []
+        self.samples: list[ITSample] = []
+        self.load_warnings: list[str] = []
+        self._reserved = b'\x00' * 4
+
+        self._n_channels = 16
+        self.add_pattern()
+
+    # ------------------------------------------------------------------
+    # patterns and notes
+
+    def _new_pattern(self, n_rows: int = ROWS, n_channels: int | None = None) -> Pattern:
+        """Create an empty pattern filled with IT notes."""
+        if n_channels is None:
+            n_channels = self.n_channels
+        pat = Pattern(n_rows, n_channels)
+        pat.data = [[ITNote() for _ in range(n_rows)] for _ in range(n_channels)]
+        return pat
+
+    @staticmethod
+    def _resize_pattern_channels(pat: Pattern, n_channels: int) -> None:
+        """Resize a pattern to ``n_channels`` channels using blank IT notes."""
+        if pat.n_channels < n_channels:
+            for _ in range(n_channels - pat.n_channels):
+                pat.data.append([ITNote() for _ in range(pat.n_rows)])
+        elif pat.n_channels > n_channels:
+            pat.data = pat.data[:n_channels]
+        pat.n_channels = n_channels
+
+    def copy(self) -> 'ITSong':
+        """Return a deep copy of the song."""
+        return copy.deepcopy(self)
+
+    def add_pattern(self, n_rows: int = ROWS) -> int:
+        """Append a new empty pattern and add it to the order list.
+
+        :param n_rows: Row count (1-1024; Impulse Tracker itself edits 32-200).
+        :return: The new pattern index.
+        """
+        if n_rows < self.MIN_ROWS or n_rows > self.MAX_ROWS:
+            raise ValueError(f"Invalid IT pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
+        self.patterns.append(self._new_pattern(n_rows))
+        pat_idx = len(self.patterns) - 1
+        self.pattern_seq.append(pat_idx)
+        self._on_mutation()
+        return pat_idx
+
+    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> ITNote:
+        """Return the stored note at a sequence position, row, and channel.
+
+        The instrument is exactly what the cell stores (``0`` = none).
+        ``get_note()`` (default ``resolved=True``) instead reports the
+        instrument recalled from channel memory for note cells without one.
+        """
+        pat = self._get_sequence_pattern(sequence_idx)
+        if row < 0 or row >= pat.n_rows:
+            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
+        if channel < 0 or channel >= pat.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
+        return pat.data[channel][row]
+
+    def set_note(
+        self,
+        sequence_idx: int,
+        channel: int,
+        row: int,
+        instrument_idx: int,
+        period: str,
+        effect: str = "",
+        vol_cmd: str | None = None,
+        vol_val: int | None = None,
+    ):
+        """Write an IT note in the given sequence pattern, channel, and row.
+
+        If no effect is given and the current cell has a structural effect
+        (speed, tempo, jump, break, ``SBx``/``SEx``), it is kept. If ``vol_cmd``
+        and ``vol_val`` are both omitted, the existing volume column is kept.
+
+        :param instrument_idx: 1-based instrument (sample in sample mode) index, or 0.
+        :param period: Note such as ``C-5``, or ``'off'``, ``'cut'``, ``'fade'``, ``''``.
+        :param effect: Effect text such as ``A06``.
+        :param vol_cmd: Volume-column command letter (see :class:`ITNote`), or None to keep.
+        :param vol_val: Volume-column value, or None to keep.
+        """
+        cur_note = self.get_note_raw(sequence_idx, row, channel)
+        if effect == '':
+            effect = self._preserved_effect(cur_note.effect)
+        new_note = ITNote(instrument_idx, period, effect)
+        if vol_cmd is None and vol_val is None:
+            new_note.vol_cmd = cur_note.vol_cmd
+            new_note.vol_val = cur_note.vol_val
+        else:
+            new_note.vol_cmd = vol_cmd if vol_cmd is not None else ''
+            new_note.vol_val = vol_val if vol_val is not None else -1
+        self._get_sequence_pattern(sequence_idx).data[channel][row] = new_note
+        self._on_mutation()
+
+    def set_note_rc(
+        self,
+        sequence_idx: int,
+        row: int,
+        channel: int,
+        instrument_idx: int,
+        period: str,
+        effect: str = "",
+        vol_cmd: str | None = None,
+        vol_val: int | None = None,
+    ):
+        """Write a note using canonical coordinate order (sequence, row, channel)."""
+        self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, vol_cmd, vol_val)
+
+    def _preserved_effect(self, effect: str) -> str:
+        """Return only the structural effects that must survive note overwrites."""
+        effect = self._effect_text(effect)
+        if effect == '':
+            return ''
+        if effect[0] in self.PRESERVED_EFFECT_PREFIXES:
+            return effect
+        if effect.startswith('SB') or effect.startswith('SE'):
+            return effect
+        return ''
+
+    # ------------------------------------------------------------------
+    # instruments and samples
+
+    def get_instrument(self, instrument_idx: int) -> ITInstrument:
+        """Return an instrument by 1-based index."""
+        if instrument_idx < 1 or instrument_idx > len(self.instruments):
+            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
+        return self.instruments[instrument_idx - 1]
+
+    def list_instruments(self) -> list[ITInstrument]:
+        """Return the instrument list (index 0 is instrument 1)."""
+        return list(self.instruments)
+
+    def get_sample(self, sample_idx: int) -> ITSample:
+        """Return a sample by 1-based index."""
+        if sample_idx < 1 or sample_idx > len(self.samples):
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(self.samples)}).")
+        return self.samples[sample_idx - 1]
+
+    def list_samples(self) -> list[ITSample]:
+        """Return the sample list (index 0 is sample 1)."""
+        return list(self.samples)
+
+    def get_used_instruments(
+        self,
+        *,
+        scope: str = "sequence",
+        order: str = "sorted",
+        resolved: bool = True,
+    ) -> list[int]:
+        """Return instrument indices used under sequence or reachable scope.
+
+        In sample mode notes reference samples, so this returns an empty list.
+        With ``resolved=True`` (default), note cells without an instrument
+        count the instrument recalled from channel memory.
+        """
+        self._validate_used_resource_args(scope, order)
+        if not self.uses_instruments:
+            return []
+        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
+
+    def get_used_samples(
+        self,
+        *,
+        scope: str = "sequence",
+        order: str = "sorted",
+        resolved: bool = True,
+    ) -> list[int]:
+        """Return sample indices used under sequence or reachable scope.
+
+        In sample mode these are the sample numbers in note cells. In
+        instrument mode each played note is mapped through its instrument's
+        keyboard table. With ``resolved=True`` (default), note cells without an
+        instrument use the instrument recalled from channel memory.
+        """
+        self._validate_used_resource_args(scope, order)
+        if not self.uses_instruments:
+            return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
+
+        seen: set[int] = set()
+        first_use: list[int] = []
+        for note in self._memory_notes_by_scope(scope, resolved):
+            inst_idx = note.instrument_idx
+            if inst_idx <= 0 or inst_idx > len(self.instruments):
+                continue
+            if note.period in ('', 'off', 'cut', 'fade'):
+                continue
+            sample_idx = self.instruments[inst_idx - 1].keyboard[self.note_index(note.period)][1]
+            if 0 < sample_idx <= len(self.samples) and sample_idx not in seen:
+                seen.add(sample_idx)
+                first_use.append(sample_idx)
+        return self._finalize_used_values(first_use, order)
+
+    # ------------------------------------------------------------------
+    # not implemented yet
+
+    def save(self, fname: str, verbose: bool = True):
+        """Saving IT files is not implemented yet."""
+        raise NotImplementedError("Saving IT files is not supported yet.")
+
+    def timestamp(self) -> list[list[tuple[float, int, int]]]:
+        """IT playback timing is not implemented yet."""
+        raise NotImplementedError("IT playback timing is not supported yet.")
+
+    def iter_playback_rows(self, *, profile: str | None = None, exact: bool = True, max_steps: int = 250_000):  # noqa: ARG002
+        """IT playback timing is not implemented yet."""
+        raise NotImplementedError("IT playback timing is not supported yet.")
+
+    def get_effective_row_count(self, sequence_idx: int) -> int:
+        """IT playback timing is not implemented yet."""
+        raise NotImplementedError("IT playback timing is not supported yet.")
+
+    # ------------------------------------------------------------------
+    # loading
+
+    def load(self, fname: str, verbose: bool = True):
+        """Load an IT file."""
+        self._on_mutation()  # loading replaces all song data
+        if verbose:
+            print(f'Loading {fname}... ', end='', flush=True)
+
+        with open(fname, 'rb') as it_file:
+            data = it_file.read()
+        name = os.path.basename(fname)
+
+        if len(data) < _HEADER_SIZE or data[:4] != b'IMPM':
+            raise NotImplementedError(f"Not an IT module (missing IMPM header): {name}.")
+
+        self.load_warnings = []
+        self.artist = "Unknown Artist"
+        self.songname = self._decode_text(data[4:30])
+        self.highlight_minor = data[30]
+        self.highlight_major = data[31]
+        (order_count, instrument_count, sample_count, pattern_count,
+         self.created_with, self.compatible_with, self.flags, self.special) = struct.unpack_from('<8H', data, 0x20)
+        (self.global_volume, self.mix_volume, speed, tempo,
+         self.panning_separation, self.pitch_wheel_depth) = struct.unpack_from('<6B', data, 0x30)
+        self.initial_speed = speed or 6
+        self.initial_tempo = tempo if tempo >= 31 else 125
+        message_length, message_offset = struct.unpack_from('<HI', data, 0x36)
+        self._reserved = bytes(data[0x3C:0x40])
+        self.channel_panning = list(data[0x40:0x80])
+        self.channel_volume = list(data[0x80:0xC0])
+
+        offset = _HEADER_SIZE
+        tables_size = order_count + 4 * (instrument_count + sample_count + pattern_count)
+        if len(data) < offset + tables_size:
+            raise NotImplementedError(f"Invalid IT file (truncated order/offset tables): {name}.")
+        self.order_list_raw = list(data[offset:offset + order_count])
+        offset += order_count
+        instrument_offsets = list(struct.unpack_from(f'<{instrument_count}I', data, offset))
+        offset += 4 * instrument_count
+        sample_offsets = list(struct.unpack_from(f'<{sample_count}I', data, offset))
+        offset += 4 * sample_count
+        pattern_offsets = list(struct.unpack_from(f'<{pattern_count}I', data, offset))
+        offset += 4 * pattern_count
+
+        # Edit history: only trusted if it ends before the first data block (as OpenMPT does).
+        pointers = [p for p in instrument_offsets + sample_offsets + pattern_offsets if p]
+        if self.special & 0x01 and message_offset:
+            pointers.append(message_offset)
+        min_ptr = min(pointers, default=len(data))
+        self.edit_history = []
+        if self.special & 0x02 and offset + 2 <= len(data):
+            n_entries = struct.unpack_from('<H', data, offset)[0]
+            history_end = offset + 2 + n_entries * _HISTORY_ENTRY_SIZE
+            if history_end <= len(data) and history_end <= min_ptr:
+                self.edit_history = [
+                    bytes(data[offset + 2 + i * _HISTORY_ENTRY_SIZE:offset + 2 + (i + 1) * _HISTORY_ENTRY_SIZE])
+                    for i in range(n_entries)
+                ]
+                offset = history_end
+
+        self.midi_config = None
+        if (self.flags & 0x80 or self.special & 0x08) and offset + _MIDI_CONFIG_SIZE <= len(data):
+            self.midi_config = bytes(data[offset:offset + _MIDI_CONFIG_SIZE])
+
+        self.message = ""
+        if self.special & 0x01 and message_length and message_offset < len(data):
+            raw = data[message_offset:message_offset + message_length].split(b'\x00', 1)[0]
+            self.message = raw.decode('latin-1').replace('\r\n', '\n').replace('\r', '\n')
+
+        old_instruments = self.compatible_with < 0x200
+        self.instruments = [self._load_instrument(data, ptr, old_instruments) for ptr in instrument_offsets]
+        self.samples = [self._load_sample(data, ptr, idx, name) for idx, ptr in enumerate(sample_offsets, start=1)]
+
+        # Every order entry below 200 refers to a pattern; missing ones are empty 64-row patterns.
+        highest_order = max((o for o in self.order_list_raw if o < 0xFE), default=-1)
+        if highest_order >= len(pattern_offsets):
+            pattern_offsets.extend([0] * (highest_order + 1 - len(pattern_offsets)))
+
+        decoded = [self._load_pattern_cells(data, ptr, idx) for idx, ptr in enumerate(pattern_offsets)]
+        used_channels = max((max(cells, default=-1) + 1 for _, cells in decoded), default=0)
+        self._n_channels = max(1, used_channels)
+        self.patterns = []
+        for n_rows, cells in decoded:
+            pat = self._new_pattern(n_rows, self._n_channels)
+            for channel, rows in cells.items():
+                column = pat.data[channel]
+                for row, note in rows.items():
+                    column[row] = note
+            self.patterns.append(pat)
+
+        self.pattern_seq = []
+        for order in self.order_list_raw:
+            if order == 0xFF:
+                break
+            if order == 0xFE:
+                continue
+            self.pattern_seq.append(order)
+
+        if verbose:
+            print('done.')
+
+    @staticmethod
+    def note_index(note: str) -> int:
+        """Return the IT note number (0-119, ``C-0`` = 0) of a note such as ``C-5``."""
+        text = note.strip().upper()
+        if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ or not text[2].isdigit():
+            raise ValueError(f"Invalid IT note {note!r} (expected C-0 to B-9, e.g. 'C-5' or 'F#3').")
+        return Song.PERIOD_SEQ.index(text[:2]) + 12 * int(text[2])
+
+    @staticmethod
+    def _decode_text(raw: bytes) -> str:
+        """Decode a fixed-width IT text field."""
+        return raw.split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
+
+    @staticmethod
+    def _decode_note(value: int) -> str:
+        """Convert an IT note byte into note text."""
+        if value < 120:
+            return f"{Song.PERIOD_SEQ[value % 12]}{value // 12}"
+        if value == 255:
+            return 'off'
+        if value == 254:
+            return 'cut'
+        if value == 253:
+            return ''  # OpenMPT treats 253 as "no note" in IT files
+        return 'fade'
+
+    @staticmethod
+    def _decode_envelope(raw: bytes) -> ITEnvelope:
+        """Decode an 82-byte IT envelope block."""
+        env = ITEnvelope()
+        flags, num, env.loop_start, env.loop_end, env.sustain_start, env.sustain_end = raw[:6]
+        env.enabled = bool(flags & 0x01)
+        env.loop = bool(flags & 0x02)
+        env.sustain_loop = bool(flags & 0x04)
+        env.carry = bool(flags & 0x08)
+        env.filter = bool(flags & 0x80)
+        env._flags_extra = flags & 0x70
+        for i in range(min(num, ITEnvelope.MAX_NODES)):
+            value, tick = struct.unpack_from('<bH', raw, 6 + 3 * i)
+            env.nodes.append((tick, value))
+        return env
+
+    def _load_instrument(self, data: bytes, ptr: int, old_format: bool) -> ITInstrument:
+        """Load one instrument (IT 2.x, or IT 1.x when ``old_format``)."""
+        inst = ITInstrument()
+        if ptr == 0 or ptr + 4 > len(data) or data[ptr:ptr + 4] != b'IMPI':
+            return inst
+        raw = bytes(data[ptr:ptr + _INSTRUMENT_SIZE]).ljust(_INSTRUMENT_SIZE, b'\x00')
+        inst.filename = self._decode_text(raw[4:16])
+        inst.name = self._decode_text(raw[0x20:0x3A])
+        keyboard = []
+        for i in range(120):
+            note, sample_idx = raw[0x40 + 2 * i], raw[0x41 + 2 * i]
+            keyboard.append((note if note < 120 else i, sample_idx))
+        inst.keyboard = keyboard
+
+        if old_format:
+            # IT 1.x layout (converted the way OpenMPT does).
+            flags, vls, vle, sls, sle = raw[0x11:0x16]
+            fadeout, inst.new_note_action, dnc, inst._tracker_version, inst._num_samples = struct.unpack_from(
+                '<HBBHB', raw, 0x18
+            )
+            inst.fadeout = fadeout * 2  # IT 1.x fadeout units are twice as coarse
+            inst.duplicate_check_type = dnc
+            inst._old_format = True
+            env = inst.volume_envelope
+            env.enabled = bool(flags & 0x01)
+            env.loop = bool(flags & 0x02)
+            env.sustain_loop = bool(flags & 0x04)
+            env.loop_start, env.loop_end, env.sustain_start, env.sustain_end = vls, vle, sls, sle
+            for i in range(ITEnvelope.MAX_NODES):
+                tick, value = raw[0x1F8 + 2 * i], raw[0x1F9 + 2 * i]
+                if tick == 0xFF:
+                    break
+                env.nodes.append((tick, value))
+            if max(vls, vle) >= len(env.nodes):
+                env.loop = False
+            if max(sls, sle) >= len(env.nodes):
+                env.sustain_loop = False
+            return inst
+
+        (inst.new_note_action, inst.duplicate_check_type, inst.duplicate_check_action, inst.fadeout,
+         inst.pitch_pan_separation, inst.pitch_pan_center, inst.global_volume, dfp,
+         inst.random_volume, inst.random_panning, inst._tracker_version,
+         inst._num_samples) = struct.unpack_from('<BBBHbBBBBBHB', raw, 0x11)
+        inst.panning = dfp & 0x7F
+        inst.use_panning = not (dfp & 0x80)
+        ifc, ifr, inst.midi_channel, inst.midi_program = raw[0x3A:0x3E]
+        inst.filter_cutoff = ifc & 0x7F
+        inst.use_filter_cutoff = bool(ifc & 0x80)
+        inst.filter_resonance = ifr & 0x7F
+        inst.use_filter_resonance = bool(ifr & 0x80)
+        inst.midi_bank = struct.unpack_from('<H', raw, 0x3E)[0]
+        inst.volume_envelope = self._decode_envelope(raw[0x130:0x182])
+        inst.panning_envelope = self._decode_envelope(raw[0x182:0x1D4])
+        inst.pitch_envelope = self._decode_envelope(raw[0x1D4:0x226])
+        return inst
+
+    def _load_sample(self, data: bytes, ptr: int, sample_idx: int, name: str) -> ITSample:
+        """Load one sample header and its PCM data."""
+        smp = ITSample()
+        if ptr == 0 or ptr + 4 > len(data) or data[ptr:ptr + 4] != b'IMPS':
+            return smp
+        raw = bytes(data[ptr:ptr + _SAMPLE_HEADER_SIZE]).ljust(_SAMPLE_HEADER_SIZE, b'\x00')
+        smp.filename = self._decode_text(raw[4:16])
+        smp.global_volume, flags, smp.volume = raw[0x11:0x14]
+        smp.name = self._decode_text(raw[0x14:0x2E])
+        cvt, dfp = raw[0x2E], raw[0x2F]
+        (length, loop_begin, loop_end, smp.c5speed, sus_begin, sus_end,
+         data_ptr) = struct.unpack_from('<7I', raw, 0x30)
+        smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate, smp.vibrato_type = raw[0x4C:0x50]
+        smp.panning = dfp & 0x7F
+        smp.use_panning = bool(dfp & 0x80)
+        smp._flags = flags
+        smp._cvt = cvt
+
+        smp.repeat_point = loop_begin
+        smp.repeat_len = max(0, loop_end - loop_begin)
+        if flags & _SMP_LOOP:
+            smp.loop_type = Sample.LOOP_PINGPONG if flags & _SMP_BIDI_LOOP else Sample.LOOP_FORWARD
+        smp.sustain_loop_start = sus_begin
+        smp.sustain_loop_len = max(0, sus_end - sus_begin)
+        if flags & _SMP_SUSTAIN:
+            smp.sustain_loop_type = Sample.LOOP_PINGPONG if flags & _SMP_BIDI_SUSTAIN else Sample.LOOP_FORWARD
+
+        smp.is_16bit = bool(flags & _SMP_16BIT)
+        # Old IT versions left the stereo flag set on mono samples (OpenMPT checks this too).
+        smp.is_stereo = bool(flags & _SMP_STEREO) and self.created_with >= 0x214
+        typecode = 'h' if smp.is_16bit else 'b'
+        smp.waveform = array.array(typecode)
+        if not (flags & _SMP_DATA) or length == 0:
+            return smp
+
+        n_channels = 2 if smp.is_stereo else 1
+        if flags & _SMP_COMPRESSED:
+            smp.was_compressed = True
+            pos = data_ptr
+            channels = []
+            for _ in range(n_channels):
+                values, pos = _decompress_it_channel(data, pos, length, smp.is_16bit, bool(cvt & _CVT_DELTA))
+                channels.append(array.array(typecode, values))
+        else:
+            if not smp.is_16bit and cvt == _CVT_ADPCM:
+                raise NotImplementedError(f"ADPCM-compressed IT samples are not supported (sample {sample_idx} in {name}).")
+            if smp.is_16bit and cvt & _CVT_PTM8TO16:
+                raise NotImplementedError(f"PTM 8-to-16-bit IT samples are not supported (sample {sample_idx} in {name}).")
+            width = 2 if smp.is_16bit else 1
+            channel_bytes = length * width
+            channels = []
+            for ch in range(n_channels):
+                start = data_ptr + ch * channel_bytes
+                chunk = bytes(data[start:start + channel_bytes])
+                if len(chunk) < channel_bytes:
+                    self.load_warnings.append(f"Sample {sample_idx} data is truncated; the missing part is silent.")
+                    chunk = chunk.ljust(channel_bytes, b'\x00')
+                channels.append(self._decode_pcm(chunk, smp.is_16bit, cvt))
+
+        smp.waveform = channels[0]
+        if smp.is_stereo:
+            smp.waveform_right = channels[1]
+        return smp
+
+    @staticmethod
+    def _decode_pcm(chunk: bytes, is_16bit: bool, cvt: int) -> array.array:
+        """Decode uncompressed IT PCM data into a signed array."""
+        if is_16bit:
+            wave = array.array('H')
+            wave.frombytes(chunk)
+            if (sys.byteorder == 'little') == bool(cvt & _CVT_BIG_ENDIAN):
+                wave.byteswap()
+            mask, sign = 0xFFFF, 0x8000
+        else:
+            wave = array.array('B', chunk)
+            mask, sign = 0xFF, 0x80
+        values = list(wave)
+        if not cvt & _CVT_SIGNED:
+            values = [v ^ sign for v in values]  # unsigned -> signed representation
+        if cvt & _CVT_DELTA:
+            acc = 0
+            for i, v in enumerate(values):
+                acc = (acc + v) & mask
+                values[i] = acc
+        return array.array('h' if is_16bit else 'b', ((v ^ sign) - sign for v in values))
+
+    def _load_pattern_cells(self, data: bytes, ptr: int, pat_idx: int) -> tuple[int, dict[int, dict[int, ITNote]]]:
+        """Decode one packed pattern into ``(n_rows, {channel: {row: note}})``."""
+        if ptr == 0:
+            return self.ROWS, {}
+        if ptr + 8 > len(data):
+            self.load_warnings.append(f"Pattern {pat_idx} offset is outside the file; loaded as empty.")
+            return self.ROWS, {}
+        packed_len, n_rows = struct.unpack_from('<HH', data, ptr)
+        if n_rows < self.MIN_ROWS or n_rows > self.MAX_ROWS:
+            self.load_warnings.append(f"Pattern {pat_idx} has an invalid row count {n_rows}; loaded as empty.")
+            return self.ROWS, {}
+        packed = data[ptr + 8:ptr + 8 + packed_len]
+        cells: dict[int, dict[int, ITNote]] = {}
+        # "Last value" memory starts empty: reusing it before a value was stored yields nothing.
+        last_mask = [0] * 64
+        last_note: list[int | None] = [None] * 64
+        last_inst: list[int | None] = [None] * 64
+        last_vol: list[int | None] = [None] * 64
+        last_cmd: list[tuple[int, int] | None] = [None] * 64
+        pos = 0
+        row = 0
+        end = len(packed)
+        while row < n_rows and pos < end:
+            channel_var = packed[pos]
+            pos += 1
+            if channel_var == 0:
+                row += 1
+                continue
+            channel = (channel_var - 1) & 63
+            if channel_var & 0x80:
+                if pos >= end:
+                    break
+                last_mask[channel] = packed[pos]
+                pos += 1
+            mask = last_mask[channel]
+            note_val = inst_val = vol_val = cmd = None
+            if mask & 0x01:
+                if pos >= end:
+                    break
+                note_val = last_note[channel] = packed[pos]
+                pos += 1
+            if mask & 0x02:
+                if pos >= end:
+                    break
+                inst_val = last_inst[channel] = packed[pos]
+                pos += 1
+            if mask & 0x04:
+                if pos >= end:
+                    break
+                vol_val = last_vol[channel] = packed[pos]
+                pos += 1
+            if mask & 0x08:
+                if pos + 2 > end:
+                    break
+                cmd = last_cmd[channel] = (packed[pos], packed[pos + 1])
+                pos += 2
+            if mask & 0x10:
+                note_val = last_note[channel]
+            if mask & 0x20:
+                inst_val = last_inst[channel]
+            if mask & 0x40:
+                vol_val = last_vol[channel]
+            if mask & 0x80:
+                cmd = last_cmd[channel]
+
+            note = ITNote()
+            if note_val is not None:
+                note.period = self._decode_note(note_val)
+            if inst_val is not None:
+                note.instrument_idx = inst_val
+            if vol_val is not None:
+                note.vol_cmd, note.vol_val = _decode_volume_column(vol_val)
+            if cmd is not None and cmd[0] != 0:
+                note.effect = f"{chr(ord('A') + cmd[0] - 1)}{cmd[1]:02X}"
+            if not note.is_empty():
+                cells.setdefault(channel, {})[row] = note
+        return n_rows, cells

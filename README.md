@@ -10,17 +10,18 @@
 
 NodMOD is a Python library for reading, editing, and writing tracker modules.
 
-It currently focuses on three classic formats:
+It currently focuses on these classic formats:
 
 - MOD
 - XM
 - S3M
+- IT (loading and inspection; saving and playback timing are in progress)
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk.
 
 ## What It Does
 
-- Load MOD, XM, and S3M files
+- Load MOD, XM, S3M, and IT files (including IT compressed and stereo samples)
 - Save edited or newly created MOD, XM, and S3M files
 - Create, duplicate, resize, clear, and reorder patterns
 - Edit notes, effects, rows, channels, samples, and XM instruments
@@ -118,10 +119,12 @@ At a high level, the library exposes a small set of central objects:
 - `MODSong` for MOD modules
 - `XMSong` for XM modules
 - `S3MSong` for S3M modules
+- `ITSong` for IT modules
 - `Pattern` for pattern data
-- `Note`, `XMNote`, and `S3MNote` for note cells
-- `Sample`, `XMSample`, and `S3MSample` for waveform data
+- `Note`, `XMNote`, `S3MNote`, and `ITNote` for note cells
+- `Sample`, `XMSample`, `S3MSample`, and `ITSample` for waveform data
 - `Instrument` for XM instruments and sample maps
+- `ITInstrument` and `ITEnvelope` for IT instruments, keyboard maps, and envelopes
 
 The API is intentionally close to tracker structure rather than trying to hide it behind a higher-level composition DSL.
 
@@ -134,17 +137,28 @@ The API is intentionally close to tracker structure rather than trying to hide i
 - Use `get_note_raw(...)` (and `resolved=False` where available) when you need exact raw MOD cell sample nibbles.
 - XM notes reference instruments, and instruments contain samples.
 - S3M notes reference sample / instrument slots directly for PCM modules.
-- XM and S3M read APIs (`get_note`, `iter_cells`, `iter_rows`, `get_used_samples`, and XM `get_used_instruments`) resolve instrument memory by default: a note cell without an instrument (`0`) reports the instrument last latched on that channel. Key-off (`off`) and empty cells never take the latched instrument; instrument-only cells update it. Pass `resolved=False`, or use `get_note_raw(...)`, for the stored cell values.
+- IT notes reference instruments in instrument mode (`ITSong.uses_instruments`, used by most IT files) and samples directly in sample mode. Each `ITInstrument.keyboard` entry maps one of the 120 notes (`C-0` to `B-9`) to a `(note, sample_idx)` pair.
+- IT cells can hold note off (`off`), note cut (`cut`), and note fade (`fade`); the volume column uses `vol_cmd`/`vol_val` like XM, with IT's command letters (see `ITNote`).
+- XM, S3M, and IT read APIs (`get_note`, `iter_cells`, `iter_rows`, `get_used_samples`, and XM `get_used_instruments`) resolve instrument memory by default: a note cell without an instrument (`0`) reports the instrument last latched on that channel. Key-off (`off`), IT note cut and fade, and empty cells never take the latched instrument; instrument-only cells update it. Pass `resolved=False`, or use `get_note_raw(...)`, for the stored cell values.
 - Resolved results are cached and refreshed by every nodmod mutator; if you edit `pattern.data` directly, call `song.invalidate_caches()` afterwards.
 - MOD sample slots are 1-based in the public API.
 - XM instrument indices and XM sample indices are 1-based in the public API.
 - S3M sample slots are 1-based in the public API.
+- IT instrument and sample indices are 1-based in the public API.
 - Pattern order and pattern storage are separate concepts, as they are in tracker files.
 
 Current S3M scope:
 
 - PCM S3M modules are supported for load, edit, save, and round-trip tests.
 - Adlib / OPL S3M instruments are detected and rejected explicitly; they are not supported yet.
+
+Current IT scope:
+
+- IT modules load with their header, order list, song message, edit history, MIDI configuration, instruments (IT 2.x and IT 1.x layouts), samples, and patterns.
+- IT 2.14 / 2.15 compressed samples and stereo samples are decoded (`ITSample.waveform`, plus `waveform_right` for stereo).
+- Read APIs, instrument memory, used-resource scans (sequence scope), and note editing work.
+- Saving and playback timing (`save`, `timestamp`, `iter_playback_rows`, durations) are not implemented yet and raise `NotImplementedError`.
+- ADPCM-compressed samples (a rare ModPlug extension) are rejected explicitly.
 
 For most day-to-day use, the practical rule is simple: sequence positions, rows, and channels behave like normal Python indices, while tracker sample and instrument slots follow tracker conventions.
 
@@ -261,7 +275,7 @@ This is an editing-focused library, not yet a full tracker toolkit. The codebase
 Useful contributions include:
 
 - bug fixes and behavioral cleanup
-- stronger round-trip coverage for MOD, XM, and S3M files
+- stronger round-trip coverage for MOD, XM, S3M, and IT files
 - better public examples
 - support for more tracker operations and formats
 
