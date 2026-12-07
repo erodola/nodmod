@@ -15,6 +15,31 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Effect commands past a format's last letter (S3M/IT command bytes 27-255, XM
+# effect types 36-255) have no letter, but some trackers store them. They load as
+# the Private Use Area character U+E000 + command, so they cannot be mistaken for
+# a letter command and save unchanged.
+_UNNAMED_EFFECT_BASE = 0xE000
+
+
+def _unnamed_effect_command(char: str) -> int | None:
+    """Return the command byte stored in an unnamed-effect character, or None for any other character."""
+    command = ord(char) - _UNNAMED_EFFECT_BASE
+    return command if 0 < command <= 0xFF else None
+
+
+def _played_effect_letter(effect: str) -> str:
+    """Return the command letter S3M/IT players act on for ``effect`` (upper case).
+
+    OpenMPT reads an S3M/IT command byte ``c`` as the character ``c | 0x40``,
+    so a command past Z such as 0x42 plays as ``B``; commands that do not land
+    on an uppercase letter do nothing.
+    """
+    command = _unnamed_effect_command(effect[0])
+    if command is not None:
+        return chr(command | 0x40)
+    return effect[0].upper()
+
 __all__ = [
     'EffectInfo',
     'decode_mod_effect',

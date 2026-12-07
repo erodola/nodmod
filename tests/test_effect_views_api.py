@@ -1,5 +1,5 @@
 from nodmod import MODSong
-from .test_helpers import assert_true
+from .test_helpers import assert_raises_msg, assert_true
 
 
 def test_effect_views_non_empty_filtering() -> None:
@@ -47,7 +47,8 @@ def test_effect_views_coordinate_order() -> None:
 
 def test_effect_views_malformed_decode_is_graceful() -> None:
     song = MODSong()
-    song.set_effect(0, 0, 0, "ZZZ")
+    assert_raises_msg(ValueError, "Invalid MOD effect 'ZZZ'", song.set_effect, 0, 0, 0, "ZZZ")
+    song.patterns[0].data[0][0].effect = "ZZZ"  # direct edits can still store anything
 
     effects = list(song.iter_effects(include_empty=False, decoded=True))
     assert_true(len(effects) == 1, "malformed effect should still be yielded")

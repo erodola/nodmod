@@ -30,10 +30,18 @@ def _require_pydub():
 
 class MODSong(Song):
 
+    # What a cell can hold (see Song._canonical_note / _canonical_effect).
+    _NOTE_OCTAVES = (2, 8)
+    _EFFECT_LETTERS = '0123456789ABCDEF'
+    _EFFECT_EXAMPLE = 'F06'
+    _CELL_INSTRUMENT_MAX = 31
+    _CELL_INSTRUMENT_KIND = 'sample'
+
 
     ROWS = 64
     CHANNELS = 4
     SAMPLES = 31
+    MAX_SAMPLE_BYTES = 2 * 65535  # sample lengths are stored in 16-bit words
     PAL_CLOCK = 7093789.2  # Hz, classic Amiga PAL clock used by ProTracker-style MOD timing and period math.
     NTSC_SR = 8287  # Hz, reference C-5 playback rate from the standard MOD period table.
 
@@ -56,6 +64,7 @@ class MODSong(Song):
     }
 
     INV_PERIOD_TABLE = {value: key for key, value in PERIOD_TABLE.items()}
+    _SORTED_PERIODS = sorted(PERIOD_TABLE, reverse=True)  # for the nearest-note lookup
 
     @property
     def n_channels(self) -> int:
@@ -83,6 +92,8 @@ class MODSong(Song):
         self.n_actual_samples = 0  # The number of non-empty samples present in the song.
         self._restart_position_raw = 127
         self._magic = "M.K."  # format tag read from the file; decides the old-timing heuristic
+        # Problems found while loading a damaged file (parts that are missing or cut short).
+        self.load_warnings: list[str] = []
 
         # Mutation-versioned caches for MOD sample-memory resolution.
         self._resolution_version = 0
@@ -273,11 +284,12 @@ class MODSong(Song):
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
+        self.load_warnings = []
         with (open(fname, 'rb') as mod_file):
 
             data = bytearray(mod_file.read())
-
-            # TODO: check if the MOD file is in packed format (never happened so far)
+            if len(data) < 1084:
+                raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
 
             def _decode_header_bytes(raw: bytes) -> str:
                 try:
@@ -302,13 +314,20 @@ class MODSong(Song):
             self._restart_position_raw = data[951]
             self.pattern_seq = [0] * song_length
 
-            n_unique_patterns = 0
             for p in range(song_length):
-                x = data[952 + p]
-                self.pattern_seq[p] = x
-                if x > n_unique_patterns:
-                    n_unique_patterns = x
-            n_unique_patterns += 1
+                self.pattern_seq[p] = data[952 + p]
+
+            # The file stores patterns 0 to the highest one the order table names. Like
+            # OpenMPT, count all 128 entries (entries past the song length can name
+            # "hidden" patterns), unless the file size fits only the patterns the song uses.
+            used_patterns = max(self.pattern_seq, default=0) + 1
+            listed_patterns = max((x for x in data[952:952 + 128] if x < 128), default=0) + 1
+            sample_bytes = sum(2 * int.from_bytes(data[42 + i * 30:44 + i * 30], byteorder='big', signed=False)
+                               for i in range(MODSong.SAMPLES))
+            fits_used = len(data) & ~1 == 1084 + used_patterns * 1024 + sample_bytes  # (odd sizes: a stray byte)
+            n_unique_patterns = used_patterns if fits_used else listed_patterns
+            if 1084 + n_unique_patterns * 1024 > len(data):
+                self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
             
             self.patterns = []
 
@@ -354,27 +373,17 @@ class MODSong(Song):
                 if sample_lengths[i] == 0:
                     smp.waveform = array.array('b')
                 else:
-                    smp.waveform = data[waveform_idx:waveform_idx + sample_lengths[i]]
-                    smp.waveform = array.array(
-                        'b',
-                        smp.waveform)  # the bytearray string is reinterpreted as signed 8bit values
+                    raw = bytes(data[waveform_idx:waveform_idx + sample_lengths[i]])
+                    if len(raw) < sample_lengths[i]:
+                        self.load_warnings.append(
+                            f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
+                        raw = raw.ljust(sample_lengths[i], b'\x00')
+                    smp.waveform = array.array('b', raw)  # raw signed 8-bit values
                     waveform_idx += sample_lengths[i]
 
                 self.samples[i] = smp
 
-            # ----------------------------
-            # Do some sanity checks
-            # ----------------------------
-
-            # Some non-standard modules have extra patterns saved in the song data.
-            # The MOD standard does not allow storing patterns beyond the maximum pattern number that is actually used.
-            patterns_size = n_unique_patterns * MODSong.ROWS * MODSong.CHANNELS * 4
-            samples_size = sum(sample_lengths)
-            predicted_size = patterns_size + samples_size
-            actual_size = len(data[1084:])
-            if predicted_size != actual_size:
-                n_extra_patterns = int((actual_size - predicted_size) / (MODSong.ROWS * MODSong.CHANNELS * 4))
-                raise NotImplementedError(f"Unexpected extra patterns: {n_extra_patterns} (non-standard MOD).")
+            # Data after the last sample (some files have a few stray bytes) is ignored, as in OpenMPT.
 
             # ----------------------------
             # Load pattern data
@@ -391,7 +400,7 @@ class MODSong(Song):
                         idx = p * MODSong.ROWS * MODSong.CHANNELS * 4 + r * MODSong.CHANNELS * 4 + c * 4
 
                         # a full 4-byte slot in the current channel, e.g. "C-5 11 F06"
-                        note_raw = data[1084 + idx:1084 + idx + 4]
+                        note_raw = bytes(data[1084 + idx:1084 + idx + 4]).ljust(4, b'\x00')  # past the end: empty
 
                         note = Note()
 
@@ -479,12 +488,11 @@ class MODSong(Song):
             # The two bytes encode the sample length in terms of number of words.
             # This means that 2^16 = 64K is the maximum length in words, i.e. 128K in bytes.
 
-            waveform = smp.waveform
-            if len(waveform) % 2 != 0:
-                waveform.append(0x0)
-            if int(len(waveform) / 2) > 131072:
-                raise ValueError(f"Sample length {int(len(waveform) / 2)} words exceeds MOD max 65536 words (128 KB).")
-            data += int(len(waveform) / 2).to_bytes(2, byteorder='big', signed=False)
+            n_words = (len(smp.waveform) + 1) // 2  # an odd last byte is padded with 0
+            if 2 * n_words > MODSong.MAX_SAMPLE_BYTES:
+                raise ValueError(f"Sample {s + 1} is {len(smp.waveform)} bytes long; "
+                                 f"MOD samples hold at most {MODSong.MAX_SAMPLE_BYTES}.")
+            data += n_words.to_bytes(2, byteorder='big', signed=False)
 
             data += ((smp.finetune << 4) >> 4).to_bytes(1, byteorder='big', signed=False)
 
@@ -526,18 +534,17 @@ class MODSong(Song):
 
                     note = pat.data[c][r]
 
-                    efx_type = 0x0
-                    efx_param = 0x0
-                    if note.effect != "":
-                        efx_type = int(note.effect[0], 16)  # interpret the character as a hex digit
-                        efx_param = int(note.effect[1:], 16)
-
-                    if note.period != '':
-                        if note.period not in MODSong.INV_PERIOD_TABLE:
-                            raise ValueError(f"Unknown note period '{note.period}' in pattern {p}, row {r}, channel {c}.")
-                        pd = MODSong.INV_PERIOD_TABLE[note.period]
-                    else:
-                        pd = 0
+                    try:
+                        effect = self._canonical_effect(note.effect)
+                        period = self._canonical_note(note.period)
+                        self._check_cell_instrument(note.instrument_idx)
+                    except (ValueError, TypeError) as exc:
+                        raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
+                    # A cell is 4 bytes: sample number split over the high nibbles of
+                    # bytes 0 and 2, 12-bit period, effect command nibble and parameter.
+                    efx_type = int(effect[0], 16) if effect else 0
+                    efx_param = int(effect[1:], 16) if effect else 0
+                    pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
 
                     note_raw = bytearray(4)
                     note_raw[0] = (note.instrument_idx & 0xF0) | ((pd & 0xF00) >> 8)
@@ -553,6 +560,8 @@ class MODSong(Song):
 
         for smp in self.samples:
             data += bytearray(smp.waveform)
+            if len(smp.waveform) % 2:
+                data += b'\x00'  # lengths are whole words
 
         # ----------------------------
         # Write the raw data to file
@@ -582,6 +591,10 @@ class MODSong(Song):
         """
         Loads a sample from a WAV file, and stores it at the given sample index.
 
+        Stereo audio is mixed to mono and reduced to 8 bits, and the audio is
+        resampled to MOD's C-5 rate (``NTSC_SR``, 8287 Hz) so the note ``C-5``
+        plays it at its original pitch.
+
         :param fname: The complete file path to the .wav file.
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
         :return: A tuple (int, Sample) containing:
@@ -599,14 +612,19 @@ class MODSong(Song):
             if sample_idx is None:
                 raise ValueError("No empty sample slots available (1-31 are full).")
 
-        self.samples[sample_idx - 1] = Sample()  # reset all attributes
-
         pydub = _require_pydub()
-        audio = pydub.AudioSegment.from_wav(fname).set_channels(1)
+        audio = pydub.AudioSegment.from_wav(fname).set_channels(1).set_frame_rate(self.NTSC_SR)
         if audio.sample_width != 1:
             audio = audio.set_sample_width(1)
+        waveform = audio.get_array_of_samples()
+        if len(waveform) > self.MAX_SAMPLE_BYTES:
+            raise ValueError(
+                f"{fname!r} is {len(waveform) / self.NTSC_SR:.1f} s long at {self.NTSC_SR} Hz; "
+                f"MOD samples hold at most {self.MAX_SAMPLE_BYTES} bytes "
+                f"({self.MAX_SAMPLE_BYTES / self.NTSC_SR:.1f} s).")
 
-        self.samples[sample_idx - 1].waveform = audio.get_array_of_samples()
+        self.samples[sample_idx - 1] = Sample()  # reset all attributes
+        self.samples[sample_idx - 1].waveform = waveform
         self._update_n_actual_samples()
 
         return sample_idx, self.samples[sample_idx - 1]
@@ -1395,12 +1413,19 @@ class MODSong(Song):
         :return: The note period (pitch), or an empty string if no pitch is specified.
         """
         period_raw = ((note[0] & 0x0F) << 8) | note[1]
-        if period_raw != 0:
-            if period_raw not in MODSong.PERIOD_TABLE:
-                raise ValueError(f"Unknown period value {period_raw} in MOD note data.")
-            return MODSong.PERIOD_TABLE[period_raw]
-        else:
+        if period_raw == 0 or period_raw == 0xFFF:
             return ""
+        if period_raw in MODSong.PERIOD_TABLE:
+            return MODSong.PERIOD_TABLE[period_raw]
+        # A period not in the table plays as the nearest note, as OpenMPT reads it
+        # (a tie goes to the higher note). Saving writes that note's period.
+        periods = MODSong._SORTED_PERIODS  # high to low
+        for i, table_period in enumerate(periods):
+            if period_raw >= table_period:
+                if i > 0 and periods[i - 1] - period_raw < period_raw - table_period:
+                    table_period = periods[i - 1]
+                return MODSong.PERIOD_TABLE[table_period]
+        return MODSong.PERIOD_TABLE[periods[-1]]
 
     def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note:
         """Return the stored raw MOD note cell without sample-memory resolution.

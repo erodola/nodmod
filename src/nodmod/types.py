@@ -399,7 +399,7 @@ class XMSample(Sample):
         # XM-specific attributes
         self.loop_type = Sample.LOOP_NONE  # 0=none, 1=forward, 2=ping-pong
         self.panning = 128       # 0-255 (128 = center)
-        self.relative_note = 0   # Signed: -96 to +95, 0 = C-4 plays as C-4
+        self.relative_note = 0   # Signed: -96 to +95; 0 with finetune 0: C-5 (FT2's C-4) plays at 8363 Hz
         self.is_16bit = False    # True for 16-bit samples
         
         # Internal: reserved byte for byte-perfect round-trip (users can ignore, default 0 is correct)

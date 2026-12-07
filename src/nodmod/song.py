@@ -12,8 +12,9 @@ import shutil
 import subprocess
 import warnings
 from abc import ABC, abstractmethod
+from difflib import SequenceMatcher
 
-from .effects import EFFECT_CODES, decode_mod_effect, format_named_effect
+from .effects import EFFECT_CODES, _unnamed_effect_command, decode_mod_effect, format_named_effect
 from .playback import TimingSetup, simulate
 from .types import Note
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongView
@@ -30,6 +31,50 @@ _EFFECT_HELPER_ARGS = """
         Out-of-range values raise ``ValueError``; effects the format lacks
         raise ``NotImplementedError``.
         """
+
+
+ORDER_SKIP_MARKER = 0xFE  # S3M/IT "+++": an order entry that is skipped when playing
+ORDER_END_MARKER = 0xFF   # S3M/IT "---": the end of the song
+
+
+def _rebuild_order_list(raw: list[int], seq: list[int], n_patterns: int) -> list[int]:
+    """Return the S3M/IT order list to store for the order list ``seq``.
+
+    ``raw`` is the order list as loaded, with ``+++`` and ``---`` entries, and
+    ``seq`` the song's ``pattern_seq`` (its played entries, possibly edited).
+    The edit is applied to ``raw``: ``+++`` entries stay before the order they
+    preceded (a removed order's ``+++`` moves to the next one), and the entries
+    after the first ``---`` (IT subsongs, unused orders) are kept unless they
+    name a pattern that no longer exists. ``Bxx`` jumps count ``+++`` entries,
+    so keeping them keeps the jumps on target.
+    """
+    end = raw.index(ORDER_END_MARKER) if ORDER_END_MARKER in raw else len(raw)
+    head, tail = raw[:end], raw[end:]
+    old = [order for order in head if order != ORDER_SKIP_MARKER]
+    if old == list(seq):
+        return list(raw)
+    # skips[i]: the +++ entries before old[i]; skips[-1]: those after the last order.
+    skips: list[list[int]] = [[]]
+    for order in head:
+        if order == ORDER_SKIP_MARKER:
+            skips[-1].append(order)
+        else:
+            skips.append([])
+    new_skips: list[list[int]] = [[] for _ in range(len(seq) + 1)]
+    carried: list[int] = []  # +++ entries of removed orders, waiting for the next kept one
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, list(seq), autojunk=False).get_opcodes():
+        for k in range(i2 - i1):
+            carried += skips[i1 + k]
+            if j1 + k < j2:  # old[i1+k] is kept (or replaced) at seq[j1+k]
+                new_skips[j1 + k] += carried
+                carried = []
+    new_skips[-1] += carried + skips[-1]
+    out: list[int] = []
+    for before, order in zip(new_skips, seq):
+        out += before + [order]
+    out += new_skips[-1]
+    tail_is_valid = all(order < n_patterns or order in (ORDER_SKIP_MARKER, ORDER_END_MARKER) for order in tail)
+    return out + (tail if tail_is_valid else [ORDER_END_MARKER])
 
 
 def _effect_helper(method):
@@ -136,6 +181,12 @@ class Song(ABC):
         refresh derived data. The default implementation is a no-op.
         """
         return
+
+    def _sequence_changed(self) -> None:
+        """Called after an edit of ``pattern_seq``: S3M and IT apply it to their stored order list."""
+        raw = getattr(self, 'order_list_raw', None)
+        if raw is not None:
+            self.order_list_raw = _rebuild_order_list(raw, self.pattern_seq, len(self.patterns))
 
     def _iter_pattern_entries(self, sequence_only: bool) -> list[tuple[int, int]]:
         """Build deterministic traversal entries as (sequence_idx, pattern_idx)."""
@@ -762,11 +813,13 @@ class Song(ABC):
             raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns)-1}).")
         if sequence_position is None:
             self.pattern_seq.append(pattern_idx)
+            self._sequence_changed()
             self._on_mutation()
             return
         if sequence_position < 0 or sequence_position > len(self.pattern_seq):
             raise IndexError(f"Invalid sequence position {sequence_position} (expected 0-{len(self.pattern_seq)}).")
         self.pattern_seq = self.pattern_seq[:sequence_position] + [pattern_idx] + self.pattern_seq[sequence_position:]
+        self._sequence_changed()
         self._on_mutation()
 
 
@@ -782,6 +835,7 @@ class Song(ABC):
             if idx < 0 or idx >= len(self.patterns):
                 raise IndexError(f"Invalid pattern index {idx} (expected 0-{len(self.patterns)-1}).")
         self.pattern_seq = list(seq)
+        self._sequence_changed()
         self._on_mutation()
 
 
@@ -797,6 +851,7 @@ class Song(ABC):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
 
         self.pattern_seq = self.pattern_seq[:sequence_idx + 1]
+        self._sequence_changed()
         self._on_mutation()
 
     def remove_pattern(self, sequence_idx: int) -> None:
@@ -814,6 +869,7 @@ class Song(ABC):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
 
         self.pattern_seq = self.pattern_seq[:sequence_idx] + self.pattern_seq[sequence_idx + 1:]
+        self._sequence_changed()
         self._on_mutation()
 
     def remove_all_patterns(self, sequence_only: bool) -> None:
@@ -826,6 +882,7 @@ class Song(ABC):
 
         if not sequence_only:
             self.patterns = []
+        self._sequence_changed()
         self._on_mutation()
 
     def keep_pattern(self, sequence_idx: int) -> None:
@@ -838,6 +895,7 @@ class Song(ABC):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
 
         self.pattern_seq = [self.pattern_seq[sequence_idx]]
+        self._sequence_changed()
         self._on_mutation()
 
     def insert_pattern(self, sequence_idx: int, after: bool = True) -> int:
@@ -854,6 +912,7 @@ class Song(ABC):
         new_idx = len(self.patterns) - 1
         seq_pos = sequence_idx + 1 if after else sequence_idx
         self.pattern_seq = self.pattern_seq[:seq_pos] + [new_idx] + self.pattern_seq[seq_pos:]
+        self._sequence_changed()
         self._on_mutation()
         return new_idx
 
@@ -870,6 +929,7 @@ class Song(ABC):
         self.patterns.append(copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]]))
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
+        self._sequence_changed()
         self._on_mutation()
 
         return n
@@ -878,15 +938,37 @@ class Song(ABC):
         """
         Copies a source pattern pool entry from another song and appends it to this song and sequence.
 
-        :param src_song: The source song.
+        The source must be a song of the same format (effects, note ranges and
+        sample numbers differ between formats). A pattern with fewer channels is
+        padded with empty channels; one with more channels is accepted only if
+        the extra channels are empty.
+
+        :param src_song: The source song, of the same format.
         :param src_pattern_idx: The source pattern pool index.
         :return: The destination pattern pool index.
+        :raises TypeError: The source song is another format.
+        :raises ValueError: The pattern has notes on channels this song does not have.
         """
+        if type(src_song) is not type(self):
+            raise TypeError(f"copy_pattern_from needs a {type(self).__name__} source, got {type(src_song).__name__}: "
+                            "patterns of other formats use other effect commands and note ranges.")
         if src_pattern_idx < 0 or src_pattern_idx >= len(src_song.patterns):
             raise IndexError(f"Invalid source pattern index {src_pattern_idx} (expected 0-{len(src_song.patterns)-1}).")
-        self.patterns.append(copy.deepcopy(src_song.patterns[src_pattern_idx]))
+        pat = copy.deepcopy(src_song.patterns[src_pattern_idx])
+        n_channels = self.n_channels
+        if pat.n_channels > n_channels:
+            if any(not note.is_empty() for column in pat.data[n_channels:] for note in column):
+                raise ValueError(f"Source pattern {src_pattern_idx} has notes on channels {n_channels}-"
+                                 f"{pat.n_channels - 1}, but this song has {n_channels} channels.")
+            pat.data = pat.data[:n_channels]
+        elif pat.n_channels < n_channels:
+            note_class = type(pat.data[0][0])
+            pat.data += [[note_class() for _ in range(pat.n_rows)] for _ in range(n_channels - pat.n_channels)]
+        pat.n_channels = n_channels
+        self.patterns.append(pat)
         new_idx = len(self.patterns) - 1
         self.pattern_seq.append(new_idx)
+        self._sequence_changed()
         self._on_mutation()
         return new_idx
 
@@ -962,8 +1044,12 @@ class Song(ABC):
         :param period: The note period (pitch) to write, e.g. "C-4".
         :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
         :return: None.
+        :raises ValueError: The format cannot store the note, effect or sample number.
         """
-
+        period = self._canonical_note(period)
+        self._check_cell_instrument(sample_idx)
+        if effect is not None:
+            effect = self._canonical_effect(effect)
         pat = self._get_sequence_pattern(sequence_idx)
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
@@ -1096,6 +1182,60 @@ class Song(ABC):
         """Write an effect using canonical coordinate order (sequence, row, channel)."""
         self.set_effect(sequence_idx, channel, row, effect)
 
+    # ------------------------------------------------------------------
+    # What a cell can hold. Each format sets these; set_note / set_effect check
+    # their arguments with them, so a bad value fails where it is written rather
+    # than when the song is saved.
+
+    _NOTE_OCTAVES = (0, 9)                 # lowest and highest octave of the format's notes
+    _NOTE_SPECIALS: tuple[str, ...] = ()   # other note values, e.g. ('off', 'cut', 'fade')
+    _EFFECT_LETTERS = ''                   # characters that start an effect, e.g. 'ABC...'
+    _EFFECT_EXAMPLE = ''
+    _UNNAMED_EFFECTS = False               # commands past the last letter, stored as U+E000 + command
+    _CELL_INSTRUMENT_MAX = 255             # highest sample/instrument number in a cell (0 = none)
+    _CELL_INSTRUMENT_KIND = 'instrument'
+
+    def _canonical_note(self, period: str) -> str:
+        """Return a note as cells store it (``'c-5'`` -> ``'C-5'``), or raise ValueError if the format has no such note."""
+        if not isinstance(period, str):
+            raise TypeError(f"A note must be a string such as 'C-5' (got {period!r}).")
+        text = period.strip()
+        if text == '':
+            return ''
+        if text.lower() in self._NOTE_SPECIALS:
+            return text.lower()
+        upper = text.upper()
+        lo, hi = self._NOTE_OCTAVES
+        if len(upper) == 3 and upper[:2] in Song.PERIOD_SEQ and upper[2].isdigit() and lo <= int(upper[2]) <= hi:
+            return upper
+        specials = ''.join(f", '{special}'" for special in self._NOTE_SPECIALS)
+        raise ValueError(f"Invalid {self.file_extension.upper()} note {period!r}: expected a note from C-{lo} to "
+                         f"B-{hi} such as 'C-{(lo + hi + 1) // 2}'{specials}, or '' for none.")
+
+    def _canonical_effect(self, effect: str) -> str:
+        """Return an effect as cells store it (``'f06'`` -> ``'F06'``), or raise ValueError if the format cannot store it."""
+        if not isinstance(effect, str):
+            raise TypeError(f"An effect must be a string such as {self._EFFECT_EXAMPLE!r} (got {effect!r}).")
+        text = effect.strip()
+        if text == '':
+            return ''
+        unnamed = _unnamed_effect_command(text[0]) is not None
+        text = (text[0] if unnamed else text[0].upper()) + text[1:].upper()
+        command_ok = text[0] in self._EFFECT_LETTERS or (unnamed and self._UNNAMED_EFFECTS)
+        if len(text) != 3 or not command_ok or any(c not in '0123456789ABCDEF' for c in text[1:]):
+            first, last = self._EFFECT_LETTERS[0], self._EFFECT_LETTERS[-1]
+            raise ValueError(f"Invalid {self.file_extension.upper()} effect {effect!r}: expected a command "
+                             f"{first}-{last} and two hex digits, e.g. {self._EFFECT_EXAMPLE!r}, or '' for none.")
+        return text
+
+    def _check_cell_instrument(self, instrument_idx: int) -> None:
+        """Raise ValueError if a cell cannot hold this sample/instrument number."""
+        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
+            raise TypeError(f"A {self._CELL_INSTRUMENT_KIND} number must be an int (got {instrument_idx!r}).")
+        if not 0 <= instrument_idx <= self._CELL_INSTRUMENT_MAX:
+            raise ValueError(f"Invalid {self._CELL_INSTRUMENT_KIND} number {instrument_idx} "
+                             f"(expected 1-{self._CELL_INSTRUMENT_MAX}, or 0 for none).")
+
     def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = ""):
         """
         Writes a given effect in the given pattern, channel and row.
@@ -1106,8 +1246,9 @@ class Song(ABC):
         :param row: The row index to write to, 0-based.
         :param effect: The desired effect, e.g. "ED1".
         :return: None.
+        :raises ValueError: The format cannot store ``effect``.
         """
-
+        effect = self._canonical_effect(effect)
         pat = self._get_sequence_pattern(sequence_idx)
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")

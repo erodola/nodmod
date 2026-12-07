@@ -11,11 +11,16 @@ import sys
 from nodmod import Pattern
 from nodmod import S3MNote
 from nodmod import S3MSample
-from .song import Song, _effect_helper
+from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
+from .song import ORDER_END_MARKER, Song, _effect_helper, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup
 
 __all__ = ['S3MSong']
+
+class _CellError(ValueError):
+    """A cell the S3M writer cannot encode (internal: gets the pattern number added)."""
+
 
 class S3MSong(InstrumentMemoryMixin, Song):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
@@ -23,6 +28,14 @@ class S3MSong(InstrumentMemoryMixin, Song):
     The implementation currently supports PCM instruments only. OPL/Adlib,
     packed samples, and stereo samples are detected and rejected explicitly.
     """
+
+    # What a cell can hold (see Song._canonical_note / _canonical_effect).
+    _NOTE_SPECIALS = ('off',)
+    _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    _EFFECT_EXAMPLE = 'A06'
+    _UNNAMED_EFFECTS = True
+    _CELL_INSTRUMENT_MAX = 99
+    _CELL_INSTRUMENT_KIND = 'sample'
 
     ROWS = 64
     MAX_CHANNELS = 32
@@ -232,10 +245,13 @@ class S3MSong(InstrumentMemoryMixin, Song):
             instrument_header_positions.append(len(payload))
             payload.extend(b'\x00' * 80)
 
-        for pat in self.patterns[:pattern_count]:
+        for pat_idx, pat in enumerate(self.patterns[:pattern_count]):
             self._align16(payload)
             pattern_parapointers.append(len(payload) >> 4)
-            payload.extend(self._encode_pattern_block(pat))
+            try:
+                payload.extend(self._encode_pattern_block(pat))
+            except _CellError as exc:
+                raise ValueError(f"Pattern {pat_idx}, {exc}") from None
 
         sample_paragraphs: dict[int, int] = {}
         for sample_idx in range(1, instrument_count + 1):
@@ -477,7 +493,11 @@ class S3MSong(InstrumentMemoryMixin, Song):
             for channel in range(pat.n_channels):
                 if channel in disabled:
                     continue
-                parsed = self._timing_effect(pat.data[channel][row].effect)
+                effect = pat.data[channel][row].effect
+                if len(effect) != 3:
+                    continue
+                # The letter OpenMPT acts on: commands past Z act as `command | 0x40` (lowercase: none).
+                parsed = self._timing_effect(_played_effect_letter(effect) + effect[1:], upper=False)
                 if parsed:
                     out.append((channel, *parsed))
             return out
@@ -559,6 +579,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.patterns.append(self._new_pattern())
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)
+        self._sequence_changed()
         self._on_mutation()
         return pat_idx
 
@@ -624,14 +645,19 @@ class S3MSong(InstrumentMemoryMixin, Song):
         :param period: Note text such as ``C-5`` or ``off``.
         :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
         :param volume: S3M volume-column value in ``0..64``, or ``None`` to preserve it.
+        :raises ValueError: S3M cannot store the note, effect, sample number or volume.
         """
+        period = self._canonical_note(period)
+        self._check_cell_instrument(instrument_idx)
+        if effect is not None:
+            effect = self._canonical_effect(effect)
+        if volume is not None and not -1 <= volume <= 64:
+            raise ValueError(f"Invalid S3M volume {volume} (expected 0-64, or -1 for none).")
         pat = self._get_sequence_pattern(sequence_idx)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
-        if instrument_idx < 0 or instrument_idx > self.MAX_SAMPLES:
-            raise IndexError(f"Invalid sample index {instrument_idx} (expected 0-{self.MAX_SAMPLES}).")
         cur_note = pat.data[channel][row]
         if effect is None:
             effect = cur_note.effect  # not given: the cell keeps its effect
@@ -972,7 +998,9 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 info = packed_data[pos + 1]
                 pos += 2
                 if command != 0:
-                    effect = f"{chr(ord('A') + command - 1)}{info:02X}"
+                    # A = 1 ... Z = 26; later commands have no letter and are kept as is
+                    letter = chr(ord('A') + command - 1) if command <= 26 else chr(_UNNAMED_EFFECT_BASE + command)
+                    effect = f"{letter}{info:02X}"
 
             compact_channel = self.raw_to_compact_channel.get(raw_channel)
             if compact_channel is None:
@@ -995,12 +1023,9 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     def _build_order_list_for_save(self) -> list[int]:
         """Build the raw order list to serialize, preserving explicit S3M markers when possible."""
-        raw = list(self.order_list_raw)
-        if raw and self._normalized_order_list(raw) == self.pattern_seq:
-            return raw
-        order_list = list(self.pattern_seq)
-        if not order_list or order_list[-1] != 0xFF:
-            order_list.append(0xFF)
+        order_list = _rebuild_order_list(self.order_list_raw, self.pattern_seq, len(self.patterns))
+        if ORDER_END_MARKER not in order_list:
+            order_list.append(ORDER_END_MARKER)
         if len(order_list) > 256:
             raise ValueError(f"Pattern sequence too long ({len(order_list)}). S3M supports up to 256 orders.")
         return order_list
@@ -1129,48 +1154,43 @@ class S3MSong(InstrumentMemoryMixin, Song):
                     what |= 0x40
                 if have_effect:
                     what |= 0x80
+                try:
+                    note_value = self._encode_note_value(note.period) if have_note_inst else 0
+                    command, info = self._encode_effect(note.effect) if have_effect else (0, 0)
+                    if not 0 <= note.instrument_idx <= 255:
+                        raise ValueError(f"Invalid S3M sample number {note.instrument_idx}.")
+                except ValueError as exc:
+                    raise _CellError(f"row {row}, channel {channel}: {exc}") from None
                 packed_data.append(what)
                 if have_note_inst:
-                    packed_data.append(self._encode_note_value(note.period))
+                    packed_data.append(note_value)
                     packed_data.append(note.instrument_idx)
                 if have_volume:
                     packed_data.append(note.volume)
                 if have_effect:
-                    command, info = self._encode_effect(note.effect)
                     packed_data.append(command)
                     packed_data.append(info)
             packed_data.append(0)
         return struct.pack('<H', len(packed_data) + 2) + packed_data
 
-    @staticmethod
-    def _encode_note_value(period: str) -> int:
-        """Convert a note string such as 'C-5' or 'off' into an S3M note byte."""
-        period = period.strip().upper()
-        if period == '':
+    def _encode_note_value(self, period: str) -> int:
+        """Return the S3M note byte of a cell's note: octave in the high nibble, semitone in the low one; 254 off, 255 none."""
+        text = self._canonical_note(period)
+        if text == '':
             return 255
-        if period == 'OFF':
+        if text == 'off':
             return 254
-        if len(period) != 3 or period[1] not in {'-', '#'}:
-            raise ValueError(f"Invalid S3M note format {period!r}.")
-        pitch = period[:2]
-        octave = int(period[2])
-        if octave < 0 or octave > 15:
-            raise ValueError(f"Invalid S3M note octave {period!r}.")
-        semitone = Song.PERIOD_SEQ.index(pitch)
-        return (octave << 4) | semitone
+        return (int(text[2]) << 4) | Song.PERIOD_SEQ.index(text[:2])
 
-    @staticmethod
-    def _encode_effect(effect: str) -> tuple[int, int]:
-        """Convert a textual S3M effect into command and info bytes."""
-        effect = effect.strip().upper()
-        if effect == '':
+    def _encode_effect(self, effect: str) -> tuple[int, int]:
+        """Return the S3M ``(command, info)`` bytes of a cell's effect (A = 1, ..., Z = 26)."""
+        text = self._canonical_effect(effect)
+        if text == '':
             return 0, 0
-        if len(effect) != 3:
-            raise ValueError(f"Invalid S3M effect format {effect!r}.")
-        command = ord(effect[0]) - ord('A') + 1
-        if command < 1 or command > 26:
-            raise ValueError(f"Invalid S3M effect command {effect!r}.")
-        return command, int(effect[1:], 16)
+        command = _unnamed_effect_command(text[0])
+        if command is None:
+            command = ord(text[0]) - ord('A') + 1
+        return command, int(text[1:], 16)
 
     @staticmethod
     def _decode_note_value(note_value: int) -> str:
@@ -1179,11 +1199,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
             return ''
         if note_value == 254:
             return 'off'
-        semitone = note_value & 0x0F
-        octave = (note_value >> 4) & 0x0F
-        if semitone > 11:
-            raise NotImplementedError(f"Unsupported S3M note value {note_value}.")
-        return f"{Song.PERIOD_SEQ[semitone]}{octave}"
+        if note_value >= 0xF0:
+            return ''  # other values from 0xF0 up mean no note (OpenMPT)
+        # Octave in the high nibble, semitone in the low one. Semitones 12-15 carry
+        # into the next octave, as OpenMPT reads them; the top is B-9.
+        index = min((note_value >> 4) * 12 + (note_value & 0x0F), 119)
+        return f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"
 
     @staticmethod
     def _decode_text(raw: bytes) -> str:

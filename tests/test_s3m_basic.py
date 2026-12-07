@@ -237,3 +237,27 @@ def test_s3m_pattern_length_field_is_ignored(tmp_path) -> None:
     song.load(str(path))
     cell = song.patterns[1].data[0][63]
     assert_true((cell.period, cell.effect) == ('C-5', 'A03'), "the whole pattern is read, as in ST3 and OpenMPT")
+
+
+def test_s3m_note_bytes_past_b_carry_into_the_next_octave() -> None:
+    decode = S3MSong._decode_note_value
+    assert_true(decode(0x0F) == 'D#1', "octave 0, semitone 15 is D#1, as OpenMPT reads it")
+    assert_true(decode(0x4B) == 'B-4' and decode(0x9F) == 'B-9', "B-4 as is; the top is B-9")
+    assert_true(decode(0xFE) == 'off' and decode(0xFF) == '' and decode(0xF3) == '', "off, none")
+
+
+def test_s3m_sequence_edits_keep_skip_markers(tmp_path) -> None:
+    song = S3MSong()
+    song.set_n_channels(4)
+    song.add_pattern()
+    song.order_list_raw = [0, 0xFE, 1, 0xFF]
+    song.pattern_seq = [0, 1]
+    song.patterns[0].data[0][0].effect = 'B02'  # jumps to order 2 (pattern 1): Bxx counts +++
+    song.add_to_sequence(0)
+    path = tmp_path / "markers.s3m"
+    song.save(str(path))
+    loaded = S3MSong()
+    loaded.load(str(path))
+    assert_true(loaded.order_list_raw[:4] == [0, 0xFE, 1, 0], "the +++ stays in place")
+    rows = list(loaded.iter_playback_rows())
+    assert_true(rows[1].pattern_idx == 1 and rows[1].row == 0, "B02 still reaches pattern 1")

@@ -15,7 +15,8 @@ from nodmod import ITNote
 from nodmod import ITSample
 from nodmod import Pattern
 from nodmod import Sample
-from .song import Song, _effect_helper
+from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
+from .song import ORDER_END_MARKER, Song, _effect_helper, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup
 
@@ -29,26 +30,11 @@ _HISTORY_ENTRY_SIZE = 8
 _PATTERN_NAME_SIZE = 32
 _CHANNEL_NAME_SIZE = 20
 _NOTE_FADE_BYTE = 0xF6  # any value 120-252 means note fade; OpenMPT writes this one
-# Effect commands 27-255 have no letter and no meaning in IT, but some trackers store
-# them. They load as the Private Use Area character U+E000 + command, so they cannot
-# be mistaken for a letter command and save unchanged.
-_UNNAMED_EFFECT_BASE = 0xE000
 # Longest sample OpenMPT loads (in sample frames); longer lengths are cut to it. Protects
 # against corrupt headers claiming gigabytes of (silent, missing) data.
 _MAX_SAMPLE_LENGTH = 0x10000000
 
 
-def _played_command(effect: str) -> str:
-    """Return the command letter a player acts on for ``effect`` (upper case).
-
-    OpenMPT reads an IT command byte ``c`` as the character ``c | 0x40``, so a
-    command past Z such as 0x42 plays as ``B``; commands that do not land on a
-    letter do nothing for timing.
-    """
-    code = ord(effect[0])
-    if code > _UNNAMED_EFFECT_BASE:
-        return chr((code - _UNNAMED_EFFECT_BASE) | 0x40)
-    return effect[0].upper()
 
 # IT sample flags
 _SMP_DATA = 0x01
@@ -217,6 +203,12 @@ class ITSong(InstrumentMemoryMixin, Song):
     :mod:`nodmod.playback` and :meth:`_timing_setup`); song lengths match OpenMPT's.
     """
 
+    # What a cell can hold (see Song._canonical_note / _canonical_effect).
+    _NOTE_SPECIALS = ('off', 'cut', 'fade')
+    _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    _EFFECT_EXAMPLE = 'A06'
+    _UNNAMED_EFFECTS = True
+
     ROWS = 64
     MIN_ROWS = 1
     MAX_ROWS = 1024
@@ -348,6 +340,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.patterns.append(self._new_pattern(n_rows))
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)
+        self._sequence_changed()
         self._on_mutation()
         return pat_idx
 
@@ -386,7 +379,14 @@ class ITSong(InstrumentMemoryMixin, Song):
         :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
         :param vol_cmd: Volume-column command letter (see :class:`ITNote`), or None to keep.
         :param vol_val: Volume-column value, or None to keep.
+        :raises ValueError: IT cannot store the note, effect, instrument number or volume column.
         """
+        period = self._canonical_note(period)
+        self._check_cell_instrument(instrument_idx)
+        if effect is not None:
+            effect = self._canonical_effect(effect)
+        if vol_cmd is not None and vol_val is not None and vol_cmd != '' and vol_val >= 0:
+            _encode_volume_column(vol_cmd, vol_val)  # raises ValueError if IT has no such command
         cur_note = self.get_note_raw(sequence_idx, row, channel)
         if effect is None:
             effect = cur_note.effect  # not given: the cell keeps its effect
@@ -1103,19 +1103,13 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def _build_order_list_for_save(self) -> list[int]:
         """Return the raw order list to write, ending with the 0xFF terminator."""
-        raw = list(self.order_list_raw)
-        loaded_seq = []
-        for order in raw:
-            if order == 0xFF:
-                break
-            if order != 0xFE:
-                loaded_seq.append(order)
-        if loaded_seq == self.pattern_seq and 0xFF in raw:
-            return raw
         for pat_idx in self.pattern_seq:
             if not 0 <= pat_idx < 0xFE:
                 raise ValueError(f"Invalid IT order entry {pat_idx} (expected 0-253).")
-        return list(self.pattern_seq) + [0xFF]
+        orders = _rebuild_order_list(self.order_list_raw, self.pattern_seq, len(self.patterns))
+        if ORDER_END_MARKER not in orders:
+            orders.append(ORDER_END_MARKER)
+        return orders
 
     @staticmethod
     def _encode_text(text: str, length: int) -> bytes:
@@ -1161,19 +1155,22 @@ class ITSong(InstrumentMemoryMixin, Song):
         for row in range(pat.n_rows):
             for channel in range(pat.n_channels):
                 note = pat.data[channel][row]
-                fields = [None, None, None, None]
-                if note.period != '':
-                    fields[0] = (self._encode_note(note.period),)
-                if note.instrument_idx:
-                    if not 0 < note.instrument_idx <= 255:
-                        raise ValueError(f"Invalid IT instrument index {note.instrument_idx} (expected 1-255).")
-                    fields[1] = (note.instrument_idx,)
-                vol_cmd = getattr(note, 'vol_cmd', '')
-                vol_val = getattr(note, 'vol_val', -1)
-                if vol_cmd != '' and vol_val >= 0:
-                    fields[2] = (_encode_volume_column(vol_cmd, vol_val),)
-                if note.effect != '':
-                    fields[3] = self._encode_effect(note.effect)
+                fields = [None, None, None, None]  # note, instrument, volume column, effect
+                try:
+                    if note.period != '':
+                        fields[0] = (self._encode_note(note.period),)
+                    if note.instrument_idx:
+                        if not 0 < note.instrument_idx <= 255:
+                            raise ValueError(f"Invalid IT instrument index {note.instrument_idx} (expected 1-255).")
+                        fields[1] = (note.instrument_idx,)
+                    vol_cmd = getattr(note, 'vol_cmd', '')
+                    vol_val = getattr(note, 'vol_val', -1)
+                    if vol_cmd != '' and vol_val >= 0:
+                        fields[2] = (_encode_volume_column(vol_cmd, vol_val),)
+                    if note.effect != '':
+                        fields[3] = self._encode_effect(note.effect)
+                except ValueError as exc:
+                    raise ValueError(f"row {row}, channel {channel}: {exc}") from None
                 if all(f is None for f in fields):
                     continue
                 mask = 0
@@ -1373,10 +1370,13 @@ class ITSong(InstrumentMemoryMixin, Song):
             pos += len(blob)
 
         pattern_ptrs = []
-        for pat in self.patterns:
+        for pat_idx, pat in enumerate(self.patterns):
             if pat.n_rows < self.MIN_ROWS or pat.n_rows > self.MAX_ROWS:
-                raise ValueError(f"Invalid IT pattern row count {pat.n_rows}.")
-            packed = self._encode_pattern(pat)
+                raise ValueError(f"Invalid IT pattern row count {pat.n_rows} in pattern {pat_idx}.")
+            try:
+                packed = self._encode_pattern(pat)
+            except ValueError as exc:
+                raise ValueError(f"Pattern {pat_idx}, {exc}") from None
             if pat.n_rows == self.ROWS and len(packed) == pat.n_rows:
                 pattern_ptrs.append(0)  # empty 64-row pattern
                 continue
@@ -1423,8 +1423,8 @@ class ITSong(InstrumentMemoryMixin, Song):
                 cell = pat.data[channel][row]
                 if self._cell_is_ignored(cell, channel, last_note) or len(cell.effect) != 3:
                     continue
-                # _played_command already gives the letter OpenMPT acts on (lowercase: none).
-                parsed = self._timing_effect(_played_command(cell.effect) + cell.effect[1:], upper=False)
+                # The letter OpenMPT acts on (lowercase: none).
+                parsed = self._timing_effect(_played_effect_letter(cell.effect) + cell.effect[1:], upper=False)
                 if parsed:
                     out.append((channel, *parsed))
             return out

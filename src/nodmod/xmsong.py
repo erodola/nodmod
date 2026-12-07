@@ -3,9 +3,11 @@
 import array
 import copy
 import itertools
+import math
 import sys
 import warnings
 
+from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .song import Song, _effect_helper
 from nodmod import XMSample
 from nodmod import Sample
@@ -42,6 +44,14 @@ class XMSong(InstrumentMemoryMixin, Song):
     Each instrument can contain 0, 1, or many samples. Notes in XM files reference
     instruments by index, and the instrument determines which sample(s) to play.
     """
+
+    # What a cell can hold (see Song._canonical_note / _canonical_effect).
+    _NOTE_OCTAVES = (1, 8)
+    _NOTE_SPECIALS = ('off',)
+    _EFFECT_LETTERS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'  # effect types 0-35
+    _EFFECT_EXAMPLE = 'F06'
+    _UNNAMED_EFFECTS = True
+    _CELL_INSTRUMENT_MAX = 128
 
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E6', 'EE', 'G', 'H'})  # see Song.GLOBAL_EFFECTS
     
@@ -233,19 +243,6 @@ class XMSong(InstrumentMemoryMixin, Song):
                 r += bytes([pad] * (max_len - len(r)))
             return r
 
-        def period_to_note_byte(period: str) -> int:
-            """Convert period string (e.g., 'C-5', 'off', '') to XM note byte."""
-            if period == '':
-                return 0
-            if period == 'off':
-                return 97
-            # Parse note like "C-5", "C#4", etc.
-            # XM notes: 1=C-1, 2=C#1, ..., 12=B-1, 13=C-2, ...
-            note_name = period[:2]  # e.g., "C-", "C#"
-            octave = int(period[2:])  # e.g., 5
-            note_idx = self.PERIOD_SEQ.index(note_name)  # 0-based: C-=0, C#=1, ..., B-=11
-            return note_idx + (octave - 1) * 12 + 1
-
         def volume_to_byte(vol_cmd: str, vol_val: int) -> int:
             """Convert volume command and value to XM volume byte."""
             if vol_cmd == '':
@@ -274,43 +271,6 @@ class XMSong(InstrumentMemoryMixin, Song):
             elif vol_cmd == 'g':  # tone portamento
                 return 0xF0 + vol_val
             return 0
-
-        def effect_to_bytes(effect: str) -> tuple[int, int]:
-            """Convert effect string (e.g., 'A00', 'E12') to (effect_type, effect_param) bytes."""
-            if effect == '':
-                return 0, 0
-            
-            effect_char = effect[0]
-            param_str = effect[1:] if len(effect) > 1 else '00'
-            
-            # Map effect character to effect type byte
-            if effect_char.isdigit() or effect_char in 'ABCDF':
-                effect_type = int(effect_char, 16)
-            elif effect_char == 'E':
-                effect_type = 0x0E
-            elif effect_char == 'G':
-                effect_type = 0x10
-            elif effect_char == 'H':
-                effect_type = 0x11
-            elif effect_char == 'L':
-                effect_type = 0x15
-            elif effect_char == 'P':
-                effect_type = 0x19
-            elif effect_char == 'R':
-                effect_type = 0x1B
-            elif effect_char == 'K':
-                effect_type = 0x14
-            elif effect_char == 'T':
-                effect_type = 0x1D
-            elif effect_char == 'X':
-                effect_type = 0x21
-            else:
-                effect_type = 0
-            
-            # Parse parameter
-            effect_param = int(param_str, 16) if param_str else 0
-            
-            return effect_type, effect_param
 
         # ----------------------------
         # Write XM header (60 bytes fixed + variable part)
@@ -372,20 +332,22 @@ class XMSong(InstrumentMemoryMixin, Song):
         # Write pattern data
         # ----------------------------
         
-        for pat in self.patterns:
+        for pat_idx, pat in enumerate(self.patterns):
             # Pack pattern data first to know the size
             packed_pattern = bytearray()
             
             for r in range(pat.n_rows):
                 for c in range(pat.n_channels):
                     note = pat.data[c][r]
-                    
-                    note_byte = period_to_note_byte(note.period)
+                    try:
+                        note_byte = self._encode_note(note.period)
+                        efx_type, efx_param = self._encode_effect(note.effect)
+                    except ValueError as exc:
+                        raise ValueError(f"Pattern {pat_idx}, row {r}, channel {c}: {exc}") from None
                     inst_byte = note.instrument_idx
                     vol_cmd = getattr(note, 'vol_cmd', '')
                     vol_val = getattr(note, 'vol_val', -1)
                     vol_byte = volume_to_byte(vol_cmd, vol_val)
-                    efx_type, efx_param = effect_to_bytes(note.effect)
                     
                     # Determine which fields are present (for packing)
                     has_note = note_byte != 0
@@ -603,6 +565,25 @@ class XMSong(InstrumentMemoryMixin, Song):
         
         if verbose:
             print('done.')
+
+    def _encode_note(self, period: str) -> int:
+        """Return the XM note byte of a cell's note: 0 none, 1-96 ``C-1``-``B-8``, 97 note off."""
+        text = self._canonical_note(period)
+        if text == '':
+            return 0
+        if text == 'off':
+            return 97
+        return Song.PERIOD_SEQ.index(text[:2]) + (int(text[2]) - 1) * 12 + 1
+
+    def _encode_effect(self, effect: str) -> tuple[int, int]:
+        """Return the XM ``(effect type, parameter)`` bytes of a cell's effect."""
+        text = self._canonical_effect(effect)
+        if text == '':
+            return 0, 0
+        command = _unnamed_effect_command(text[0])
+        if command is None:
+            command = self._EFFECT_LETTERS.index(text[0])
+        return command, int(text[1:], 16)
 
     @staticmethod
     def _range_text(kind: str, first: int, last: int) -> str:
@@ -831,47 +812,11 @@ class XMSong(InstrumentMemoryMixin, Song):
                 return volume_cmd, volume_val
 
             def get_efx_type(effect_byte, pat_num, row, chan) -> str:
-
-                if effect_byte <= 0x0D or effect_byte == 0x0F:
-                    efx = f"{effect_byte:01X}"  
-                    # 0=Arpeggio, 1=Porta up, 2=Porta down, 3=Tone porta, 4=Vibrato, 
-                    # 5=Tone porta+Vol slide, 6=Vibrato+Vol slide, 7=Tremolo, 8=Set panning, 
-                    # 9=Sample offset, A=Vol slide, B=Position jump, C=Set volume, 
-                    # D=Pattern break, F=Set tempo/BPM
-
-                elif effect_byte == 0x0E:
-                    efx = "E"  # Extended effects, sub-effect in param high nibble
-
-                elif effect_byte == 0x10:
-                    efx = "G"  # Set global volume
-
-                elif effect_byte == 0x11:
-                    efx = "H"  # Global volume slide
-
-                elif effect_byte == 0x15:
-                    efx = "L"  # Set envelope position
-
-                elif effect_byte == 0x19:
-                    efx = "P"  # Panning slide
-
-                elif effect_byte == 0x1B:
-                    efx = "R"  # Multi retrig note
-
-                elif effect_byte == 0x14:
-                    efx = "K"  # Key off (parameter value is ignored)
-
-                elif effect_byte == 0x1D:
-                    efx = "T"  # Tremor
-
-                elif effect_byte == 0x21:
-                    efx = "X"  # Extra fine portamento (X1x=up, X2x=down)
-
-                else:
-                    if verbose:
-                        warnings.warn(f"Non-standard effect type {effect_byte:02X} at pattern {pat_num}, row {row}, channel {chan}. Ignoring.")
-                    efx = ""  # Ignore non-standard effect
-
-                return efx
+                # Types 0-35 are written 0-9 and A-Z (FT2 uses 0-F, G, H, K, L, P, R, T
+                # and X; other trackers some of the rest); later types have no letter.
+                if effect_byte < len(self._EFFECT_LETTERS):
+                    return self._EFFECT_LETTERS[effect_byte]
+                return chr(_UNNAMED_EFFECT_BASE + effect_byte)
 
             def get_efx_param(effect_type, effect_param_byte):
                 # For most effects, the parameter is the full byte (00-FF), e.g. B1A
@@ -1261,7 +1206,12 @@ class XMSong(InstrumentMemoryMixin, Song):
         :param vol_cmd: Volume-column command, or ``None`` to keep the existing command.
         :param vol_val: Volume-column parameter, or ``None`` to keep the existing value.
         :return: None.
+        :raises ValueError: XM cannot store the note, effect or instrument number.
         """
+        period = self._canonical_note(period)
+        self._check_cell_instrument(instrument_idx)
+        if effect is not None:
+            effect = self._canonical_effect(effect)
 
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
@@ -1682,17 +1632,40 @@ class XMSong(InstrumentMemoryMixin, Song):
             return None
         return inst.samples[0]
 
+    # XM has no sample rate: a sample with relative note 0 and finetune 0 plays
+    # the note C-5 (FT2 calls it C-4) at 8363 Hz.
+    BASE_RATE = 8363
+
+    @staticmethod
+    def _tuning_for_rate(rate: float) -> tuple[int, int]:
+        """Return the ``(relative_note, finetune)`` that plays C-5 at ``rate`` Hz (finetune: 1/128 semitone)."""
+        units = round(12 * 128 * math.log2(rate / XMSong.BASE_RATE))  # in 1/128 semitones
+        relative_note, finetune = divmod(units + 64, 128)  # finetune -64..63 around the note
+        finetune -= 64
+        return max(-96, min(95, relative_note)), finetune
+
+    @staticmethod
+    def _rate_for_tuning(relative_note: int, finetune: int) -> int:
+        """Return the rate in Hz at which a note C-5 plays a sample with this tuning."""
+        return round(XMSong.BASE_RATE * 2 ** ((relative_note + finetune / 128) / 12))
+
     def load_sample(self, inst_idx: int, fname: str) -> int:
         """
-        Loads a WAV sample and stores it in the given instrument.
-        Returns the 1-based sample index.
+        Load a WAV file as a new sample of an instrument and return its 1-based index.
+
+        Stereo audio is mixed to mono, and 24- or 32-bit audio is reduced to 16 bits.
+        The sample's relative note and finetune are set from the WAV's sample rate,
+        so the note ``C-5`` plays it at its original pitch.
         """
         inst = self.get_instrument(inst_idx)
         pydub = _require_pydub()
         audio = pydub.AudioSegment.from_wav(fname).set_channels(1)
+        if audio.sample_width > 2:
+            audio = audio.set_sample_width(2)
         sample = XMSample()
         sample.waveform = audio.get_array_of_samples()
         sample.is_16bit = audio.sample_width == 2
+        sample.relative_note, sample.finetune = self._tuning_for_rate(audio.frame_rate)
         inst.samples.append(sample)
         if not inst.sample_map:
             inst.sample_map = [0] * 96
@@ -1905,11 +1878,15 @@ class XMSong(InstrumentMemoryMixin, Song):
         force_sample_rate: int | None = None,
     ):
         """
-        Saves the sample at the given index as a WAV file.
+        Save a sample as a WAV file.
+
+        :param sample_rate: Rate written in the WAV header. Default: the rate at which
+            the note ``C-5`` plays the sample (from its relative note and finetune).
+        :param force_sample_rate: Optional rate to resample the audio to.
         """
         smp = self.get_sample(inst_idx, sample_idx)
         if sample_rate is None:
-            sample_rate = 8363
+            sample_rate = self._rate_for_tuning(smp.relative_note, smp.finetune)
 
         if len(smp.waveform) == 0:
             raise ValueError(f"Sample {sample_idx} has no waveform data")

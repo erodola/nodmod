@@ -118,11 +118,21 @@ def test_song_built_through_api_roundtrip(tmp_path) -> None:
 
 
 def test_changed_sequence_rebuilds_order_list(tmp_path) -> None:
-    song = load_song(write(tmp_path, _rich_file()), verbose=False)
+    song = load_song(write(tmp_path, _rich_file()), verbose=False)  # orders 0 +++ 2 1 --- 0
     song.pattern_seq = [2, 0]
     reloaded = _roundtrip(song, tmp_path)
-    assert_true(reloaded.order_list_raw == [2, 0, 0xFF], "order list rebuilt from pattern_seq")
+    assert_true(reloaded.order_list_raw == [2, 0, 0xFE, 0xFF, 0], "+++ and the orders after --- are kept")
     assert_true(reloaded.pattern_seq == [2, 0], "pattern_seq preserved")
+
+
+def test_sequence_edits_keep_skip_markers_and_subsongs(tmp_path) -> None:
+    song = load_song(write(tmp_path, _rich_file()), verbose=False)  # orders 0 +++ 2 1 --- 0
+    song.add_to_sequence(1, 1)
+    assert_true(_roundtrip(song, tmp_path).order_list_raw == [0, 1, 0xFE, 2, 1, 0xFF, 0], "inserted order")
+    song.remove_pattern(0)
+    assert_true(_roundtrip(song, tmp_path).order_list_raw == [1, 0xFE, 2, 1, 0xFF, 0], "removed order")
+    song.remove_pattern(1)
+    assert_true(_roundtrip(song, tmp_path).order_list_raw == [1, 0xFE, 1, 0xFF, 0], "+++ moves to the next order")
 
 
 def test_empty_patterns_and_offsets(tmp_path) -> None:
