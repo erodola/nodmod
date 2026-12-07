@@ -16,6 +16,7 @@ from nodmod import Pattern
 from nodmod import Sample
 from nodmod import Song
 from .instrument_memory import InstrumentMemoryMixin
+from .views import PlaybackRowView
 
 __all__ = ['ITSong']
 
@@ -189,8 +190,9 @@ class ITSong(InstrumentMemoryMixin, Song):
     skipped during traversal (OpenMPT skips them when playing).
 
     Loading and saving are supported, including IT 2.14/2.15 compressed and
-    stereo samples (samples are always saved uncompressed). Playback timing is
-    not implemented yet.
+    stereo samples (samples are always saved uncompressed). Playback timing
+    follows Impulse Tracker's rules as OpenMPT implements them (see
+    ``_simulate``); song lengths match OpenMPT's.
     """
 
     ROWS = 64
@@ -767,17 +769,277 @@ class ITSong(InstrumentMemoryMixin, Song):
         tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
         return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
 
-    def timestamp(self) -> list[list[tuple[float, int, int]]]:
-        """IT playback timing is not implemented yet."""
-        raise NotImplementedError("IT playback timing is not supported yet.")
+    # Tempo slides change the tempo tick by tick, as in real playback. OpenMPT's
+    # *reported* song length instead charges every tick of a row at the tempo
+    # reached at the end of the row; False reproduces that estimate (used by
+    # the corpus checks against ``openmpt123 --info``).
+    _SLIDE_TEMPO_PER_TICK = True
+    MIN_TEMPO = 32
+    MAX_TEMPO = 255
 
-    def iter_playback_rows(self, *, profile: str | None = None, exact: bool = True, max_steps: int = 250_000):  # noqa: ARG002
-        """IT playback timing is not implemented yet."""
-        raise NotImplementedError("IT playback timing is not supported yet.")
+    def _timing_order_list(self) -> list[int]:
+        """Return the raw order list that playback follows (``Bxx`` targets index into it)."""
+        return self._build_order_list_for_save()
+
+    def _row_tempos(self, tempo: int, n_ticks: int, ticks_per_repeat: int, tempo_cmds: list[tuple[str, int]]) -> list[int]:
+        """Return the tempo in effect on each tick of a row.
+
+        ``tempo_cmds`` holds ``('set', bpm)`` and ``('slide', param)`` in
+        channel order. Sets act on the first tick of every repeat (``SEx``),
+        slides on every other tick.
+        """
+        def slide(t: int, param: int) -> int:
+            delta = param & 0x0F
+            t = t + delta if param & 0xF0 == 0x10 else t - delta
+            return min(self.MAX_TEMPO, max(self.MIN_TEMPO, t))
+
+        if not self._SLIDE_TEMPO_PER_TICK:
+            # OpenMPT's length estimate: commands in channel order, each slide applied
+            # once per non-first tick, and the whole row timed at the final tempo.
+            slide_ticks = n_ticks - n_ticks // ticks_per_repeat
+            for kind, value in tempo_cmds:
+                if kind == 'set':
+                    tempo = min(self.MAX_TEMPO, value)
+                else:
+                    for _ in range(slide_ticks):
+                        tempo = slide(tempo, value)
+            return [tempo] * n_ticks
+
+        tempos = []
+        for tick in range(n_ticks):
+            first = tick % ticks_per_repeat == 0
+            for kind, value in tempo_cmds:
+                if kind == 'set' and first:
+                    tempo = min(self.MAX_TEMPO, value)
+                elif kind == 'slide' and not first:
+                    tempo = slide(tempo, value)
+            tempos.append(tempo)
+        return tempos
+
+    def _simulate(self, max_steps: int):
+        """Yield ``(order_idx, sequence_idx, pattern_idx, row, start, end, speed, tempo, jumped)`` per played row.
+
+        Follows Impulse Tracker's rules as implemented by OpenMPT:
+
+        - ``Axx`` sets the speed (``A00`` is ignored). ``Txx`` with ``xx >= 0x20``
+          sets the tempo; ``T0x`` / ``T1x`` slide it down / up by ``x`` on every
+          tick except the first of the row (and of each ``SEx`` repeat), within
+          32..255. ``T00`` repeats the channel's last ``Txx``; ``S00`` repeats its
+          last ``Sxx`` (for pattern loops, not for delays).
+        - ``Bxx`` jumps to an order-list position (past the end: back to the
+          start), ``Cxx`` breaks to a hexadecimal row of the next pattern (past
+          its end: row 0); the rightmost of each wins.
+        - ``SEx`` repeats the row ``x`` more times (the leftmost ``SEx`` wins),
+          ``S6x`` adds ``x`` ticks per repeat (they add up across channels).
+        - ``SB0`` / ``SBx`` loop per channel. The loop start is kept across
+          patterns; after a loop finishes, the next loop on that channel starts
+          on the row after it. A loop takes priority over ``Cxx`` and over a
+          ``Bxx`` to its left, but not over a ``Bxx`` to its right; if several
+          channels loop on the same row, the rightmost one's target is used.
+        - ``+++`` markers and order entries without a stored pattern are skipped.
+
+        Playback ends when a row is reached a second time with the same pattern
+        loop counters, which is how OpenMPT measures a song's length; when the
+        order list runs out playback continues from its start, so a song that
+        never jumps back ends there.
+        """
+        if max_steps <= 0:
+            raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
+        orders = self._timing_order_list()
+        end = orders.index(0xFF) if 0xFF in orders else len(orders)
+        orders = orders[:end]
+        seq_of_order: dict[int, int] = {}
+        for order_idx, value in enumerate(orders):
+            if value != 0xFE:
+                seq_of_order[order_idx] = len(seq_of_order)
+
+        def playable(idx: int) -> bool:
+            return orders[idx] < 0xFE and orders[idx] < len(self.patterns)
+
+        if not any(playable(i) for i in range(len(orders))):
+            return
+
+        speed = self.initial_speed
+        tempo = self.initial_tempo
+        n_ch = self.MAX_CHANNELS
+        tempo_memory = [0] * n_ch
+        cmd_ex_memory = [0] * n_ch
+        loop_start = [0] * n_ch
+        loop_count = [0] * n_ch
+        visited: set[tuple[int, int, tuple[tuple[int, int], ...]]] = set()
+        elapsed = 0.0
+        steps = 0
+        order_idx = 0
+        row = 0
+        jumped = False
+
+        while True:
+            while order_idx >= len(orders) or not playable(order_idx):
+                # Skipped entries keep a pending Cxx row; past the end, start over.
+                order_idx = 0 if order_idx >= len(orders) else order_idx + 1
+            pat_idx = orders[order_idx]
+            pat = self.patterns[pat_idx]
+            if row >= pat.n_rows:
+                row = 0
+            state = tuple((ch, count) for ch, count in enumerate(loop_count) if count)
+            key = (order_idx, row, state)
+            if key in visited:
+                return
+            visited.add(key)
+            if steps >= max_steps:
+                raise RuntimeError(f"iter_playback_rows exceeded max_steps={max_steps}; possible runaway playback loop.")
+            steps += 1
+
+            # First pass: speed and row/tick delays decide how many ticks the row has.
+            row_delay = None
+            fine_delay = 0
+            commands = []
+            for channel in range(pat.n_channels):
+                effect = pat.data[channel][row].effect
+                if len(effect) != 3:
+                    continue
+                cmd = effect[0].upper()
+                try:
+                    param = int(effect[1:], 16)
+                except ValueError:
+                    continue
+                if cmd == 'S':
+                    # Delays come from the literal parameter; S00 recalls only other commands.
+                    sub, x = param >> 4, param & 0x0F
+                    if sub == 0x6:
+                        fine_delay += x
+                    elif sub == 0xE and row_delay is None:
+                        row_delay = x
+                    if param == 0:
+                        param = cmd_ex_memory[channel]
+                    else:
+                        cmd_ex_memory[channel] = param
+                elif cmd == 'A' and param:
+                    speed = param
+                commands.append((channel, cmd, param))
+
+            # Second pass, in channel order: tempo, jumps, breaks and pattern loops.
+            jump_order = None
+            break_row = None
+            loop_target = None
+            tempo_cmds: list[tuple[str, int]] = []
+            for channel, cmd, param in commands:
+                if cmd == 'T':
+                    if param:
+                        tempo_memory[channel] = param
+                    else:
+                        param = tempo_memory[channel]
+                    tempo_cmds.append(('set', param) if param >= self.MIN_TEMPO else ('slide', param))
+                elif cmd == 'B':
+                    jump_order = param
+                elif cmd == 'C':
+                    break_row = param
+                elif cmd == 'S' and param >> 4 == 0xB:
+                    x = param & 0x0F
+                    if x == 0:
+                        loop_start[channel] = row
+                        continue
+                    if loop_count[channel]:
+                        loop_count[channel] -= 1
+                        if not loop_count[channel]:
+                            loop_start[channel] = row + 1
+                            continue
+                    else:
+                        loop_count[channel] = x
+                    loop_target = loop_start[channel]
+                    jump_order = None  # a loop overrides a Bxx to its left
+
+            ticks_per_repeat = speed + fine_delay
+            n_ticks = ticks_per_repeat * (1 + (row_delay or 0))
+            row_speed, row_tempo = speed, tempo
+            tick_tempos = self._row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds)
+            if tick_tempos:
+                tempo = tick_tempos[-1]
+            start = elapsed
+            for tick_tempo in tick_tempos:
+                elapsed += self.get_tick_duration(tick_tempo)
+            yield order_idx, seq_of_order[order_idx], pat_idx, row, start, elapsed, row_speed, row_tempo, jumped
+
+            jumped = True
+            if jump_order is not None or (break_row is not None and loop_target is None):
+                order_idx = jump_order if jump_order is not None else order_idx + 1
+                row = break_row if break_row is not None else 0
+            elif loop_target is not None:
+                if loop_target >= pat.n_rows:
+                    order_idx, row = order_idx + 1, 0
+                else:
+                    row = loop_target
+            else:
+                jumped = False
+                row += 1
+                if row >= pat.n_rows:
+                    order_idx += 1
+                    row = 0
+
+    def iter_playback_rows(
+        self,
+        *,
+        profile: str | None = None,  # noqa: ARG002
+        exact: bool = True,  # noqa: ARG002
+        max_steps: int = 250_000,
+    ):
+        """Yield played IT rows with source coordinates and timing metadata.
+
+        ``speed`` and ``tempo`` are the values at the start of the row (tempo
+        slides change the tempo during the row). See ``_simulate`` for the
+        rules. ``profile`` and ``exact`` are accepted as no-ops.
+        """
+        for visit_idx, (_, seq_idx, pat_idx, row, start, end, speed, tempo, _) in enumerate(self._simulate(max_steps)):
+            yield PlaybackRowView(
+                visit_idx=visit_idx,
+                sequence_idx=seq_idx,
+                pattern_idx=pat_idx,
+                row=row,
+                start_sec=start,
+                end_sec=end,
+                speed=speed,
+                tempo=tempo,
+            )
+
+    def timestamp(self) -> list[list[tuple[float, int, int]]]:
+        """Compute IT row-end timestamps, speeds, and tempos.
+
+        Returns one list per stretch of consecutively played rows of a pattern
+        (a new list starts at every order change, jump, break or pattern loop),
+        each holding ``(end_time_seconds, speed, tempo)`` per row.
+        """
+        timestamps: list[list[tuple[float, int, int]]] = []
+        last_order = None
+        for order_idx, _, _, _, _, end, speed, tempo, jumped in self._simulate(250_000):
+            if jumped or order_idx != last_order or not timestamps:
+                timestamps.append([])
+                last_order = order_idx
+            timestamps[-1].append((end, speed, tempo))
+        return timestamps
 
     def get_effective_row_count(self, sequence_idx: int) -> int:
-        """IT playback timing is not implemented yet."""
-        raise NotImplementedError("IT playback timing is not supported yet.")
+        """Return the played row count of a sequence position, counting ``SEx`` repeats.
+
+        Stops at the first row with a ``Bxx`` jump or ``Cxx`` break. Pattern
+        loops are not expanded.
+        """
+        pat = self._get_sequence_pattern(sequence_idx)
+        played = 0
+        for row in range(pat.n_rows):
+            row_delay = None
+            interrupt = False
+            for channel in range(pat.n_channels):
+                effect = self._effect_text(pat.data[channel][row].effect)
+                if len(effect) != 3:
+                    continue
+                if effect.startswith('SE') and row_delay is None:
+                    row_delay = int(effect[2], 16)
+                elif effect[0] in ('B', 'C'):
+                    interrupt = True
+            played += 1 + (row_delay or 0)
+            if interrupt:
+                break
+        return played
 
     # ------------------------------------------------------------------
     # loading

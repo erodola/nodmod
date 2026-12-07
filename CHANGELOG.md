@@ -6,8 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- IT (Impulse Tracker) loading and saving: `ITSong`, with `ITNote`, `ITSample`, `ITInstrument`, and `ITEnvelope`. Covers the header, order list, song message, edit history, MIDI configuration, pattern and channel names, IT 2.x and IT 1.x instruments, IT 2.14/2.15 compressed and stereo samples (saved uncompressed), and patterns with variable row counts. `load_song()` and `probe_file()` detect IT files. Read APIs, instrument memory (note cut and fade never take the latched instrument), and sequence-scope used-resource scans work; playback timing is not implemented yet.
-- The local corpus test (`NODMOD_CORPUS_DIR`) loads and round-trips `.it` files (re-saving nodmod's own output must give identical bytes) and checks the read APIs for every format.
+- IT (Impulse Tracker) loading and saving: `ITSong`, with `ITNote`, `ITSample`, `ITInstrument`, and `ITEnvelope`. Covers the header, order list, song message, edit history, MIDI configuration, pattern and channel names, IT 2.x and IT 1.x instruments, IT 2.14/2.15 compressed and stereo samples (saved uncompressed), and patterns with variable row counts. `load_song()` and `probe_file()` detect IT files. Read APIs, instrument memory (note cut and fade never take the latched instrument), and used-resource scans work.
+- IT playback timing: `timestamp()`, `iter_playback_rows()`, `get_song_duration()`, `get_effective_row_count()` and reachable-scope scans, following Impulse Tracker's rules as OpenMPT implements them (speed, tempo and tempo slides, jumps, breaks, row and tick delays, per-channel pattern loops). Song lengths match `openmpt123` on 89 real IT files and on edge-case tests; tempo slides are timed tick by tick, matching the rendered audio.
+- The local corpus test (`NODMOD_CORPUS_DIR`) loads and round-trips `.it` files (re-saving nodmod's own output must give identical bytes), checks playback timing and the read APIs for every format, and compares IT song lengths with `openmpt123` when it is installed.
 
 ### Fixed
 
