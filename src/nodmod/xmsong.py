@@ -925,6 +925,10 @@ class XMSong(Song):
                             effect = '0'
                         if effect != '':
                             effect = f"{effect}{get_efx_param(effect, pattern_data[byte_idx])}"
+                    elif effect != '':
+                        # Packed cells may omit a zero parameter byte (FT2 and nodmod's
+                        # own writer do). Normalize to the canonical 3-char form, e.g. 'C00'.
+                        effect = f"{effect}{get_efx_param(effect, 0)}"
 
                     # Create XM note with all parsed data
                     note = XMNote()
