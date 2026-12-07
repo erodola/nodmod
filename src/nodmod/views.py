@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 __all__ = [
     'CellView',
@@ -11,6 +12,7 @@ __all__ = [
     'EffectView',
     'SampleView',
     'SongView',
+    'SongDifference',
 ]
 
 
@@ -117,3 +119,39 @@ class SongView:
     n_instruments: int = 0
     n_used_samples: int = 0
     n_used_instruments: int = 0
+
+
+@dataclass(frozen=True)
+class SongDifference:
+    """One difference between two songs, from :meth:`Song.diff`.
+
+    ``section`` is where it is, and ``index`` which item there:
+
+    - ``'song'``: a song field (title, speed, order list, channel settings...); ``index`` is ``()``.
+    - ``'pattern'``: a pattern's shape, or a pattern only one song has; ``index`` is ``(pattern,)``.
+    - ``'cell'``: one cell; ``index`` is ``(pattern, channel, row)``, all 0-based.
+    - ``'instrument'``: ``index`` is ``(instrument,)``, 1-based as in the rest of the API.
+    - ``'sample'``: ``index`` is ``(sample,)``, 1-based; XM: ``(instrument, sample)``, as XM samples belong to instruments.
+
+    ``field`` names what differs, such as ``'effect'``, ``'volume_envelope.nodes[2].tick'``
+    or ``'present'`` (an item that only one song has). ``a`` and ``b`` are the
+    two values. Sample data is not copied: a different length gives
+    ``'waveform.length'``, otherwise the first differing frame, ``'waveform[i]'``.
+    """
+
+    section: str
+    index: tuple[int, ...]
+    field: str
+    a: Any
+    b: Any
+
+    def __str__(self) -> str:
+        names = {
+            'pattern': ('pattern',),
+            'cell': ('pattern', 'channel', 'row'),
+            'instrument': ('instrument',),
+            'sample': ('sample',) if len(self.index) == 1 else ('instrument', 'sample'),
+        }.get(self.section, ())
+        where = ', '.join(f"{name} {value}" for name, value in zip(names, self.index))
+        place = f"{self.section} ({where})" if where else self.section
+        return f"{place} {self.field}: {self.a!r} != {self.b!r}"

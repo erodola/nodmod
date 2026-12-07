@@ -1,0 +1,48 @@
+"""MOD and XM channels can be muted in memory (#77): render leaves them out, save keeps every note."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from nodmod import MODSong, XMSong, load_song
+from .test_helpers import assert_raises, assert_true
+
+
+@pytest.mark.parametrize("cls", [MODSong, XMSong])
+def test_mute_keeps_notes_and_follows_channel_changes(cls, tmp_dir: str) -> None:
+    song = cls()
+    song.set_n_channels(6)
+    song.set_note(0, 2, 0, 1, 'C-5', 'F03')
+    song.set_note(0, 4, 1, 1, 'E-5')
+    song.set_channel_enabled(2, False)
+    song.set_channel_enabled(4, False)
+    assert_true(not song.is_channel_enabled(2) and song.is_channel_enabled(3), "muted")
+    assert_true(song.get_note(0, 0, 2).period == 'C-5', "notes kept")
+    # render() plays a copy without the muted notes, keeping speed/tempo effects.
+    played = song._render_source()
+    assert_true(played is not song and played.get_note(0, 0, 2).period == '' and played.get_note(0, 0, 2).effect == 'F03',
+                "render copy")
+    assert_true(song.copy().is_channel_enabled(2) is False, "copies keep the mute")
+    # Saved files have every note; the mute is not stored.
+    path = os.path.join(tmp_dir, f"m.{song.file_extension}")
+    song.save(path)
+    back = load_song(path)
+    assert_true(back.get_note(0, 0, 2).period == 'C-5' and back.is_channel_enabled(2), "saved unmuted")
+    # Removing a channel keeps the mutes on the same channels.
+    song.remove_channel(0)
+    assert_true([song.is_channel_enabled(c) for c in range(5)] == [True, False, True, False, True], "shifted")
+    song.set_n_channels(2)  # channel 3's mute goes with it
+    assert_true(song._muted_channels == frozenset({1}), f"{song._muted_channels}")
+    song.set_channel_enabled(1, True)
+    assert_true(song.is_channel_enabled(1) and song._render_source() is song, "unmuted")
+    assert_raises(IndexError, song.set_channel_enabled, 2, False)
+    assert_raises(IndexError, song.is_channel_enabled, -1)
+
+
+def test_mute_shows_in_diff() -> None:
+    song = XMSong()
+    muted = song.copy()
+    muted.set_channel_enabled(0, False)
+    found = song.diff(muted)
+    assert_true([(d.field, d.a, d.b) for d in found] == [('muted_channels', frozenset(), frozenset({0}))], f"{found}")

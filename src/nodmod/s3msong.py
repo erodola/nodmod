@@ -195,6 +195,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
         """Refresh the cached count of non-empty PCM sample slots."""
         self.n_actual_samples = sum(1 for sample in self.samples if len(sample.waveform) > 0)
 
+    # Counts, pointers and offsets are worked out again on save; the channel maps follow raw_channel_slots.
+    _DIFF_SKIP = Song._DIFF_SKIP | {
+        'order_count', 'instrument_count', 'pattern_count', 'instrument_parapointers', 'pattern_parapointers',
+        'instrument_offsets', 'pattern_offsets', 'n_actual_samples', 'compact_to_raw_channel', 'raw_to_compact_channel',
+    }
+
     def copy(self) -> 'S3MSong':
         """Create a deep copy of the song, including S3M-specific header state."""
         new_song = S3MSong()

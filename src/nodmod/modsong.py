@@ -230,6 +230,10 @@ class MODSong(Song):
             raise ValueError(f"Unknown MOD note {note_str!r}.")
         return MODSong.INV_PERIOD_TABLE[note_str]
 
+    _DIFF_SKIP = Song._DIFF_SKIP | {'n_actual_samples'}
+    _DIFF_PRIVATE = {**Song._DIFF_PRIVATE, '_magic': 'format_tag', '_restart_position_raw': 'restart_position_raw',
+                     '_stk_version': 'soundtracker_version', '_stk_auto_slides': 'soundtracker_auto_slides'}
+
     def copy(self) -> MODSong:
         """
         Creates a deep copy of this song.
@@ -249,6 +253,7 @@ class MODSong(Song):
         new_song._stk_version = self._stk_version
         new_song._stk_auto_slides = self._stk_auto_slides
         new_song._stk_order_tail = self._stk_order_tail
+        new_song._muted_channels = self._muted_channels
 
         return new_song
 
@@ -1669,6 +1674,7 @@ class MODSong(Song):
             pat.data.pop(channel)
             pat.n_channels -= 1
         self._n_channels -= 1
+        self._channel_removed(channel)
         self._on_mutation()
 
     def set_n_channels(self, n: int) -> None:

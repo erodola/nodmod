@@ -28,6 +28,8 @@ The project is built around direct programmatic editing. You load or create a so
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
 - Import and export WAV samples at their original pitch (every format; IT keeps stereo), and replace a sample's audio in place (`replace_sample`)
 - Remove unused patterns, instruments and samples, renumbering everything that refers to them
+- Compare two songs field by field and cell by cell (`diff`)
+- Mute a channel without deleting its notes, in every format (`set_channel_enabled`)
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations, matching OpenMPT
 - Render modules to WAV through external tools when available
@@ -266,6 +268,17 @@ Rendering can target mono or multi-channel output when `openmpt123` or a compati
 
 ```python
 song.render("music/render.wav", channels=2)
+song.set_channel_enabled(1, False)       # MOD/XM: a mute kept in memory, honoured by render()
+song.render("music/no_bass.wav")
+```
+
+`diff` lists what an edit changed:
+
+```python
+before = song.copy()
+song.transpose(12, channels=[0])
+for difference in before.diff(song):
+    print(difference)                    # cell (pattern 0, channel 0, row 4) period: 'C-4' != 'C-5'
 ```
 
 ## New API Additions

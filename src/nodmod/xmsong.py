@@ -91,6 +91,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             elif pat.n_channels > n:
                 pat.data = pat.data[:n]
             pat.n_channels = n
+        self._muted_channels = frozenset(c for c in self._muted_channels if c < n)
         self._on_mutation()
     
     def _note_str_to_idx(self, note: str | int) -> int:
@@ -185,6 +186,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         """
         self.n_channels = n
         
+    _DIFF_SKIP = Song._DIFF_SKIP | {'n_instruments'}
+
     def copy(self) -> 'XMSong':
         """
         Creates a deep copy of this song.
@@ -209,7 +212,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         new_song.default_speed = self.default_speed
         new_song.default_tempo = self.default_tempo
         new_song.n_channels = self.n_channels
-        
+        new_song._muted_channels = self._muted_channels
+
         return new_song
 
     '''
@@ -1313,6 +1317,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             pat.data.pop(channel)
             pat.n_channels -= 1
         self._n_channels -= 1
+        self._channel_removed(channel)
         self._on_mutation()
 
     def clear_channel_notes(self, channel: int) -> None:
