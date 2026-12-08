@@ -1650,6 +1650,7 @@ class Song(ABC):
         n = len(new.waveform)
         if n == 0:
             raise ValueError("The new sample has no waveform data.")
+        self._check_sample_frames(n, getattr(new, 'is_16bit', False))
         for field in ('waveform', 'waveform_right', 'is_16bit', 'is_stereo'):
             if hasattr(new, field):
                 setattr(target, field, copy.copy(getattr(new, field)))
@@ -1676,7 +1677,11 @@ class Song(ABC):
                 for field in (start_field, len_field, type_field):
                     if hasattr(target, field):
                         setattr(target, field, getattr(new, field, 0))
+        self._sample_changed(target)
         self._on_mutation()
+
+    def _sample_changed(self, sample: Sample) -> None:
+        """Hook: ``sample``'s data or loop was changed (formats with derived sample fields update them)."""
 
     def _get_pcm(self, sample: Sample, normalized: bool, right: bool = False):
         """A copy of a sample's data: ``array('b')`` / ``array('h')``, or floats (see :mod:`nodmod.pcm`)."""
@@ -1686,6 +1691,17 @@ class Song(ABC):
                 raise ValueError("This sample is mono; it has no right channel.")
             data = sample.waveform_right
         return pcm_to_floats(data) if normalized else array.array(data.typecode, data)
+
+    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
+        """The most frames a sample of this format can store, or None when the limit is out of reach."""
+        return None
+
+    def _check_sample_frames(self, n_frames: int, is_16bit: bool = False) -> None:
+        """Refuse sample data the format cannot store, when it is given rather than when saving."""
+        limit = self._sample_frame_limit(is_16bit)
+        if limit is not None and n_frames > limit:
+            raise ValueError(f"The sample has {n_frames} frames; {self.file_extension.upper()} samples "
+                             f"hold at most {limit}.")
 
     def _set_pcm(self, target: Sample, pcm, sample_width: int | None) -> None:
         """Put new sample data into ``target``, keeping its name, volume, tuning and loop (cut to the new length)."""

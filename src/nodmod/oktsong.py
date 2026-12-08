@@ -90,6 +90,7 @@ class OKTSong(MODSong):
     _EFFECT_LETTERS = _COMMANDS
     _EFFECT_EXAMPLE = 'S06'
     _CELL_INSTRUMENT_MAX = 36
+    _SAVES_FORMAT_TAG = False   # no MOD format tag in the file
     SAMPLES = 36
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256

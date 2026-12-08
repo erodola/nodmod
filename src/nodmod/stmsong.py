@@ -80,6 +80,7 @@ class STMSong(S3MSong):
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNO'   # K-O can be entered in Scream Tracker 2 but do nothing
     _UNNAMED_EFFECTS = False
     _CELL_INSTRUMENT_MAX = 31
+    _STORES_SAMPLE_FILENAME = False
     _EFFECT_EXAMPLE = 'A60'
     GLOBAL_EFFECTS = frozenset({'A', 'B', 'C'})
     _INITIAL_TEMPO_MIN = 0
@@ -245,6 +246,9 @@ class STMSong(S3MSong):
         return max(value >> 4, 1) if command == 'A' and value else None
 
     # Samples -------------------------------------------------------------------
+
+    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
+        return 0xFFFF
 
     def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
         """Replace a sample's data (8-bit: STM stores no 16-bit samples). See :meth:`S3MSong.set_sample_pcm`."""

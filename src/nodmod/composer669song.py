@@ -142,6 +142,7 @@ class Composer669Song(S3MSong):
     _FIRST_EFFECT_COMMAND = 0
     _UNNAMED_EFFECTS = False
     _CELL_INSTRUMENT_MAX = 64
+    _STORES_SAMPLE_FILENAME = False
     _EFFECT_EXAMPLE = 'F04'
     GLOBAL_EFFECTS = frozenset({'F'})
     _INITIAL_TEMPO_MIN = _TEMPO

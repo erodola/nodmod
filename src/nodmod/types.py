@@ -721,6 +721,9 @@ class EnvelopePoint:
         self.frame = frame  # X-coordinate (0-65535, but FT2 only supports 0-255)
         self.value = value  # Y-coordinate (0-64)
 
+    def __repr__(self) -> str:
+        return f"EnvelopePoint(frame={self.frame}, value={self.value})"
+
 
 class Instrument:
     """

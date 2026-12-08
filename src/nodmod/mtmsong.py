@@ -125,6 +125,7 @@ class MTMSong(MODSong):
 
     _NOTE_OCTAVES = (3, 8)
     _CELL_INSTRUMENT_MAX = 63
+    _SAVES_FORMAT_TAG = False   # no MOD format tag in the file
     SAMPLES = 63
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'EE'})
     MAX_SAMPLE_BYTES = 0xFFFFFFFF

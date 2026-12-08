@@ -79,7 +79,11 @@ def pcm_to_numpy(pcm: array.array, *, normalized: bool = True, dtype=None):
     raw = np.array(pcm, dtype=np.int8 if pcm.typecode == 'b' else np.int16)
     if not normalized:
         return raw if dtype is None else raw.astype(dtype)
-    return raw.astype(np.float32 if dtype is None else dtype) / _SCALE[pcm.typecode]
+    dtype = np.dtype(np.float32 if dtype is None else dtype)
+    if dtype.kind != 'f':
+        raise ValueError(f"Normalized samples are fractions, which {dtype.name} cannot hold: give a float "
+                         "dtype, or normalized=False for the integers.")
+    return (raw.astype(dtype) / _SCALE[pcm.typecode]).astype(dtype, copy=False)
 
 
 def _numpy_to_pcm(data, sample_width: int | None) -> array.array:
@@ -141,6 +145,7 @@ def floats_to_pcm(values: Iterable[float], sample_width: int) -> array.array:
     for value in values:
         if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
             raise ValueError(f"Invalid sample value {value!r} (expected a finite number in [-1.0, 1.0]).")
+        value = float(value)   # NumPy integer scalars would overflow in their own type
         out.append(min(hi, max(lo, math.floor(value * scale + 0.5))))
     return array.array(typecode, out)
 

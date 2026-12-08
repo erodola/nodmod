@@ -58,6 +58,7 @@ class DIGISong(MODSong):
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
     MAX_SAMPLE_BYTES = 0xFFFFFFFF
+    _SAVES_FORMAT_TAG = False   # no MOD format tag in the file
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E6', 'EE'})
 
     def __init__(self):

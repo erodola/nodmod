@@ -52,6 +52,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
     _EFFECT_EXAMPLE = 'A06'
     _UNNAMED_EFFECTS = True
     _CELL_INSTRUMENT_MAX = 99
+    _STORES_SAMPLE_FILENAME = True   # sample headers have a DOS file name field
     _CELL_INSTRUMENT_KIND = 'sample'
 
     ROWS = 64
@@ -951,7 +952,14 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 return idx
         raise ValueError(f"All {self.MAX_SAMPLES} sample slots are used.")
 
+    def _sample_changed(self, sample) -> None:
+        # The loop, stereo and 16-bit bits of ``flags`` follow the sample, as save() writes them.
+        if getattr(sample, 'instrument_type', 1) == 1:
+            sample.flags = (sample.flags & ~0x07) | (0x01 if sample.repeat_len > 0 else 0) \
+                | (0x02 if sample.is_stereo else 0) | (0x04 if sample.is_16bit else 0)
+
     def _store_sample(self, sample: S3MSample, sample_idx: int | None) -> int:
+        self._check_sample_frames(len(sample.waveform), sample.is_16bit)
         idx = self._free_slot(sample_idx)
         self.samples[idx - 1] = sample
         self._update_n_actual_samples()
@@ -990,7 +998,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         sample = S3MSample()
         sample.instrument_type = 1
         sample.name = os.path.splitext(os.path.basename(fname))[0][:28] if name is None else name
-        sample.filename = os.path.basename(fname)[:12]
+        sample.filename = os.path.basename(fname)[:12] if self._STORES_SAMPLE_FILENAME else ''
         sample.is_16bit = width > 1
         sample.c2spd = rate
         sample.volume = 64
@@ -1141,6 +1149,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if start < 0 or length < 0 or start + length > len(smp.waveform):
             raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
         smp.repeat_point, smp.repeat_len = (start, length) if length else (0, 0)
+        self._sample_changed(smp)
 
     def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
         """Set the rate in Hz the note ``C-4`` plays the sample at (S3M's "C2 speed"); it tunes the sample."""
