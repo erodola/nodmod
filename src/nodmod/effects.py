@@ -149,14 +149,16 @@ _EFFECT_COMMANDS = {
     'mtm': '0123456789ABCDEF',
     '669': 'ABCDEFGHIJKLMNOP',  # I-P are stored but do nothing; the parameter is one hex digit
     'digi': '0123456789ABCDEF',
+    'okt': '0123456789ABCDEFGHIJKLMNOPQRSTUV',  # Oktalyzer's command numbers 0-31 in base 32
 }
-_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E'}
+_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
+                      'okt': ''}
 
 
 def _check_format(fmt: str) -> str:
     key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
     if key not in _EFFECT_COMMANDS:
-        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'mtm', '669' or 'digi').")
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'mtm', '669', 'digi' or 'okt').")
     return key
 
 
@@ -177,7 +179,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
     raw = effect.strip()
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
-    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi')
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -206,6 +208,8 @@ def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
     info = decode_effect(effect, fmt)
     if _check_format(fmt) == '669':
         return info.command == 'F' and info.arg >= 1
+    if _check_format(fmt) == 'okt':
+        return info.command == 'S' and 1 <= info.arg < 0x20
     if _check_format(fmt) in ('s3m', 'it', 'stm'):
         return info.command == 'A' and info.arg >= 1
     return info.command == 'F' and 1 <= info.arg <= 31
@@ -218,8 +222,8 @@ def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
     speed and, with it, the tick length (so the tempo): it counts as both.
     """
     info = decode_effect(effect, fmt)
-    if _check_format(fmt) == '669':
-        return False  # 669 files play at a fixed tempo
+    if _check_format(fmt) in ('669', 'okt'):
+        return False  # 669 and Oktalyzer files play at a fixed tempo
     if _check_format(fmt) == 'stm':
         return info.command == 'A' and info.arg >= 1
     if _check_format(fmt) in ('s3m', 'it'):
@@ -373,6 +377,16 @@ _669_CODES: dict[str, str] = {
 # E3x plays backwards, E8x is the high byte of the next 9xx sample offset.
 _DIGI_CODES: dict[str, str] = {name: code for name, code in _MOD_CODES.items() if name not in ('panning', 'glissando')}
 
+# Oktalyzer: command numbers 0-31 written in base 32. 1 lowers the period (pitch up).
+_OKT_CODES: dict[str, str] = {
+    'portamento_up': '1{:02X}',
+    'portamento_down': '2{:02X}',
+    'arpeggio': 'C{:02X}',                # up x, up y, back (as MOD 0xy)
+    'position_jump': 'P{:02X}',
+    'speed': 'S{:02X}',                   # 1-31
+    'volume': 'V{:02X}',                  # 0-64 (V00-V40)
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -382,6 +396,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'mtm': _MTM_CODES,
     '669': _669_CODES,
     'digi': _DIGI_CODES,
+    'okt': _OKT_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -396,6 +411,10 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
     'mtm': {},
     '669': {'frequency_adjust': 'D{:02X}', 'balance_slide': 'G{:02X}'},
     'digi': {'play_backwards': 'E3{:X}', 'high_sample_offset': 'E8{:X}'},
+    'okt': {'arpeggio_down_up': 'A{:02X}', 'arpeggio_up_down': 'B{:02X}', 'note_slide_down': 'D{:02X}',
+            'note_slide_up': 'U{:02X}', 'fine_note_slide_down': 'L{:02X}', 'fine_note_slide_up': 'H{:02X}',
+            'amiga_filter': 'F{:02X}', 'release': 'R{:02X}', 'volume_slide_down': 'V4{:X}',
+            'volume_slide_up': 'V5{:X}', 'fine_volume_slide_down': 'V6{:X}', 'fine_volume_slide_up': 'V7{:X}'},
 }
 
 
@@ -422,6 +441,13 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
     x, y = arg >> 4, arg & 0x0F
     if key in ('mod', 'xm', 'mtm', 'digi') and cmd == 'F':
         return ('speed' if arg < 0x20 else 'tempo'), arg
+    if key == 'okt' and cmd == 'V':
+        if arg <= 0x40:
+            return 'volume', arg                  # V40 sets 64; V41-V4F slide down
+        if arg >= 0x80:
+            return None, None
+    if key == 'okt' and cmd == 'S' and arg >= 0x20:
+        return None, None                         # Oktalyzer ignores speeds of 32 and up
     if key in ('s3m', 'it') and cmd == 'D':
         if y == 0xF and x:
             return 'fine_volume_slide_up', x      # DxF (DFF too)

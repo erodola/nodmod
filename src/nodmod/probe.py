@@ -72,6 +72,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'mtm'
     if data[:20] == b'DIGI Booster module\x00':
         return 'digi'
+    if data[:8] == b'OKTASONG':
+        return 'okt'
     if _stm_header_problem(data) is None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
     if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
@@ -97,6 +99,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return '669'
     if lower.endswith('.digi'):
         return 'digi'
+    if lower.endswith(('.okt', '.okta')):
+        return 'okt'
     return None
 
 
@@ -390,6 +394,16 @@ def _probe_digi(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'digi', True, 'DIGISong', (), (), metadata)
 
 
+def _probe_okt(path: str, data: bytes) -> ProbeResult:
+    from .oktsong import okt_channel_split, okt_header_problem
+    problem = okt_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'okt', False, None, (), (f"Not an Oktalyzer module: {problem}.",), {})
+    split = okt_channel_split(data)
+    metadata = {'n_channels': 4 + sum(1 for c in split if c), 'channel_split': list(split)}
+    return ProbeResult(path, 'okt', True, 'OKTSong', (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -427,6 +441,8 @@ def probe_file(path: str) -> ProbeResult:
         return _probe_669(resolved, data)
     if detected == 'digi':
         return _probe_digi(resolved, data)
+    if detected == 'okt':
+        return _probe_okt(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

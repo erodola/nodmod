@@ -227,6 +227,21 @@ class _XMVolumes(_Volumes):
         return 'column' if not note.vol_cmd else super().free_place(note)
 
 
+class _OKTVolumes(_Volumes):
+    """Oktalyzer: ``V00``-``V40`` set the volume; ``V4x``-``V7x`` slide it by ``x``."""
+
+    SLIDES = frozenset({'volume_slide_down', 'volume_slide_up', 'fine_volume_slide_down', 'fine_volume_slide_up'})
+
+    def slides(self, note, factor):
+        if not note.effect:
+            return []
+        info = _decode(note.effect, self.fmt)
+        if info is None or info.name not in self.SLIDES:
+            return []
+        new = f"V{info.x:X}{scale_rate(info.y, factor):X}"
+        return [lambda: setattr(note, 'effect', new)] if new != info.raw else [lambda: None]
+
+
 class _S3MVolumes(_Volumes):
     def explicit(self, note):
         return [('column', note.volume)] if note.volume >= 0 else []
@@ -241,7 +256,8 @@ class _S3MVolumes(_Volumes):
 def _volumes_for(song) -> _Volumes:
     kind = getattr(song, '_VOLUMES', None)
     if kind is None:
-        kind = {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes}.get(song.file_extension, _Volumes)
+        kind = {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes,
+                'okt': _OKTVolumes}.get(song.file_extension, _Volumes)
     return kind(song)
 
 

@@ -6,7 +6,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M%20%7C%20IT%20%7C%20STM%20%7C%20MTM%20%7C%20669%20%7C%20DIGI-4c8bf5)](https://github.com/erodola/nodmod)
+[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M%20%7C%20IT%20%7C%20STM%20%7C%20MTM%20%7C%20669%20%7C%20DIGI%20%7C%20OKT-4c8bf5)](https://github.com/erodola/nodmod)
 
 NodMOD is a Python library for reading, editing, and writing tracker modules.
 
@@ -20,13 +20,14 @@ It currently focuses on these classic formats:
 - MTM (MultiTracker)
 - 669 (Composer 669 and UNIS 669)
 - DIGI (DigiBooster 1.x)
+- OKT (Oktalyzer)
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk.
 
 ## What It Does
 
-- Load MOD, XM, S3M, IT, STM, MTM, 669 and DigiBooster files (including IT compressed and stereo samples, and S3M Adlib instruments)
-- Save edited or newly created MOD, XM, S3M, IT, STM, MTM, 669 and DigiBooster files
+- Load MOD, XM, S3M, IT, STM, MTM, 669, DigiBooster and Oktalyzer files (including IT compressed and stereo samples, and S3M Adlib instruments)
+- Save edited or newly created MOD, XM, S3M, IT, STM, MTM, 669, DigiBooster and Oktalyzer files
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
@@ -79,7 +80,7 @@ uv pip install -e .
 ```python
 from nodmod import load_song
 
-song = load_song("music/spice_it_up.mod")   # MOD, XM, S3M, IT, STM, MTM, 669 or DIGI, detected from the file
+song = load_song("music/spice_it_up.mod")   # MOD, XM, S3M, IT, STM, MTM, 669, DIGI or OKT, detected from the file
 print(song.songname, song.get_song_duration())
 
 # Channels and rows are 0-based. Remove the notes of channels 2 and 3, keeping
@@ -179,6 +180,7 @@ At a high level, the library exposes a small set of central objects:
 - `MTMSong` for MultiTracker modules (a `MODSong` with MTM's layout)
 - `Composer669Song` for Composer 669 and UNIS 669 modules (an `S3MSong` with 669's limits)
 - `DIGISong` for DigiBooster 1.x modules (a `MODSong` with DigiBooster's layout)
+- `OKTSong` for Oktalyzer modules (a `MODSong` with Oktalyzer's layout)
 - `Pattern` for pattern data
 - `Note`, `XMNote`, `S3MNote`, and `ITNote` for note cells
 - `Sample`, `XMSample`, `S3MSample`, and `ITSample` for waveform data
@@ -254,6 +256,12 @@ Current DigiBooster scope (DigiBooster 1.x, `.digi`):
 - DigiBooster's own commands load and save: `E3x` plays the sample backwards, `E40` stops it, `E8x` is the high byte of the next `9xx` sample offset; `8xx` (its "robot" effect) does nothing in OpenMPT, so `set_panning` is refused.
 - Timing follows ProTracker without its MOD-only quirks (break on a delayed row, `Bxx` after `Dxx`), and a pattern loop does not start while another channel's loop is running, as OpenMPT plays DigiBooster files. DigiBooster Pro (`.dbm`) files are refused with a message saying so.
 
+Current Oktalyzer scope (`.okt`, `.okta`):
+
+- `OKTSong` is a `MODSong` with Oktalyzer's layout: 4 hardware channels, each of which can be split in two (4-8 channels; `set_channel_split(hardware_channel, split)`, `channel_split`), 36 8-bit samples with a `sample_type` (0 split channels, 1 unsplit, 2 both; `set_sample_type`), patterns of 1-128 rows, notes `C-4` to `B-6` with a sample. There is no song title, restart position or tempo command.
+- Effects are Oktalyzer's command numbers written in base 32 (`0`-`V`) with a byte: `1`/`2` portamento, `A`/`B`/`C` arpeggios, `D`/`U`/`L`/`H` note slides, `F` filter, `P` position jump, `R` release, `S01`-`S1F` speed and `V00`-`V40` volume (`V4x`-`V7x` slides). `set_speed`, `set_volume`, `set_position_jump` and `scale_volume` write them; the tempo is fixed at 125 BPM.
+- Timing: `Sxx` and `Pxx`, as OpenMPT plays them; orders past the patterns the file stores are skipped. Samples keep their stored data and header length while unchanged (OpenMPT reads odd lengths that Oktalyzer writes).
+
 For most day-to-day use, the practical rule is simple: sequence positions, rows, and channels behave like normal Python indices, while tracker sample and instrument slots follow tracker conventions.
 
 ## Playback Timing
@@ -265,7 +273,7 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 
 `iter_playback_rows()` yields one view per played row with `sequence_idx`, `pattern_idx`, `row`, start and end time, `speed` and `tempo`. `timestamp()` returns lists of `(end_time, speed, tempo)`, one list per stretch of rows played in a row (a new list starts at every order change, jump, break or loop).
 
-Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 296 S3M (5 with Adlib instruments), 528 IT, 231 STM, 206 MTM, 150 669 and 149 DigiBooster files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: IT ADPCM samples, STX files and a DigiBooster Pro file named `.digi`. OpenMPT rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos, and with STM's fractional tempos (the STM, MTM, 669 and DigiBooster comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
+Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 296 S3M (5 with Adlib instruments), 528 IT, 231 STM, 206 MTM, 150 669, 149 DigiBooster and 150 Oktalyzer files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: IT ADPCM samples, STX files and a DigiBooster Pro file named `.digi`. OpenMPT rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos, and with STM's fractional tempos (the STM, MTM, 669, DigiBooster and Oktalyzer comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
 
 ## Performance
 
