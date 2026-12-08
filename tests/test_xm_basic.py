@@ -236,6 +236,24 @@ def test_xm_pattern_ops() -> None:
     assert_raises_msg(ValueError, "Pattern sequence too long", song.add_to_sequence, 0, None)
 
 
+def test_xm_restart_position_alias() -> None:
+    song = XMSong()
+    song.add_pattern(64)
+    song.add_pattern(64)
+    song.set_sequence([0, 1])
+
+    song.set_restart_position(1)
+    assert_true(song.restart_position == 1, "restart_position property should update")
+    assert_true(song.song_restart == 1, "song_restart should stay in sync")
+    assert_true(song.get_song_info()["restart_position"] == 1, "song info should expose restart_position")
+
+    song.restart_position = 0
+    assert_true(song.song_restart == 0, "property setter should update song_restart")
+
+    song.set_song_restart(1)
+    assert_true(song.restart_position == 1, "set_song_restart should remain compatible")
+
+
 if __name__ == "__main__":
     tmp_dir = os.path.join(os.getcwd(), "dev")
     test_xm_basic_ops()
@@ -250,4 +268,5 @@ if __name__ == "__main__":
     test_xm_channel_ops()
     test_xm_mute_channel_global_effects()
     test_xm_pattern_ops()
+    test_xm_restart_position_alias()
     print("OK: test_xm_basic.py")
