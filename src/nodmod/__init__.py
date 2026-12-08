@@ -14,5 +14,6 @@ from .itsong import *
 from .stmsong import *
 from .mtmsong import *
 from .composer669song import *
+from .digisong import *
 
 __version__ = '1.1.2'

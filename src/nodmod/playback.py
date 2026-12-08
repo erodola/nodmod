@@ -44,7 +44,7 @@ class TimingSetup:
     """What :func:`simulate` needs to know about a song.
 
     :param family: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'`` or ``'mtm'``: whose rules apply
-        (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks).
+        (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks, for MTM and DigiBooster).
         For ``'stm'`` the commands are the ones OpenMPT plays after loading
         the file: ``A`` (speed in the high nibble, tick length from the whole
         byte), ``B`` (position jump) and ``C`` (break, row in hex).
@@ -339,7 +339,9 @@ def _pattern_loop(family: str, channel: int, row: int, x: int,
 
     ST3 keeps one loop for all channels; the other trackers keep one per
     channel. When a loop finishes, IT and ST3 start the next loop on the row
-    after it (unless a new loop start is set).
+    after it (unless a new loop start is set). In the ``'mtm'`` family (as in
+    OpenMPT for formats other than MOD, S3M, XM and IT), a loop does not start
+    while another channel's loop is running.
     """
     slot = 0 if family == 's3m' else channel
     if x == 0:
@@ -352,6 +354,8 @@ def _pattern_loop(family: str, channel: int, row: int, x: int,
                 loop_start[slot] = row + 1
             return None
     else:
+        if family == 'mtm' and any(count for ch, count in enumerate(loop_count) if ch != slot):
+            return None
         loop_count[slot] = x
     return loop_start[slot]
 

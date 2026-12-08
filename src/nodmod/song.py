@@ -2495,7 +2495,7 @@ class Song(ABC):
             return effect[:2]
         if effect[0] not in self.GLOBAL_EFFECTS:
             return ''
-        if effect[0] == 'F' and self.file_extension in ('mod', 'xm', 'mtm'):
+        if effect[0] == 'F' and self.file_extension in ('mod', 'xm', 'mtm', 'digi'):
             try:
                 return 'F:speed' if int(effect[1:], 16) < 0x20 else 'F:tempo'
             except ValueError:

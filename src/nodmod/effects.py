@@ -148,14 +148,15 @@ _EFFECT_COMMANDS = {
     'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
     'mtm': '0123456789ABCDEF',
     '669': 'ABCDEFGHIJKLMNOP',  # I-P are stored but do nothing; the parameter is one hex digit
+    'digi': '0123456789ABCDEF',
 }
-_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': ''}
+_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E'}
 
 
 def _check_format(fmt: str) -> str:
     key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
     if key not in _EFFECT_COMMANDS:
-        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'mtm' or '669').")
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'mtm', '669' or 'digi').")
     return key
 
 
@@ -176,7 +177,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
     raw = effect.strip()
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
-    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm')
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -368,6 +369,10 @@ _669_CODES: dict[str, str] = {
     'retrigger': 'H{:02X}',               # UNIS 669, on a note
 }
 
+# DigiBooster 1.x: ProTracker's commands; 8xx is DigiBooster's "robot" effect (not played),
+# E3x plays backwards, E8x is the high byte of the next 9xx sample offset.
+_DIGI_CODES: dict[str, str] = {name: code for name, code in _MOD_CODES.items() if name not in ('panning', 'glissando')}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -376,6 +381,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'stm': _STM_CODES,
     'mtm': _MTM_CODES,
     '669': _669_CODES,
+    'digi': _DIGI_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -389,6 +395,7 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
     'stm': {},
     'mtm': {},
     '669': {'frequency_adjust': 'D{:02X}', 'balance_slide': 'G{:02X}'},
+    'digi': {'play_backwards': 'E3{:X}', 'high_sample_offset': 'E8{:X}'},
 }
 
 
@@ -413,7 +420,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
     """
     cmd, arg = raw[0], int(raw[1:], 16)
     x, y = arg >> 4, arg & 0x0F
-    if key in ('mod', 'xm', 'mtm') and cmd == 'F':
+    if key in ('mod', 'xm', 'mtm', 'digi') and cmd == 'F':
         return ('speed' if arg < 0x20 else 'tempo'), arg
     if key in ('s3m', 'it') and cmd == 'D':
         if y == 0xF and x:
@@ -437,7 +444,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
 
 
 # Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
-_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm'})
+_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi'})
 
 
 # How errors name effects whose table name is not the helper's name.

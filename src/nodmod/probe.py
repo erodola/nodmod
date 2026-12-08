@@ -70,6 +70,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'mod'
     if data[:3] == b'MTM' and len(data) >= 66:
         return 'mtm'
+    if data[:20] == b'DIGI Booster module\x00':
+        return 'digi'
     if _stm_header_problem(data) is None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
     if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
@@ -93,6 +95,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'mtm'
     if lower.endswith('.669'):
         return '669'
+    if lower.endswith('.digi'):
+        return 'digi'
     return None
 
 
@@ -371,6 +375,21 @@ def _probe_669(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, '669', True, 'Composer669Song', (), (), metadata)
 
 
+def _probe_digi(path: str, data: bytes) -> ProbeResult:
+    from .digisong import digi_header_problem
+    problem = digi_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'digi', False, None, (), (f"Not a DigiBooster module: {problem}.",), {})
+    metadata = {
+        'version': data[20:24].decode('latin-1'),
+        'n_channels': data[25],
+        'n_patterns': data[46] + 1,
+        'n_orders': data[47] + 1,
+        'packed': bool(data[26]),
+    }
+    return ProbeResult(path, 'digi', True, 'DIGISong', (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -406,6 +425,8 @@ def probe_file(path: str) -> ProbeResult:
         return _probe_mtm(resolved, data)
     if detected == '669':
         return _probe_669(resolved, data)
+    if detected == 'digi':
+        return _probe_digi(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,
