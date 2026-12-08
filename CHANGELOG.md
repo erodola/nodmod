@@ -24,6 +24,10 @@ All notable changes to this project will be documented in this file.
 - Scanning is faster again (#82), with identical results on the whole test corpus (every cell field, samples, saved bytes, played rows and timing, used samples and instruments): median load + `get_song_duration()` + `get_used_samples()` per file went from 8.8 to 6.8 ms (MOD), 10.7 to 6.3 ms (XM), 13.7 to 7.2 ms (S3M) and 13.9 to 6.9 ms (IT) on one core. XM, S3M and IT patterns keep only their stored cells until `pattern.data` is first used, and the playback simulation no longer rebuilds per-row tempo lists or scans loop counters on every row. Code that reads every cell pays about what it did before.
 - NumPy arrays of other integer types (`int32`, `uint8`, ...) given as sample data are refused with a message (cast to `int8` / `int16`, or to floats); in 1.1.1 they were read as normalized floats.
 
+### Fixed
+
+- S3M, IT and STM timing (#90): a `Bxx` that jumps past the order list's end marker (`---`, STM `99`) plays the orders stored there, as OpenMPT does, instead of restarting the song. Their rows report `sequence_idx=None` in `iter_playback_rows()`, since they are not in `pattern_seq`. The song still ends at an end marker reached in order, and a jump onto one restarts it.
+
 ## [1.1.1] - 2026-12-07
 
 ### Added

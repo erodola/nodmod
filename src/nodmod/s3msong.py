@@ -15,7 +15,7 @@ from nodmod import S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 
 __all__ = ['S3MSong']
 
@@ -517,13 +517,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (Scream Tracker 3 rules).
 
-        The order list ends at its first ``---`` (255); ``+++`` (254) entries and
+        The song ends at the first ``---`` (255) reached in order (a ``Bxx``
+        can jump past it, to the orders stored there); ``+++`` (254) entries and
         orders naming a pattern the file does not store are skipped. Effects on
         disabled channels are ignored, as in ST3 (see :meth:`_tracker_rules`).
         """
         orders = self._build_order_list_for_save()
-        if 0xFF in orders:
-            orders = orders[:orders.index(0xFF)]
         disabled: set[int] = set()
         if self._tracker_rules()[1]:
             disabled = {compact for compact, raw in enumerate(self.compact_to_raw_channel)
@@ -559,7 +558,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
         return TimingSetup(
             family='s3m',
-            orders=[ORDER_SKIP if order == 0xFE else order for order in orders],
+            orders=[{0xFE: ORDER_SKIP, 0xFF: ORDER_END}.get(order, order) for order in orders],
             patterns=patterns,
             commands=commands, tick_duration=self.get_tick_duration,
             speed=self.initial_speed,

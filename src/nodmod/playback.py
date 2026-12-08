@@ -34,6 +34,8 @@ from typing import Callable, Iterable, Iterator, NamedTuple, Sequence
 
 # Order-list entry that is skipped (Scream/Impulse Tracker's "+++").
 ORDER_SKIP = -1
+# Order-list entry that ends the song (Scream/Impulse Tracker's "---", Scream Tracker 2's 99).
+ORDER_END = -2
 
 # Ticks per second factor: a tick lasts 2.5 / tempo seconds (OpenMPT's classic tempo mode).
 _TICK_SECONDS_AT_TEMPO_1 = 2.5
@@ -48,9 +50,11 @@ class TimingSetup:
         For ``'stm'`` the commands are the ones OpenMPT plays after loading
         the file: ``A`` (speed in the high nibble, tick length from the whole
         byte), ``B`` (position jump) and ``C`` (break, row in hex).
-    :param orders: The order list. Entries are pattern indices or
-        :data:`ORDER_SKIP`; an index without a stored pattern is skipped too.
-        It ends where playback wraps around (S3M/IT: before the first ``---``).
+    :param orders: The order list. Entries are pattern indices,
+        :data:`ORDER_SKIP` or :data:`ORDER_END`; an index without a stored
+        pattern is skipped too. Playback reaching an :data:`ORDER_END` entry or
+        the list's end continues at ``restart``; a jump past an
+        :data:`ORDER_END` entry plays the orders there, as OpenMPT does.
     :param patterns: Stored patterns by index; ``None`` marks an index the
         file does not store.
     :param commands: ``commands(pattern, row)`` returns the row's effects as
@@ -85,7 +89,8 @@ class PlayedRow(NamedTuple):
     """One played row: where it comes from and when it plays."""
 
     order_idx: int      # position in TimingSetup.orders
-    sequence_idx: int   # position in the song's pattern_seq (orders without skip markers)
+    sequence_idx: int | None  # position in the song's pattern_seq (orders without skip markers);
+    #                           None after the first ORDER_END (reached only by a jump)
     pattern_idx: int
     row: int
     start: float        # seconds
@@ -134,6 +139,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
     family = setup.family
     mod_like = family in ('mod', 'xm', 'mtm')  # ProTracker-style E-commands
     orders = list(setup.orders)
+    while orders and orders[-1] == ORDER_END:
+        orders.pop()                       # OpenMPT drops trailing end markers when loading
     patterns = setup.patterns
     min_tempo, max_tempo = (1, 255) if mod_like else (32, 255)
     if family == 'stm':
@@ -147,6 +154,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
         return
     seq_of_order: dict[int, int] = {}
     for order_idx, pat_idx in enumerate(orders):
+        if pat_idx == ORDER_END:
+            break
         if pat_idx != ORDER_SKIP:
             seq_of_order[order_idx] = len(seq_of_order)
     restart = setup.restart if 0 <= setup.restart < len(orders) else 0
@@ -175,7 +184,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
             if order_idx in seen_orders:
                 return
             seen_orders.add(order_idx)
-            order_idx = restart if order_idx >= len(orders) else order_idx + 1
+            order_idx = restart if order_idx >= len(orders) or orders[order_idx] == ORDER_END else order_idx + 1
         pat_idx = orders[order_idx]
         pat = patterns[pat_idx]
         n_rows = pat.n_rows
@@ -301,7 +310,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
             else:
                 for tick_tempo in tick_tempos:
                     elapsed += tick_duration(tick_tempo)
-        yield PlayedRow(order_idx, seq_of_order[order_idx], pat_idx, row, start, elapsed, speed, row_tempo, jumped)
+        yield PlayedRow(order_idx, seq_of_order.get(order_idx), pat_idx, row, start, elapsed, speed, row_tempo, jumped)
 
         # Decide where to go next (OpenMPT's HandleNextRow).
         do_jump, do_break, do_loop = jump_order is not None, break_row is not None, loop_target is not None

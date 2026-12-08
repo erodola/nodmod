@@ -269,7 +269,7 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 `get_song_duration()`, `timestamp()` and `iter_playback_rows()` play the song the way its tracker does, as OpenMPT emulates it (`nodmod.playback` holds the shared engine, `<Format>Song._timing_setup` each format's rules):
 
 - speed and tempo commands (MOD/XM `Fxx`, S3M/IT `Axx` / `Txx` with tempo slides and `T00` memory), position jumps, pattern breaks, row delays (`EEx` / `SEx`, IT `S6x`) and pattern loops (`E6x` / `SBx`), with each tracker's quirks: FastTracker 2's `E60` bug, ProTracker's break-on-delayed-row, Scream Tracker 3's single loop for all channels and its disabled channels, MOD files that OpenMPT times by VBlank, the restart position;
-- the song ends when a row would play again in the same state (a backward jump ends it), which is how OpenMPT measures a song's length; a jump past the order list continues at the restart position.
+- the song ends when a row would play again in the same state (a backward jump ends it), which is how OpenMPT measures a song's length; a jump past the order list continues at the restart position. In S3M, IT and STM files a `Bxx` can jump past the `---` end marker to orders stored after it, as OpenMPT plays them; those rows have `sequence_idx=None`, as they are not in `pattern_seq`.
 
 `iter_playback_rows()` yields one view per played row with `sequence_idx`, `pattern_idx`, `row`, start and end time, `speed` and `tempo`. `timestamp()` returns lists of `(end_time, speed, tempo)`, one list per stretch of rows played in a row (a new list starts at every order change, jump, break or loop).
 

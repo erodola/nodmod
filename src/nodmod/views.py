@@ -36,7 +36,7 @@ class CellView:
 class RowView:
     """Read-only snapshot of one pattern row in sequence context."""
 
-    sequence_idx: int
+    sequence_idx: int | None   # None for a played row after the end marker (reachable_only=True)
     pattern_idx: int
     row: int
     cells: tuple[CellView, ...]
@@ -51,7 +51,7 @@ class PlaybackRowView:
     """
 
     visit_idx: int
-    sequence_idx: int
+    sequence_idx: int | None   # None for orders after the end marker, reached only by a jump
     pattern_idx: int
     row: int
     start_sec: float

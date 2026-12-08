@@ -23,7 +23,7 @@ import array
 import copy
 import struct
 
-from .playback import TimingSetup, st2_tempo
+from .playback import ORDER_END, TimingSetup, st2_tempo
 from .s3msong import S3MSong
 from .song import Song, _effect_helper
 from .types import Pattern, S3MNote, S3MSample
@@ -271,8 +271,14 @@ class STMSong(S3MSong):
         OpenMPT turns ``Bxx`` into a jump on the pattern's first ``Cxx`` row (or
         row 63, on a channel with no effect there, else on an earlier row), merges
         ``Bxx`` + ``C00`` into the jump, reads ``Cxx`` rows as ``(x * 16) * 10 + y``
-        (wrapping at 256) and drops ``A00``.
+        (wrapping at 256) and drops ``A00``. The song ends at the first end
+        marker (99 or 255) reached in order; a ``Bxx`` can jump past it, to the
+        orders stored there.
         """
+        seq = list(self.pattern_seq)
+        raw = list(self.order_list_raw)
+        stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
+        orders = [ORDER_END if order in (_ORDER_END, 255) else order for order in raw] if raw[:stop] == seq else seq
         n_stored = self._stored_pattern_count()
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
         converted: dict[int, list[list[tuple[int, str, int]]]] = {}
@@ -322,7 +328,7 @@ class STMSong(S3MSong):
 
         return TimingSetup(
             family='stm',
-            orders=list(self.pattern_seq),
+            orders=orders,
             patterns=patterns,
             commands=commands,
             tick_duration=self.get_tick_duration,
