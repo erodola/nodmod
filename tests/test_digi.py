@@ -110,3 +110,15 @@ def test_a_loop_does_not_start_while_another_runs() -> None:
     rows = [r.row for r in song.iter_playback_rows()]
     # channel 0 loops back to row 0; when it is done, channel 1's loop starts (back to row 1)
     assert_true(rows[:12] == [0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 4], f"as OpenMPT plays it: {rows[:12]}")
+
+
+def test_e40_stops_the_sample() -> None:
+    # DigiBooster (and OpenMPT) play E40 as "stop the sample", not as MOD's sine vibrato waveform
+    from nodmod import decode_effect
+    assert_true(decode_effect('E40', 'digi').name == 'stop_sample' and decode_effect('E42', 'digi').name
+                == 'vibrato_waveform', "E40 stops; E41-E43 select a waveform")
+    song = _song()
+    song.set_vibrato_waveform(0, 0, 0, 2)
+    assert_true(song.get_note_raw(0, 0, 0).effect == 'E42', "square")
+    with pytest.raises(ValueError, match="stop the sample"):
+        song.set_vibrato_waveform(0, 0, 1, 0)

@@ -452,6 +452,8 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
             return 'volume', arg                  # V40 sets 64; V41-V4F slide down
         if arg >= 0x80:
             return None, None
+    if key == 'digi' and raw == 'E40':
+        return 'stop_sample', 0                   # DigiBooster: stop playing the sample (OpenMPT: a note cut)
     if key == 'okt' and cmd == 'S' and arg >= 0x20:
         return None, None                         # Oktalyzer ignores speeds of 32 and up
     if key in ('s3m', 'it') and cmd == 'D':

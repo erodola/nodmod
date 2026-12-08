@@ -477,6 +477,15 @@ class STMSong(S3MSong):
             return 0x50 | (index - 60)
         return (index // 12) << 4 | index % 12
 
+    def _sequence_changed(self) -> None:
+        """Apply an edit of ``pattern_seq`` to the stored order list, keeping the entries after its end marker.
+
+        A ``Bxx`` can jump past the end marker (99 or 255) to the orders stored there, so they stay.
+        """
+        raw = list(self.order_list_raw)
+        stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
+        self.order_list_raw = list(self.pattern_seq) + raw[stop:]
+
     def _orders_for_save(self) -> list[int]:
         n_orders = 64 if self.version_minor == 0 else 128
         seq = list(self.pattern_seq)
@@ -484,11 +493,12 @@ class STMSong(S3MSong):
             raise ValueError(f"Pattern sequence too long ({len(seq)}): this STM version holds {n_orders} orders.")
         if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
             raise ValueError("STM orders name patterns 0-63.")
-        raw = list(self.order_list_raw[:n_orders])
+        raw = list(self.order_list_raw)
         stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
-        if raw[:stop] == seq and len(raw) == n_orders:
-            return raw  # unchanged: keep the entries after the end marker too
-        return seq + [_ORDER_END] * (n_orders - len(seq))
+        if raw[:stop] != seq:
+            raw = seq
+        # the entries after the end marker are kept (a Bxx may jump there), as many as the file holds
+        return (raw + [_ORDER_END] * n_orders)[:n_orders]
 
     def save(self, fname: str, verbose: bool = False):
         """Save the song as a Scream Tracker 2 module (the file's version and header bytes are kept)."""

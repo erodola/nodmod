@@ -24,7 +24,7 @@ from .modsong import MODSong, _encode_name
 from .playback import TimingSetup
 from .types import Note, Pattern, Sample
 
-__all__ = ['DIGISong', 'digi_header_problem']
+__all__ = ['DIGISong']
 
 _SIGNATURE = b'DIGI Booster module\x00'
 _HEADER_SIZE = 610

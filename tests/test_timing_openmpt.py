@@ -6,9 +6,11 @@ for the saved file.
 """
 from __future__ import annotations
 
+import os
+
 import pytest
 
-from nodmod import ITSong, MODSong, S3MSong, STMSong, XMSong
+from nodmod import ITSong, MODSong, S3MSong, STMSong, STXSong, XMSong, load_song
 from .test_helpers import assert_true
 
 
@@ -177,3 +179,19 @@ def test_stm_jump_past_the_end_marker() -> None:
     rows = [(r.sequence_idx, r.pattern_idx, r.row) for r in song.iter_playback_rows()]
     assert_true(len(rows) == 128 and rows[64] == (None, 1, 0), f"pattern 1 plays: {rows[63:65]}")
     assert_true(len(list(_past_end_marker(STMSong, 99, None).iter_playback_rows())) == 64, "the marker ends the song")
+
+
+
+@pytest.mark.parametrize('cls', [STMSong, STXSong])
+def test_stm_orders_after_the_end_marker_survive_edits(cls, tmp_dir: str) -> None:
+    # an edit of pattern_seq keeps the orders stored after the end marker, which a Bxx plays (#90)
+    song = _past_end_marker(cls, 99, 'B02')
+    before = song.get_song_duration()
+    copy_idx = song.duplicate_pattern(0)          # pattern_seq [0, 2]: the end marker moves one entry on
+    song.set_sequence([copy_idx])                 # [2]: the same music, from another pattern
+    assert_true(song.order_list_raw[:3] == [copy_idx, 99, 1], f"the tail is kept: {song.order_list_raw[:4]}")
+    out = os.path.join(tmp_dir, "a." + song.file_extension)
+    song.save(out)
+    back = load_song(out)
+    assert_true(abs(song.get_song_duration() - before) < 1e-9 and abs(back.get_song_duration() - before) < 1e-9,
+                "pattern 1 still plays after the jump")

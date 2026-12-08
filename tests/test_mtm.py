@@ -210,3 +210,24 @@ def test_rows_per_pattern(tmp_dir: str) -> None:
     assert_true(abs(back.get_song_duration() - (63 * 6 + 3) * 0.02) < 1e-9, "timed with 32-row patterns")
     back.set_rows_per_pattern(64)
     assert_true(back.get_note_raw(1, 31, 0).effect == 'F03' and back.patterns[0].n_rows == 64, "extended")
+
+
+def test_swap_channels_swaps_panning() -> None:
+    song = _song()
+    song.channel_panning[:4] = [0, 5, 10, 15]
+    song.set_note(0, 0, 0, 1, 'C-5')
+    song.swap_channels(0, 3)
+    assert_true(song.channel_panning[:4] == [15, 5, 10, 0] and song.get_note_raw(0, 0, 3).period == 'C-5',
+                "the panning moves with its channel")
+
+
+def test_transpose_stays_in_the_mtm_range() -> None:
+    song = _song()
+    song.set_note(0, 0, 0, 1, 'D#8')
+    song.set_note(0, 1, 0, 1, 'C#3')
+    with pytest.raises(ValueError, match="C#3 to D#8"):
+        song.transpose(1)
+    with pytest.raises(ValueError, match="C#3 to D#8"):
+        song.transpose(-1, channels=[1])
+    song.transpose(1, out_of_range='clamp')
+    assert_true(song.get_note_raw(0, 0, 0).period == 'D#8' and song.get_note_raw(0, 0, 1).period == 'D-3', "clamped")

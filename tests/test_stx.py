@@ -134,3 +134,30 @@ def test_effect_helpers_use_stm_commands() -> None:
     assert_true(song.get_note_raw(0, 0, 1).effect == 'A30' and song.get_note_raw(0, 5, 2).effect == 'C12'
                 and song.get_note_raw(0, 0, 0).volume == 60, "as in STM")
     assert_true(decode_effect('C12', song.file_extension).name == 'pattern_break', "decode_effect takes 'stx'")
+
+
+def test_damaged_files(tmp_dir: str) -> None:
+    song = STXSong()
+    cell = song.get_note_raw(0, 0, 0)
+    cell.period, cell.instrument_idx, cell.effect = 'C-4', 1, 'A03'
+    out = os.path.join(tmp_dir, "a.stx")
+    song.save(out)
+    data = Path(out).read_bytes()
+    at = _pattern_at(data, 0)
+    cut = os.path.join(tmp_dir, "cut.stx")
+    Path(cut).write_bytes(data[:at + 3])                      # ends inside row 0's cell
+    back = load_song(cut)
+    assert_true(back.load_warnings and back.get_note_raw(0, 0, 0).period == '', "the rest of the pattern is empty")
+    again = os.path.join(tmp_dir, "again.stx")
+    back.save(again)
+    assert_true(load_song(again).diff(back) == [], "saved as loaded")
+    bad = bytearray(data)
+    struct.pack_into('<H', bad, struct.unpack_from('<H', bad, 32)[0] << 4, 0x7FFF)
+    Path(cut).write_bytes(bytes(bad))
+    with pytest.raises(NotImplementedError, match="past the end"):
+        load_song(cut)                                        # OpenMPT refuses it too
+
+
+def test_header_checks_are_not_public_api() -> None:
+    import nodmod
+    assert_true(not [name for name in dir(nodmod) if name.endswith('_header_problem')], "kept internal")

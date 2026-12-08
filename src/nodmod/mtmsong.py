@@ -195,6 +195,10 @@ class MTMSong(MODSong):
         self._check_range("panning", panning, 0, 255)
         self.channel_panning[channel] = panning >> 4
 
+    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        pan = self.channel_panning
+        pan[ch1], pan[ch2] = pan[ch2], pan[ch1]
+
     def get_default_channel_panning(self, channel: int) -> int:
         """A channel's starting panning, 0-255, as OpenMPT plays it."""
         if not 0 <= channel < self.n_channels:

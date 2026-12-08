@@ -1510,8 +1510,9 @@ class Song(ABC):
         wanted_channels = None if channels is None else set(channels)
         wanted_rows = None if rows is None else set(rows)
         wanted_instruments = None if instruments is None else set(instruments)
-        lo_octave, hi_octave = self._NOTE_OCTAVES
-        lowest, highest = lo_octave * 12, hi_octave * 12 + 11
+        lowest, highest = self._note_index_bounds()
+        lowest_text = f"{Song.PERIOD_SEQ[lowest % 12]}{lowest // 12}"
+        highest_text = f"{Song.PERIOD_SEQ[highest % 12]}{highest // 12}"
 
         changes = []  # (note object, new note text)
         for pattern_idx in targets:
@@ -1543,7 +1544,7 @@ class Song(ABC):
                         if out_of_range == 'raise':
                             raise ValueError(
                                 f"Pattern {pattern_idx}, row {row}, channel {channel}: {text} moved by {semitones} "
-                                f"leaves the {self.file_extension.upper()} range C-{lo_octave} to B-{hi_octave} "
+                                f"leaves the {self.file_extension.upper()} range {lowest_text} to {highest_text} "
                                 f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
                         index = min(max(index, lowest), highest)
                     changes.append((note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
@@ -1773,7 +1774,7 @@ class Song(ABC):
     def swap_channels(self, ch1: int, ch2: int):
         """
         Swaps two channels: their columns in every pattern, and in S3M and IT
-        their settings (panning, volume, name, enabled flag).
+        their settings (panning, volume, name, enabled flag); in MTM their panning.
         """
         for ch in (ch1, ch2):
             if not 0 <= ch < self.n_channels:
@@ -1814,6 +1815,18 @@ class Song(ABC):
     _FIRST_EFFECT_COMMAND = 0              # command byte of _EFFECT_LETTERS[0] (S3M/IT: A = 1)
     _CELL_INSTRUMENT_MAX = 255             # highest sample/instrument number in a cell (0 = none)
     _CELL_INSTRUMENT_KIND = 'instrument'
+
+    def _note_index_bounds(self) -> tuple[int, int]:
+        """The lowest and highest note (``octave * 12 + semitone``) the format's cells accept."""
+        lo, hi = self._NOTE_OCTAVES
+        valid = []
+        for index in range(lo * 12, hi * 12 + 12):
+            try:
+                self._canonical_note(f"{Song.PERIOD_SEQ[index % 12]}{index // 12}")
+            except ValueError:
+                continue
+            valid.append(index)
+        return valid[0], valid[-1]
 
     def _canonical_note(self, period: str) -> str:
         """Return a note as cells store it (``'c-5'`` -> ``'C-5'``), or raise ValueError if the format has no such note."""
@@ -2264,6 +2277,9 @@ class Song(ABC):
     def set_vibrato_waveform(self, sequence_idx: int, channel: int, row: int, wave: int):
         """Select the vibrato waveform: 0 sine, 1 ramp down, 2 square, 3 random (+4: don't restart; MOD/XM only)."""
         self._check_range("vibrato waveform", wave, 0, 7 if self._effect_format in ('mod', 'xm') else 3)
+        if wave == 0 and self._effect_format == 'digi':
+            raise ValueError("DigiBooster plays E40 as 'stop the sample', so the sine vibrato waveform (0, the "
+                             "default) cannot be selected; waveforms 1-3 can.")
         self._write_named_effect(sequence_idx, channel, row, 'vibrato_waveform', wave)
 
     @_effect_helper

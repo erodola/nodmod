@@ -32,7 +32,7 @@ from .playback import ORDER_SKIP, TimingSetup
 from .song import Song, _effect_helper
 from .types import Note, Pattern, Sample
 
-__all__ = ['OKTSong', 'okt_header_problem']
+__all__ = ['OKTSong']
 
 _MAGIC = b'OKTASONG'
 _COMMANDS = '0123456789ABCDEFGHIJKLMNOPQRSTUV'
@@ -305,10 +305,23 @@ class OKTSong(MODSong):
 
     # Samples -----------------------------------------------------------------------
 
+    def set_note(self, sequence_idx: int, channel: int, row: int, sample_idx: int, period: str,
+                 effect: str | None = None):
+        """Write a note (see :meth:`Song.set_note`). An Oktalyzer note always has a sample (1-36), and a
+        sample number is stored only with a note: ``period=''`` with ``sample_idx=0`` clears the note."""
+        text = self._canonical_note(period)
+        if text and not sample_idx:
+            raise ValueError("An Oktalyzer note needs a sample number (1-36).")
+        if sample_idx and not text:
+            raise ValueError("An Oktalyzer cell holds a sample number only with a note.")
+        super().set_note(sequence_idx, channel, row, sample_idx, period, effect)
+
     def _update_n_actual_samples(self) -> None:
         for smp in self.samples:    # a sample put in by the shared MOD code plays on any channel (type 2)
             if not hasattr(smp, 'sample_type'):
                 smp.sample_type = 2
+            if len(smp.waveform) % 2 and self._stored_body(smp) is None:
+                smp.waveform.append(0)  # Oktalyzer samples are whole words: an odd last byte is padded with 0
         super()._update_n_actual_samples()
 
     def set_sample_type(self, sample_idx: int, sample_type: int) -> None:
@@ -351,6 +364,8 @@ class OKTSong(MODSong):
 
     def _played_orders(self) -> list[int]:
         orders = []
+        if not self.pattern_seq:
+            return orders           # nothing plays (saving such a song is refused)
         n_orders, raw = self._orders_for_save()
         for order in raw[:n_orders]:
             if order == 0xFF:

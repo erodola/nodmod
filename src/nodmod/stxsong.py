@@ -22,7 +22,7 @@ from .s3msong import S3MSong
 from .stmsong import STMSong, _ORDER_END
 from .types import Pattern, S3MNote
 
-__all__ = ['STXSong', 'stx_header_problem']
+__all__ = ['STXSong']
 
 _HEADER_SIZE = 64
 _SAMPLE_HEADER_SIZE = 80
@@ -56,6 +56,11 @@ def stx_header_problem(data: bytes) -> str | None:
 def _paragraphs(n_bytes: int) -> int:
     return -(-n_bytes // 16)
 
+
+
+def _read_u16(data: bytes, pos: int) -> int:
+    """A little-endian word, or 0 past the end of the data (as OpenMPT's FileReader reads)."""
+    return struct.unpack_from('<H', data, pos)[0] if pos + 2 <= len(data) else 0
 
 class STXSong(STMSong):
     """A Scream Tracker Music Interface Kit module (``.stx``). See the module docstring."""
@@ -151,9 +156,11 @@ class STXSong(STMSong):
             smp._stx_header = (bytes(data[offset:offset + _SAMPLE_HEADER_SIZE]), self._sample_key(smp))
 
         self._pattern_format = 1
+        for p_idx, ptr in enumerate(pattern_ptrs):
+            if ptr << 4 > len(data):      # OpenMPT refuses such files too
+                raise NotImplementedError(f"Not an STX module: pattern {p_idx} starts past the end of the file.")
         if pattern_ptrs and self._pattern_size_raw != _NEW_PATTERN_SIZE:
-            first = pattern_ptrs[0] << 4
-            if struct.unpack_from('<H', data, first)[0] == self._pattern_size_raw:
+            if _read_u16(data, pattern_ptrs[0] << 4) == self._pattern_size_raw:
                 self._pattern_format = 0
         self.patterns = []
         for p_idx, ptr in enumerate(pattern_ptrs):
@@ -196,7 +203,7 @@ class STXSong(STMSong):
         """Decode one packed pattern as OpenMPT reads it (channels past 3 are ignored)."""
         pos = start
         if self._pattern_format == 0:
-            if struct.unpack_from('<H', data, pos)[0] > _MAX_PATTERN_BYTES:
+            if _read_u16(data, pos) > _MAX_PATTERN_BYTES:
                 raise NotImplementedError(f"Not an STX module: pattern {p_idx} is too large.")
             pos += 2
         row = 0
@@ -204,12 +211,17 @@ class STXSong(STMSong):
         while row < 64:
             if pos >= end:
                 self.load_warnings.append(f"The file ends inside pattern {p_idx}; the rest of it is empty.")
-                break
+                pat._stx_raw = None           # incomplete: saved packed again, with its 64 rows
+                return
             info = data[pos]
             pos += 1
             if info == 0:
                 row += 1
                 continue
+            if pos + 2 * bool(info & 0x20) + bool(info & 0x40) + 2 * bool(info & 0x80) > end:
+                self.load_warnings.append(f"The file ends inside pattern {p_idx}; the rest of it is empty.")
+                pat._stx_raw = None
+                return
             channel = info & 0x1F
             cell = pat.data[channel][row] if channel < 4 else S3MNote()
             if info & 0x20:
@@ -280,13 +292,13 @@ class STXSong(STMSong):
         seq = list(self.pattern_seq)
         if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
             raise ValueError("STX orders name patterns 0-63.")
-        raw = list(self.order_list_raw)
-        stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
-        if raw[:stop] == seq:
-            return raw  # unchanged: keep the entries after the end marker too
         if len(seq) + 1 > 0x81:
             raise ValueError(f"Pattern sequence too long ({len(seq)}): STX files hold at most 128 orders.")
-        return seq + [255]
+        raw = list(self.order_list_raw)
+        stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
+        if raw[:stop] != seq or stop == len(raw):
+            raw = seq + [255] + raw[stop + 1:] if raw[:stop] == seq else seq + [255]
+        return raw[:0x81]   # the entries after the end marker are kept (a Bxx may jump there)
 
     def save(self, fname: str, verbose: bool = False):
         """Save the song as an STX module (in STM2STX's layout: tables, sample headers, patterns, sample data)."""

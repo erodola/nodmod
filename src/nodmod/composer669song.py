@@ -36,7 +36,7 @@ from .s3msong import S3MSong
 from .song import Song, _effect_helper
 from .types import Pattern, S3MNote, S3MSample
 
-__all__ = ['Composer669Song', 'c669_header_problem']
+__all__ = ['Composer669Song']
 
 _HEADER_SIZE = 497
 _SAMPLE_HEADER_SIZE = 25

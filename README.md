@@ -260,14 +260,14 @@ Current 669 scope (Composer 669 and UNIS 669):
 Current DigiBooster scope (DigiBooster 1.x, `.digi`):
 
 - `DIGISong` is a `MODSong` with DigiBooster's layout: 1-8 channels, 31 8-bit samples of up to 4 GB, up to 256 patterns of 64 rows, ProTracker's notes and effects. Cells, samples and the editing API are MOD's; there is no restart position. Patterns are packed when `pack_patterns` is True (the loaded file's choice is kept).
-- DigiBooster's own commands load and save: `E3x` plays the sample backwards, `E40` stops it, `E8x` is the high byte of the next `9xx` sample offset; `8xx` (its "robot" effect) does nothing in OpenMPT, so `set_panning` is refused.
+- DigiBooster's own commands load and save: `E3x` plays the sample backwards, `E40` stops it (`decode_effect` names it `stop_sample`, and `set_vibrato_waveform` refuses waveform 0), `E8x` is the high byte of the next `9xx` sample offset; `8xx` (its "robot" effect) does nothing in OpenMPT, so `set_panning` is refused.
 - Timing follows ProTracker without its MOD-only quirks (break on a delayed row, `Bxx` after `Dxx`), and a pattern loop does not start while another channel's loop is running, as OpenMPT plays DigiBooster files. DigiBooster Pro (`.dbm`) files are refused with a message saying so.
 
 Current Oktalyzer scope (`.okt`, `.okta`):
 
 - `OKTSong` is a `MODSong` with Oktalyzer's layout: 4 hardware channels, each of which can be split in two (4-8 channels; `set_channel_split(hardware_channel, split)`, `channel_split`), 36 8-bit samples with a `sample_type` (0 split channels, 1 unsplit, 2 both; `set_sample_type`), patterns of 1-128 rows, notes `C-4` to `B-6` with a sample. There is no song title, restart position or tempo command.
 - Effects are Oktalyzer's command numbers written in base 32 (`0`-`V`) with a byte: `1`/`2` portamento, `A`/`B`/`C` arpeggios, `D`/`U`/`L`/`H` note slides, `F` filter, `P` position jump, `R` release, `S01`-`S1F` speed and `V00`-`V40` volume (`V4x`-`V7x` slides). `set_speed`, `set_volume`, `set_position_jump` and `scale_volume` write them; the tempo is fixed at 125 BPM.
-- Timing: `Sxx` and `Pxx`, as OpenMPT plays them; orders past the patterns the file stores are skipped. Samples keep their stored data and header length while unchanged (OpenMPT reads odd lengths that Oktalyzer writes).
+- Timing: `Sxx` and `Pxx`, as OpenMPT plays them; orders past the patterns the file stores are skipped. Samples keep their stored data and header length while unchanged (OpenMPT reads odd lengths that Oktalyzer writes); a new or changed sample of odd length gets a zero byte at its end, since Oktalyzer stores whole words.
 
 For most day-to-day use, the practical rule is simple: sequence positions, rows, and channels behave like normal Python indices, while tracker sample and instrument slots follow tracker conventions.
 

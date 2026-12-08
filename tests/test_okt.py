@@ -102,7 +102,9 @@ def test_cell_rules(tmp_dir: str) -> None:
         song.set_note(0, 0, 0, 37, 'C-4')              # samples 1-36
     with pytest.raises(ValueError):
         song.resize_pattern(0, 129)
-    song.set_note(0, 0, 0, 0, 'C-4')
+    with pytest.raises(ValueError, match="sample number"):
+        song.set_note(0, 0, 0, 0, 'C-4')               # refused when written
+    song.get_note_raw(0, 0, 0).period = 'C-4'          # and at save, for a cell changed directly
     with pytest.raises(ValueError, match="sample number"):
         song.save(os.path.join(tmp_dir, "x.okt"))
     with pytest.raises(NotImplementedError):
@@ -189,3 +191,25 @@ def test_samples_from_shared_code_get_a_type(tmp_dir: str) -> None:
     out = os.path.join(tmp_dir, "a.okt")
     song.save(out)
     assert_true(load_song(out).diff(song) == [], "same song")
+
+
+def test_odd_samples_are_padded_and_cells_checked(tmp_dir: str) -> None:
+    song = OKTSong()
+    idx, _ = song.load_sample_from_raw([0.5, -0.5] * 50 + [0.5])
+    assert_true(len(song.get_sample(idx).waveform) == 102, "padded to whole words when set")
+    song.set_sample_pcm(idx, [0.25] * 7)
+    assert_true(len(song.get_sample(idx).waveform) == 8, "set_sample_pcm too")
+    with pytest.raises(ValueError, match="needs a sample"):
+        song.set_note(0, 0, 0, 0, 'C-5')
+    with pytest.raises(ValueError, match="only with a note"):
+        song.set_note(0, 0, 0, 1, '')
+    song.set_note(0, 0, 0, idx, 'C-5')
+    out = os.path.join(tmp_dir, "a.okt")
+    song.save(out)
+    assert_true(load_song(out).diff(song) == [], "saved")
+
+
+def test_empty_order_list_has_no_length() -> None:
+    song = _song()
+    song.pattern_seq = []
+    assert_true(song.get_song_duration() == 0 and list(song.iter_playback_rows()) == [], "nothing plays, as in OpenMPT")
