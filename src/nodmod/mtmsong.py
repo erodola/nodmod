@@ -30,7 +30,7 @@ from .playback import TimingSetup
 from .song import Song, _encode_name
 from .types import Note, Pattern, Sample
 
-__all__ = ['MTMSong', 'mtm_header_problem']
+__all__ = ['MTMSong']
 
 _HEADER_SIZE = 66
 _SAMPLE_HEADER_SIZE = 37
