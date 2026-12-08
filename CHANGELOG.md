@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- S3M files with Adlib (OPL2 FM) instruments load and save (#78): the instrument's 12 OPL2 register bytes are `sample.opl_registers` (`sample.is_adlib` is True), kept as stored; volume, rate and name edit as for PCM samples. Such files used to be refused.
+- Composer 669 and UNIS 669 (`.669`) modules (#57): `Composer669Song` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is an `S3MSong` with 669's limits (8 channels, 64 8-bit samples, 0-15 volumes, one-digit effects); each pattern's starting speed and break row are `set_pattern_speed` / `set_break_row`, and the timing places them in the pattern as OpenMPT does. Song lengths match OpenMPT's on 150 669 files.
+- DigiBooster 1.x (`.digi`) modules (#87): `DIGISong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is a `MODSong` with DigiBooster's layout (1-8 channels, 31 8-bit samples of up to 4 GB, packed or plain patterns); a pattern loop does not start while another channel's loop runs, as OpenMPT plays them. Song lengths match OpenMPT's on 149 DigiBooster files.
+- Oktalyzer (`.okt`, `.okta`) modules (#55): `OKTSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is a `MODSong` with Oktalyzer's layout: 4 hardware channels that can each be split in two (`set_channel_split`), 36 samples with a channel type, patterns of 1-128 rows, base-32 effect letters (`S` speed, `P` position jump, `V` volume) and a fixed tempo. Song lengths match OpenMPT's on 150 Oktalyzer files.
+- Scream Tracker Music Interface Kit (`.stx`, often named `.stm`) modules (#88): `STXSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them by content). It is an `STMSong` in S3M's file layout; unchanged patterns and sample headers save back as stored. Song lengths match OpenMPT's on the 10 STX files of the test corpus, which nodmod refused before.
+- MTM files with 16-bit samples, more than 31 samples (cells name 1-63) or patterns of other than 64 rows load and save (#89). `MTMSong.rows_per_pattern` / `set_rows_per_pattern(n)` give every pattern 1-64 rows, and `set_sample_pcm` takes 16-bit data.
+
+### Fixed
+
+- S3M, IT and STM timing (#90): a `Bxx` that jumps past the order list's end marker (`---`, STM `99`) plays the orders stored there, as OpenMPT does, instead of restarting the song. Their rows report `sequence_idx=None` in `iter_playback_rows()`, since they are not in `pattern_seq`. The song still ends at an end marker reached in order, and a jump onto one restarts it.
+
 ## [1.1.2] - 2026-12-08
 
 ### Added
@@ -14,21 +27,11 @@ All notable changes to this project will be documented in this file.
 
 - Scream Tracker 2 (`.stm`) modules: `STMSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is an `S3MSong` with STM's limits (4 channels, 31 8-bit samples, 64 patterns); `Axy` sets the speed and Scream Tracker 2's tick length (`nodmod.playback.st2_tempo`), and `Bxx` waits for the end of the pattern, as OpenMPT plays them. Song lengths match OpenMPT's on 231 STM files.
 - MultiTracker (`.mtm`) modules: `MTMSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is a `MODSong` with MTM's layout (1-32 channels, per-channel panning, song message); saving stores each distinct track once. The timing ignores the commands MultiTracker does not play (`8xx`, `E6x` loops, ...) and follows its speed/tempo rule (speed commands set tempo 125, tempo commands speed 6) when OpenMPT does. Song lengths match OpenMPT's on 206 MTM files.
-- S3M files with Adlib (OPL2 FM) instruments load and save (#78): the instrument's 12 OPL2 register bytes are `sample.opl_registers` (`sample.is_adlib` is True), kept as stored; volume, rate and name edit as for PCM samples. Such files used to be refused.
-- Composer 669 and UNIS 669 (`.669`) modules (#57): `Composer669Song` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is an `S3MSong` with 669's limits (8 channels, 64 8-bit samples, 0-15 volumes, one-digit effects); each pattern's starting speed and break row are `set_pattern_speed` / `set_break_row`, and the timing places them in the pattern as OpenMPT does. Song lengths match OpenMPT's on 150 669 files.
-- DigiBooster 1.x (`.digi`) modules (#87): `DIGISong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is a `MODSong` with DigiBooster's layout (1-8 channels, 31 8-bit samples of up to 4 GB, packed or plain patterns); a pattern loop does not start while another channel's loop runs, as OpenMPT plays them. Song lengths match OpenMPT's on 149 DigiBooster files.
-- Oktalyzer (`.okt`, `.okta`) modules (#55): `OKTSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is a `MODSong` with Oktalyzer's layout: 4 hardware channels that can each be split in two (`set_channel_split`), 36 samples with a channel type, patterns of 1-128 rows, base-32 effect letters (`S` speed, `P` position jump, `V` volume) and a fixed tempo. Song lengths match OpenMPT's on 150 Oktalyzer files.
-- Scream Tracker Music Interface Kit (`.stx`, often named `.stm`) modules (#88): `STXSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them by content). It is an `STMSong` in S3M's file layout; unchanged patterns and sample headers save back as stored. Song lengths match OpenMPT's on the 10 STX files of the test corpus, which nodmod refused before.
-- MTM files with 16-bit samples, more than 31 samples (cells name 1-63) or patterns of other than 64 rows load and save (#89). `MTMSong.rows_per_pattern` / `set_rows_per_pattern(n)` give every pattern 1-64 rows, and `set_sample_pcm` takes 16-bit data.
 
 ### Changed
 
 - Scanning is faster again (#82), with identical results on the whole test corpus (every cell field, samples, saved bytes, played rows and timing, used samples and instruments): median load + `get_song_duration()` + `get_used_samples()` per file went from 8.8 to 6.8 ms (MOD), 10.7 to 6.3 ms (XM), 13.7 to 7.2 ms (S3M) and 13.9 to 6.9 ms (IT) on one core. XM, S3M and IT patterns keep only their stored cells until `pattern.data` is first used, and the playback simulation no longer rebuilds per-row tempo lists or scans loop counters on every row. Code that reads every cell pays about what it did before.
 - NumPy arrays of other integer types (`int32`, `uint8`, ...) given as sample data are refused with a message (cast to `int8` / `int16`, or to floats); in 1.1.1 they were read as normalized floats.
-
-### Fixed
-
-- S3M, IT and STM timing (#90): a `Bxx` that jumps past the order list's end marker (`---`, STM `99`) plays the orders stored there, as OpenMPT does, instead of restarting the song. Their rows report `sequence_idx=None` in `iter_playback_rows()`, since they are not in `pattern_seq`. The song still ends at an end marker reached in order, and a jump onto one restarts it.
 
 ## [1.1.1] - 2026-12-07
 
