@@ -365,6 +365,14 @@ class Composer669Song(S3MSong):
         self.get_note_raw(sequence_idx, row, channel).volume = volume
         self._on_mutation()
 
+    @_effect_helper
+    def set_vibrato(self, sequence_idx: int, channel: int, row: int, speed: int, depth: int):
+        """Vibrato (``Ex``). A 669 vibrato has one digit, played as both speed and depth, so give them equal (0-15)."""
+        self._check_range("vibrato depth", depth, 0, 15)
+        if speed != depth:
+            raise ValueError(f"A 669 vibrato plays at the same speed as its depth: give speed={depth} (got {speed}).")
+        self._write_named_effect(sequence_idx, channel, row, 'vibrato', depth)
+
     # Speed and tempo -----------------------------------------------------------
 
     @property

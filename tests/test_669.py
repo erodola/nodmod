@@ -170,3 +170,12 @@ def test_scale_volume_stops_at_15() -> None:
                 "scaled, capped, other sample untouched")
     assert_true(len(notes) == 1 and "15" in notes[0], f"one note on the cap: {notes}")
     assert_true(song.get_sample(1).volume == 64, "samples have no volume to scale")
+
+
+def test_vibrato_has_one_digit() -> None:
+    song = Composer669Song()
+    song.load_sample_from_raw([0.5, -0.5] * 20, 1)
+    song.set_vibrato(0, 0, 0, 4, 4)
+    assert_true(song.get_note_raw(0, 0, 0).effect == 'E04', "one digit, played as speed and depth")
+    with pytest.raises(ValueError, match="speed=4"):
+        song.set_vibrato(0, 0, 1, 2, 4)
