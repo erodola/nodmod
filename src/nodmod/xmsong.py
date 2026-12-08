@@ -1382,10 +1382,14 @@ class XMSong(InstrumentMemoryMixin, Song):
         return pat.data[channel][row]
 
     def iter_samples(self, *, include_empty: bool = True):
-        """Yield immutable snapshots for XM samples flattened across instruments."""
+        """Yield immutable snapshots for XM samples flattened across instruments.
+
+        ``sample_idx`` is the flattened 1-based index. ``instrument_idx`` and
+        ``instrument_sample_idx`` are the 1-based pair accepted by ``get_sample()``.
+        """
         sample_idx = 1
-        for inst in self.instruments:
-            for sample in inst.samples:
+        for inst_idx, inst in enumerate(self.instruments, start=1):
+            for inst_sample_idx, sample in enumerate(inst.samples, start=1):
                 length = len(sample.waveform)
                 if not include_empty and length == 0:
                     sample_idx += 1
@@ -1398,6 +1402,8 @@ class XMSong(InstrumentMemoryMixin, Song):
                     volume=sample.volume,
                     loop_start=sample.repeat_point,
                     loop_length=sample.repeat_len,
+                    instrument_idx=inst_idx,
+                    instrument_sample_idx=inst_sample_idx,
                 )
                 sample_idx += 1
 
