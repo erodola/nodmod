@@ -45,7 +45,7 @@ def stm_header_problem(data: bytes) -> str | None:
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 48-byte header"
     if len(data) >= 64 and data[60:64] == b'SCRM':
-        return "it is a Scream Tracker Music Interface Kit (STX) file, which nodmod does not support"
+        return "it is a Scream Tracker Music Interface Kit (STX) file: load it with STXSong or load_song"
     if data[29] != 2:
         return f"file type {data[29]} (expected 2, a module)"
     if data[28] not in (0x1A, 2):

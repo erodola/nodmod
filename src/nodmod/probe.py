@@ -74,6 +74,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'digi'
     if data[:8] == b'OKTASONG':
         return 'okt'
+    if len(data) >= 64 and data[60:64] == b'SCRM':
+        return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
     if _stm_header_problem(data) is None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
     if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
@@ -93,6 +95,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'it'
     if lower.endswith('.stm'):
         return 'stm'
+    if lower.endswith('.stx'):
+        return 'stx'
     if lower.endswith('.mtm'):
         return 'mtm'
     if lower.endswith('.669'):
@@ -361,6 +365,23 @@ def _probe_stm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'stm', True, 'STMSong', (), (), metadata)
 
 
+def _probe_stx(path: str, data: bytes) -> ProbeResult:
+    from .stxsong import stx_header_problem
+    problem = stx_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'stx', False, None, (), (f"Not an STX module: {problem}.",), {})
+    n_patterns, n_samples, n_orders = struct.unpack_from('<3H', data, 48)
+    metadata = {
+        'tracker_name': data[20:28].decode('latin-1'),
+        'n_patterns': n_patterns,
+        'n_samples': n_samples,
+        'n_orders': n_orders,
+        'tempo_byte': data[43],
+        'n_channels': 4,
+    }
+    return ProbeResult(path, 'stx', True, 'STXSong', (), (), metadata)
+
+
 def _c669_header_problem(data: bytes) -> str | None:
     from .composer669song import c669_header_problem
     return c669_header_problem(data)
@@ -435,6 +456,8 @@ def probe_file(path: str) -> ProbeResult:
         return _probe_it(resolved, data)
     if detected == 'stm':
         return _probe_stm(resolved, data)
+    if detected == 'stx':
+        return _probe_stx(resolved, data)
     if detected == 'mtm':
         return _probe_mtm(resolved, data)
     if detected == '669':
