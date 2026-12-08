@@ -1517,7 +1517,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         created_with = self.created_with
         if created_with < 0x214 and any(s.is_stereo for s in self.samples):
             created_with = 0x214  # older versions' stereo flag is ignored on load
-        compatible_with = max(self.compatible_with, 0x200)  # instruments are written in the IT 2.x layout
+        compatible_with = self.compatible_with
+        if self.instruments:                 # written in the IT 2.x layout, which needs 0x200
+            compatible_with = max(compatible_with, 0x200)
 
         extras = bytearray()
         if special & 0x02:

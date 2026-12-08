@@ -247,3 +247,14 @@ def test_sequence_edits_keep_subsongs_naming_missing_patterns() -> None:
     from nodmod.song import _rebuild_order_list
     raw = [0, 1, 0xFF, 2, 5, 0xFF]  # the subsong after --- names pattern 5, which may not exist
     assert_true(_rebuild_order_list(raw, [0, 1, 2]) == [0, 1, 2, 0xFF, 2, 5, 0xFF], "the subsong is kept")
+
+
+def test_compatible_with_kept_without_instruments(tmp_path) -> None:
+    """Only instruments need the IT 2.x value: a song without them keeps its own (#119)."""
+    song = load_song(write(tmp_path, build_it(cmwt=0x0100)), verbose=False)
+    assert_true(song.compatible_with == 0x100 and not song.instruments, "an IT 1.x song without instruments")
+    back = _roundtrip(song, tmp_path)
+    assert_true(back.compatible_with == 0x100 and back.diff(song) == [], "kept")
+    song.load_sample_from_raw([0.5, -0.5] * 10, 1)
+    song.new_instrument("lead", sample_idx=1)
+    assert_true(_roundtrip(song, tmp_path, "b.it").compatible_with == 0x200, "instruments are written in the 2.x layout")
