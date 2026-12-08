@@ -162,16 +162,13 @@ def _probe_xm(path: str, data: bytes) -> ProbeResult:
     header_size = struct.unpack_from('<I', data, 60)[0]
     metadata['header_size'] = header_size
 
-    if len(data) < 80:
-        errors.append("XM file is truncated before song header fields.")
-    else:
-        metadata['song_length'] = struct.unpack_from('<H', data, 64)[0]
-        metadata['restart_position'] = struct.unpack_from('<H', data, 66)[0]
-        metadata['n_channels'] = struct.unpack_from('<H', data, 68)[0]
-        metadata['n_patterns'] = struct.unpack_from('<H', data, 70)[0]
-        metadata['n_instruments'] = struct.unpack_from('<H', data, 72)[0]
-        metadata['default_speed'] = struct.unpack_from('<H', data, 76)[0]
-        metadata['default_tempo'] = struct.unpack_from('<H', data, 78)[0]
+    metadata['song_length'] = struct.unpack_from('<H', data, 64)[0]
+    metadata['restart_position'] = struct.unpack_from('<H', data, 66)[0]
+    metadata['n_channels'] = struct.unpack_from('<H', data, 68)[0]
+    metadata['n_patterns'] = struct.unpack_from('<H', data, 70)[0]
+    metadata['n_instruments'] = struct.unpack_from('<H', data, 72)[0]
+    metadata['default_speed'] = struct.unpack_from('<H', data, 76)[0]
+    metadata['default_tempo'] = struct.unpack_from('<H', data, 78)[0]
 
     supported = len(errors) == 0
     return ProbeResult(
