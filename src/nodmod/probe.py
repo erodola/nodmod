@@ -68,6 +68,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 's3m'
     if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]):
         return 'mod'
+    if data[:3] == b'MTM' and len(data) >= 66:
+        return 'mtm'
     if _stm_header_problem(data) is None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
     lower = path.lower()
@@ -85,6 +87,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'it'
     if lower.endswith('.stm'):
         return 'stm'
+    if lower.endswith('.mtm'):
+        return 'mtm'
     return None
 
 
@@ -346,6 +350,20 @@ def _probe_stm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'stm', True, 'STMSong', (), (), metadata)
 
 
+def _probe_mtm(path: str, data: bytes) -> ProbeResult:
+    from .mtmsong import mtm_header_problem
+    problem = mtm_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'mtm', False, None, (), (f"Not a supported MTM module: {problem}.",), {})
+    metadata = {
+        'version': f"{data[3] >> 4}.{data[3] & 0x0F}",
+        'n_channels': data[33],
+        'n_patterns': data[27] + 1,
+        'n_orders': data[28] + 1,
+    }
+    return ProbeResult(path, 'mtm', True, 'MTMSong', (), (), metadata)
+
+
 def probe_file(path: str) -> ProbeResult:
     """Probe module format, support, and lightweight metadata without full song loading."""
     resolved = os.fspath(path)
@@ -363,6 +381,8 @@ def probe_file(path: str) -> ProbeResult:
         return _probe_it(resolved, data)
     if detected == 'stm':
         return _probe_stm(resolved, data)
+    if detected == 'mtm':
+        return _probe_mtm(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

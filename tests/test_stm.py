@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -37,7 +38,7 @@ def test_new_song_round_trip(tmp_dir: str) -> None:
     assert_true(isinstance(back, STMSong) and song.diff(back) == [], f"same song: {song.diff(back)}")
     again = os.path.join(tmp_dir, "b.stm")
     back.save(again)
-    assert_true(open(out, 'rb').read() == open(again, 'rb').read(), "saving nodmod's file again gives the same bytes")
+    assert_true(Path(out).read_bytes() == Path(again).read_bytes(), "saving nodmod's file again gives the same bytes")
 
 
 def test_speed_and_tick_length() -> None:

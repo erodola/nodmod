@@ -2058,11 +2058,11 @@ class Song(ABC):
     def set_panning(self, sequence_idx: int, channel: int, row: int, panning: int):
         """Set the channel panning, 0 (left) to 255 (right).
 
-        Written as ``8xx`` in MOD/XM, ``Xxx`` in IT and ``S8x`` in S3M (which
-        only has 16 positions, so the value is rounded down to a multiple of 16).
+        Written as ``8xx`` in MOD/XM, ``Xxx`` in IT, ``S8x`` in S3M and ``E8x`` in
+        MTM (which have 16 positions, so the value is rounded down to a multiple of 16).
         """
         self._check_range("panning", panning, 0, 255)
-        if self.file_extension == 's3m':
+        if self.file_extension in ('s3m', 'mtm'):
             panning >>= 4
         self._write_named_effect(sequence_idx, channel, row, 'panning', panning)
 
@@ -2492,7 +2492,7 @@ class Song(ABC):
             return effect[:2]
         if effect[0] not in self.GLOBAL_EFFECTS:
             return ''
-        if effect[0] == 'F' and self.file_extension in ('mod', 'xm'):
+        if effect[0] == 'F' and self.file_extension in ('mod', 'xm', 'mtm'):
             try:
                 return 'F:speed' if int(effect[1:], 16) < 0x20 else 'F:tempo'
             except ValueError:

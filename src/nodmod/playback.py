@@ -43,7 +43,8 @@ _TICK_SECONDS_AT_TEMPO_1 = 2.5
 class TimingSetup:
     """What :func:`simulate` needs to know about a song.
 
-    :param family: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'`` or ``'stm'``: whose rules apply.
+    :param family: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'`` or ``'mtm'``: whose rules apply
+        (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks).
         For ``'stm'`` the commands are the ones OpenMPT plays after loading
         the file: ``A`` (speed in the high nibble, tick length from the whole
         byte), ``B`` (position jump) and ``C`` (break, row in hex).
@@ -131,7 +132,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
     if max_steps <= 0:
         raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
     family = setup.family
-    mod_like = family in ('mod', 'xm')       # ProTracker-style E-commands
+    mod_like = family in ('mod', 'xm', 'mtm')  # ProTracker-style E-commands
     orders = list(setup.orders)
     patterns = setup.patterns
     min_tempo, max_tempo = (1, 255) if mod_like else (32, 255)
@@ -243,7 +244,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
         for channel, letter, param in resolved:
             if letter == 'B':
                 next_pattern_start_row = 0
-                if mod_like and break_row is not None:
+                if family in ('mod', 'xm') and break_row is not None:
                     break_row = 0                    # Bxx after Dxx: FT2/ProTracker go to row 0
                 jump_order = param
             elif letter == ('D' if mod_like else 'C'):

@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 - `song.scale_tempo(factor)`: the whole song `factor` times as fast (starting tempo and every tempo command; S3M/IT tempo slides). `song.scale_volume(factor, sample= | instrument= | channel=)`: one sample, instrument or channel louder or quieter (MOD/XM/S3M: default volumes, set-volume values in the volume column and `Cxx`, and volume slides, following which sample each cell plays; IT: sample, instrument or channel volume and `Mxx` / `Nxy`). Both return notes on what did not scale exactly.
 
 - Scream Tracker 2 (`.stm`) modules: `STMSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is an `S3MSong` with STM's limits (4 channels, 31 8-bit samples, 64 patterns); `Axy` sets the speed and Scream Tracker 2's tick length (`nodmod.playback.st2_tempo`), and `Bxx` waits for the end of the pattern, as OpenMPT plays them. Song lengths match OpenMPT's on 231 STM files.
+- MultiTracker (`.mtm`) modules: `MTMSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is a `MODSong` with MTM's layout (1-32 channels, per-channel panning, song message); saving stores each distinct track once. The timing ignores the commands MultiTracker does not play (`8xx`, `E6x` loops, ...) and follows its speed/tempo rule (speed commands set tempo 125, tempo commands speed 6) when OpenMPT does. Song lengths match OpenMPT's on 206 MTM files.
 
 ### Changed
 

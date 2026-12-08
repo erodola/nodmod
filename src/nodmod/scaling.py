@@ -115,7 +115,9 @@ def scale_tempo(song, factor: float) -> list[str]:
     if errors:
         raise ValueError(f"Cannot scale the tempo by {factor:g}: " + "; ".join(errors[:_MAX_LISTED])
                          + (f"; and {len(errors) - _MAX_LISTED} more" if len(errors) > _MAX_LISTED else "") + ".")
-    undo = [(note, note.effect) for note, _ in edits]
+    # Everything the edits and ``initial()`` may change, to restore if a check fails.
+    undo = [(note, note.effect) for pat in song.patterns for column in pat.data for note in column]
+    initial_tempo = getattr(song, 'initial_tempo', None)
     for note, effect in edits:
         note.effect = effect
     try:
@@ -126,6 +128,8 @@ def scale_tempo(song, factor: float) -> list[str]:
     except Exception:
         for note, effect in undo:
             note.effect = effect
+        if getattr(song, 'initial_tempo', None) != initial_tempo:
+            song.initial_tempo = initial_tempo
         song._on_mutation()
         raise
     after = song.get_song_duration()

@@ -12,5 +12,6 @@ from .xmsong import *
 from .s3msong import *
 from .itsong import *
 from .stmsong import *
+from .mtmsong import *
 
 __version__ = '1.1.1'
