@@ -12,6 +12,10 @@ from .xmsong import *
 from .s3msong import *
 from .itsong import *
 from .stmsong import *
+from .stxsong import *
 from .mtmsong import *
+from .composer669song import *
+from .digisong import *
+from .oktsong import *
 
 __version__ = '1.1.2'

@@ -70,8 +70,16 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'mod'
     if data[:3] == b'MTM' and len(data) >= 66:
         return 'mtm'
+    if data[:20] == b'DIGI Booster module\x00':
+        return 'digi'
+    if data[:8] == b'OKTASONG':
+        return 'okt'
+    if len(data) >= 64 and data[60:64] == b'SCRM':
+        return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
     if _stm_header_problem(data) is None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
+    if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
+        return '669'  # Composer 669: a weak signature, so the whole header is checked
     lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
@@ -87,8 +95,16 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'it'
     if lower.endswith('.stm'):
         return 'stm'
+    if lower.endswith('.stx'):
+        return 'stx'
     if lower.endswith('.mtm'):
         return 'mtm'
+    if lower.endswith('.669'):
+        return '669'
+    if lower.endswith('.digi'):
+        return 'digi'
+    if lower.endswith(('.okt', '.okta')):
+        return 'okt'
     return None
 
 
@@ -245,8 +261,7 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
                 continue
             inst_type = data[inst_offset]
             if 2 <= inst_type <= 7:
-                errors.append(f"Adlib S3M instruments are unsupported (instrument {inst_idx}).")
-                continue
+                continue  # Adlib instrument: loaded and saved as stored
             if inst_type not in (0, 1):
                 errors.append(f"Unsupported S3M instrument type {inst_type} at instrument {inst_idx}.")
                 continue
@@ -350,6 +365,66 @@ def _probe_stm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'stm', True, 'STMSong', (), (), metadata)
 
 
+def _probe_stx(path: str, data: bytes) -> ProbeResult:
+    from .stxsong import stx_header_problem
+    problem = stx_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'stx', False, None, (), (f"Not an STX module: {problem}.",), {})
+    n_patterns, n_samples, n_orders = struct.unpack_from('<3H', data, 48)
+    metadata = {
+        'tracker_name': data[20:28].decode('latin-1'),
+        'n_patterns': n_patterns,
+        'n_samples': n_samples,
+        'n_orders': n_orders,
+        'tempo_byte': data[43],
+        'n_channels': 4,
+    }
+    return ProbeResult(path, 'stx', True, 'STXSong', (), (), metadata)
+
+
+def _c669_header_problem(data: bytes) -> str | None:
+    from .composer669song import c669_header_problem
+    return c669_header_problem(data)
+
+
+def _probe_669(path: str, data: bytes) -> ProbeResult:
+    problem = _c669_header_problem(data)
+    if problem:
+        return ProbeResult(path, '669', False, None, (), (f"Not a 669 module: {problem}.",), {})
+    metadata = {
+        'tracker': 'UNIS 669' if data[:2] == b'JN' else 'Composer 669',
+        'n_samples': data[110],
+        'n_patterns': data[111],
+        'n_channels': 8,
+    }
+    return ProbeResult(path, '669', True, 'Composer669Song', (), (), metadata)
+
+
+def _probe_digi(path: str, data: bytes) -> ProbeResult:
+    from .digisong import digi_header_problem
+    problem = digi_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'digi', False, None, (), (f"Not a DigiBooster module: {problem}.",), {})
+    metadata = {
+        'version': data[20:24].decode('latin-1'),
+        'n_channels': data[25],
+        'n_patterns': data[46] + 1,
+        'n_orders': data[47] + 1,
+        'packed': bool(data[26]),
+    }
+    return ProbeResult(path, 'digi', True, 'DIGISong', (), (), metadata)
+
+
+def _probe_okt(path: str, data: bytes) -> ProbeResult:
+    from .oktsong import okt_channel_split, okt_header_problem
+    problem = okt_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'okt', False, None, (), (f"Not an Oktalyzer module: {problem}.",), {})
+    split = okt_channel_split(data)
+    metadata = {'n_channels': 4 + sum(1 for c in split if c), 'channel_split': list(split)}
+    return ProbeResult(path, 'okt', True, 'OKTSong', (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -381,8 +456,16 @@ def probe_file(path: str) -> ProbeResult:
         return _probe_it(resolved, data)
     if detected == 'stm':
         return _probe_stm(resolved, data)
+    if detected == 'stx':
+        return _probe_stx(resolved, data)
     if detected == 'mtm':
         return _probe_mtm(resolved, data)
+    if detected == '669':
+        return _probe_669(resolved, data)
+    if detected == 'digi':
+        return _probe_digi(resolved, data)
+    if detected == 'okt':
+        return _probe_okt(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

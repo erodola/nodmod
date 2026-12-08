@@ -72,8 +72,8 @@ def test_probe_unsupported_mod_magic(tmp_dir: str) -> None:
     assert_true(res.metadata.get("magic") == "99CH", "probe metadata should expose MOD magic")
 
 
-def test_probe_unsupported_s3m_adlib(tmp_dir: str) -> None:
-    s3m_path = os.path.join(tmp_dir, "probe_bad_adlib.s3m")
+def test_probe_s3m_adlib(tmp_dir: str) -> None:
+    s3m_path = os.path.join(tmp_dir, "probe_adlib.s3m")
     _make_s3m(s3m_path)
 
     with open(s3m_path, "r+b") as handle:
@@ -89,9 +89,8 @@ def test_probe_unsupported_s3m_adlib(tmp_dir: str) -> None:
         handle.truncate()
 
     res = probe_file(s3m_path)
-    assert_true(res.detected_format == "s3m", "unsupported S3M variant should still detect as s3m")
-    assert_true(res.supported is False, "Adlib S3M should be unsupported")
-    assert_true(any("Adlib S3M instruments" in err for err in res.errors), "unsupported S3M reason missing")
+    assert_true(res.detected_format == "s3m", "Adlib S3M detects as s3m")
+    assert_true(res.supported is True and not res.errors, f"Adlib S3M is supported (since 1.1.3): {res.errors}")
 
 
 if __name__ == "__main__":
@@ -99,5 +98,5 @@ if __name__ == "__main__":
     test_probe_valid_formats(tmp_dir)
     test_probe_malformed_file(tmp_dir)
     test_probe_unsupported_mod_magic(tmp_dir)
-    test_probe_unsupported_s3m_adlib(tmp_dir)
+    test_probe_s3m_adlib(tmp_dir)
     print("OK: test_probe_api.py")

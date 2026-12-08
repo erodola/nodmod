@@ -565,11 +565,11 @@ class Song(ABC):
 
     def is_speed_effect(self, effect: str) -> bool:
         """Return True if ``effect`` sets the speed in this song's format (``Fxx`` below 0x20 in MOD/XM, ``Axx`` in S3M/IT)."""
-        return _effects.is_speed_effect(effect, self.file_extension)
+        return _effects.is_speed_effect(effect, self._effect_format)
 
     def is_tempo_effect(self, effect: str) -> bool:
         """Return True if ``effect`` sets the tempo in this song's format (``Fxx`` from 0x20 in MOD/XM, ``Txx`` in S3M/IT)."""
-        return _effects.is_tempo_effect(effect, self.file_extension)
+        return _effects.is_tempo_effect(effect, self._effect_format)
 
     def iter_effects(
         self,
@@ -599,7 +599,7 @@ class Song(ABC):
             name = value = None
             if decoded and raw != '':
                 try:
-                    info = decode_effect(raw, self.file_extension)
+                    info = decode_effect(raw, self._effect_format)
                 except (TypeError, ValueError):
                     info = None
                 if info is not None:
@@ -630,7 +630,7 @@ class Song(ABC):
 
         Same as ``nodmod.decode_effect(effect, song.file_extension)``; see ``EffectInfo``.
         """
-        return decode_effect(effect, self.file_extension)
+        return decode_effect(effect, self._effect_format)
 
     def iter_samples(self, *, include_empty: bool = True):
         """Yield immutable sample-slot snapshots for song formats with direct sample banks."""
@@ -1510,8 +1510,9 @@ class Song(ABC):
         wanted_channels = None if channels is None else set(channels)
         wanted_rows = None if rows is None else set(rows)
         wanted_instruments = None if instruments is None else set(instruments)
-        lo_octave, hi_octave = self._NOTE_OCTAVES
-        lowest, highest = lo_octave * 12, hi_octave * 12 + 11
+        lowest, highest = self._note_index_bounds()
+        lowest_text = f"{Song.PERIOD_SEQ[lowest % 12]}{lowest // 12}"
+        highest_text = f"{Song.PERIOD_SEQ[highest % 12]}{highest // 12}"
 
         changes = []  # (note object, new note text)
         for pattern_idx in targets:
@@ -1543,7 +1544,7 @@ class Song(ABC):
                         if out_of_range == 'raise':
                             raise ValueError(
                                 f"Pattern {pattern_idx}, row {row}, channel {channel}: {text} moved by {semitones} "
-                                f"leaves the {self.file_extension.upper()} range C-{lo_octave} to B-{hi_octave} "
+                                f"leaves the {self.file_extension.upper()} range {lowest_text} to {highest_text} "
                                 f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
                         index = min(max(index, lowest), highest)
                     changes.append((note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
@@ -1773,7 +1774,7 @@ class Song(ABC):
     def swap_channels(self, ch1: int, ch2: int):
         """
         Swaps two channels: their columns in every pattern, and in S3M and IT
-        their settings (panning, volume, name, enabled flag).
+        their settings (panning, volume, name, enabled flag); in MTM their panning.
         """
         for ch in (ch1, ch2):
             if not 0 <= ch < self.n_channels:
@@ -1814,6 +1815,18 @@ class Song(ABC):
     _FIRST_EFFECT_COMMAND = 0              # command byte of _EFFECT_LETTERS[0] (S3M/IT: A = 1)
     _CELL_INSTRUMENT_MAX = 255             # highest sample/instrument number in a cell (0 = none)
     _CELL_INSTRUMENT_KIND = 'instrument'
+
+    def _note_index_bounds(self) -> tuple[int, int]:
+        """The lowest and highest note (``octave * 12 + semitone``) the format's cells accept."""
+        lo, hi = self._NOTE_OCTAVES
+        valid = []
+        for index in range(lo * 12, hi * 12 + 12):
+            try:
+                self._canonical_note(f"{Song.PERIOD_SEQ[index % 12]}{index // 12}")
+            except ValueError:
+                continue
+            valid.append(index)
+        return valid[0], valid[-1]
 
     def _canonical_note(self, period: str) -> str:
         """Return a note as cells store it (``'c-5'`` -> ``'C-5'``), or raise ValueError if the format has no such note."""
@@ -1928,7 +1941,7 @@ class Song(ABC):
         change the whole song. Replacing it with the same kind (e.g. a new
         tempo over an old one) is allowed.
         """
-        new = format_named_effect(self.file_extension, name, value)
+        new = format_named_effect(self._effect_format, name, value)
         current = self.get_note_raw(sequence_idx, row, channel).effect
         policy = self.__dict__.get('_if_occupied', 'replace')
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
@@ -1966,9 +1979,14 @@ class Song(ABC):
         """Whether the tracker acts on this channel's effects (S3M: not on disabled channels)."""
         return True
 
+    @property
+    def _effect_format(self) -> str:
+        """The format whose effect commands the song's cells use: ``file_extension``, except STX, which uses STM's."""
+        return _effects._check_format(self.file_extension)
+
     def _volume_column_equivalent(self, name: str, value: int) -> tuple[str, int] | None:
         """The ``(VOLUME_COLUMN_COMMANDS name, value)`` that does exactly what effect ``name`` does, or None."""
-        fmt = self.file_extension
+        fmt = self._effect_format
         hi, lo = value >> 4, value & 0x0F
         if value == 0 and name not in ('tone_portamento', 'volume'):
             return None  # x00 repeats the last value; the volume column has no such memory
@@ -2003,15 +2021,15 @@ class Song(ABC):
         if note.vol_cmd:
             raise ValueError(f"{where} already holds {note.effect} and a volume-column command; not writing {new}.")
         equivalent = self._volume_column_equivalent(name, value)
-        if equivalent is None or self.file_extension not in self.VOLUME_COLUMN_COMMANDS[equivalent[0]][1] \
-                or equivalent[1] > self.VOLUME_COLUMN_COMMANDS[equivalent[0]][1][self.file_extension]:
+        if equivalent is None or self._effect_format not in self.VOLUME_COLUMN_COMMANDS[equivalent[0]][1] \
+                or equivalent[1] > self.VOLUME_COLUMN_COMMANDS[equivalent[0]][1][self._effect_format]:
             raise ValueError(f"{where} already holds {note.effect}, and the {self.file_extension.upper()} volume "
                              f"column has no exact equivalent of {new}.")
         self.set_volume_column(sequence_idx, channel, row, *equivalent)
 
     def _supports_effect(self, name: str) -> bool:
         """Return True if this format has the named effect."""
-        return name in EFFECT_CODES.get(self.file_extension, {})
+        return name in EFFECT_CODES.get(self._effect_format, {})
 
     @staticmethod
     def _check_range(what: str, value: int, lo: int, hi: int) -> None:
@@ -2065,7 +2083,7 @@ class Song(ABC):
         MTM (which have 16 positions, so the value is rounded down to a multiple of 16).
         """
         self._check_range("panning", panning, 0, 255)
-        if self.file_extension in ('s3m', 'mtm'):
+        if self._effect_format in ('s3m', 'mtm'):
             panning >>= 4
         self._write_named_effect(sequence_idx, channel, row, 'panning', panning)
 
@@ -2088,7 +2106,7 @@ class Song(ABC):
         Written as ``Dxx`` in MOD/XM and ``Cxx`` in S3M/IT; MOD, XM and S3M
         store the row as two decimal digits (0-99), IT in hexadecimal (0-255).
         """
-        self._check_range("pattern break row", row_target, 0, 255 if self.file_extension == 'it' else 99)
+        self._check_range("pattern break row", row_target, 0, 255 if self._effect_format == 'it' else 99)
         self._write_named_effect(sequence_idx, channel, row, 'pattern_break', row_target)
 
     @_effect_helper
@@ -2100,7 +2118,7 @@ class Song(ABC):
         :meth:`set_fine_portamento`). A slide of 0 writes ``100`` / ``F00``, which
         repeats the previous slide in formats with effect memory (XM, S3M, IT).
         """
-        limit = 0xDF if self.file_extension in ('s3m', 'it') else 255
+        limit = 0xDF if self._effect_format in ('s3m', 'it') else 255
         self._write_up_down(sequence_idx, channel, row, slide, 'portamento_up', 'portamento_down', "portamento slide", limit)
 
     @_effect_helper
@@ -2168,7 +2186,7 @@ class Song(ABC):
         volume column. Panning is 0 (left) to 64 (right); XM stores 16 positions,
         so it is rounded to a multiple of 4 (at most 60).
         """
-        fmt = self.file_extension
+        fmt = self._effect_format
         note = self.get_note_raw(sequence_idx, row, channel)
         if command is None:
             if hasattr(note, 'vol_cmd'):
@@ -2211,7 +2229,7 @@ class Song(ABC):
         """
         if slide == 0:
             raise ValueError("Invalid fine volume slide 0 (expected -15..-1 or 1..15).")
-        if slide == -15 and self.file_extension in ('s3m', 'it'):
+        if slide == -15 and self._effect_format in ('s3m', 'it'):
             raise ValueError("S3M/IT fine volume slides go down by at most 14 (DFF means a fine slide up by 15).")
         self._write_up_down(sequence_idx, channel, row, slide, 'fine_volume_slide_up', 'fine_volume_slide_down',
                             "fine volume slide", 15)
@@ -2258,13 +2276,16 @@ class Song(ABC):
     @_effect_helper
     def set_vibrato_waveform(self, sequence_idx: int, channel: int, row: int, wave: int):
         """Select the vibrato waveform: 0 sine, 1 ramp down, 2 square, 3 random (+4: don't restart; MOD/XM only)."""
-        self._check_range("vibrato waveform", wave, 0, 7 if self.file_extension in ('mod', 'xm') else 3)
+        self._check_range("vibrato waveform", wave, 0, 7 if self._effect_format in ('mod', 'xm') else 3)
+        if wave == 0 and self._effect_format == 'digi':
+            raise ValueError("DigiBooster plays E40 as 'stop the sample', so the sine vibrato waveform (0, the "
+                             "default) cannot be selected; waveforms 1-3 can.")
         self._write_named_effect(sequence_idx, channel, row, 'vibrato_waveform', wave)
 
     @_effect_helper
     def set_tremolo_waveform(self, sequence_idx: int, channel: int, row: int, wave: int):
         """Select the tremolo waveform: 0 sine, 1 ramp down, 2 square, 3 random (+4: don't restart; MOD/XM only)."""
-        self._check_range("tremolo waveform", wave, 0, 7 if self.file_extension in ('mod', 'xm') else 3)
+        self._check_range("tremolo waveform", wave, 0, 7 if self._effect_format in ('mod', 'xm') else 3)
         self._write_named_effect(sequence_idx, channel, row, 'tremolo_waveform', wave)
 
     @_effect_helper
@@ -2323,7 +2344,7 @@ class Song(ABC):
     @_effect_helper
     def set_global_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
         """Set the song's global volume: 0-64 in XM (``Gxx``) and S3M (``Vxx``), 0-128 in IT (``Vxx``)."""
-        self._check_range("global volume", volume, 0, 128 if self.file_extension == 'it' else 64)
+        self._check_range("global volume", volume, 0, 128 if self._effect_format == 'it' else 64)
         self._write_named_effect(sequence_idx, channel, row, 'global_volume', volume)
 
     @_effect_helper
@@ -2341,7 +2362,7 @@ class Song(ABC):
         """
         self._check_range("panning slide", slide, -15, 15)
         right, left = (slide, 0) if slide >= 0 else (0, -slide)
-        if self.file_extension == 'it':
+        if self._effect_format == 'it':
             value = left << 4 | right   # IT: Px0 = left, P0y = right
         else:
             value = right << 4 | left   # XM: Px0 = right, P0y = left
@@ -2495,7 +2516,7 @@ class Song(ABC):
             return effect[:2]
         if effect[0] not in self.GLOBAL_EFFECTS:
             return ''
-        if effect[0] == 'F' and self.file_extension in ('mod', 'xm', 'mtm'):
+        if effect[0] == 'F' and self._effect_format in ('mod', 'xm', 'mtm', 'digi'):
             try:
                 return 'F:speed' if int(effect[1:], 16) < 0x20 else 'F:tempo'
             except ValueError:

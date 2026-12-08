@@ -19,7 +19,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 
 __all__ = ['ITSong']
 
@@ -1605,15 +1605,14 @@ class ITSong(InstrumentMemoryMixin, Song):
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (Impulse Tracker rules).
 
-        The order list ends at its first ``---`` (0xFF); ``+++`` entries and
+        The song ends at the first ``---`` (0xFF) reached in order (a ``Bxx``
+        can jump past it, to the orders stored there); ``+++`` entries and
         orders without a stored pattern are skipped. In instrument mode, cells
         whose instrument maps the note to no sample are ignored, effects
         included (see :meth:`_cell_is_ignored`). Commands past ``Z`` stored by
         newer trackers act as the letter Impulse Tracker reads them as.
         """
         orders = self._build_order_list_for_save()
-        if 0xFF in orders:
-            orders = orders[:orders.index(0xFF)]
         last_note: list[int | None] = [0] * self.MAX_CHANNELS  # note memory starts at C-0
         parsed_effects: dict[str, tuple[str, int] | None] = {}
         instruments = self.instruments if self.uses_instruments else []
@@ -1663,7 +1662,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         return TimingSetup(
             family='it',
-            orders=[ORDER_SKIP if order == 0xFE else order for order in orders],
+            orders=[{0xFE: ORDER_SKIP, 0xFF: ORDER_END}.get(order, order) for order in orders],
             patterns=self.patterns,
             commands=commands, tick_duration=self.get_tick_duration,
             speed=self.initial_speed,

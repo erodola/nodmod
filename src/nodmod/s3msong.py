@@ -15,7 +15,7 @@ from nodmod import S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 
 __all__ = ['S3MSong']
 
@@ -40,8 +40,9 @@ _UNPARSED = object()  # cache-miss marker
 class S3MSong(InstrumentMemoryMixin, Song):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
-    The implementation currently supports PCM instruments only. OPL/Adlib,
-    packed samples, and stereo samples are detected and rejected explicitly.
+    PCM samples and Adlib (OPL2 FM) instruments load and save (Adlib
+    instruments as stored; see :class:`S3MSample`). Packed and stereo samples
+    are detected and rejected explicitly.
     """
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
@@ -516,13 +517,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (Scream Tracker 3 rules).
 
-        The order list ends at its first ``---`` (255); ``+++`` (254) entries and
+        The song ends at the first ``---`` (255) reached in order (a ``Bxx``
+        can jump past it, to the orders stored there); ``+++`` (254) entries and
         orders naming a pattern the file does not store are skipped. Effects on
         disabled channels are ignored, as in ST3 (see :meth:`_tracker_rules`).
         """
         orders = self._build_order_list_for_save()
-        if 0xFF in orders:
-            orders = orders[:orders.index(0xFF)]
         disabled: set[int] = set()
         if self._tracker_rules()[1]:
             disabled = {compact for compact, raw in enumerate(self.compact_to_raw_channel)
@@ -558,7 +558,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
         return TimingSetup(
             family='s3m',
-            orders=[ORDER_SKIP if order == 0xFE else order for order in orders],
+            orders=[{0xFE: ORDER_SKIP, 0xFF: ORDER_END}.get(order, order) for order in orders],
             patterns=patterns,
             commands=commands, tick_duration=self.get_tick_duration,
             speed=self.initial_speed,
@@ -1175,9 +1175,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 continue
 
             if 2 <= inst_type <= 7:
-                raise NotImplementedError(
-                    f"Adlib S3M instruments are not supported yet (instrument {inst_idx} in {os.path.basename(fname)})."
-                )
+                sample.opl_registers = bytes(inst[16:28])
+                sample.volume = inst[28]
+                sample.c2spd = struct.unpack_from('<I', inst, 32)[0]
+                sample._adlib_header = bytes(inst)  # the bytes nodmod does not model, kept for saving
+                self.samples[inst_idx - 1] = sample
+                continue
 
             if inst_type != 1:
                 raise NotImplementedError(
@@ -1358,8 +1361,9 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     def _validate_sample_for_save(self, sample: S3MSample, sample_idx: int) -> None:
         """Reject unsupported S3M sample features before serialization."""
-        if getattr(sample, 'instrument_type', 0) in {2, 3, 4, 5, 6, 7}:
-            raise NotImplementedError(f"Adlib S3M instruments are not supported yet (sample {sample_idx}).")
+        if sample.is_adlib and len(sample.opl_registers) != 12:
+            raise ValueError(f"Sample {sample_idx} is an Adlib instrument: opl_registers must be 12 bytes "
+                             f"(got {len(sample.opl_registers)}).")
         if sample.pack != 0:
             raise NotImplementedError(f"Packed S3M samples are not supported yet (sample {sample_idx}).")
         if sample.is_stereo:
@@ -1371,9 +1375,17 @@ class S3MSong(InstrumentMemoryMixin, Song):
         instrument_type = 1 if self._sample_slot_used(sample) and (sample.instrument_type == 1 or len(sample.waveform) > 0) else 0
         if sample.instrument_type in {2, 3, 4, 5, 6, 7}:
             instrument_type = sample.instrument_type
+        if sample.is_adlib:
+            header[:] = getattr(sample, '_adlib_header', b'').ljust(80, b'\x00')[:80]
+            if not getattr(sample, '_adlib_header', b''):
+                header[76:80] = b'SCRI'
         header[0] = instrument_type
         header[1:13] = self._encode_text(sample.filename, 12)
-        if instrument_type == 1:
+        if sample.is_adlib:
+            header[16:28] = bytes(sample.opl_registers)
+            header[28] = max(0, min(64, sample.volume))
+            struct.pack_into('<I', header, 32, sample.c2spd)
+        elif instrument_type == 1:
             header[13] = (sample_paragraph >> 16) & 0xFF
             struct.pack_into('<H', header, 14, sample_paragraph & 0xFFFF)
             struct.pack_into('<I', header, 16, len(sample.waveform))

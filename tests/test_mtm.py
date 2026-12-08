@@ -135,3 +135,99 @@ def test_refused_scale_tempo_leaves_the_song_unchanged() -> None:
     with pytest.raises(ValueError, match="MultiTracker"):
         song.scale_tempo(1.25)
     assert_true(song.diff(original) == [], f"unchanged: {song.diff(original)}")
+
+
+def test_16bit_samples(tmp_dir: str) -> None:
+    import array
+    import struct
+    song = _song()
+    song.set_sample_pcm(1, array.array('h', [-32768, 0, 32767] + [100] * 97))
+    smp = song.get_sample(1)
+    smp.repeat_point, smp.repeat_len = 10, 50
+    out = os.path.join(tmp_dir, "a.mtm")
+    song.save(out)
+    data = Path(out).read_bytes()
+    length, loop_start, loop_end, _, _, attribute = struct.unpack_from('<IIIbBB', data, 66 + 22)
+    assert_true((length, loop_start, loop_end, attribute & 1) == (200, 20, 121, 1), "bytes, as MultiTracker stores them")
+    assert_true(data[-200:-194] == bytes([0, 0, 0, 0x80, 0xFF, 0xFF]), "unsigned 16-bit little-endian")
+    back = load_song(out)
+    assert_true(back.diff(song) == [] and back.get_sample(1).waveform.typecode == 'h', "same song, 16-bit")
+    again = os.path.join(tmp_dir, "b.mtm")
+    back.save(again)
+    assert_true(Path(again).read_bytes() == data, "saved again unchanged")
+
+
+def test_samples_past_31(tmp_dir: str) -> None:
+    song = _song()
+    song.load_sample_from_raw([0.5, -0.5] * 20, sample_idx=63)
+    song.set_note(0, 0, 0, 63, 'C-5')
+    with pytest.raises(ValueError):
+        song.set_note(0, 0, 1, 64, 'C-5')
+    out = os.path.join(tmp_dir, "a.mtm")
+    song.save(out)
+    back = load_song(out)
+    assert_true(back.diff(song) == [] and back.get_note_raw(0, 0, 0).instrument_idx == 63, "sample 63")
+    assert_true(Path(out).read_bytes()[30] == 63, "63 sample headers")
+
+
+def test_sample_headers_past_63_are_kept(tmp_dir: str) -> None:
+    song = _song()
+    song.load_sample_from_raw([0.5, -0.5] * 20, sample_idx=63)
+    out = os.path.join(tmp_dir, "a.mtm")
+    song.save(out)
+    data = bytearray(Path(out).read_bytes())
+    data[30] = 64                                      # one more header, with 10 bytes of data
+    header = b'extra'.ljust(22, b'\x00') + (10).to_bytes(4, 'little') + bytes(8) + bytes([0, 64, 0])
+    at = 66 + 37 * 63
+    data[at:at] = header
+    data += bytes(range(10))
+    src = os.path.join(tmp_dir, "b.mtm")
+    Path(src).write_bytes(bytes(data))
+    back = load_song(src)
+    assert_true(back.diff(song) == [] and back.load_warnings, "the 64th sample is not part of the song")
+    again = os.path.join(tmp_dir, "c.mtm")
+    back.save(again)
+    assert_true(Path(again).read_bytes() == bytes(data), "kept as stored")
+
+
+def test_rows_per_pattern(tmp_dir: str) -> None:
+    song = _song()
+    song.set_rows_per_pattern(32)
+    song.add_pattern()
+    song.set_note(1, 0, 31, 0, '', 'F03')
+    assert_true(song.patterns[1].n_rows == 32 and len(_rows(song)) == 64, "two 32-row patterns")
+    with pytest.raises(ValueError, match="set_rows_per_pattern"):
+        song.resize_pattern(0, 16)
+    with pytest.raises(ValueError):
+        song.set_rows_per_pattern(65)
+    out = os.path.join(tmp_dir, "a.mtm")
+    song.save(out)
+    data = Path(out).read_bytes()
+    assert_true(data[32] == 32, "rows byte")
+    back = load_song(out)
+    assert_true(back.diff(song) == [] and back.rows_per_pattern == 32, "loaded")
+    # openmpt123: 32 rows at speed 6 and 31 rows at speed 6, then 1 at speed 3 (125 BPM)
+    assert_true(abs(back.get_song_duration() - (63 * 6 + 3) * 0.02) < 1e-9, "timed with 32-row patterns")
+    back.set_rows_per_pattern(64)
+    assert_true(back.get_note_raw(1, 31, 0).effect == 'F03' and back.patterns[0].n_rows == 64, "extended")
+
+
+def test_swap_channels_swaps_panning() -> None:
+    song = _song()
+    song.channel_panning[:4] = [0, 5, 10, 15]
+    song.set_note(0, 0, 0, 1, 'C-5')
+    song.swap_channels(0, 3)
+    assert_true(song.channel_panning[:4] == [15, 5, 10, 0] and song.get_note_raw(0, 0, 3).period == 'C-5',
+                "the panning moves with its channel")
+
+
+def test_transpose_stays_in_the_mtm_range() -> None:
+    song = _song()
+    song.set_note(0, 0, 0, 1, 'D#8')
+    song.set_note(0, 1, 0, 1, 'C#3')
+    with pytest.raises(ValueError, match="C#3 to D#8"):
+        song.transpose(1)
+    with pytest.raises(ValueError, match="C#3 to D#8"):
+        song.transpose(-1, channels=[1])
+    song.transpose(1, out_of_range='clamp')
+    assert_true(song.get_note_raw(0, 0, 0).period == 'D#8' and song.get_note_raw(0, 0, 1).period == 'D-3', "clamped")

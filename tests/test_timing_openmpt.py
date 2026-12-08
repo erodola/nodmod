@@ -6,9 +6,11 @@ for the saved file.
 """
 from __future__ import annotations
 
+import os
+
 import pytest
 
-from nodmod import MODSong, S3MSong, XMSong
+from nodmod import ITSong, MODSong, S3MSong, STMSong, STXSong, XMSong, load_song
 from .test_helpers import assert_true
 
 
@@ -142,3 +144,54 @@ def test_song_length_matches_openmpt(name: str, monkeypatch) -> None:
     build, expected = OPENMPT_CASES[name]
     duration = build().get_song_duration()
     assert_true(abs(duration - expected) < 0.0015, f"{name}: {duration:.4f} s, OpenMPT {expected:.3f} s")
+
+
+def _past_end_marker(cls, end: int, effect: str | None):
+    """Orders ``0, end marker, 1``; pattern 0 sets speed 3 and may hold ``effect`` on row 10."""
+    s = cls()
+    s.add_pattern()
+    s.add_pattern()
+    s.set_effect(0, 1, 0, 'A30' if end == 99 else 'A03')
+    n_orders = 128 if end == 99 else 3
+    s.order_list_raw = [0, end, 1] + [end] * (n_orders - 3)
+    s.pattern_seq = [0]
+    if effect:
+        s.set_effect(0, 0, 10, effect)
+    return s
+
+
+@pytest.mark.parametrize('cls', [S3MSong, ITSong])
+def test_jump_past_the_end_marker(cls) -> None:
+    # OpenMPT plays orders stored after "---" when Bxx jumps there (#90); lengths from openmpt123
+    rows = [(r.sequence_idx, r.pattern_idx, r.row) for r in _past_end_marker(cls, 0xFF, 'B02').iter_playback_rows()]
+    assert_true(len(rows) == 11 + 64 and rows[11] == (None, 1, 0),
+                f"pattern 1 plays, outside pattern_seq: {rows[10:12]}")
+    assert_true(abs(_past_end_marker(cls, 0xFF, 'B02').get_song_duration() - 4.5) < 1e-9, "4.5 s")
+    assert_true(abs(_past_end_marker(cls, 0xFF, 'B01').get_song_duration() - 0.66) < 1e-9,
+                "a jump onto the marker restarts: 0.66 s")
+    assert_true(abs(_past_end_marker(cls, 0xFF, None).get_song_duration() - 3.84) < 1e-9,
+                "played in order, the marker ends the song: 3.84 s")
+
+
+def test_stm_jump_past_the_end_marker() -> None:
+    # OpenMPT moves STM's Bxx to the pattern's last row: pattern 0 plays whole, then pattern 1
+    song = _past_end_marker(STMSong, 99, 'B02')
+    rows = [(r.sequence_idx, r.pattern_idx, r.row) for r in song.iter_playback_rows()]
+    assert_true(len(rows) == 128 and rows[64] == (None, 1, 0), f"pattern 1 plays: {rows[63:65]}")
+    assert_true(len(list(_past_end_marker(STMSong, 99, None).iter_playback_rows())) == 64, "the marker ends the song")
+
+
+
+@pytest.mark.parametrize('cls', [STMSong, STXSong])
+def test_stm_orders_after_the_end_marker_survive_edits(cls, tmp_dir: str) -> None:
+    # an edit of pattern_seq keeps the orders stored after the end marker, which a Bxx plays (#90)
+    song = _past_end_marker(cls, 99, 'B02')
+    before = song.get_song_duration()
+    copy_idx = song.duplicate_pattern(0)          # pattern_seq [0, 2]: the end marker moves one entry on
+    song.set_sequence([copy_idx])                 # [2]: the same music, from another pattern
+    assert_true(song.order_list_raw[:3] == [copy_idx, 99, 1], f"the tail is kept: {song.order_list_raw[:4]}")
+    out = os.path.join(tmp_dir, "a." + song.file_extension)
+    song.save(out)
+    back = load_song(out)
+    assert_true(abs(song.get_song_duration() - before) < 1e-9 and abs(back.get_song_duration() - before) < 1e-9,
+                "pattern 1 still plays after the jump")

@@ -147,14 +147,24 @@ _EFFECT_COMMANDS = {
     'it': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
     'mtm': '0123456789ABCDEF',
+    '669': 'ABCDEFGHIJKLMNOP',  # I-P are stored but do nothing; the parameter is one hex digit
+    'digi': '0123456789ABCDEF',
+    'okt': '0123456789ABCDEFGHIJKLMNOPQRSTUV',  # Oktalyzer's command numbers 0-31 in base 32
 }
-_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E'}
+_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
+                      'okt': ''}
+
+
+# Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
+_FORMAT_ALIASES = {'stx': 'stm'}
 
 
 def _check_format(fmt: str) -> str:
     key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
+    key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
-        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm' or 'mtm').")
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', "
+                         "'digi' or 'okt').")
     return key
 
 
@@ -175,7 +185,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
     raw = effect.strip()
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
-    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm')
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -202,6 +212,10 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
 def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT/STM."""
     info = decode_effect(effect, fmt)
+    if _check_format(fmt) == '669':
+        return info.command == 'F' and info.arg >= 1
+    if _check_format(fmt) == 'okt':
+        return info.command == 'S' and 1 <= info.arg < 0x20
     if _check_format(fmt) in ('s3m', 'it', 'stm'):
         return info.command == 'A' and info.arg >= 1
     return info.command == 'F' and 1 <= info.arg <= 31
@@ -214,6 +228,8 @@ def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
     speed and, with it, the tick length (so the tempo): it counts as both.
     """
     info = decode_effect(effect, fmt)
+    if _check_format(fmt) in ('669', 'okt'):
+        return False  # 669 and Oktalyzer files play at a fixed tempo
     if _check_format(fmt) == 'stm':
         return info.command == 'A' and info.arg >= 1
     if _check_format(fmt) in ('s3m', 'it'):
@@ -353,6 +369,30 @@ _MTM_CODES: dict[str, str] = {
     'panning': 'E8{:X}',                  # 4-bit position (0-255 input >> 4)
 }
 
+# Composer 669: a command letter and one hex digit (written A00-A0F). UNIS 669 adds G and H.
+_669_CODES: dict[str, str] = {
+    'portamento_up': 'A{:02X}',
+    'portamento_down': 'B{:02X}',
+    'tone_portamento': 'C{:02X}',
+    'vibrato': 'E{:02X}',                 # depth only
+    'speed': 'F{:02X}',
+    'retrigger': 'H{:02X}',               # UNIS 669, on a note
+}
+
+# DigiBooster 1.x: ProTracker's commands; 8xx is DigiBooster's "robot" effect (not played),
+# E3x plays backwards, E8x is the high byte of the next 9xx sample offset.
+_DIGI_CODES: dict[str, str] = {name: code for name, code in _MOD_CODES.items() if name not in ('panning', 'glissando')}
+
+# Oktalyzer: command numbers 0-31 written in base 32. 1 lowers the period (pitch up).
+_OKT_CODES: dict[str, str] = {
+    'portamento_up': '1{:02X}',
+    'portamento_down': '2{:02X}',
+    'arpeggio': 'C{:02X}',                # up x, up y, back (as MOD 0xy)
+    'position_jump': 'P{:02X}',
+    'speed': 'S{:02X}',                   # 1-31
+    'volume': 'V{:02X}',                  # 0-64 (V00-V40)
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -360,6 +400,9 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'it': _IT_CODES,
     'stm': _STM_CODES,
     'mtm': _MTM_CODES,
+    '669': _669_CODES,
+    'digi': _DIGI_CODES,
+    'okt': _OKT_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -372,6 +415,12 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
     'it': {'amiga_filter': 'S0{:X}', 'coarse_panning': 'S8{:X}', 'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
     'stm': {},
     'mtm': {},
+    '669': {'frequency_adjust': 'D{:02X}', 'balance_slide': 'G{:02X}'},
+    'digi': {'play_backwards': 'E3{:X}', 'high_sample_offset': 'E8{:X}'},
+    'okt': {'arpeggio_down_up': 'A{:02X}', 'arpeggio_up_down': 'B{:02X}', 'note_slide_down': 'D{:02X}',
+            'note_slide_up': 'U{:02X}', 'fine_note_slide_down': 'L{:02X}', 'fine_note_slide_up': 'H{:02X}',
+            'amiga_filter': 'F{:02X}', 'release': 'R{:02X}', 'volume_slide_down': 'V4{:X}',
+            'volume_slide_up': 'V5{:X}', 'fine_volume_slide_down': 'V6{:X}', 'fine_volume_slide_up': 'V7{:X}'},
 }
 
 
@@ -396,8 +445,17 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
     """
     cmd, arg = raw[0], int(raw[1:], 16)
     x, y = arg >> 4, arg & 0x0F
-    if key in ('mod', 'xm', 'mtm') and cmd == 'F':
+    if key in ('mod', 'xm', 'mtm', 'digi') and cmd == 'F':
         return ('speed' if arg < 0x20 else 'tempo'), arg
+    if key == 'okt' and cmd == 'V':
+        if arg <= 0x40:
+            return 'volume', arg                  # V40 sets 64; V41-V4F slide down
+        if arg >= 0x80:
+            return None, None
+    if key == 'digi' and raw == 'E40':
+        return 'stop_sample', 0                   # DigiBooster: stop playing the sample (OpenMPT: a note cut)
+    if key == 'okt' and cmd == 'S' and arg >= 0x20:
+        return None, None                         # Oktalyzer ignores speeds of 32 and up
     if key in ('s3m', 'it') and cmd == 'D':
         if y == 0xF and x:
             return 'fine_volume_slide_up', x      # DxF (DFF too)
@@ -420,7 +478,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
 
 
 # Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
-_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm'})
+_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi'})
 
 
 # How errors name effects whose table name is not the helper's name.
@@ -441,6 +499,7 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
     :param value: Effect parameter.
     :raises NotImplementedError: If the format has no such effect.
     """
+    fmt = _FORMAT_ALIASES.get(fmt, fmt)
     codes = EFFECT_CODES.get(fmt)
     if codes is None:
         raise ValueError(f"Unknown format {fmt!r} (expected one of {sorted(EFFECT_CODES)}).")

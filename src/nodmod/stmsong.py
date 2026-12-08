@@ -23,7 +23,7 @@ import array
 import copy
 import struct
 
-from .playback import TimingSetup, st2_tempo
+from .playback import ORDER_END, TimingSetup, st2_tempo
 from .s3msong import S3MSong
 from .song import Song, _effect_helper
 from .types import Pattern, S3MNote, S3MSample
@@ -45,7 +45,7 @@ def stm_header_problem(data: bytes) -> str | None:
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 48-byte header"
     if len(data) >= 64 and data[60:64] == b'SCRM':
-        return "it is a Scream Tracker Music Interface Kit (STX) file, which nodmod does not support"
+        return "it is a Scream Tracker Music Interface Kit (STX) file: load it with STXSong or load_song"
     if data[29] != 2:
         return f"file type {data[29]} (expected 2, a module)"
     if data[28] not in (0x1A, 2):
@@ -271,8 +271,14 @@ class STMSong(S3MSong):
         OpenMPT turns ``Bxx`` into a jump on the pattern's first ``Cxx`` row (or
         row 63, on a channel with no effect there, else on an earlier row), merges
         ``Bxx`` + ``C00`` into the jump, reads ``Cxx`` rows as ``(x * 16) * 10 + y``
-        (wrapping at 256) and drops ``A00``.
+        (wrapping at 256) and drops ``A00``. The song ends at the first end
+        marker (99 or 255) reached in order; a ``Bxx`` can jump past it, to the
+        orders stored there.
         """
+        seq = list(self.pattern_seq)
+        raw = list(self.order_list_raw)
+        stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
+        orders = [ORDER_END if order in (_ORDER_END, 255) else order for order in raw] if raw[:stop] == seq else seq
         n_stored = self._stored_pattern_count()
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
         converted: dict[int, list[list[tuple[int, str, int]]]] = {}
@@ -322,7 +328,7 @@ class STMSong(S3MSong):
 
         return TimingSetup(
             family='stm',
-            orders=list(self.pattern_seq),
+            orders=orders,
             patterns=patterns,
             commands=commands,
             tick_duration=self.get_tick_duration,
@@ -471,6 +477,15 @@ class STMSong(S3MSong):
             return 0x50 | (index - 60)
         return (index // 12) << 4 | index % 12
 
+    def _sequence_changed(self) -> None:
+        """Apply an edit of ``pattern_seq`` to the stored order list, keeping the entries after its end marker.
+
+        A ``Bxx`` can jump past the end marker (99 or 255) to the orders stored there, so they stay.
+        """
+        raw = list(self.order_list_raw)
+        stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
+        self.order_list_raw = list(self.pattern_seq) + raw[stop:]
+
     def _orders_for_save(self) -> list[int]:
         n_orders = 64 if self.version_minor == 0 else 128
         seq = list(self.pattern_seq)
@@ -478,11 +493,12 @@ class STMSong(S3MSong):
             raise ValueError(f"Pattern sequence too long ({len(seq)}): this STM version holds {n_orders} orders.")
         if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
             raise ValueError("STM orders name patterns 0-63.")
-        raw = list(self.order_list_raw[:n_orders])
+        raw = list(self.order_list_raw)
         stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
-        if raw[:stop] == seq and len(raw) == n_orders:
-            return raw  # unchanged: keep the entries after the end marker too
-        return seq + [_ORDER_END] * (n_orders - len(seq))
+        if raw[:stop] != seq:
+            raw = seq
+        # the entries after the end marker are kept (a Bxx may jump there), as many as the file holds
+        return (raw + [_ORDER_END] * n_orders)[:n_orders]
 
     def save(self, fname: str, verbose: bool = False):
         """Save the song as a Scream Tracker 2 module (the file's version and header bytes are kept)."""

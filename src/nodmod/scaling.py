@@ -87,7 +87,7 @@ def _where(cells: list[tuple[int, int, int]]) -> str:
 def scale_tempo(song, factor: float) -> list[str]:
     """See ``Song.scale_tempo``."""
     factor = check_factor(factor, "tempo", allow_zero=False)
-    fmt = song.file_extension
+    fmt = song._effect_format
     song._check_tempo_scalable()
     notes: list[str] = []
     before = song.get_song_duration()
@@ -145,9 +145,12 @@ def scale_tempo(song, factor: float) -> list[str]:
 class _Volumes:
     """What ``scale_volume`` needs to know about one format (MOD, XM or S3M)."""
 
+    MAX = 64                 # the loudest set-volume value
+    SAMPLE_DEFAULTS = True   # samples have a default volume to scale
+
     def __init__(self, song):
         self.song = song
-        self.fmt = song.file_extension
+        self.fmt = song._effect_format
 
     def key(self, instrument: int, period: str | None):
         """The sample a note of ``instrument`` at ``period`` plays (a key ``sample_of`` takes), or None."""
@@ -224,6 +227,21 @@ class _XMVolumes(_Volumes):
         return 'column' if not note.vol_cmd else super().free_place(note)
 
 
+class _OKTVolumes(_Volumes):
+    """Oktalyzer: ``V00``-``V40`` set the volume; ``V4x``-``V7x`` slide it by ``x``."""
+
+    SLIDES = frozenset({'volume_slide_down', 'volume_slide_up', 'fine_volume_slide_down', 'fine_volume_slide_up'})
+
+    def slides(self, note, factor):
+        if not note.effect:
+            return []
+        info = _decode(note.effect, self.fmt)
+        if info is None or info.name not in self.SLIDES:
+            return []
+        new = f"V{info.x:X}{scale_rate(info.y, factor):X}"
+        return [lambda: setattr(note, 'effect', new)] if new != info.raw else [lambda: None]
+
+
 class _S3MVolumes(_Volumes):
     def explicit(self, note):
         return [('column', note.volume)] if note.volume >= 0 else []
@@ -236,7 +254,11 @@ class _S3MVolumes(_Volumes):
 
 
 def _volumes_for(song) -> _Volumes:
-    return {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes}.get(song.file_extension, _Volumes)(song)
+    kind = getattr(song, '_VOLUMES', None)
+    if kind is None:
+        kind = {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes,
+                'okt': _OKTVolumes}.get(song._effect_format, _Volumes)
+    return kind(song)
 
 
 def _cell_keys(song, vol: _Volumes) -> dict[tuple[int, int, int], set]:
@@ -282,13 +304,13 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
     def scale_value(value: int) -> int:
         nonlocal capped
         new = scaled(value, factor)
-        if new > 64:
+        if new > vol.MAX:
             capped += 1
-            new = 64
+            new = vol.MAX
         return new
 
     exclusive: set = set()
-    if channel is not None:
+    if channel is not None and vol.SAMPLE_DEFAULTS:
         # Samples that only this channel plays: scaling their default volume is exact and needs no column.
         channels_of: dict = {}
         for (p_idx, row, ch), cell_keys in keys.items():
@@ -296,7 +318,7 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
                 for key in cell_keys - {None}:
                     channels_of.setdefault(key, set()).add(ch)
         exclusive = {key for key, chans in channels_of.items() if chans == {channel}}
-    for key in sorted(targets if targets is not None else exclusive):
+    for key in sorted(targets if targets is not None and vol.SAMPLE_DEFAULTS else exclusive):
         smp = vol.sample_of(key)
         new = scale_value(smp.volume)
         edits.append(lambda smp=smp, new=new: setattr(smp, 'volume', new))
@@ -347,7 +369,7 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
     song._on_mutation()
     notes = []
     if capped:
-        notes.append(f"{capped} volume{'s' if capped > 1 else ''} reached the maximum, 64, and "
+        notes.append(f"{capped} volume{'s' if capped > 1 else ''} reached the maximum, {vol.MAX}, and "
                      f"{'are' if capped > 1 else 'is'} louder by less than {factor:g}x")
     if ambiguous:
         notes.append(f"{len(ambiguous)} cell{'s' if len(ambiguous) > 1 else ''} also set the volume of other "

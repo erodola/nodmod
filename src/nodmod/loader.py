@@ -7,7 +7,11 @@ from .probe import detect_format, probe_file
 from .itsong import ITSong
 from .s3msong import S3MSong
 from .stmsong import STMSong
+from .stxsong import STXSong
 from .mtmsong import MTMSong
+from .composer669song import Composer669Song
+from .digisong import DIGISong
+from .oktsong import OKTSong
 from .xmsong import XMSong
 
 __all__ = ["load_song"]
@@ -44,8 +48,16 @@ def load_song(path: str, *, verbose: bool = False):
         song = ITSong()
     elif detected == "stm":
         song = STMSong()
+    elif detected == "stx":
+        song = STXSong()
     elif detected == "mtm":
         song = MTMSong()
+    elif detected == "669":
+        song = Composer669Song()
+    elif detected == "digi":
+        song = DIGISong()
+    elif detected == "okt":
+        song = OKTSong()
     else:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
 
