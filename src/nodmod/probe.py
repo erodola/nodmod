@@ -72,6 +72,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'mtm'
     if _stm_header_problem(data) is None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
+    if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
+        return '669'  # Composer 669: a weak signature, so the whole header is checked
     lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
@@ -89,6 +91,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'stm'
     if lower.endswith('.mtm'):
         return 'mtm'
+    if lower.endswith('.669'):
+        return '669'
     return None
 
 
@@ -349,6 +353,24 @@ def _probe_stm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'stm', True, 'STMSong', (), (), metadata)
 
 
+def _c669_header_problem(data: bytes) -> str | None:
+    from .composer669song import c669_header_problem
+    return c669_header_problem(data)
+
+
+def _probe_669(path: str, data: bytes) -> ProbeResult:
+    problem = _c669_header_problem(data)
+    if problem:
+        return ProbeResult(path, '669', False, None, (), (f"Not a 669 module: {problem}.",), {})
+    metadata = {
+        'tracker': 'UNIS 669' if data[:2] == b'JN' else 'Composer 669',
+        'n_samples': data[110],
+        'n_patterns': data[111],
+        'n_channels': 8,
+    }
+    return ProbeResult(path, '669', True, 'Composer669Song', (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -382,6 +404,8 @@ def probe_file(path: str) -> ProbeResult:
         return _probe_stm(resolved, data)
     if detected == 'mtm':
         return _probe_mtm(resolved, data)
+    if detected == '669':
+        return _probe_669(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

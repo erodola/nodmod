@@ -147,14 +147,15 @@ _EFFECT_COMMANDS = {
     'it': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
     'mtm': '0123456789ABCDEF',
+    '669': 'ABCDEFGHIJKLMNOP',  # I-P are stored but do nothing; the parameter is one hex digit
 }
-_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E'}
+_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': ''}
 
 
 def _check_format(fmt: str) -> str:
     key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
     if key not in _EFFECT_COMMANDS:
-        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm' or 'mtm').")
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'mtm' or '669').")
     return key
 
 
@@ -202,6 +203,8 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
 def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT/STM."""
     info = decode_effect(effect, fmt)
+    if _check_format(fmt) == '669':
+        return info.command == 'F' and info.arg >= 1
     if _check_format(fmt) in ('s3m', 'it', 'stm'):
         return info.command == 'A' and info.arg >= 1
     return info.command == 'F' and 1 <= info.arg <= 31
@@ -214,6 +217,8 @@ def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
     speed and, with it, the tick length (so the tempo): it counts as both.
     """
     info = decode_effect(effect, fmt)
+    if _check_format(fmt) == '669':
+        return False  # 669 files play at a fixed tempo
     if _check_format(fmt) == 'stm':
         return info.command == 'A' and info.arg >= 1
     if _check_format(fmt) in ('s3m', 'it'):
@@ -353,6 +358,16 @@ _MTM_CODES: dict[str, str] = {
     'panning': 'E8{:X}',                  # 4-bit position (0-255 input >> 4)
 }
 
+# Composer 669: a command letter and one hex digit (written A00-A0F). UNIS 669 adds G and H.
+_669_CODES: dict[str, str] = {
+    'portamento_up': 'A{:02X}',
+    'portamento_down': 'B{:02X}',
+    'tone_portamento': 'C{:02X}',
+    'vibrato': 'E{:02X}',                 # depth only
+    'speed': 'F{:02X}',
+    'retrigger': 'H{:02X}',               # UNIS 669, on a note
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -360,6 +375,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'it': _IT_CODES,
     'stm': _STM_CODES,
     'mtm': _MTM_CODES,
+    '669': _669_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -372,6 +388,7 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
     'it': {'amiga_filter': 'S0{:X}', 'coarse_panning': 'S8{:X}', 'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
     'stm': {},
     'mtm': {},
+    '669': {'frequency_adjust': 'D{:02X}', 'balance_slide': 'G{:02X}'},
 }
 
 

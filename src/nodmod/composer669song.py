@@ -1,0 +1,805 @@
+"""Composer 669 and UNIS 669 modules (``.669``): load, edit, save, and time them as OpenMPT plays them.
+
+Composer 669 (1992, PC) has 8 channels, up to 64 unsigned 8-bit samples and up to
+128 patterns of 64 rows, played at a fixed tick rate (OpenMPT plays it at 78 BPM).
+UNIS 669 files (``JN`` instead of ``if``) add two commands. ``Composer669Song``
+is an :class:`S3MSong` with those limits, so cells, samples and the editing API
+work the same way. What differs:
+
+- Each pattern starts at its own speed and ends after its break row; both are
+  kept in the header, not in the cells. See :meth:`Composer669Song.set_pattern_speed`
+  and :meth:`Composer669Song.set_break_row` (row 63 plays the whole pattern).
+  OpenMPT writes them into the pattern as a speed command on row 0 (unless that
+  row sets the speed itself) and a break on the break row, each on the first
+  channel without an effect (or the next row that has one): the timing follows that.
+- A note always has a sample (1-64) and a volume; a cell can also hold a volume
+  alone. ``volume`` is the stored value, 0-15. Notes run from ``C-3`` to ``D#8``.
+- An effect is a letter and one hex digit, written ``A00``-``A0F``: ``A``
+  portamento up, ``B`` portamento down, ``C`` tone portamento, ``D`` frequency
+  adjust, ``E`` vibrato and ``F`` speed (ticks per row, ``F00`` does nothing).
+  UNIS 669 adds ``G00`` / ``G01`` (balance slide left / right, repeated on the
+  following rows until the next note) and ``H`` (retrigger, on a note). ``I``-``P``
+  are kept but do nothing. There is no tempo, jump or break command.
+- The song message is three lines of 36 characters; the first is the title (``songname``).
+- Samples have no volume, finetune or rate of their own (8363 Hz at ``C-5``).
+"""
+
+from __future__ import annotations
+
+import array
+import copy
+import struct
+
+from . import scaling as _scaling
+from .playback import ORDER_SKIP, TimingSetup
+from .s3msong import S3MSong
+from .song import Song, _effect_helper
+from .types import Pattern, S3MNote, S3MSample
+
+__all__ = ['Composer669Song', 'c669_header_problem']
+
+_HEADER_SIZE = 497
+_SAMPLE_HEADER_SIZE = 25
+_PATTERN_BYTES = 64 * 8 * 3
+_ORDER_END = 0xFF
+_ORDER_SKIP = 0xFE
+_TEMPO = 78               # OpenMPT's tempo for 669 files: about 31 ticks a second
+_DEFAULT_SPEED = 4
+_LAST_ROW = 63
+_MAX_SAMPLE_LENGTH = 0x4000000   # OpenMPT refuses longer samples
+_LINE = 36                # characters per song-message line
+_NO_LOOP = (0, 0xFFFFF)   # loop points Composer 669 writes for a sample without a loop
+_EFFECT_LETTERS = 'ABCDEFGHIJKLMNOP'
+
+
+def c669_header_problem(data: bytes) -> str | None:
+    """Why ``data`` is not a 669 module OpenMPT loads, or None if it is one.
+
+    The checks are OpenMPT's: ``if`` is a weak signature, so every header table counts.
+    """
+    if len(data) < _HEADER_SIZE:
+        return "the file is shorter than the 497-byte header"
+    if data[:2] not in (b'if', b'JN'):
+        return "it does not start with 'if' (Composer 669) or 'JN' (UNIS 669)"
+    n_samples, n_patterns, restart = data[110], data[111], data[112]
+    if n_samples > 64:
+        return f"{n_samples} samples (at most 64)"
+    if n_patterns > 128:
+        return f"{n_patterns} patterns (at most 128)"
+    if restart >= 128:
+        return f"restart position {restart} (at most 127)"
+    if sum(1 for c in data[2:110] if 1 <= c <= 31) > 40:
+        return "the song message is not text"
+    orders, speeds, breaks = data[113:241], data[241:369], data[369:497]
+    for idx in range(128):
+        if 128 <= orders[idx] < _ORDER_SKIP:
+            return f"order {idx} names pattern {orders[idx]} (at most 127)"
+        if orders[idx] < 128 and speeds[idx] == 0:
+            return f"entry {idx} of the pattern speeds is 0 (order {idx} is used)"
+        if speeds[idx] > 15:
+            return f"entry {idx} of the pattern speeds is {speeds[idx]} (at most 15)"
+        if breaks[idx] >= 64:
+            return f"entry {idx} of the break rows is {breaks[idx]} (at most 63)"
+    if len(data) < _HEADER_SIZE + n_samples * _SAMPLE_HEADER_SIZE + n_patterns * _PATTERN_BYTES:
+        return "the file ends inside the sample headers or the patterns"
+    for idx in range(n_samples):
+        length = struct.unpack_from('<I', data, _HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE + 13)[0]
+        if length >= _MAX_SAMPLE_LENGTH:
+            return f"sample {idx + 1} is {length} bytes long"
+    return None
+
+
+def _note_name(index: int) -> str:
+    """The name of 669 note ``index`` (0 = ``C-3``), as OpenMPT shows it."""
+    return f"{Song.PERIOD_SEQ[index % 12]}{index // 12 + 3}"
+
+
+def _note_index(note: str) -> int:
+    """The stored value of a note name (``C-3`` = 0), which may be out of range."""
+    return Song.PERIOD_SEQ.index(note[:2]) + 12 * (int(note[2]) - 3)
+
+
+def _loop_of(length: int, loop_start: int, loop_end: int) -> tuple[int, int]:
+    """``(repeat_point, repeat_len)`` OpenMPT plays for stored loop points (``(0, 0)``: no loop)."""
+    if loop_end == 0 or (loop_end > length and loop_start == 0):
+        return 0, 0
+    loop_end = min(loop_end, length)
+    if loop_start >= loop_end:
+        return 0, 0
+    return loop_start, loop_end - loop_start
+
+
+def _decode_cell(raw: bytes | bytearray) -> tuple[str, int, int, str]:
+    """``(note, sample, volume, effect)`` of a stored 3-byte cell."""
+    note_instr, instr_vol, effect = raw
+    if note_instr < 0xFE:
+        cell = (_note_name(note_instr >> 2), ((note_instr & 0x03) << 4 | instr_vol >> 4) + 1, instr_vol & 0x0F)
+    elif note_instr == 0xFE:
+        cell = ('', 0, instr_vol & 0x0F)
+    else:
+        cell = ('', 0, -1)
+    return cell + ('' if effect == 0xFF else f"{_EFFECT_LETTERS[effect >> 4]}{effect & 0x0F:02X}",)
+
+
+class _669Volumes(_scaling._S3MVolumes):
+    """``scale_volume`` for 669: every note carries its volume (0-15); samples have none."""
+
+    MAX = 15
+    SAMPLE_DEFAULTS = False
+
+
+class Composer669Song(S3MSong):
+    """A Composer 669 or UNIS 669 module (``.669``). See the module docstring for how it differs from S3M."""
+
+    ROWS = 64
+    MAX_CHANNELS = 8
+    MAX_SAMPLES = 64
+    MAX_PATTERNS = 128
+    MAX_ORDERS = 128
+    _NOTE_OCTAVES = (3, 8)
+    _NOTE_SPECIALS = ()
+    _EFFECT_LETTERS = _EFFECT_LETTERS
+    _FIRST_EFFECT_COMMAND = 0
+    _UNNAMED_EFFECTS = False
+    _CELL_INSTRUMENT_MAX = 64
+    _EFFECT_EXAMPLE = 'F04'
+    GLOBAL_EFFECTS = frozenset({'F'})
+    _INITIAL_TEMPO_MIN = _TEMPO
+    _VOLUMES = _669Volumes
+
+    def __init__(self):
+        """Create an empty Composer 669 module: 8 channels and one pattern at speed 4."""
+        self.__dict__['_c669_ready'] = False
+        self.__dict__['message'] = ''
+        super().__init__()
+        self.signature = 'if'
+        self.songname = ''
+        self._message_raw = b''
+        self.restart_position = 0
+        self.order_list_raw: list[int] = []
+        self._speeds_raw = bytes(128)
+        self._breaks_raw = bytes(128)
+        self._n_sample_headers = 0
+        self.__dict__['_c669_ready'] = True
+
+    @property
+    def file_extension(self) -> str:
+        """File extension used when saving 669 songs."""
+        return '669'
+
+    def _tracker_text(self) -> str:
+        return 'UNIS 669' if self.signature == 'JN' else 'Composer 669'
+
+    @property
+    def is_unis(self) -> bool:
+        """True for a UNIS 669 file (signature ``JN``), which plays the ``G`` and ``H`` commands."""
+        return self.signature == 'JN'
+
+    # Title and message -------------------------------------------------------
+
+    @property
+    def songname(self) -> str:
+        """The song title: the first line of the song message (at most 36 characters)."""
+        return self.message.split('\n', 1)[0]
+
+    @songname.setter
+    def songname(self, name: str) -> None:
+        if not isinstance(name, str):
+            raise TypeError(f"A song name must be a string (got {name!r}).")
+        if '\n' in name or len(name) > _LINE:
+            raise ValueError(f"A 669 song name is one line of at most {_LINE} characters (got {len(name)}).")
+        rest = self.message.split('\n', 1)[1:]
+        self.__dict__['message'] = '\n'.join([name] + rest)
+
+    @staticmethod
+    def _decode_message(raw: bytes) -> str:
+        lines = [raw[i:i + _LINE].split(b'\x00', 1)[0].decode('latin-1').rstrip() for i in range(0, 108, _LINE)]
+        while lines and not lines[-1]:
+            lines.pop()
+        return '\n'.join(lines)
+
+    def _message_for_save(self) -> bytes:
+        if self._message_raw and self._decode_message(self._message_raw) == self.message:
+            return self._message_raw
+        lines = self.message.split('\n')
+        if len(lines) > 3 or any(len(line) > _LINE for line in lines):
+            raise ValueError(f"A 669 song message is at most 3 lines of {_LINE} characters.")
+        out = b''.join(line.encode('latin-1', errors='replace').ljust(_LINE, b' ') for line in lines)
+        return out.ljust(108, b' ')
+
+    # Fixed layout ------------------------------------------------------------
+
+    @property
+    def n_channels(self) -> int:
+        """Always 8: 669 files have eight channels."""
+        return self._n_channels
+
+    @n_channels.setter
+    def n_channels(self, n: int) -> None:
+        if self.__dict__.get('_c669_ready') and n != 8:
+            raise NotImplementedError("669 files have 8 channels.")
+        S3MSong.n_channels.fset(self, 8)
+
+    def set_n_channels(self, n: int) -> None:
+        self.n_channels = n
+
+    def add_channel(self, count: int = 1) -> None:
+        raise NotImplementedError("669 files have 8 channels.")
+
+    def remove_channel(self, channel: int) -> None:
+        raise NotImplementedError("669 files have 8 channels.")
+
+    def set_channel_enabled(self, channel: int, enabled: bool) -> None:
+        raise NotImplementedError("669 files cannot disable a channel.")
+
+    def is_channel_enabled(self, channel: int) -> bool:
+        if not 0 <= channel < 8:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-7).")
+        return True
+
+    def _channel_plays_effects(self, channel: int) -> bool:
+        return True
+
+    def set_default_channel_panning(self, channel: int, panning: int | None) -> None:
+        raise NotImplementedError("669 files store no channel panning (even channels play left, odd ones right).")
+
+    def get_default_channel_panning(self, channel: int) -> int:
+        """A channel's starting panning as OpenMPT plays it: 0x30 (even channels) or 0xD0 (odd)."""
+        if not 0 <= channel < 8:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-7).")
+        return 0xD0 if channel & 1 else 0x30
+
+    def _new_pattern(self) -> Pattern:
+        pat = Pattern(self.ROWS, 8, S3MNote)
+        pat._c669_speed = _DEFAULT_SPEED
+        pat._c669_break = _LAST_ROW
+        return pat
+
+    def add_pattern(self, n_rows: int = ROWS) -> int:
+        """Append a new 64-row pattern (speed 4, no break) and add it to the order list."""
+        if n_rows != self.ROWS:
+            raise ValueError("669 patterns have 64 rows.")
+        if len(self.patterns) >= self.MAX_PATTERNS:
+            raise ValueError(f"669 files hold at most {self.MAX_PATTERNS} patterns.")
+        if len(self.pattern_seq) >= self.MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long: 669 files hold {self.MAX_ORDERS} orders.")
+        return super().add_pattern(n_rows)
+
+    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
+        if len(self.pattern_seq) >= self.MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long: 669 files hold {self.MAX_ORDERS} orders.")
+        Song.add_to_sequence(self, pattern_idx, sequence_position)
+
+    def set_sequence(self, seq: list[int]) -> None:
+        if len(seq) > self.MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long ({len(seq)}): 669 files hold {self.MAX_ORDERS} orders.")
+        Song.set_sequence(self, seq)
+
+    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
+        if n_rows != self.ROWS:
+            raise ValueError("669 patterns have 64 rows; set_break_row ends one early.")
+        self._get_sequence_pattern(sequence_idx)
+
+    # The raw order list and tables are kept for saving; the patterns' own values are compared instead.
+    _DIFF_SKIP = S3MSong._DIFF_SKIP | {'order_list_raw', 'channel_settings', 'raw_channel_slots'}
+
+    def _diff_fields(self) -> dict:
+        out = super()._diff_fields()
+        out['pattern_speeds'] = [getattr(p, '_c669_speed', _DEFAULT_SPEED) for p in self.patterns]
+        out['break_rows'] = [getattr(p, '_c669_break', _LAST_ROW) for p in self.patterns]
+        return out
+
+    def copy(self) -> 'Composer669Song':
+        """Create a deep copy of the song."""
+        return copy.deepcopy(self)
+
+    # Pattern speed and break row ---------------------------------------------
+
+    def get_pattern_speed(self, sequence_idx: int) -> int:
+        """The speed (ticks per row, 1-15) the pattern at this order-list position starts with."""
+        return getattr(self._get_sequence_pattern(sequence_idx), '_c669_speed', _DEFAULT_SPEED)
+
+    def set_pattern_speed(self, sequence_idx: int, speed: int) -> None:
+        """Set the speed (ticks per row, 1-15) the pattern at this order-list position starts with."""
+        self._check_range("speed", speed, 1, 15)
+        self._get_sequence_pattern(sequence_idx)._c669_speed = speed
+        self._on_mutation()
+
+    def get_break_row(self, sequence_idx: int) -> int:
+        """The last row the pattern at this order-list position plays (63: all of it)."""
+        return getattr(self._get_sequence_pattern(sequence_idx), '_c669_break', _LAST_ROW)
+
+    def set_break_row(self, sequence_idx: int, row: int) -> None:
+        """Make the pattern at this order-list position end after ``row`` (0-63; 63 plays all of it)."""
+        self._check_range("break row", row, 0, _LAST_ROW)
+        self._get_sequence_pattern(sequence_idx)._c669_break = row
+        self._on_mutation()
+
+    def get_effective_row_count(self, sequence_idx: int) -> int:
+        """Return the number of rows the pattern plays: up to its break row (or the row OpenMPT moves the break to)."""
+        pat = self._get_sequence_pattern(sequence_idx)
+        rows = self._played_commands(pat)
+        return next((row + 1 for row, cmds in enumerate(rows) if any(c[1] == 'C' for c in cmds)), pat.n_rows)
+
+    # Cells ---------------------------------------------------------------------
+
+    def _canonical_note(self, period: str) -> str:
+        text = super()._canonical_note(period)
+        if text and _note_index(text) > 63:
+            raise ValueError(f"Invalid 669 note {period!r}: expected a note from C-3 to D#8, or '' for none.")
+        return text
+
+    def _canonical_effect(self, effect: str) -> str:
+        text = super()._canonical_effect(effect)
+        if text and (text[1] != '0' or text == 'P0F'):
+            raise ValueError(f"Invalid 669 effect {effect!r}: expected a command A-P and one hex digit, "
+                             f"e.g. {self._EFFECT_EXAMPLE!r} (P0F cannot be stored), or '' for none.")
+        return text
+
+    def set_note(self, sequence_idx: int, channel: int, row: int, instrument_idx: int, period: str,
+                 effect: str | None = None, volume: int | None = None) -> None:
+        """Write a note into a pattern slot.
+
+        A 669 note always has a sample (1-64) and a volume (0-15): without
+        ``volume``, the cell keeps its volume, and a cell without one gets 15.
+        ``period=''`` with ``instrument_idx=0`` writes a cell without a note,
+        which can still hold a volume. See :meth:`S3MSong.set_note`.
+        """
+        period = self._canonical_note(period)
+        if volume is not None and not -1 <= volume <= 15:
+            raise ValueError(f"Invalid 669 volume {volume} (expected 0-15, or -1 for none).")
+        if period and not instrument_idx:
+            raise ValueError("A 669 note needs a sample number (1-64).")
+        if instrument_idx and not period:
+            raise ValueError("A 669 cell holds a sample number only with a note.")
+        if period and volume == -1:
+            raise ValueError("A 669 note always has a volume (0-15).")
+        if period and volume is None and self.get_note_raw(sequence_idx, row, channel).volume < 0:
+            volume = 15
+        super().set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
+
+    @_effect_helper
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+        """Set the volume, 0-15, of the cell (with its note, or alone)."""
+        self._check_range("volume", volume, 0, 15)
+        self.get_note_raw(sequence_idx, row, channel).volume = volume
+        self._on_mutation()
+
+    # Speed and tempo -----------------------------------------------------------
+
+    @property
+    def initial_speed(self) -> int:
+        """Ticks per row before the first pattern sets its own: 4, as OpenMPT starts 669 files."""
+        return _DEFAULT_SPEED
+
+    @initial_speed.setter
+    def initial_speed(self, value: int) -> None:
+        if self.__dict__.get('_c669_ready'):
+            self.set_default_speed(value)
+
+    @property
+    def initial_tempo(self) -> int:
+        """The fixed tempo 669 files play at: 78 BPM in OpenMPT's terms."""
+        return _TEMPO
+
+    @initial_tempo.setter
+    def initial_tempo(self, value) -> None:
+        if self.__dict__.get('_c669_ready'):
+            self.set_default_tempo(value)
+
+    def set_default_speed(self, speed: int) -> None:
+        raise NotImplementedError("669 files have no song speed: each pattern starts at its own; "
+                                  "use set_pattern_speed.")
+
+    def set_default_tempo(self, bpm) -> None:
+        raise NotImplementedError("669 files play at a fixed tempo (78 BPM in OpenMPT's terms).")
+
+    @_effect_helper
+    def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int):
+        """Set the speed in ticks per row (1-15) with ``F0x``."""
+        self._check_range("ticks per row", ticks, 1, 15)
+        self._write_named_effect(sequence_idx, channel, row, 'speed', ticks)
+
+    @_effect_helper
+    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int):
+        """669 has no tempo command: refused."""
+        raise NotImplementedError("669 files play at a fixed tempo; F0x sets the speed (set_speed).")
+
+    @_effect_helper
+    def set_pattern_break(self, sequence_idx: int, channel: int, row: int, row_target: int):
+        """669 has no pattern-break command: refused (see :meth:`set_break_row`)."""
+        raise NotImplementedError("669 files have no pattern-break command: each pattern ends after its "
+                                  "break row (set_break_row).")
+
+    set_bpm = set_tempo
+    set_ticks_per_row = set_speed
+
+    def scale_tempo(self, factor: float) -> list[str]:
+        raise NotImplementedError("669 files play at a fixed tempo, and speeds are whole ticks per row (1-15): "
+                                  "they cannot be multiplied by a factor.")
+
+    @staticmethod
+    def get_bpm(note_or_effect) -> int | None:
+        """669 has no tempo command: always None."""
+        return None
+
+    @staticmethod
+    def get_ticks_per_row(note_or_effect) -> int | None:
+        """The speed an ``F0x`` effect sets (``F00`` does nothing), or ``None``."""
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'F' and value else None
+
+    # Restart position ------------------------------------------------------------
+
+    def get_restart_position(self, raw: bool = False) -> int | None:
+        """The order-list position the song restarts at (the header byte, 0-127)."""
+        return self.restart_position
+
+    def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
+        """Set the order-list position the song restarts at (0-127; None: 0)."""
+        position = 0 if position is None else position
+        self._check_range("restart position", position, 0, 127)
+        self.restart_position = position
+
+    def _view_restart_position(self) -> int | None:
+        return self._played_restart()
+
+    def _played_restart(self) -> int:
+        """The restart position OpenMPT uses: the header's, if that order names a stored pattern."""
+        orders = self._orders_for_save()
+        restart = self.restart_position
+        if restart < len(orders) and orders[restart] < self._stored_pattern_count():
+            return restart
+        return 0
+
+    # Samples -------------------------------------------------------------------
+
+    def set_sample_volume(self, sample_idx: int, volume: int) -> None:
+        raise NotImplementedError("669 samples have no volume of their own: every note sets one (0-15).")
+
+    def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
+        raise NotImplementedError("669 samples all play at 8363 Hz at C-5.")
+
+    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
+        """Replace a sample's data (8-bit: 669 stores no 16-bit samples). See :meth:`S3MSong.set_sample_pcm`."""
+        from .pcm import _integer_width
+        if sample_width == 2 or _integer_width(pcm) == 2:
+            raise ValueError("669 samples are 8-bit; give 8-bit data (sample_width=1).")
+        super().set_sample_pcm(sample_idx, pcm, sample_width=1 if sample_width is None and
+                               _integer_width(pcm) is None else sample_width)
+        self._fix_sample(self.get_sample(sample_idx))
+
+    def load_sample_from_raw(self, raw, sample_width: int, c2spd: int = 8363, name: str = "",
+                             sample_idx: int | None = None) -> int:
+        """Create a sample from raw signed 8-bit PCM and return its 1-based index (669 samples are 8-bit).
+
+        ``c2spd`` is accepted for the S3M signature; 669 samples all play at 8363 Hz.
+        """
+        if sample_width != 1:
+            raise ValueError("669 samples are 8-bit (sample_width=1).")
+        idx = super().load_sample_from_raw(raw, 1, c2spd, name, sample_idx)
+        self._fix_sample(self.get_sample(idx))
+        return idx
+
+    def load_sample(self, fname: str, sample_idx: int | None = None, name: str | None = None) -> int:
+        """Load a WAV file into a sample slot (16-bit and wider audio is reduced to 8 bits)."""
+        idx = super().load_sample(fname, sample_idx, name)
+        smp = self.get_sample(idx)
+        if smp.is_16bit:
+            smp.waveform = array.array('b', [min(127, (v + 128) >> 8) for v in smp.waveform])
+            smp.is_16bit = False
+        self._fix_sample(smp)
+        return idx
+
+    @staticmethod
+    def _fix_sample(smp: S3MSample) -> None:
+        smp.volume, smp.c2spd = 64, 8363
+
+    # Timing --------------------------------------------------------------------
+
+    def _played_commands(self, pat: Pattern) -> list[list[tuple[int, str, int]]]:
+        """The speed (``A``) and break (``C``) commands OpenMPT plays in a pattern, row by row.
+
+        OpenMPT's loader repeats a ``G00``/``G01`` on the rows after it until the
+        channel's next note, then writes the pattern's break (on its break row)
+        and speed (on row 0, unless a row-0 cell has ``F``) on the first channel
+        without an effect, moving on to the next row when every channel has one.
+        """
+        unis = self.is_unis
+        rows: list[list[tuple[int, str, int]]] = [[] for _ in range(pat.n_rows)]
+        taken = [[False] * pat.n_channels for _ in range(pat.n_rows)]
+        has_speed = [False] * pat.n_rows
+        held = [None] * pat.n_channels        # the effect byte OpenMPT carries to the next rows (G only)
+        for row in range(pat.n_rows):
+            for ch in range(pat.n_channels):
+                cell = pat.data[ch][row]
+                if cell.period:
+                    held[ch] = None
+                effect = cell.effect
+                if len(effect) == 3 and effect[0] in _EFFECT_LETTERS:
+                    command, param = _EFFECT_LETTERS.index(effect[0]), int(effect[2], 16)
+                    held[ch] = None
+                elif held[ch] is not None:
+                    command, param = held[ch]
+                else:
+                    continue
+                if command >= 8:
+                    held[ch] = (command, param)   # kept, and does nothing
+                    continue
+                if command == 6:
+                    held[ch] = (command, param)
+                    if param > 1:
+                        continue
+                elif command == 7 and (not cell.period or not unis):
+                    continue
+                taken[row][ch] = True
+                if command == 5:
+                    has_speed[row] = True
+                    rows[row].append((ch, 'A', param))
+
+        def write(row: int, letter: str, param: int) -> None:
+            while row < pat.n_rows:
+                if letter == 'A' and has_speed[row]:
+                    return
+                if not all(taken[row]):
+                    ch = taken[row].index(False)
+                    taken[row][ch] = True
+                    rows[row].append((ch, letter, param))
+                    rows[row].sort()
+                    if letter == 'A':
+                        has_speed[row] = True
+                    return
+                row += 1
+
+        break_row = getattr(pat, '_c669_break', _LAST_ROW)
+        if break_row < _LAST_ROW:
+            write(break_row, 'C', 0)
+        write(0, 'A', getattr(pat, '_c669_speed', _DEFAULT_SPEED))
+        return rows
+
+    def _timing_setup(self) -> TimingSetup:
+        """Describe the song for the playback simulation, as OpenMPT loads and plays 669 files.
+
+        The order list ends at its first 255; 254 entries and orders naming a
+        pattern the file does not store are skipped. Every tick lasts 2.5 / 78 seconds.
+        """
+        n_stored = self._stored_pattern_count()
+        patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
+        converted: dict[int, list[list[tuple[int, str, int]]]] = {}
+
+        def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
+            rows = converted.get(id(pat))
+            if rows is None:
+                rows = converted[id(pat)] = self._played_commands(pat)
+            return rows[row]
+
+        orders = []
+        for order in self._orders_for_save():
+            if order == _ORDER_END:
+                break
+            orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
+        return TimingSetup(
+            family='s3m',
+            orders=orders,
+            patterns=patterns,
+            commands=commands,
+            tick_duration=self.get_tick_duration,
+            speed=_DEFAULT_SPEED,
+            tempo=_TEMPO,
+            restart=self._played_restart(),
+        )
+
+    # Loading -------------------------------------------------------------------
+
+    def load(self, fname: str, verbose: bool = False):
+        """Load a Composer 669 or UNIS 669 module."""
+        self._on_mutation()
+        if verbose:
+            print(f'Loading {fname}... ', end='', flush=True)
+        with open(fname, 'rb') as handle:
+            data = handle.read()
+        problem = c669_header_problem(data)
+        if problem:
+            raise NotImplementedError(f"Not a 669 module: {problem}.")
+        self.load_warnings = []
+        self.artist = ""
+        self.signature = data[:2].decode('latin-1')
+        self._message_raw = bytes(data[2:110])
+        self.__dict__['message'] = self._decode_message(self._message_raw)
+        n_samples, n_patterns, self.restart_position = data[110:113]
+        self.order_list_raw = list(data[113:241])
+        self._speeds_raw, self._breaks_raw = bytes(data[241:369]), bytes(data[369:497])
+
+        pos = _HEADER_SIZE
+        headers = []
+        for _ in range(n_samples):
+            headers.append(data[pos:pos + _SAMPLE_HEADER_SIZE])
+            pos += _SAMPLE_HEADER_SIZE
+        self._n_sample_headers = n_samples
+
+        self.patterns = []
+        for p_idx in range(n_patterns):
+            pat = self._new_pattern()
+            pat._c669_speed, pat._c669_break = self._speeds_raw[p_idx], self._breaks_raw[p_idx]
+            block = data[pos:pos + _PATTERN_BYTES]
+            pat._c669_raw = block
+            for row in range(64):
+                for ch in range(8):
+                    at = (row * 8 + ch) * 3
+                    period, instrument, volume, effect = _decode_cell(block[at:at + 3])
+                    pat.data[ch][row] = S3MNote(instrument, period, effect, volume)
+            pos += _PATTERN_BYTES
+            self.patterns.append(pat)
+
+        seq = []
+        for order in self.order_list_raw:
+            if order == _ORDER_END:
+                break
+            if order != _ORDER_SKIP:
+                seq.append(order)
+        while len(self.patterns) <= max(seq, default=-1):
+            placeholder = self._new_pattern()
+            placeholder._unstored = True
+            self.patterns.append(placeholder)
+        self.pattern_seq = seq
+
+        self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]
+        for idx, header in enumerate(headers, start=1):
+            smp = self.samples[idx - 1]
+            smp._c669_name_raw = bytes(header[:13])
+            smp.name = header[:13].split(b'\x00', 1)[0].decode('latin-1')
+            smp.filename = ''
+            length, loop_start, loop_end = struct.unpack_from('<3I', header, 13)
+            smp._c669_loop = (loop_start, loop_end)
+            raw = data[pos:pos + length]
+            pos += length
+            if len(raw) < length:
+                if raw or length:
+                    self.load_warnings.append(f"Sample {idx} is cut short by the end of the file; "
+                                              "the missing part is silent.")
+                raw += bytes([0x80]) * (length - len(raw))
+            smp.waveform = array.array('b', bytes(b ^ 0x80 for b in raw))
+            smp.repeat_point, smp.repeat_len = _loop_of(length, loop_start, loop_end)
+            smp.instrument_type = 1 if length else 0
+            self._fix_sample(smp)
+        self._update_n_actual_samples()
+        self._on_mutation()
+        if verbose:
+            print('done.')
+
+    # Saving --------------------------------------------------------------------
+
+    def _orders_for_save(self) -> list[int]:
+        """The 128-entry order list to store: the loaded one when the sequence is unchanged."""
+        seq = list(self.pattern_seq)
+        if len(seq) > self.MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long ({len(seq)}): 669 files hold {self.MAX_ORDERS} orders.")
+        if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
+            raise ValueError("669 orders name patterns 0-127.")
+        raw = list(self.order_list_raw[:128])
+        if len(raw) == 128 and self._normalized_order_list(raw) == seq:
+            return raw  # unchanged: keep skip markers and the entries after the end marker
+        return seq + [_ORDER_END] * (128 - len(seq))
+
+    def _encode_cell(self, cell: S3MNote, p_idx: int, row: int, ch: int) -> bytes:
+        where = f"Pattern {p_idx}, row {row}, channel {ch}"
+        effect = 0xFF
+        if cell.effect:
+            text = cell.effect
+            if len(text) != 3 or text[0] not in _EFFECT_LETTERS or text[1] != '0' or text == 'P0F' \
+                    or text[2] not in '0123456789ABCDEF':
+                raise ValueError(f"{where}: effect {text!r} (669: a letter A-P and one hex digit, e.g. 'F04').")
+            effect = _EFFECT_LETTERS.index(text[0]) << 4 | int(text[2], 16)
+        volume = cell.volume
+        if cell.period in ('', None):
+            if cell.instrument_idx:
+                raise ValueError(f"{where}: sample {cell.instrument_idx} without a note (669 stores a sample "
+                                 "number only with a note).")
+            if volume is None or volume < 0:
+                return bytes([0xFF, 0x00, effect])
+            if volume > 15:
+                raise ValueError(f"{where}: volume {volume} (669: 0-15).")
+            return bytes([0xFE, volume, effect])
+        if cell.period == 'off' or len(cell.period) != 3:
+            raise ValueError(f"{where}: note {cell.period!r} (669 has no note-off; notes C-3 to D#8).")
+        note = _note_index(cell.period)
+        sample = cell.instrument_idx - 1
+        if not 0 <= note <= 63:
+            raise ValueError(f"{where}: note {cell.period} is outside the 669 range C-3 to D#8.")
+        if not 0 <= sample < 64:
+            raise ValueError(f"{where}: a 669 note needs a sample number 1-64 (got {cell.instrument_idx}).")
+        if volume is None or not 0 <= volume <= 15:
+            raise ValueError(f"{where}: a 669 note needs a volume 0-15 (got {volume}).")
+        first = note << 2 | sample >> 4
+        if first >= 0xFE:
+            raise ValueError(f"{where}: note D#8 with sample {cell.instrument_idx} cannot be stored "
+                             "(669 stores D#8 only with samples 1-32).")
+        return bytes([first, (sample & 0x0F) << 4 | volume, effect])
+
+    def _encode_pattern(self, pat: Pattern, p_idx: int) -> bytes:
+        if pat.n_rows != 64 or pat.n_channels != 8:
+            raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; "
+                             "669 patterns are 64 x 8.")
+        raw = getattr(pat, '_c669_raw', None)
+        out = bytearray()
+        for row in range(64):
+            for ch in range(8):
+                cell = pat.data[ch][row]
+                if raw is not None:
+                    at = (row * 8 + ch) * 3
+                    stored = raw[at:at + 3]
+                    if _decode_cell(stored) == (cell.period, cell.instrument_idx, cell.volume, cell.effect):
+                        out += stored    # unchanged: keep the bytes the player ignores
+                        continue
+                out += self._encode_cell(cell, p_idx, row, ch)
+        return bytes(out)
+
+    def _sample_header(self, smp: S3MSample, idx: int) -> bytes:
+        length = len(smp.waveform)
+        if length >= _MAX_SAMPLE_LENGTH:
+            raise ValueError(f"Sample {idx} has {length} frames; 669 samples hold under 64 MiB.")
+        name_raw = getattr(smp, '_c669_name_raw', None)
+        if name_raw is None or name_raw.split(b'\x00', 1)[0].decode('latin-1') != smp.name:
+            name = smp.name.encode('latin-1', errors='replace')
+            if len(name) > 12:
+                raise ValueError(f"Sample {idx} name {smp.name!r} is longer than 12 characters.")
+            name_raw = name.ljust(13, b'\x00')
+        loop = getattr(smp, '_c669_loop', None)
+        if loop is None or _loop_of(length, *loop) != (smp.repeat_point, smp.repeat_len):
+            if smp.repeat_len > 0 and smp.repeat_point < length:
+                loop = (smp.repeat_point, min(smp.repeat_point + smp.repeat_len, length))
+            else:
+                loop = _NO_LOOP
+        return name_raw + struct.pack('<3I', length, *loop)
+
+    def save(self, fname: str, verbose: bool = False):
+        """Save the song as a 669 module (the signature, message and unused table entries are kept)."""
+        if verbose:
+            print(f'Saving to {fname}... ', end='', flush=True)
+        orders = self._orders_for_save()
+        n_patterns = self._stored_pattern_count()
+        if n_patterns > self.MAX_PATTERNS:
+            raise ValueError(f"669 files hold at most {self.MAX_PATTERNS} patterns ({n_patterns} stored).")
+        used = [idx for idx, smp in enumerate(self.samples, start=1) if len(smp.waveform) or smp.name]
+        n_samples = max([self._n_sample_headers] + used)
+        if n_samples > 64:
+            raise ValueError("669 files hold at most 64 samples.")
+        for idx, smp in enumerate(self.samples[:n_samples], start=1):
+            if len(smp.waveform) and (smp.is_16bit or getattr(smp.waveform, 'typecode', 'b') != 'b'):
+                raise ValueError(f"Sample {idx} is 16-bit; 669 samples are 8-bit "
+                                 "(convert it, for example with set_sample_pcm(..., sample_width=1)).")
+        if self.signature not in ('if', 'JN'):
+            raise ValueError(f"Invalid 669 signature {self.signature!r} (expected 'if' or 'JN').")
+
+        speeds, breaks = bytearray(self._speeds_raw.ljust(128, b'\x00')), bytearray(self._breaks_raw.ljust(128, b'\x00'))
+        for p_idx in range(n_patterns):
+            pat = self.patterns[p_idx]
+            speeds[p_idx] = getattr(pat, '_c669_speed', _DEFAULT_SPEED)
+            breaks[p_idx] = getattr(pat, '_c669_break', _LAST_ROW)
+        for idx in range(n_patterns, 128):
+            # OpenMPT pairs each order with the speed entry of the same index: keep it valid.
+            if speeds[idx] > 15 or (orders[idx] < 128 and speeds[idx] == 0):
+                speeds[idx] = _DEFAULT_SPEED
+            if breaks[idx] > _LAST_ROW:
+                breaks[idx] = _LAST_ROW
+        for idx in range(128):
+            if orders[idx] < 128 and speeds[idx] == 0:
+                raise ValueError(f"Pattern {idx} has speed 0 (669: 1-15).")
+        if not 0 <= self.restart_position < 128:
+            raise ValueError(f"Invalid restart position {self.restart_position} (669: 0-127).")
+
+        out = bytearray(self.signature.encode('latin-1'))
+        out += self._message_for_save()
+        out += bytes([n_samples, n_patterns, self.restart_position])
+        out += bytes(orders) + bytes(speeds) + bytes(breaks)
+        for idx, smp in enumerate(self.samples[:n_samples], start=1):
+            out += self._sample_header(smp, idx)
+        for p_idx in range(n_patterns):
+            out += self._encode_pattern(self.patterns[p_idx], p_idx)
+        for smp in self.samples[:n_samples]:
+            out += bytes(b ^ 0x80 for b in bytes(array.array('b', smp.waveform)))
+
+        with open(fname, 'wb') as handle:
+            handle.write(out)
+        if verbose:
+            print('done.')

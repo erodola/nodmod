@@ -145,6 +145,9 @@ def scale_tempo(song, factor: float) -> list[str]:
 class _Volumes:
     """What ``scale_volume`` needs to know about one format (MOD, XM or S3M)."""
 
+    MAX = 64                 # the loudest set-volume value
+    SAMPLE_DEFAULTS = True   # samples have a default volume to scale
+
     def __init__(self, song):
         self.song = song
         self.fmt = song.file_extension
@@ -236,7 +239,10 @@ class _S3MVolumes(_Volumes):
 
 
 def _volumes_for(song) -> _Volumes:
-    return {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes}.get(song.file_extension, _Volumes)(song)
+    kind = getattr(song, '_VOLUMES', None)
+    if kind is None:
+        kind = {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes}.get(song.file_extension, _Volumes)
+    return kind(song)
 
 
 def _cell_keys(song, vol: _Volumes) -> dict[tuple[int, int, int], set]:
@@ -282,13 +288,13 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
     def scale_value(value: int) -> int:
         nonlocal capped
         new = scaled(value, factor)
-        if new > 64:
+        if new > vol.MAX:
             capped += 1
-            new = 64
+            new = vol.MAX
         return new
 
     exclusive: set = set()
-    if channel is not None:
+    if channel is not None and vol.SAMPLE_DEFAULTS:
         # Samples that only this channel plays: scaling their default volume is exact and needs no column.
         channels_of: dict = {}
         for (p_idx, row, ch), cell_keys in keys.items():
@@ -296,7 +302,7 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
                 for key in cell_keys - {None}:
                     channels_of.setdefault(key, set()).add(ch)
         exclusive = {key for key, chans in channels_of.items() if chans == {channel}}
-    for key in sorted(targets if targets is not None else exclusive):
+    for key in sorted(targets if targets is not None and vol.SAMPLE_DEFAULTS else exclusive):
         smp = vol.sample_of(key)
         new = scale_value(smp.volume)
         edits.append(lambda smp=smp, new=new: setattr(smp, 'volume', new))
@@ -347,7 +353,7 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
     song._on_mutation()
     notes = []
     if capped:
-        notes.append(f"{capped} volume{'s' if capped > 1 else ''} reached the maximum, 64, and "
+        notes.append(f"{capped} volume{'s' if capped > 1 else ''} reached the maximum, {vol.MAX}, and "
                      f"{'are' if capped > 1 else 'is'} louder by less than {factor:g}x")
     if ambiguous:
         notes.append(f"{len(ambiguous)} cell{'s' if len(ambiguous) > 1 else ''} also set the volume of other "

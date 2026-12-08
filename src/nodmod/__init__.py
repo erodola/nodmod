@@ -13,5 +13,6 @@ from .s3msong import *
 from .itsong import *
 from .stmsong import *
 from .mtmsong import *
+from .composer669song import *
 
 __version__ = '1.1.2'
