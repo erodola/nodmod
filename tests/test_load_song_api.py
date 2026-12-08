@@ -1,6 +1,8 @@
 import array
 import os
 
+import pytest
+
 from nodmod import MODSong, S3MSong, XMSong, load_song
 from .test_helpers import assert_raises_msg, assert_true
 
@@ -68,3 +70,23 @@ if __name__ == "__main__":
     test_load_song_unsupported_variant(tmp_dir)
     test_load_song_unrecognized_and_missing(tmp_dir)
     print("OK: test_load_song_api.py")
+
+
+@pytest.mark.parametrize("cls", ["MTMSong", "DIGISong", "OKTSong"])
+def test_mod_family_takes_the_shared_keywords(cls, tmp_path) -> None:
+    """save(validate_samples=) and load(metadata_from_filename=) work as in MOD (#117)."""
+    import nodmod
+    song = getattr(nodmod, cls)()
+    song.load_sample_from_raw([0.5, -0.5] * 50)
+    song.samples[0].repeat_point, song.samples[0].repeat_len = 90, 50      # past the end
+    path = tmp_path / f"Some Artist - Some Song.{song.file_extension}"
+    with pytest.raises(ValueError, match="Sample 1"):
+        song.save(str(path), validate_samples=True)
+    song.samples[0].repeat_point, song.samples[0].repeat_len = 10, 50
+    song.save(str(path), validate_samples=True)
+    with pytest.raises(TypeError):
+        song.save(str(path), validate_sample=True)                           # a typo is not ignored
+    back = getattr(nodmod, cls)()
+    back.load(str(path), metadata_from_filename=True)
+    title = "" if cls == "OKTSong" else "Some Song"                         # OKT stores no title
+    assert back.artist == "Some Artist" and back.songname == title

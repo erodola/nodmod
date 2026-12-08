@@ -382,7 +382,7 @@ class OKTSong(MODSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
+    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
         """Load an Oktalyzer module."""
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
@@ -471,6 +471,8 @@ class OKTSong(MODSong):
             if loop_length * 2 > 2 and loop_start * 2 + loop_length * 2 <= n:
                 smp.repeat_point, smp.repeat_len = loop_start * 2, loop_length * 2
             smp._okt_loop = (smp.repeat_point, smp.repeat_len)
+        if metadata_from_filename:
+            self.artist = Song.artist_songname_from_filename(fname)[0]   # Oktalyzer stores no title
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -591,10 +593,12 @@ class OKTSong(MODSong):
         return name_raw[:20].ljust(20, b'\x00') + struct.pack('>IHHHH', raw_length, loop_start, loop_length,
                                                               volume, sample_type)
 
-    def save(self, fname: str, verbose: bool = False, **_ignored):
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an Oktalyzer module."""
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
         if len(self.channel_split) != 4 or self.n_channels != 4 + sum(1 for c in self.channel_split if c):
             raise ValueError("channel_split does not match the channel count (use set_channel_split).")
         n_orders, orders = self._orders_for_save()

@@ -21,7 +21,7 @@ import copy
 import struct
 
 from .modsong import MODSong, _encode_name
-from .song import _cut_sample_text, _frames_to_load
+from .song import Song, _cut_sample_text, _frames_to_load
 from .playback import TimingSetup
 from .types import Note, Pattern, Sample
 
@@ -167,7 +167,7 @@ class DIGISong(MODSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
+    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
         """Load a DigiBooster 1.x module."""
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
@@ -249,6 +249,8 @@ class DIGISong(MODSong):
             if loop_lengths[idx] and start < end:
                 smp.repeat_point, smp.repeat_len = start, end - start
             smp._digi_loop = (loop_starts[idx], loop_lengths[idx], smp.repeat_point, smp.repeat_len)
+        if metadata_from_filename:
+            self.artist, self.songname = Song.artist_songname_from_filename(fname)
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -339,10 +341,12 @@ class DIGISong(MODSong):
             finetune = smp.finetune & 0x0F
         return length, loop_start, loop_length, volume, finetune
 
-    def save(self, fname: str, verbose: bool = False, **_ignored):
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a DigiBooster 1.x module (patterns packed when ``pack_patterns``)."""
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
         n_channels = self.n_channels
         if not 1 <= n_channels <= self.MAX_CHANNELS:
             raise ValueError(f"DigiBooster files have 1-{self.MAX_CHANNELS} channels ({n_channels}).")

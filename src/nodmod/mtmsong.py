@@ -389,7 +389,7 @@ class MTMSong(MODSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
+    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
         """Load a MultiTracker module."""
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
@@ -482,6 +482,8 @@ class MTMSong(MODSong):
                 self._extra_samples.append((extra_headers[idx - self.SAMPLES], raw))
             elif length:
                 self.samples[idx].waveform = _decode_pcm(raw, wide)
+        if metadata_from_filename:
+            self.artist, self.songname = Song.artist_songname_from_filename(fname)
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -602,7 +604,7 @@ class MTMSong(MODSong):
         return (_encode_name(smp.name, 22)
                 + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, max(0, min(64, smp.volume)), attribute))
 
-    def save(self, fname: str, verbose: bool = False, **_ignored):
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a MultiTracker module.
 
         Each distinct track is stored once. Samples of 2 bytes or less are saved
@@ -610,6 +612,8 @@ class MTMSong(MODSong):
         """
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
         n_channels = self.n_channels
         if not 1 <= n_channels <= 32:
             raise ValueError(f"MTM files have 1-32 channels ({n_channels}).")
