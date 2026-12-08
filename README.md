@@ -251,16 +251,18 @@ Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nod
 
 ## Performance
 
-Scanning a collection (load a file, then `get_song_duration()` and `get_used_samples()`) takes a median of 9-17 ms per file on one core, measured on the corpus above:
+Scanning a collection (load a file, then `get_song_duration()` and `get_used_samples()`) takes a median of 2-8 ms per file on one core, measured on the corpus above:
 
 | format | load | length | used samples | files per minute |
 |---|---|---|---|---|
-| MOD | 3.5 ms | 3.9 ms | 1.4 ms | ~5,900 |
-| XM | 6.6 ms | 3.8 ms | 1.1 ms | ~3,300 |
-| S3M | 10.5 ms | 4.5 ms | 1.1 ms | ~2,900 |
-| IT | 8.3 ms | 5.1 ms | 1.4 ms | ~1,800 |
+| MOD | 3.4 ms | 2.0 ms | 1.4 ms | ~7,600 |
+| XM | 3.4 ms | 2.1 ms | 0.6 ms | ~6,700 |
+| S3M | 3.5 ms | 2.6 ms | 0.8 ms | ~7,700 |
+| IT | 3.3 ms | 2.6 ms | 0.7 ms | ~5,100 |
+| STM | 1.1 ms | 0.9 ms | 0.2 ms | ~22,000 |
+| MTM | 2.8 ms | 3.0 ms | 2.1 ms | ~5,800 |
 
-Sample data loaded from XM files and compressed IT samples is decoded the first time it is read, so a scan that never looks at the audio never pays for it (lengths, `view()` and the used-sample queries do not decode). `benchmarks/scan.py FOLDER` measures your own collection (`--profile it` shows where the time goes). Songs pickle, so a scan spreads over cores with a process pool:
+Sample data loaded from XM files and compressed IT samples is decoded the first time it is read, so a scan that never looks at the audio never pays for it (lengths, `view()` and the used-sample queries do not decode). In the same way, XM, S3M and IT patterns keep only the cells the file stores until `pattern.data` is first used: lengths and used samples read those cells directly. Reading every cell (for example `iter_rows()` over the whole song) costs about what it did before, since each pattern's grid is then built once. `benchmarks/scan.py FOLDER` measures your own collection (`--profile it` shows where the time goes). Songs pickle, so a scan spreads over cores with a process pool:
 
 ```python
 from concurrent.futures import ProcessPoolExecutor

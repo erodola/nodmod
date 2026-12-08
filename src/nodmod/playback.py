@@ -158,6 +158,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
     cmd_ex_memory = [0] * n_ch     # S00 repeats the channel's last Sxx
     loop_start = [0] * n_ch
     loop_count = [0] * n_ch
+    loops_key: tuple = ()          # the running pattern loops, part of a row's state (() if none)
+    seconds_at: dict[int, float] = {}   # tick_duration per tempo, for rows with one tempo
     next_pattern_start_row = 0     # FT2 E60 quirk (XM)
     visited: set[tuple] = set()
     elapsed = 0.0
@@ -180,7 +182,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
         if row >= n_rows:
             row = 0
 
-        key = (order_idx, row, ignore_row, tuple(loop_count) if any(loop_count) else ())
+        key = (order_idx, row, ignore_row, loops_key)
         if key in visited:
             return
         visited.add(key)
@@ -200,7 +202,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
             order_idx, row = next_order, next_row
             continue
 
-        commands = list(setup.commands(pat, row))
+        commands = setup.commands(pat, row)
 
         # First pass: speed and delays decide how many ticks the row lasts.
         row_delay = None          # extra repeats of the row
@@ -264,6 +266,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                 tempo_cmds.append(('set', param) if param >= min_tempo else ('slide', param))
             elif (mod_like and letter == 'E' and param >> 4 == 0x6) or (not mod_like and letter == 'S' and param >> 4 == 0xB):
                 target = _pattern_loop(family, channel, row, param & 0x0F, loop_start, loop_count)
+                loops_key = tuple(loop_count) if any(loop_count) else ()
                 if target is None:
                     continue
                 next_pattern_start_row = target      # FT2 E60 quirk
@@ -275,20 +278,29 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
 
         ticks_per_repeat = speed + fine_delay
         n_ticks = ticks_per_repeat * (1 + (row_delay or 0))
-        tick_tempos = _row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds, min_tempo, max_tempo,
-                                  setup.tempo_slide_per_tick)
-        row_tempo = tick_tempos[0] if tick_tempos else tempo
-        if tick_tempos:
-            tempo = tick_tempos[-1]
         start = elapsed
-        if tick_tempos and tick_tempos[0] == tick_tempos[-1] and tick_tempos.count(tick_tempos[0]) == len(tick_tempos):
-            # One tempo for the whole row: the same additions, with one tick_duration call.
-            seconds = tick_duration(tick_tempos[0])
-            for _ in tick_tempos:
+        if not tempo_cmds:
+            # No tempo command: every tick at the current tempo (what _row_tempos returns), one addition each.
+            row_tempo = tempo
+            seconds = seconds_at.get(tempo)
+            if seconds is None:
+                seconds = seconds_at[tempo] = tick_duration(tempo)
+            for _ in range(n_ticks):
                 elapsed += seconds
         else:
-            for tick_tempo in tick_tempos:
-                elapsed += tick_duration(tick_tempo)
+            tick_tempos = _row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds, min_tempo, max_tempo,
+                                      setup.tempo_slide_per_tick)
+            row_tempo = tick_tempos[0] if tick_tempos else tempo
+            if tick_tempos:
+                tempo = tick_tempos[-1]
+            if tick_tempos and tick_tempos.count(tick_tempos[0]) == len(tick_tempos):
+                # One tempo for the whole row: the same additions, with one tick_duration call.
+                seconds = tick_duration(tick_tempos[0])
+                for _ in tick_tempos:
+                    elapsed += seconds
+            else:
+                for tick_tempo in tick_tempos:
+                    elapsed += tick_duration(tick_tempo)
         yield PlayedRow(order_idx, seq_of_order[order_idx], pat_idx, row, start, elapsed, speed, row_tempo, jumped)
 
         # Decide where to go next (OpenMPT's HandleNextRow).
@@ -303,6 +315,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                 jump_order = restart
             if family == 's3m' and jump_order != order_idx:
                 loop_count[:] = [0] * n_ch       # ST3 forgets running loops when leaving the pattern
+                loops_key = ()
             next_order, next_row = jump_order, break_row
             break_to_row = True
         elif do_loop:

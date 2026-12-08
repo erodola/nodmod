@@ -260,10 +260,77 @@ class Pattern:
         """
         self.n_rows = n_rows
         self.n_channels = n_channels
+        self._note_class = note_class or Note
 
         # use it as data[channel][row]
-        cell = note_class or Note
-        self.data = [[cell() for _ in range(n_rows)] for _ in range(n_channels)]
+        self._data = [[self._note_class() for _ in range(n_rows)] for _ in range(n_channels)]
+
+    # A loaded pattern can keep only its stored cells, ``_cells = {channel: {row: note}}``
+    # (rows in increasing order), and build the grid of ``data`` when it is first used.
+    # Scans (song lengths, used samples) read the stored cells and never build it.
+
+    @classmethod
+    def _from_cells(cls, n_rows: int, n_channels: int, note_class: type,
+                    cells: dict[int, dict[int, Note]]) -> 'Pattern':
+        """A pattern holding ``cells`` (channel -> row -> note, rows in increasing order); other cells are empty."""
+        pat = cls.__new__(cls)
+        pat.n_rows = n_rows
+        pat.n_channels = n_channels
+        pat._note_class = note_class
+        pat._cells = cells
+        return pat
+
+    @property
+    def data(self) -> list[list[Note]]:
+        """The cells, as ``data[channel][row]``."""
+        if '_cells' in self.__dict__:
+            self._build_grid()
+        return self._data
+
+    @data.setter
+    def data(self, value: list[list[Note]]) -> None:
+        self.__dict__.pop('_cells', None)
+        self.__dict__.pop('_row_index', None)
+        self._data = value
+
+    def __setstate__(self, state: dict) -> None:
+        if 'data' in state:                 # pickled by nodmod 1.1.1 or earlier
+            state['_data'] = state.pop('data')
+        state.setdefault('_note_class', Note)
+        self.__dict__.update(state)
+
+    def _build_grid(self) -> None:
+        cells = self.__dict__.pop('_cells')
+        self.__dict__.pop('_row_index', None)
+        new = self._note_class
+        grid = [[new() for _ in range(self.n_rows)] for _ in range(self.n_channels)]
+        for channel, rows in cells.items():
+            if channel < self.n_channels:
+                column = grid[channel]
+                for row, note in rows.items():
+                    if row < self.n_rows:
+                        column[row] = note
+        self._data = grid
+
+    def _stored_cells(self) -> dict[int, dict[int, Note]] | None:
+        """``{channel: {row: note}}`` while the grid is not built (rows in increasing order), else None."""
+        return self.__dict__.get('_cells')
+
+    def _rows_of_cells(self) -> list[list[tuple[int, Note]]] | None:
+        """For each row, its stored ``(channel, note)`` pairs in channel order, while the grid is not built."""
+        cells = self.__dict__.get('_cells')
+        if cells is None:
+            return None
+        index = self.__dict__.get('_row_index')
+        if index is None:
+            index = [[] for _ in range(self.n_rows)]
+            for channel in sorted(cells):
+                if channel < self.n_channels:
+                    for row, note in cells[channel].items():
+                        if row < self.n_rows:
+                            index[row].append((channel, note))
+            self._row_index = index
+        return index
 
     def __len__(self) -> int:
         """Return the number of rows in the pattern."""

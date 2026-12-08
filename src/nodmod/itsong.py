@@ -357,7 +357,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Create an empty pattern filled with IT notes."""
         if n_channels is None:
             n_channels = self.n_channels
-        return Pattern(n_rows, n_channels, ITNote)
+        return Pattern._from_cells(n_rows, n_channels, ITNote, {})   # the grid is built when first used
 
     @staticmethod
     def _resize_pattern_channels(pat: Pattern, n_channels: int) -> None:
@@ -1627,9 +1627,13 @@ class ITSong(InstrumentMemoryMixin, Song):
             # Inlines _cell_is_ignored: note memory follows every cell, the
             # no-sample check only matters for cells with a timing command.
             out = []
-            data = pat.data
-            for channel in range(pat.n_channels):
-                cell = data[channel][row]
+            stored = pat._rows_of_cells()
+            if stored is not None:
+                cells = stored[row]                 # only the stored cells: the grid is not built
+            else:
+                data = pat.data
+                cells = [(channel, data[channel][row]) for channel in range(pat.n_channels)]
+            for channel, cell in cells:
                 period = cell.period
                 if period:
                     if period in _NOTE_STOPS:
@@ -1818,14 +1822,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         # number of channel names if that is larger, as OpenMPT does.
         used_channels = max((max(cells, default=-1) + 1 for _, cells in decoded), default=0)
         self._n_channels = max(1, used_channels, min(named_channels, self.MAX_CHANNELS))
-        self.patterns = []
-        for n_rows, cells in decoded:
-            pat = self._new_pattern(n_rows, self._n_channels)
-            for channel, rows in cells.items():
-                column = pat.data[channel]
-                for row, note in rows.items():
-                    column[row] = note
-            self.patterns.append(pat)
+        # The grid of each pattern is built when it is first used (see Pattern._from_cells).
+        self.patterns = [Pattern._from_cells(n_rows, self._n_channels, ITNote, cells) for n_rows, cells in decoded]
 
         self.pattern_seq = []
         for order in self.order_list_raw:

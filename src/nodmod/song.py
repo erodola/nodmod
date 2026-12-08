@@ -497,9 +497,10 @@ class Song(ABC):
         """
         for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only):
             pat = self.patterns[pattern_idx]
+            data = pat.data
             for row in range(pat.n_rows):
                 for channel in range(pat.n_channels):
-                    note = pat.data[channel][row]
+                    note = data[channel][row]
                     yield self._make_cell_view(
                         sequence_idx=sequence_idx,
                         pattern_idx=pattern_idx,
@@ -977,8 +978,9 @@ class Song(ABC):
             if include_cells:
                 pat = self.patterns[played.pattern_idx]
                 row_cells = []
+                data = pat.data
                 for channel in range(pat.n_channels):
-                    note = pat.data[channel][played.row]
+                    note = data[channel][played.row]
                     cell = self._make_cell_view(sequence_idx=played.sequence_idx, pattern_idx=played.pattern_idx,
                                                 row=played.row, channel=channel, note=note)
                     if resolve is not None:
@@ -1517,13 +1519,14 @@ class Song(ABC):
             # Notes without a number play the channel's last one; read it at the
             # pattern's first order position (the order the song reaches it in).
             first_pos = self.pattern_seq.index(pattern_idx) if pattern_idx in self.pattern_seq else None
+            data = pat.data
             for channel in range(pat.n_channels):
                 if wanted_channels is not None and channel not in wanted_channels:
                     continue
                 for row in range(pat.n_rows):
                     if wanted_rows is not None and row not in wanted_rows:
                         continue
-                    note = pat.data[channel][row]
+                    note = data[channel][row]
                     text = note.period
                     if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ:
                         continue  # empty, off, cut, fade

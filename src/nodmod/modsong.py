@@ -160,9 +160,10 @@ class MODSong(Song):
                 continue
             pat = self.patterns[pattern_idx]
             n_channels = min(pat.n_channels, self.n_channels)
+            data = pat.data
             for row in range(pat.n_rows):
                 for channel in range(n_channels):
-                    note = pat.data[channel][row]
+                    note = data[channel][row]
                     raw_sample = int(getattr(note, 'instrument_idx', 0))
                     period = getattr(note, 'period', '')
                     effective_sample, latched[channel] = self._resolve_effective_sample(
@@ -199,8 +200,9 @@ class MODSong(Song):
             if row < 0 or row >= pat.n_rows:
                 continue
             n_channels = min(pat.n_channels, self.n_channels)
+            data = pat.data
             for channel in range(n_channels):
-                note = pat.data[channel][row]
+                note = data[channel][row]
                 raw_sample = int(getattr(note, 'instrument_idx', 0))
                 period = getattr(note, 'period', '')
                 effective_sample, latched[channel] = self._resolve_effective_sample(
@@ -555,6 +557,7 @@ class MODSong(Song):
             for p in range(n_unique_patterns):
 
                 pat = Pattern(MODSong.ROWS, n_channels)
+                grid = pat.data
 
                 for r in range(MODSong.ROWS):
                     for c in range(n_channels):
@@ -567,7 +570,7 @@ class MODSong(Song):
 
                         # a full 4-byte slot in the current channel, e.g. "C-5 11 F06"
                         note_raw = bytes(data[1084 + idx:1084 + idx + 4]).ljust(4, b'\x00')  # past the end: empty
-                        pat.data[c][r] = MODSong._decode_cell(note_raw)
+                        grid[c][r] = MODSong._decode_cell(note_raw)
 
                 self.patterns.append(pat)
 
@@ -626,13 +629,14 @@ class MODSong(Song):
         self.patterns = []
         for p in range(n_patterns):
             pat = Pattern(MODSong.ROWS, 4)
+            grid = pat.data
             base = _stk.HEADER_SIZE + p * _stk.PATTERN_SIZE
             if base + _stk.PATTERN_SIZE > len(data):
                 self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
             for r in range(MODSong.ROWS):
                 for c in range(4):
                     cell = bytes(data[base + r * 16 + c * 4:base + r * 16 + c * 4 + 4]).ljust(4, b'\x00')
-                    pat.data[c][r] = MODSong._decode_cell(cell)
+                    grid[c][r] = MODSong._decode_cell(cell)
             self.patterns.append(pat)
 
     @property
