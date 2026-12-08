@@ -155,10 +155,16 @@ _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 
                       'okt': ''}
 
 
+# Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
+_FORMAT_ALIASES = {'stx': 'stm'}
+
+
 def _check_format(fmt: str) -> str:
     key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
+    key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
-        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'mtm', '669', 'digi' or 'okt').")
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', "
+                         "'digi' or 'okt').")
     return key
 
 
@@ -491,6 +497,7 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
     :param value: Effect parameter.
     :raises NotImplementedError: If the format has no such effect.
     """
+    fmt = _FORMAT_ALIASES.get(fmt, fmt)
     codes = EFFECT_CODES.get(fmt)
     if codes is None:
         raise ValueError(f"Unknown format {fmt!r} (expected one of {sorted(EFFECT_CODES)}).")

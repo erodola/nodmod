@@ -305,6 +305,12 @@ class OKTSong(MODSong):
 
     # Samples -----------------------------------------------------------------------
 
+    def _update_n_actual_samples(self) -> None:
+        for smp in self.samples:    # a sample put in by the shared MOD code plays on any channel (type 2)
+            if not hasattr(smp, 'sample_type'):
+                smp.sample_type = 2
+        super()._update_n_actual_samples()
+
     def set_sample_type(self, sample_idx: int, sample_type: int) -> None:
         """Set which channels a sample plays on: 0 split, 1 unsplit, 2 both."""
         self._check_range("sample type", sample_type, 0, 2)

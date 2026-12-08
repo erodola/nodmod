@@ -122,3 +122,15 @@ def test_limits(tmp_dir: str) -> None:
     with pytest.raises(ValueError):
         song.load_sample_from_raw(bytes(10), 2)        # 16-bit
         song.save(out)
+
+
+def test_effect_helpers_use_stm_commands() -> None:
+    from nodmod import decode_effect
+    song = _song()
+    song.set_note(0, 0, 0, 1, 'C-4', volume=40)
+    song.set_speed(0, 1, 0, 3)
+    song.set_pattern_break(0, 2, 5, 12)
+    song.scale_volume(1.5, sample=1)
+    assert_true(song.get_note_raw(0, 0, 1).effect == 'A30' and song.get_note_raw(0, 5, 2).effect == 'C12'
+                and song.get_note_raw(0, 0, 0).volume == 60, "as in STM")
+    assert_true(decode_effect('C12', song.file_extension).name == 'pattern_break', "decode_effect takes 'stx'")

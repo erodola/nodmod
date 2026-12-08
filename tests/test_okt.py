@@ -180,3 +180,12 @@ def test_samples_and_rows_past_mod_limits() -> None:
                 "sample 36 on row 100")
     song.clear_channel(3)
     assert_true(song.get_note_raw(0, 100, 3).is_empty(), "cleared to the last row")
+
+
+def test_samples_from_shared_code_get_a_type(tmp_dir: str) -> None:
+    song = OKTSong()
+    idx, _ = song.load_sample_from_raw([0.5, -0.5] * 10, sample_idx=3)
+    assert_true(song.get_sample(idx).sample_type == 2, "plays on any channel")
+    out = os.path.join(tmp_dir, "a.okt")
+    song.save(out)
+    assert_true(load_song(out).diff(song) == [], "same song")

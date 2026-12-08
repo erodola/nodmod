@@ -87,7 +87,7 @@ def _where(cells: list[tuple[int, int, int]]) -> str:
 def scale_tempo(song, factor: float) -> list[str]:
     """See ``Song.scale_tempo``."""
     factor = check_factor(factor, "tempo", allow_zero=False)
-    fmt = song.file_extension
+    fmt = song._effect_format
     song._check_tempo_scalable()
     notes: list[str] = []
     before = song.get_song_duration()
@@ -150,7 +150,7 @@ class _Volumes:
 
     def __init__(self, song):
         self.song = song
-        self.fmt = song.file_extension
+        self.fmt = song._effect_format
 
     def key(self, instrument: int, period: str | None):
         """The sample a note of ``instrument`` at ``period`` plays (a key ``sample_of`` takes), or None."""
@@ -257,7 +257,7 @@ def _volumes_for(song) -> _Volumes:
     kind = getattr(song, '_VOLUMES', None)
     if kind is None:
         kind = {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes,
-                'okt': _OKTVolumes}.get(song.file_extension, _Volumes)
+                'okt': _OKTVolumes}.get(song._effect_format, _Volumes)
     return kind(song)
 
 
