@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-08
+
 ### Added
 
 - NumPy support for sample data (optional: `pip install nodmod[numpy]`): `sample.to_numpy(normalized=True, dtype=None, right=False)` and `nodmod.pcm.pcm_to_numpy`; `set_sample_pcm`, `as_pcm` and `floats_to_pcm` take NumPy arrays and convert them without a Python loop, with the same rounding as plain floats (`int8` / `int16` arrays are integer samples, float arrays normalized ones).
