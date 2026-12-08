@@ -875,16 +875,16 @@ class MODSong(Song):
                  - the index of the added sample, from 1 to 31
                  - the corresponding sample object
         """
-        if sample_idx is not None and (sample_idx <= 0 or sample_idx > MODSong.SAMPLES):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-31).")
+        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
         
         if sample_idx is None:
-            for i in range(MODSong.SAMPLES):
+            for i in range(self.SAMPLES):
                 if len(self.samples[i].waveform) == 0:
                     sample_idx = i + 1
                     break
             if sample_idx is None:
-                raise ValueError("No empty sample slots available (1-31 are full).")
+                raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
 
         pydub = _require_pydub()
         audio = pydub.AudioSegment.from_wav(fname).set_channels(1).set_frame_rate(self.NTSC_SR)
@@ -917,16 +917,16 @@ class MODSong(Song):
                  - the index of the added sample, from 1 to 31
                  - the corresponding sample object
         """
-        if sample_idx is not None and (sample_idx <= 0 or sample_idx > MODSong.SAMPLES):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-31).")
+        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
         
         if sample_idx is None:
-            for i in range(MODSong.SAMPLES):
+            for i in range(self.SAMPLES):
                 if len(self.samples[i].waveform) == 0:
                     sample_idx = i + 1
                     break
             if sample_idx is None:
-                raise ValueError("No empty sample slots available (1-31 are full).")
+                raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
 
         self.samples[sample_idx - 1] = Sample()  # reset all attributes
 
@@ -1148,8 +1148,8 @@ class MODSong(Song):
         :param period: Note text used as the playback reference pitch.
         :return: The sample duration in seconds.
         """
-        if sample_idx <= 0 or sample_idx > MODSong.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-31).")
+        if sample_idx <= 0 or sample_idx > self.SAMPLES:
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
 
         smp = self.samples[sample_idx - 1]
 
@@ -1175,8 +1175,8 @@ class MODSong(Song):
         :param force_sample_rate: Optional output WAV rate to resample to.
         :return: None.
         """
-        if sample_idx <= 0 or sample_idx > MODSong.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-31).")
+        if sample_idx <= 0 or sample_idx > self.SAMPLES:
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
 
         smp = self.samples[sample_idx - 1]
 
@@ -1188,7 +1188,7 @@ class MODSong(Song):
         
         audio = pydub.AudioSegment(
             data=smp.waveform.tobytes(),
-            sample_width=1,
+            sample_width=smp.waveform.itemsize,
             frame_rate=effective_sample_rate,
             channels=1
         )
@@ -1206,8 +1206,8 @@ class MODSong(Song):
         :param sample_idx: The sample index to retrieve, 1 to 31.
         :return: The sample object.
         """
-        if sample_idx <= 0 or sample_idx > MODSong.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-31).")
+        if sample_idx <= 0 or sample_idx > self.SAMPLES:
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
 
         return self.samples[sample_idx - 1]
 
@@ -1225,8 +1225,8 @@ class MODSong(Song):
         """
         Replaces the sample at the given index.
         """
-        if sample_idx <= 0 or sample_idx > MODSong.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-31).")
+        if sample_idx <= 0 or sample_idx > self.SAMPLES:
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
         self.samples[sample_idx - 1] = sample
         self._update_n_actual_samples()
 
@@ -1240,10 +1240,10 @@ class MODSong(Song):
         :return: The destination 1-based sample index.
         """
         self._check_same_format(src, 'copy_sample_from')
-        if src_sample_idx <= 0 or src_sample_idx > MODSong.SAMPLES:
-            raise IndexError(f"Invalid source sample index {src_sample_idx} (expected 1-31).")
-        if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > MODSong.SAMPLES):
-            raise IndexError(f"Invalid destination sample index {dst_sample_idx} (expected 1-31).")
+        if src_sample_idx <= 0 or src_sample_idx > self.SAMPLES:
+            raise IndexError(f"Invalid source sample index {src_sample_idx} (expected 1-{self.SAMPLES}).")
+        if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > self.SAMPLES):
+            raise IndexError(f"Invalid destination sample index {dst_sample_idx} (expected 1-{self.SAMPLES}).")
 
         src_smp = src.samples[src_sample_idx - 1]
         new_smp = Sample()
@@ -1256,7 +1256,7 @@ class MODSong(Song):
         new_smp.tune = src_smp.tune
 
         if dst_sample_idx is None:
-            for i in range(MODSong.SAMPLES):
+            for i in range(self.SAMPLES):
                 if len(self.samples[i].waveform) == 0:
                     dst_sample_idx = i + 1
                     break
@@ -1290,8 +1290,8 @@ class MODSong(Song):
         :param sample_idx: The sample index to remove, 1 to 31.
         :return: None.
         """
-        if sample_idx <= 0 or sample_idx > MODSong.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-31).")
+        if sample_idx <= 0 or sample_idx > self.SAMPLES:
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
 
         self.samples[sample_idx - 1] = Sample()
         self._update_n_actual_samples()
@@ -1304,10 +1304,10 @@ class MODSong(Song):
         :param sample_idx: The sample index to be kept, 1 to 31.
         :return: None.
         """
-        if sample_idx <= 0 or sample_idx > MODSong.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-31).")
+        if sample_idx <= 0 or sample_idx > self.SAMPLES:
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
 
-        for s in range(MODSong.SAMPLES):
+        for s in range(self.SAMPLES):
             if s + 1 != sample_idx:
                 self.samples[s] = Sample()
         self._update_n_actual_samples()
@@ -1319,7 +1319,7 @@ class MODSong(Song):
         stored pattern names it (call ``remove_unused_patterns()`` first to count
         only the patterns the song plays).
         """
-        used = self._note_numbers_used(MODSong.SAMPLES)
+        used = self._note_numbers_used(self.SAMPLES)
         self.samples, mapping = self._compact_note_slots(self.samples, used, Sample)
         self._renumber_notes(mapping)
         self._update_n_actual_samples()
@@ -1519,7 +1519,7 @@ class MODSong(Song):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
 
         p = self.pattern_seq[sequence_idx]
-        for r in range(MODSong.ROWS):
+        for r in range(self.patterns[p].n_rows):
             for c in range(self.n_channels):
                 self.patterns[p].data[c][r] = Note()
         self._on_mutation()
@@ -1690,7 +1690,7 @@ class MODSong(Song):
 
         unrolled_data = [[] for _ in range(self.n_channels)]
 
-        for r in range(MODSong.ROWS):
+        for r in range(len(data[0]) if data else 0):
 
             interrupt = False  # if true, the pattern is cut short by Bxx or Dxx effects
 
@@ -1788,7 +1788,7 @@ class MODSong(Song):
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
 
         for p in range(len(self.patterns)):
-            for r in range(MODSong.ROWS):
+            for r in range(self.patterns[p].n_rows):
                 self.patterns[p].data[channel][r] = Note()
         self._on_mutation()
 
@@ -1866,16 +1866,17 @@ class MODSong(Song):
         Raw sample values are the exact MOD cell sample nibble (`00..31`).
         Use this accessor when byte-level fidelity is required.
         """
-        if row < 0 or row >= MODSong.ROWS:
-            raise IndexError(f"Invalid row index {row} (expected 0-63).")
+        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
+            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+
+        pat = self.patterns[self.pattern_seq[sequence_idx]]
+        if row < 0 or row >= pat.n_rows:
+            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
 
         if channel < 0 or channel >= self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
 
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        return self.patterns[self.pattern_seq[sequence_idx]].data[channel][row]
+        return pat.data[channel][row]
 
     def get_note(self, sequence_idx: int, row: int, channel: int, *, resolved: bool = True) -> Note:
         """Return a MOD note cell with raw or effective sample semantics.

@@ -1,7 +1,7 @@
 """MultiTracker (MTM) modules: load, edit, save, and time them as OpenMPT plays them.
 
-MTM is a multi-channel ProTracker variant: up to 32 channels, 31 samples and
-ProTracker's effects (``0xy``-``Fxx``). ``MTMSong`` is a :class:`MODSong` with
+MTM is a multi-channel ProTracker variant: up to 32 channels, 63 samples (8- or
+16-bit), patterns of 1-64 rows and ProTracker's effects (``0xy``-``Fxx``). ``MTMSong`` is a :class:`MODSong` with
 MTM's file layout, so cells, samples and the editing API work the same way.
 What differs:
 
@@ -15,7 +15,12 @@ What differs:
   kinds and never on the same row (other players of the time did not), and so
   does nodmod's timing.
 - The song message (``message``) is kept, in lines of up to 39 characters.
-- Patterns are stored as shared 64-row tracks; saving stores each distinct track once.
+- Patterns are stored as shared tracks; saving stores each distinct track once.
+  Every pattern has the same number of rows (``rows_per_pattern``, 64 in files
+  MultiTracker writes; :meth:`MTMSong.set_rows_per_pattern` changes it).
+- Samples are 8-bit, or 16-bit (``array('h')`` waveforms), as OpenMPT reads
+  the sample attribute's bit 0. Cells name samples 1-63; sample headers past
+  the 63rd (which no cell can play) are kept as they are.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ import array
 import copy
 import functools
 import struct
+import sys
 
 from .modsong import MODSong
 from .playback import TimingSetup
@@ -34,7 +40,7 @@ __all__ = ['MTMSong']
 
 _HEADER_SIZE = 66
 _SAMPLE_HEADER_SIZE = 37
-_TRACK_SIZE = 192          # 64 rows of 3 bytes
+_TRACK_SIZE = 192          # 64 rows of 3 bytes (shorter patterns read the first rows)
 _LINE = 40                 # song message: 39 characters and a NUL per line
 _FIRST_NOTE = 37           # note 1 is C#3 (note index 37)
 _LAST_NOTE = 99            # note 63 is D#8
@@ -54,17 +60,12 @@ def mtm_header_problem(data: bytes) -> str | None:
         return f"{last_order + 1} orders (at most 128)"
     if not 1 <= n_channels <= 32:
         return f"{n_channels} channels (expected 1-32)"
-    if rows not in (0, 64):
-        return f"patterns of {rows} rows (nodmod supports MultiTracker's 64)"
-    if n_samples > 31:
-        return f"{n_samples} samples (nodmod supports up to 31)"
+    if rows > 64:
+        return f"patterns of {rows} rows (at most 64)"
     needed = (_HEADER_SIZE + _SAMPLE_HEADER_SIZE * n_samples + 128 + _TRACK_SIZE * n_tracks
               + 64 * (last_pattern + 1) + comment_size)
     if len(data) < needed:
         return "the file ends before its sample data"
-    for idx in range(n_samples):
-        if data[_HEADER_SIZE + _SAMPLE_HEADER_SIZE * idx + 36] & 0x01:
-            return f"sample {idx + 1} is 16-bit (nodmod supports 8-bit MTM samples)"
     return None
 
 
@@ -94,10 +95,37 @@ def _signed_finetune(nibble: int) -> int:
     return nibble - 16 if nibble >= 8 else nibble
 
 
+def _decode_pcm(raw: bytes, wide: bool) -> array.array:
+    """Unsigned 8-bit, or unsigned 16-bit little-endian, sample data as signed values."""
+    if not wide:
+        return array.array('b', raw.translate(_SIGN_FLIP))
+    data = bytearray(raw)
+    data[1::2] = data[1::2].translate(_SIGN_FLIP)
+    pcm = array.array('h')
+    pcm.frombytes(bytes(data))
+    if sys.byteorder == 'big':
+        pcm.byteswap()
+    return pcm
+
+
+def _encode_pcm(waveform: array.array) -> bytes:
+    """Signed sample values as MTM stores them (unsigned; 16-bit little-endian)."""
+    if waveform.typecode != 'h':
+        return bytes(array.array('b', waveform)).translate(_SIGN_FLIP)
+    pcm = array.array('h', waveform)
+    if sys.byteorder == 'big':
+        pcm.byteswap()
+    data = bytearray(pcm.tobytes())
+    data[1::2] = data[1::2].translate(_SIGN_FLIP)
+    return bytes(data)
+
+
 class MTMSong(MODSong):
     """A MultiTracker module (``.mtm``). See the module docstring for how it differs from MOD."""
 
     _NOTE_OCTAVES = (3, 8)
+    _CELL_INSTRUMENT_MAX = 63
+    SAMPLES = 63
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'EE'})
     MAX_SAMPLE_BYTES = 0xFFFFFFFF
     MAX_PATTERNS = 256
@@ -114,6 +142,8 @@ class MTMSong(MODSong):
         self._order_raw = b''
         self._message_raw = b''
         self._n_sample_headers = 31
+        self._extra_samples: list[tuple[bytes, bytes]] = []   # headers past the 63rd, and their data
+        self.samples = [Sample() for _ in range(self.SAMPLES)]
 
     @property
     def file_extension(self) -> str:
@@ -179,7 +209,46 @@ class MTMSong(MODSong):
     def add_pattern(self) -> int:
         if len(self.patterns) >= self.MAX_PATTERNS:
             raise ValueError(f"MTM files hold at most {self.MAX_PATTERNS} patterns.")
-        return super().add_pattern()
+        rows = self.rows_per_pattern
+        index = super().add_pattern()
+        if rows != 64:
+            self.patterns[index] = Pattern(n_rows=rows, n_channels=self.n_channels)
+        return index
+
+    @property
+    def rows_per_pattern(self) -> int:
+        """The number of rows of every pattern (1-64; MultiTracker writes 64)."""
+        return self.patterns[0].n_rows if self.patterns else 64
+
+    def set_rows_per_pattern(self, n_rows: int) -> None:
+        """Give every pattern ``n_rows`` rows (1-64), cutting rows off the end or adding empty ones.
+
+        MTM files store one row count for all patterns; MultiTracker itself
+        writes 64, and OpenMPT plays other counts.
+        """
+        self._check_range("rows per pattern", n_rows, 1, 64)
+        for pat in self.patterns:
+            for column in pat.data:
+                del column[n_rows:]
+                column.extend(Note() for _ in range(n_rows - len(column)))
+            pat.n_rows = n_rows
+        self._on_mutation()
+
+    def resize_pattern(self, pattern: int, n_rows: int) -> None:
+        """MTM patterns all have the same length: refused unless ``n_rows`` is it (see :meth:`set_rows_per_pattern`)."""
+        if n_rows != self.rows_per_pattern:
+            raise ValueError(f"MTM patterns all have {self.rows_per_pattern} rows; "
+                             "use set_rows_per_pattern to change them all.")
+
+    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
+        """Replace a sample's data, 8-bit or 16-bit (``sample_width`` 1 or 2; see :meth:`MODSong.set_sample_pcm`)."""
+        target = self.get_sample(sample_idx)
+        target.is_16bit = target.waveform.typecode == 'h'   # lets the shared code take 16-bit data
+        try:
+            super().set_sample_pcm(sample_idx, pcm, sample_width=sample_width)
+        finally:
+            for smp in (target, self.get_sample(sample_idx)):
+                smp.__dict__.pop('is_16bit', None)
 
     # Timing --------------------------------------------------------------------
 
@@ -336,10 +405,18 @@ class MTMSong(MODSong):
         pos = _HEADER_SIZE
         self.samples = [Sample() for _ in range(self.SAMPLES)]
         lengths = []
+        extra_headers = []
         for idx in range(n_samples):
-            lengths.append(self._read_sample_header(data, pos, self.samples[idx]))
+            if idx < self.SAMPLES:
+                lengths.append(self._read_sample_header(data, pos, self.samples[idx]))
+            else:   # no cell can name it: kept as stored
+                extra_headers.append(bytes(data[pos:pos + _SAMPLE_HEADER_SIZE]))
+                lengths.append(self._read_sample_header(data, pos, Sample()))
             pos += _SAMPLE_HEADER_SIZE
-        self._n_sample_headers = n_samples
+        self._n_sample_headers = min(n_samples, self.SAMPLES)
+        if extra_headers:
+            self.load_warnings.append(f"Samples {self.SAMPLES + 1}-{n_samples} cannot be played (cells name samples "
+                                      f"1-{self.SAMPLES}); they are kept as stored.")
 
         self._order_raw = bytes(data[pos:pos + 128])
         pos += 128
@@ -352,6 +429,7 @@ class MTMSong(MODSong):
                 continue
             seq.append(order)
 
+        n_rows = self._rows_byte or 64
         tracks_at = pos
         pos += _TRACK_SIZE * n_tracks
         decoded: dict[int, list[tuple[str, int, str]]] = {}
@@ -359,14 +437,14 @@ class MTMSong(MODSong):
         for p_idx in range(last_pattern + 1):
             table = struct.unpack_from('<32H', data, pos)
             pos += 64
-            pat = Pattern(n_rows=64, n_channels=n_channels)
+            pat = Pattern(n_rows=n_rows, n_channels=n_channels)
             for ch in range(n_channels):
                 track = table[ch]
                 if not 1 <= track <= n_tracks:
                     continue
                 rows = decoded.get(track)
                 if rows is None:
-                    rows = decoded[track] = self._decode_track(data, tracks_at + _TRACK_SIZE * (track - 1))
+                    rows = decoded[track] = self._decode_track(data, tracks_at + _TRACK_SIZE * (track - 1), n_rows)
                 column = pat.data[ch]
                 for row, (period, instrument, effect) in enumerate(rows):
                     if period or instrument or effect:
@@ -375,29 +453,32 @@ class MTMSong(MODSong):
         if any(order >= len(self.patterns) for order in seq):
             self.load_warnings.append("The order list names patterns the file does not store; they play as empty.")
             while len(self.patterns) <= max(seq):
-                self.patterns.append(Pattern(n_rows=64, n_channels=n_channels))
+                self.patterns.append(Pattern(n_rows=n_rows, n_channels=n_channels))
         self.pattern_seq = seq
 
         self._message_raw = bytes(data[pos:pos + comment_size])
         self.message = self._decode_message(self._message_raw)
         pos += comment_size
 
-        for idx, length in enumerate(lengths):
+        self._extra_samples = []
+        for idx, (length, wide) in enumerate(lengths):
             # OpenMPT reads the samples one after another, and none of a sample of 2 bytes or less.
-            raw = data[pos:pos + length]
+            raw = bytes(data[pos:pos + length])
             pos += length
             if len(raw) < length:
                 self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; the missing part is silent.")
-                raw += bytes([0x80]) * (length - len(raw))
-            if length:
-                self.samples[idx].waveform = array.array('b', raw.translate(_SIGN_FLIP))
+                raw += (b'\x00\x80' if wide else b'\x80') * ((length - len(raw)) // (2 if wide else 1))
+            if idx >= self.SAMPLES:
+                self._extra_samples.append((extra_headers[idx - self.SAMPLES], raw))
+            elif length:
+                self.samples[idx].waveform = _decode_pcm(raw, wide)
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
             print('done.')
 
-    def _read_sample_header(self, data: bytes, pos: int, smp: Sample) -> int:
-        """Read one sample header into ``smp``; return the number of bytes of data OpenMPT reads for it."""
+    def _read_sample_header(self, data: bytes, pos: int, smp: Sample) -> tuple[int, bool]:
+        """Read one sample header into ``smp``; return the bytes of data OpenMPT reads for it, and if it is 16-bit."""
         name, length, loop_start, loop_end, finetune, volume, attribute = \
             struct.unpack_from('<22sIIIbBB', data, pos)
         smp.name = name.split(b'\x00', 1)[0].decode('latin-1')
@@ -405,25 +486,27 @@ class MTMSong(MODSong):
         smp._mtm_finetune = finetune     # MultiTracker stores -128..127; MOD's 0-15 nibble is the low bits
         smp.volume = min(volume, 64)
         smp._mtm_attribute = attribute
+        smp._mtm_length = length
+        wide = bool(attribute & 0x01)
         if length <= 2:
-            return 0
+            return 0, wide
         end = min(max(loop_end, 1) - 1, length)    # OpenMPT plays the loop one byte short of loop_end
         start = loop_start
         if start + 4 >= end:
             start = end = 0
         if end > 2:
+            if wide:   # 16-bit: lengths and loop points are in bytes
+                start, end = start // 2, end // 2
             smp.repeat_point, smp.repeat_len = start, end - start
         smp._mtm_loop = (loop_start, loop_end, smp.repeat_point, smp.repeat_len)
-        return length
+        return (length & ~1 if wide else length), wide
 
-    def _decode_track(self, data: bytes, pos: int) -> list[tuple[str, int, str]]:
+    def _decode_track(self, data: bytes, pos: int, n_rows: int = 64) -> list[tuple[str, int, str]]:
         rows = []
-        for row in range(64):
+        for row in range(n_rows):
             b0, b1, param = data[pos + 3 * row:pos + 3 * row + 3]
             note = b0 >> 2
             instrument = ((b0 & 0x03) << 4) | (b1 >> 4)
-            if instrument > self.SAMPLES:
-                instrument = 0  # MTM cells can name samples up to 63; files hold at most 31
             command = b1 & 0x0F
             effect = f"{command:X}{param:02X}" if command or param else ''
             rows.append((_note_name(note + 36) if note else '', instrument, effect))
@@ -473,7 +556,7 @@ class MTMSong(MODSong):
                     raise ValueError(f"{where}: effect {cell.effect!r}.")
                 command, param = int(parsed[0], 16), parsed[1]
             out += bytes([note << 2 | instrument >> 4, (instrument & 0x0F) << 4 | command, param])
-        return bytes(out)
+        return bytes(out).ljust(_TRACK_SIZE, b'\x00')
 
     def _orders_for_save(self) -> bytes:
         seq = list(self.pattern_seq)
@@ -487,17 +570,25 @@ class MTMSong(MODSong):
         return bytes(seq) + bytes(128 - len(seq))
 
     def _encode_sample_header(self, smp: Sample, length: int) -> bytes:
+        """The header of a sample whose stored data is ``length`` bytes."""
+        wide = smp.waveform.typecode == 'h'
+        width = 2 if wide else 1
+        frames = length // width
         loop = getattr(smp, '_mtm_loop', None)
-        if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and length == len(smp.waveform):
+        stored = getattr(smp, '_mtm_length', None)
+        unchanged = (stored is not None and (stored & ~1 if wide else stored) == length
+                     and bool(getattr(smp, '_mtm_attribute', 0) & 0x01) == wide)
+        if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and unchanged:
             loop_start, loop_end = loop[:2]
-        elif smp.repeat_len > 2 and smp.repeat_point + smp.repeat_len <= length:
-            loop_start, loop_end = smp.repeat_point, smp.repeat_point + smp.repeat_len + 1
+            length = stored         # a 16-bit sample of odd length: OpenMPT reads one byte less
+        elif smp.repeat_len > 2 and smp.repeat_point + smp.repeat_len <= frames:
+            loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width + 1
         else:
             loop_start = loop_end = 0
         finetune = getattr(smp, '_mtm_finetune', None)
         if finetune is None or finetune & 0x0F != smp.finetune:
             finetune = _signed_finetune(smp.finetune & 0x0F)
-        attribute = getattr(smp, '_mtm_attribute', 0) & ~0x01
+        attribute = getattr(smp, '_mtm_attribute', 0) & ~0x01 | int(wide)
         return (_encode_name(smp.name, 22)
                 + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, max(0, min(64, smp.volume)), attribute))
 
@@ -520,10 +611,13 @@ class MTMSong(MODSong):
         tracks = bytearray()
         tables = bytearray()
         empty = bytes(_TRACK_SIZE)
+        n_rows = self.rows_per_pattern
+        if not 1 <= n_rows <= 64:
+            raise ValueError(f"MTM patterns have 1-64 rows ({n_rows}).")
         for p_idx, pat in enumerate(self.patterns):
-            if pat.n_rows != 64 or pat.n_channels != n_channels:
+            if pat.n_rows != n_rows or pat.n_channels != n_channels:
                 raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; "
-                                 f"MTM patterns are 64 x {n_channels}.")
+                                 f"MTM patterns all have the same size ({n_rows} x {n_channels}).")
             numbers = []
             for ch in range(n_channels):
                 track = self._encode_track(pat, ch, p_idx)
@@ -541,20 +635,30 @@ class MTMSong(MODSong):
 
         message = self._message_raw if self.message == self._decode_message(self._message_raw) \
             else self._encode_message(self.message)
-        n_headers = max([self._n_sample_headers]
-                        + [idx + 1 for idx, smp in enumerate(self.samples) if len(smp.waveform)])
+        extra = self._extra_samples
+        n_headers = self.SAMPLES if extra else max(
+            [self._n_sample_headers] + [idx + 1 for idx, smp in enumerate(self.samples) if len(smp.waveform)])
         sample_headers = bytearray()
         sample_data = bytearray()
         for smp in self.samples[:n_headers]:
-            data = bytes(array.array('b', smp.waveform)) if len(smp.waveform) > 2 else b''
+            data = _encode_pcm(smp.waveform)
+            if len(data) <= 2:
+                data = b''      # players read no data for a sample of 2 bytes or less
             sample_headers += self._encode_sample_header(smp, len(data))
-            sample_data += data.translate(_SIGN_FLIP)
+            sample_data += data
+        for header, data in extra:
+            sample_headers += header
+            sample_data += data
+        n_headers += len(extra)
+        if n_headers > 255:
+            raise ValueError(f"MTM files hold at most 255 sample headers ({n_headers}).")
+        rows_byte = self._rows_byte if (self._rows_byte or 64) == n_rows else n_rows
 
         out = bytearray(b'MTM')
         out.append(self.version & 0xFF)
         out += self.songname.encode('latin-1', errors='replace')[:20].ljust(20, b'\x00')
         out += struct.pack('<HBBHBBBB', len(track_numbers), len(self.patterns) - 1, len(self.pattern_seq) - 1,
-                           len(message), n_headers, self._attribute, self._rows_byte, n_channels)
+                           len(message), n_headers, self._attribute, rows_byte, n_channels)
         out += bytes(p & 0xFF for p in self.channel_panning[:32])
         out += sample_headers + orders + tracks + tables + message + sample_data
         with open(fname, 'wb') as handle:

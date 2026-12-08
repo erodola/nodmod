@@ -169,3 +169,14 @@ def test_scale_volume() -> None:
     song.scale_volume(1.5, sample=1)
     effects = [song.get_note_raw(0, r, 0).effect for r in range(3)]
     assert_true(effects == ['V30', 'V66', 'C37'], f"volume and slide scaled, arpeggio untouched: {effects}")
+
+
+def test_samples_and_rows_past_mod_limits() -> None:
+    song = OKTSong()
+    song.resize_pattern(0, 128)
+    song.load_sample_from_raw([0.5, -0.5] * 10, sample_idx=36)
+    song.set_note(0, 3, 100, 36, 'C-5')
+    assert_true(song.get_note_raw(0, 100, 3).instrument_idx == 36 and song.get_sample(36).length == 20,
+                "sample 36 on row 100")
+    song.clear_channel(3)
+    assert_true(song.get_note_raw(0, 100, 3).is_empty(), "cleared to the last row")

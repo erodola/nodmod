@@ -237,10 +237,11 @@ Current STM scope (Scream Tracker 2):
 
 Current MTM scope (MultiTracker):
 
-- `MTMSong` is a `MODSong` with MTM's file layout: 1-32 channels, 31 8-bit samples, up to 256 patterns of 64 rows, notes `C#3`-`D#8` (OpenMPT's octave numbers, as in MOD), ProTracker's effects. Cells, samples and the editing API are MOD's; each channel also has a starting panning (`channel_panning`, 0-15; `set_default_channel_panning(ch, 0-255)`), and the song message is `message`. There is no restart position.
+- `MTMSong` is a `MODSong` with MTM's file layout: 1-32 channels, 63 samples (8- or 16-bit), up to 256 patterns of 1-64 rows, notes `C#3`-`D#8` (OpenMPT's octave numbers, as in MOD), ProTracker's effects. Cells, samples and the editing API are MOD's; each channel also has a starting panning (`channel_panning`, 0-15; `set_default_channel_panning(ch, 0-255)`), and the song message is `message`. There is no restart position.
 - MultiTracker does not play `8xx` (`set_panning` writes `E8x`), `E0x`, `E3x`, `E4x`, `E6x` pattern loops, `E7x` or `EFx`: they load and save, and the timing ignores them, as OpenMPT does. ProTracker's break-on-delayed-row and `Bxx`-after-`Dxx` quirks do not apply.
 - In MultiTracker, speed commands reset the tempo to 125 and tempo commands the speed to 6. OpenMPT plays a file that way when it has both kinds of command but never on the same row, and so does nodmod. `scale_tempo` first writes those implied commands out as `Fxx` (which plays the same), so they scale too.
-- Patterns are stored as 64-row tracks that patterns share; saving stores each distinct track once, so saved files are often smaller. Samples of 2 bytes or less are saved empty, as players read no data for them. 16-bit MTM samples (which no file tested uses) are rejected explicitly.
+- Patterns are stored as tracks that patterns share; saving stores each distinct track once, so saved files are often smaller. Every pattern has the same number of rows: `rows_per_pattern` (64 in files MultiTracker writes) and `set_rows_per_pattern(n)`, which resizes them all (`resize_pattern` is refused). Samples of 2 bytes or less are saved empty, as players read no data for them.
+- 16-bit samples load and save as `array('h')` waveforms (`set_sample_pcm` takes 8- or 16-bit data). Cells name samples 1-63; sample headers past the 63rd, which no cell can play, are kept as stored. No file tested uses these three variants; OpenMPT plays files nodmod writes with them the same way.
 
 Current 669 scope (Composer 669 and UNIS 669):
 
