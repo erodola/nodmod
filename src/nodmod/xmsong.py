@@ -145,6 +145,24 @@ class XMSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid default speed {speed} (expected 1-31).")
         self.default_speed = speed
 
+    @property
+    def initial_tempo(self) -> int:
+        """The starting tempo (``default_tempo``; the name S3M and IT use)."""
+        return self.default_tempo
+
+    @initial_tempo.setter
+    def initial_tempo(self, value: int) -> None:
+        self.default_tempo = value
+
+    def _volume_targets(self, sample, instrument) -> set:
+        if instrument is not None:
+            inst = self.get_instrument(instrument)
+            return {(instrument, s + 1) for s in range(len(inst.samples))}
+        if not (isinstance(sample, tuple) and len(sample) == 2):
+            raise TypeError("XM samples are (instrument, sample) pairs: give sample=(instrument, sample).")
+        self.get_sample(*sample)  # checks the numbers
+        return {tuple(sample)}
+
     def set_default_tempo(self, bpm: int) -> None:
         """Set the XM default tempo in BPM.
 
@@ -642,7 +660,7 @@ class XMSong(InstrumentMemoryMixin, Song):
 
     def _empty_pattern(self, n_rows: int) -> Pattern:
         """Return a pattern of empty XM cells with the song's channel count."""
-        return Pattern(n_rows, self.n_channels, XMNote)
+        return Pattern._from_cells(n_rows, self.n_channels, XMNote, {})   # the grid is built when first used
 
     @staticmethod
     def _padding_byte(field: bytes) -> int:
@@ -909,7 +927,8 @@ class XMSong(InstrumentMemoryMixin, Song):
                 # each pattern has a different size in bytes due to packing
                 pattern_data_size = int.from_bytes(pattern_data[cur_pat_idx+7:cur_pat_idx+9], byteorder='little', signed=False)
 
-                pat = self._empty_pattern(n_rows)
+                # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+                cells: dict[int, dict[int, XMNote]] = {}
                 chunk_start = cur_pat_idx + header_len  # longer headers: skip the extra bytes, as OpenMPT does
                 chunk_end = chunk_start + pattern_data_size
                 if chunk_end > len(pattern_data):
@@ -931,6 +950,9 @@ class XMSong(InstrumentMemoryMixin, Song):
                         packed_byte = next_byte()
                         if packed_byte & 0x80:
                             flags = packed_byte
+                            if not flags & 0x1F:
+                                pos += 1
+                                continue                  # an empty cell
                             pos += 1 + _FIELD_COUNT[flags & 0x1F]
                             note_byte = next_byte() if flags & 0x01 else None
                         else:
@@ -952,14 +974,10 @@ class XMSong(InstrumentMemoryMixin, Song):
                             # own writer do). Normalize to the canonical 3-char form, e.g. 'C00'.
                             effect = f"{effect}{get_efx_param(effect, 0)}"
 
-                        note = pat.data[c][r]
-                        note.instrument_idx = instrument
-                        note.period = period
-                        note.effect = effect
-                        note.vol_cmd = volume_cmd
-                        note.vol_val = volume_val
+                        if instrument or period or effect or volume_cmd:
+                            cells.setdefault(c, {})[r] = XMNote(instrument, period, effect, volume_cmd, volume_val)
 
-                self.patterns.append(pat)
+                self.patterns.append(Pattern._from_cells(n_rows, self.n_channels, XMNote, cells))
                 cur_pat_idx += header_len + pattern_data_size
 
             # ----------------------------
@@ -2241,9 +2259,14 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
-            data = pat.data
-            for channel in range(pat.n_channels):
-                effect = data[channel][row].effect
+            stored = pat._rows_of_cells()
+            if stored is not None:
+                cells = stored[row]                 # only the stored cells: the grid is not built
+            else:
+                data = pat.data
+                cells = [(channel, data[channel][row]) for channel in range(pat.n_channels)]
+            for channel, cell in cells:
+                effect = cell.effect
                 if effect:
                     parsed = parse(effect)
                     if parsed and parsed[0] in _TIMING_LETTERS:  # the only ones that affect timing

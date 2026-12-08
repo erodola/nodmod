@@ -1,0 +1,58 @@
+"""Loaded XM/S3M/IT patterns keep their stored cells until ``pattern.data`` is first used (#82)."""
+from __future__ import annotations
+
+import copy
+import os
+import pickle
+
+import pytest
+
+from nodmod import ITSong, load_song
+from nodmod.types import Pattern, S3MNote
+from .test_helpers import assert_true
+
+MUSIC = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'music')
+
+
+def _it_file(tmp_dir: str) -> str:
+    song = ITSong()
+    song.load_sample_from_raw([0.5, -0.5] * 50, 1)
+    song.set_note(0, 2, 0, 1, 'C-5')
+    song.set_effect(0, 3, 1, 'A04')
+    path = os.path.join(tmp_dir, 'a.it')
+    song.save(path)
+    return path
+
+
+@pytest.mark.parametrize('name', ['catch_22.xm', 'celestial_lullabye.s3m', None])
+def test_scans_do_not_build_grids_and_edits_still_work(name, tmp_dir: str) -> None:
+    path = os.path.join(MUSIC, name) if name else _it_file(tmp_dir)
+    song = load_song(path)
+    built = lambda: sum(1 for pat in song.patterns if pat._stored_cells() is None)  # noqa: E731
+    assert_true(built() == 0, "nothing built at load")
+    duration = song.get_song_duration()
+    song.get_used_samples()
+    assert_true(built() == 0, "lengths and used samples read the stored cells")
+    pat_idx = song.pattern_seq[0]
+    data = song.patterns[pat_idx].data
+    assert_true(len(data) == song.patterns[pat_idx].n_channels and built() == 1, "the grid is built when used")
+    clone = pickle.loads(pickle.dumps(song))
+    assert_true(clone.diff(song) == [] and copy.deepcopy(song).diff(song) == [], "pickle and deepcopy keep the cells")
+    assert_true(abs(clone.get_song_duration() - duration) < 1e-9, "same length")
+    song.set_effect(0, 0, 0, song.get_note_raw(0, 0, 0).effect or '')
+    out = os.path.join(tmp_dir, 'out' + os.path.splitext(path)[1])
+    song.save(out)
+    assert_true(load_song(out).diff(song) == [], "saved as edited")
+
+
+def test_pattern_cells_and_old_pickles() -> None:
+    a, b = S3MNote(1, 'C-5', 'A06'), S3MNote(2, 'D-5')
+    pat = Pattern._from_cells(4, 3, S3MNote, {2: {1: a}, 0: {1: b, 3: S3MNote(effect='C00')}})
+    rows = pat._rows_of_cells()
+    assert_true([c for c, _ in rows[1]] == [0, 2] and rows[0] == [], "rows list stored cells in channel order")
+    assert_true(pat.data[2][1] is a and pat.data[1][0].is_empty() and pat._rows_of_cells() is None, "grid built")
+    pat.data[1][2].effect = 'A03'
+    assert_true(pat.data[1][2].effect == 'A03', "edits stay")
+    old = Pattern.__new__(Pattern)
+    old.__setstate__({'n_rows': 1, 'n_channels': 1, 'data': [[S3MNote(effect='A01')]]})  # nodmod 1.1.1 pickle
+    assert_true(old.data[0][0].effect == 'A01', "old pickles load")

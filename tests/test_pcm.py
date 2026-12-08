@@ -9,6 +9,8 @@ import pytest
 from nodmod import ITSong, MODSong, S3MSong, XMSong, as_pcm, floats_to_pcm, load_song, pcm_to_floats
 from .test_helpers import assert_raises_msg, assert_true
 
+MUSIC = os.path.join(os.path.dirname(__file__), "..", "music")
+
 
 def test_conversions_are_exact_inverses() -> None:
     for typecode, lo, hi in (('b', -128, 127), ('h', -32768, 32767)):
@@ -116,3 +118,60 @@ def test_s3m_empty_slot_and_it_stereo() -> None:
     it.set_sample_pcm(idx, [0.0])
     assert_true(not it.get_sample(idx).is_stereo, "mono now")
     assert_raises_msg(ValueError, "mono", it.get_sample_pcm, idx, right=True)
+
+
+# NumPy (optional) ------------------------------------------------------------
+
+def test_numpy_round_trip_matches_the_pure_python_rules() -> None:
+    np = pytest.importorskip("numpy")
+    from nodmod import as_pcm, floats_to_pcm, pcm_to_floats, pcm_to_numpy
+    rng = np.random.default_rng(0)
+    values = np.concatenate([rng.uniform(-1.2, 1.2, 5000), np.arange(-256, 257) / 256, [0.5 / 128, -0.5 / 128]])
+    for width in (1, 2):
+        for dtype in (np.float64, np.float32):
+            got = as_pcm(values.astype(dtype), width)
+            want = floats_to_pcm(values.astype(dtype).tolist(), width)
+            assert_true(got == want, f"{width} {dtype}")
+        pcm = want
+        assert_true(as_pcm(pcm_to_numpy(pcm), width) == pcm, "exact round trip")
+        assert_true(pcm_to_numpy(pcm).tolist() == pcm_to_floats(pcm), "same floats")
+        raw = pcm_to_numpy(pcm, normalized=False)
+        assert_true(raw.dtype == (np.int8 if width == 1 else np.int16) and raw.tolist() == list(pcm), "integers")
+        assert_true(as_pcm(raw) == pcm and as_pcm(raw.astype(raw.dtype.newbyteorder('>'))) == pcm, "int arrays")
+
+
+def test_numpy_input_is_checked() -> None:
+    np = pytest.importorskip("numpy")
+    from nodmod import as_pcm
+    with pytest.raises(ValueError, match="one-dimensional"):
+        as_pcm(np.zeros((4, 2)), 1)
+    with pytest.raises(TypeError, match="int8 / int16"):
+        as_pcm(np.zeros(4, dtype=np.int32), 1)
+    with pytest.raises(ValueError, match="16-bit samples, not 8-bit"):
+        as_pcm(np.zeros(4, dtype=np.int16), 1)
+    with pytest.raises(ValueError, match="finite"):
+        as_pcm(np.array([0.0, np.nan]), 1)
+    with pytest.raises(ValueError, match="sample_width"):
+        as_pcm(np.zeros(4))
+
+
+def test_sample_to_numpy_and_set_sample_pcm_with_numpy() -> None:
+    np = pytest.importorskip("numpy")
+    from nodmod import ITSong
+    song = load_song(os.path.join(MUSIC, "spice_it_up.mod"))
+    smp = song.samples[0]
+    audio = smp.to_numpy()
+    assert_true(audio.dtype == np.float32 and len(audio) == smp.length, "float32, same length")
+    song.set_sample_pcm(1, audio * 0.5)
+    assert_true(song.samples[0].to_numpy(normalized=False).tolist()
+                == [min(127, max(-128, int(np.floor(v * 64 + 0.5)))) for v in audio.astype(np.float64)], "halved")
+    song.set_sample_pcm(2, np.arange(-5, 5, dtype=np.int8))
+    assert_true(list(song.samples[1].waveform) == list(range(-5, 5)), "int8 written as integers")
+    with pytest.raises(ValueError, match="8-bit"):
+        song.set_sample_pcm(2, np.zeros(4, dtype=np.int16))
+    it = ITSong()
+    idx = it.load_sample_from_raw(bytes(4), 1)
+    it.set_sample_pcm(idx, np.zeros(4, dtype=np.int16))
+    assert_true(it.samples[idx - 1].is_16bit, "int16 makes a 16-bit IT sample")
+    with pytest.raises(ValueError, match="mono"):
+        it.samples[0].to_numpy(right=True)

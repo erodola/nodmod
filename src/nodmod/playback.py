@@ -43,7 +43,11 @@ _TICK_SECONDS_AT_TEMPO_1 = 2.5
 class TimingSetup:
     """What :func:`simulate` needs to know about a song.
 
-    :param family: ``'mod'``, ``'xm'``, ``'s3m'`` or ``'it'``: whose rules apply.
+    :param family: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'`` or ``'mtm'``: whose rules apply
+        (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks).
+        For ``'stm'`` the commands are the ones OpenMPT plays after loading
+        the file: ``A`` (speed in the high nibble, tick length from the whole
+        byte), ``B`` (position jump) and ``C`` (break, row in hex).
     :param orders: The order list. Entries are pattern indices or
         :data:`ORDER_SKIP`; an index without a stored pattern is skipped too.
         It ends where playback wraps around (S3M/IT: before the first ``---``).
@@ -96,6 +100,25 @@ def tick_seconds(tempo: int) -> float:
     return _TICK_SECONDS_AT_TEMPO_1 / tempo
 
 
+_ST2_TEMPO_FACTOR = (140, 50, 25, 15, 10, 7, 6, 4, 3, 3, 2, 2, 2, 2, 1, 1)
+
+
+def st2_tempo(param: int) -> float:
+    """The tempo (BPM) Scream Tracker 2's ``Axy`` byte gives, as OpenMPT computes it (``ConvertST2Tempo``).
+
+    ST2 ties the tick length to the speed: it divides its mixing rate, 23863 Hz,
+    by ``50`` minus a factor of ``x`` times ``y``. ``A60`` is about 125 BPM.
+    """
+    rate = 23863
+    divisor = 50 - ((_ST2_TEMPO_FACTOR[param >> 4] * (param & 0x0F)) >> 4)
+    # In OpenMPT the rate is unsigned, so a negative divisor gives 0 samples, then 65536.
+    samples_per_tick = rate // divisor if divisor > 0 else 0
+    if samples_per_tick <= 0:
+        samples_per_tick += 65536
+    denominator = samples_per_tick * 2
+    return ((rate * 5 * 10000 + denominator // 2) // denominator) / 10000
+
+
 def _decimal_row(param: int) -> int:
     """Row number of a ``Dxx`` / S3M ``Cxx`` break: the two digits are read as decimal."""
     return (param >> 4) * 10 + (param & 0x0F)
@@ -109,10 +132,12 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
     if max_steps <= 0:
         raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
     family = setup.family
-    mod_like = family in ('mod', 'xm')       # ProTracker-style E-commands
+    mod_like = family in ('mod', 'xm', 'mtm')  # ProTracker-style E-commands
     orders = list(setup.orders)
     patterns = setup.patterns
     min_tempo, max_tempo = (1, 255) if mod_like else (32, 255)
+    if family == 'stm':
+        min_tempo, max_tempo = 0, 1 << 30   # Scream Tracker 2 tempos are not limited
 
     def playable(order_idx: int) -> bool:
         pat_idx = orders[order_idx]
@@ -133,6 +158,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
     cmd_ex_memory = [0] * n_ch     # S00 repeats the channel's last Sxx
     loop_start = [0] * n_ch
     loop_count = [0] * n_ch
+    loops_key: tuple = ()          # the running pattern loops, part of a row's state (() if none)
+    seconds_at: dict[int, float] = {}   # tick_duration per tempo, for rows with one tempo
     next_pattern_start_row = 0     # FT2 E60 quirk (XM)
     visited: set[tuple] = set()
     elapsed = 0.0
@@ -155,7 +182,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
         if row >= n_rows:
             row = 0
 
-        key = (order_idx, row, ignore_row, tuple(loop_count) if any(loop_count) else ())
+        key = (order_idx, row, ignore_row, loops_key)
         if key in visited:
             return
         visited.add(key)
@@ -175,7 +202,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
             order_idx, row = next_order, next_row
             continue
 
-        commands = list(setup.commands(pat, row))
+        commands = setup.commands(pat, row)
 
         # First pass: speed and delays decide how many ticks the row lasts.
         row_delay = None          # extra repeats of the row
@@ -191,6 +218,11 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                 elif letter == 'E' and param >> 4 == 0xE:
                     row_delay = param & 0x0F          # the rightmost EEx wins
             elif letter == 'A':
+                if family == 'stm':
+                    if param:
+                        speed = max(param >> 4, 1)
+                        resolved.append((channel, 'T', st2_tempo(param)))
+                    continue
                 if param:
                     speed = param
                 continue
@@ -214,11 +246,11 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
         for channel, letter, param in resolved:
             if letter == 'B':
                 next_pattern_start_row = 0
-                if mod_like and break_row is not None:
+                if family in ('mod', 'xm') and break_row is not None:
                     break_row = 0                    # Bxx after Dxx: FT2/ProTracker go to row 0
                 jump_order = param
             elif letter == ('D' if mod_like else 'C'):
-                row_target = param if family == 'it' else _decimal_row(param)
+                row_target = param if family in ('it', 'stm') else _decimal_row(param)
                 if family == 's3m' and row_target >= 64:
                     continue                         # ST3 ignores invalid breaks
                 next_pattern_start_row = 0
@@ -234,6 +266,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                 tempo_cmds.append(('set', param) if param >= min_tempo else ('slide', param))
             elif (mod_like and letter == 'E' and param >> 4 == 0x6) or (not mod_like and letter == 'S' and param >> 4 == 0xB):
                 target = _pattern_loop(family, channel, row, param & 0x0F, loop_start, loop_count)
+                loops_key = tuple(loop_count) if any(loop_count) else ()
                 if target is None:
                     continue
                 next_pattern_start_row = target      # FT2 E60 quirk
@@ -245,20 +278,29 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
 
         ticks_per_repeat = speed + fine_delay
         n_ticks = ticks_per_repeat * (1 + (row_delay or 0))
-        tick_tempos = _row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds, min_tempo, max_tempo,
-                                  setup.tempo_slide_per_tick)
-        row_tempo = tick_tempos[0] if tick_tempos else tempo
-        if tick_tempos:
-            tempo = tick_tempos[-1]
         start = elapsed
-        if tick_tempos and tick_tempos[0] == tick_tempos[-1] and tick_tempos.count(tick_tempos[0]) == len(tick_tempos):
-            # One tempo for the whole row: the same additions, with one tick_duration call.
-            seconds = tick_duration(tick_tempos[0])
-            for _ in tick_tempos:
+        if not tempo_cmds:
+            # No tempo command: every tick at the current tempo (what _row_tempos returns), one addition each.
+            row_tempo = tempo
+            seconds = seconds_at.get(tempo)
+            if seconds is None:
+                seconds = seconds_at[tempo] = tick_duration(tempo)
+            for _ in range(n_ticks):
                 elapsed += seconds
         else:
-            for tick_tempo in tick_tempos:
-                elapsed += tick_duration(tick_tempo)
+            tick_tempos = _row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds, min_tempo, max_tempo,
+                                      setup.tempo_slide_per_tick)
+            row_tempo = tick_tempos[0] if tick_tempos else tempo
+            if tick_tempos:
+                tempo = tick_tempos[-1]
+            if tick_tempos and tick_tempos.count(tick_tempos[0]) == len(tick_tempos):
+                # One tempo for the whole row: the same additions, with one tick_duration call.
+                seconds = tick_duration(tick_tempos[0])
+                for _ in tick_tempos:
+                    elapsed += seconds
+            else:
+                for tick_tempo in tick_tempos:
+                    elapsed += tick_duration(tick_tempo)
         yield PlayedRow(order_idx, seq_of_order[order_idx], pat_idx, row, start, elapsed, speed, row_tempo, jumped)
 
         # Decide where to go next (OpenMPT's HandleNextRow).
@@ -273,6 +315,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                 jump_order = restart
             if family == 's3m' and jump_order != order_idx:
                 loop_count[:] = [0] * n_ch       # ST3 forgets running loops when leaving the pattern
+                loops_key = ()
             next_order, next_row = jump_order, break_row
             break_to_row = True
         elif do_loop:

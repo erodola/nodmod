@@ -6,7 +6,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M%20%7C%20IT-4c8bf5)](https://github.com/erodola/nodmod)
+[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M%20%7C%20IT%20%7C%20STM%20%7C%20MTM-4c8bf5)](https://github.com/erodola/nodmod)
 
 NodMOD is a Python library for reading, editing, and writing tracker modules.
 
@@ -16,20 +16,23 @@ It currently focuses on these classic formats:
 - XM
 - S3M
 - IT
+- STM (Scream Tracker 2)
+- MTM (MultiTracker)
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk.
 
 ## What It Does
 
-- Load MOD, XM, S3M, and IT files (including IT compressed and stereo samples)
-- Save edited or newly created MOD, XM, S3M, and IT files
+- Load MOD, XM, S3M, IT, STM and MTM files (including IT compressed and stereo samples)
+- Save edited or newly created MOD, XM, S3M, IT, STM and MTM files
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
 - Import and export WAV samples at their original pitch (every format; IT keeps stereo), and replace a sample's audio in place (`replace_sample`)
-- Read and write sample data as integers or normalized floats, the same way in every format and without NumPy (`get_sample_pcm`, `set_sample_pcm`)
+- Read and write sample data as integers or normalized floats, the same way in every format, with NumPy arrays or without NumPy (`get_sample_pcm`, `set_sample_pcm`, `sample.to_numpy()`)
 - Remove unused patterns, instruments and samples, renumbering everything that refers to them
 - Compare two songs field by field and cell by cell (`diff`)
+- Make a sample, instrument or channel louder or quieter, or the whole song faster or slower (`scale_volume`, `scale_tempo`)
 - Mute a channel without deleting its notes, in every format (`set_channel_enabled`)
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations, matching OpenMPT
@@ -74,7 +77,7 @@ uv pip install -e .
 ```python
 from nodmod import load_song
 
-song = load_song("music/spice_it_up.mod")   # MOD, XM, S3M or IT, detected from the file
+song = load_song("music/spice_it_up.mod")   # MOD, XM, S3M, IT, STM or MTM, detected from the file
 print(song.songname, song.get_song_duration())
 
 # Channels and rows are 0-based. Remove the notes of channels 2 and 3, keeping
@@ -170,6 +173,8 @@ At a high level, the library exposes a small set of central objects:
 - `XMSong` for XM modules
 - `S3MSong` for S3M modules
 - `ITSong` for IT modules
+- `STMSong` for Scream Tracker 2 modules (an `S3MSong` with STM's limits)
+- `MTMSong` for MultiTracker modules (a `MODSong` with MTM's layout)
 - `Pattern` for pattern data
 - `Note`, `XMNote`, `S3MNote`, and `ITNote` for note cells
 - `Sample`, `XMSample`, `S3MSample`, and `ITSample` for waveform data
@@ -216,6 +221,21 @@ Current IT scope:
 - As in Impulse Tracker, a cell whose instrument maps its note to no sample is ignored, effects included. Effect command bytes past `Z` (meaningless in IT, but stored by some trackers) load as private-use characters (`U+E000` + command) so they save unchanged.
 - ADPCM-compressed samples (a rare ModPlug extension) are rejected explicitly.
 
+Current STM scope (Scream Tracker 2):
+
+- `STMSong` is an `S3MSong` with Scream Tracker 2's limits: 4 channels, 31 8-bit samples, up to 64 patterns of 64 rows, notes `C-0`-`B-5`, effects `A`-`J` (S3M's letters; `K`-`O` load and save but do nothing). Cells, samples and the editing API are S3M's; adding channels, panning and 16-bit samples are refused (`load_sample` reduces a 16-bit WAV to 8 bits).
+- `Axy` sets both the speed (`x`) and the tick length, which Scream Tracker 2 works out from both digits (`A60`, the default, plays at about 125 BPM; `nodmod.playback.st2_tempo(0x60)` gives the tempo). There is no tempo command: `set_tempo`, `set_default_tempo` and `scale_tempo` raise `NotImplementedError`; `set_speed(..., ticks)` writes `Ax0` and `set_default_speed` changes the header's `tempo_byte`.
+- Files from Scream Tracker 2.0-2.1 (`version_minor` below 21) store `Axy` and `tempo_byte` as decimal digits; cells keep the stored byte, and the helpers write it the way the file's version reads it.
+- `Bxx` jumps when the pattern ends (or at the pattern's first `Cxx` break), not at once, as OpenMPT plays STM files.
+- STX files (Scream Tracker Music Interface Kit) are rejected with a message saying so.
+
+Current MTM scope (MultiTracker):
+
+- `MTMSong` is a `MODSong` with MTM's file layout: 1-32 channels, 31 8-bit samples, up to 256 patterns of 64 rows, notes `C#3`-`D#8` (OpenMPT's octave numbers, as in MOD), ProTracker's effects. Cells, samples and the editing API are MOD's; each channel also has a starting panning (`channel_panning`, 0-15; `set_default_channel_panning(ch, 0-255)`), and the song message is `message`. There is no restart position.
+- MultiTracker does not play `8xx` (`set_panning` writes `E8x`), `E0x`, `E3x`, `E4x`, `E6x` pattern loops, `E7x` or `EFx`: they load and save, and the timing ignores them, as OpenMPT does. ProTracker's break-on-delayed-row and `Bxx`-after-`Dxx` quirks do not apply.
+- In MultiTracker, speed commands reset the tempo to 125 and tempo commands the speed to 6. OpenMPT plays a file that way when it has both kinds of command but never on the same row, and so does nodmod. `scale_tempo` first writes those implied commands out as `Fxx` (which plays the same), so they scale too.
+- Patterns are stored as 64-row tracks that patterns share; saving stores each distinct track once, so saved files are often smaller. Samples of 2 bytes or less are saved empty, as players read no data for them. 16-bit MTM samples (which no file tested uses) are rejected explicitly.
+
 For most day-to-day use, the practical rule is simple: sequence positions, rows, and channels behave like normal Python indices, while tracker sample and instrument slots follow tracker conventions.
 
 ## Playback Timing
@@ -227,20 +247,22 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 
 `iter_playback_rows()` yields one view per played row with `sequence_idx`, `pattern_idx`, `row`, start and end time, `speed` and `tempo`. `timestamp()` returns lists of `(end_time, speed, tempo)`, one list per stretch of rows played in a row (a new list starts at every order change, jump, break or loop).
 
-Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 291 S3M and 528 IT files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: S3M Adlib instruments and IT ADPCM samples. Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
+Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 291 S3M, 528 IT, 231 STM and 206 MTM files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: S3M Adlib instruments, IT ADPCM samples and STX files. OpenMPT rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos, and with STM's fractional tempos (the STM and MTM comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
 
 ## Performance
 
-Scanning a collection (load a file, then `get_song_duration()` and `get_used_samples()`) takes a median of 9-17 ms per file on one core, measured on the corpus above:
+Scanning a collection (load a file, then `get_song_duration()` and `get_used_samples()`) takes a median of 2-8 ms per file on one core, measured on the corpus above:
 
 | format | load | length | used samples | files per minute |
 |---|---|---|---|---|
-| MOD | 3.5 ms | 3.9 ms | 1.4 ms | ~5,900 |
-| XM | 6.6 ms | 3.8 ms | 1.1 ms | ~3,300 |
-| S3M | 10.5 ms | 4.5 ms | 1.1 ms | ~2,900 |
-| IT | 8.3 ms | 5.1 ms | 1.4 ms | ~1,800 |
+| MOD | 3.4 ms | 2.0 ms | 1.4 ms | ~7,600 |
+| XM | 3.4 ms | 2.1 ms | 0.6 ms | ~6,700 |
+| S3M | 3.5 ms | 2.6 ms | 0.8 ms | ~7,700 |
+| IT | 3.3 ms | 2.6 ms | 0.7 ms | ~5,100 |
+| STM | 1.1 ms | 0.9 ms | 0.2 ms | ~22,000 |
+| MTM | 2.8 ms | 3.0 ms | 2.1 ms | ~5,800 |
 
-Sample data loaded from XM files and compressed IT samples is decoded the first time it is read, so a scan that never looks at the audio never pays for it (lengths, `view()` and the used-sample queries do not decode). `benchmarks/scan.py FOLDER` measures your own collection (`--profile it` shows where the time goes). Songs pickle, so a scan spreads over cores with a process pool:
+Sample data loaded from XM files and compressed IT samples is decoded the first time it is read, so a scan that never looks at the audio never pays for it (lengths, `view()` and the used-sample queries do not decode). In the same way, XM, S3M and IT patterns keep only the cells the file stores until `pattern.data` is first used: lengths and used samples read those cells directly. Reading every cell (for example `iter_rows()` over the whole song) costs about what it did before, since each pattern's grid is then built once. `benchmarks/scan.py FOLDER` measures your own collection (`--profile it` shows where the time goes). Songs pickle, so a scan spreads over cores with a process pool:
 
 ```python
 from concurrent.futures import ProcessPoolExecutor
@@ -286,6 +308,23 @@ song.set_volume_slide(0, 3, 8, -4, if_occupied='volume_column')     # XM: d4 nex
 The volume column (XM, IT; S3M holds only a volume) is written with `set_volume_column(…, command, value)`, which leaves the effect column alone, so a cell can carry both: for example `song.set_volume_column(0, 0, 8, 'vibrato_depth', 4)` next to a `Jxy` arpeggio. `Song.VOLUME_COLUMN_COMMANDS` lists the commands (`volume`, `panning`, volume slides, portamento, vibrato, panning slides) with each format's range; `None` empties the column.
 
 To read effects back, `decode_effect(text, fmt)` (or `song.decode_effect(text)`, and `iter_effects(decoded=True)`) gives the command, the argument and its nibbles, the sub-command of extended effects (`Exy`, XM `Xxy`, S3M/IT `Sxy`), and what the effect does: its `name` as in `EFFECT_CODES` (`'speed'` or `'tempo'` for MOD/XM `Fxx` by value, `'surround'` or `'reverb'` for `S9x`, ...) and its `value`, such that `format_named_effect(fmt, name, value)` writes the same text; `song.is_speed_effect(text)` / `song.is_tempo_effect(text)` know each format's commands.
+
+## Tempo and Volume
+
+`scale_tempo(factor)` plays the whole song `factor` times as fast: the starting tempo and every tempo command are multiplied (S3M/IT tempo slides too), speeds stay, so the same rows play and each lasts `1 / factor` as long. A tempo that would leave 32-255 raises `ValueError` and leaves the song unchanged. MOD files store no starting tempo, so a `Fxx` is written on the first row.
+
+`scale_volume(factor, sample=... | instrument=... | channel=...)` makes one sample, instrument or channel louder or quieter. In MOD, XM and S3M a note plays at its sample's default volume unless the volume column or `Cxx` sets another, so both are scaled: for a sample, its default volume and every set-volume value that applies to its notes (followed through the order list, as each channel's instrument carries across rows); for a channel, the values in that channel, plus the default volume of samples only that channel plays, or a scaled volume written where an instrument number resets it. Volume slides are scaled with them, so fades keep their shape. IT has volume controls for this, which are scaled instead: the sample's or instrument's global volume, or the channel volume and its `Mxx` / `Nxy` commands.
+
+Both return a list of notes on anything not scaled exactly, empty when everything was: values that reached the maximum (64 for volumes, so a factor above 1 can only raise volumes below it), cells that set the volume of other samples too when their pattern plays again, MOD notes with no free effect column, or a song whose duration did not scale by the factor (tempo slides and tempos held at the limits):
+
+```python
+song = load_song("music/catch_22.xm")
+song.scale_tempo(1.1)                          # 10% faster
+song.scale_volume(0.5, instrument=3)           # instrument 3 at half volume
+notes = song.scale_volume(0.7, channel=0)      # XM: sample=(instrument, sample)
+```
+
+Tested by rendering with OpenMPT, with only the scaled sample or channel audible, on 100 files of each format (the 32 to 88 per format and test where that sample or channel plays in the first minute): halving a sample gives a median level of 0.500 in every format, halving a channel 0.500 to 0.502 (MOD: 0.534, as MOD notes with no free effect column keep their volume).
 
 ## Extras
 
@@ -371,6 +410,20 @@ song = load_song("music/spice_it_up.mod")
 floats = song.get_sample_pcm(1, normalized=True)    # XM: get_sample_pcm(instrument, sample, ...)
 song.set_sample_pcm(1, [v * 0.5 for v in floats])   # 6 dB quieter
 # XM, S3M and IT can store floats as 16-bit: set_sample_pcm(..., floats, sample_width=2)
+```
+
+### Numeric sample workflows (NumPy)
+
+NumPy is optional (`pip install nodmod[numpy]`). `sample.to_numpy()` gives the data as a `float32` array in `[-1.0, 1.0)` (`normalized=False`: the integers as `int8` / `int16`; `right=True`: an IT stereo sample's right channel), and `set_sample_pcm` takes NumPy arrays: `int8` / `int16` arrays are integer samples, float arrays normalized ones, quantized with the rule above (`float32` and `float64` give the same integers as plain Python floats). Arrays convert without a Python loop:
+
+```python
+import numpy as np
+
+song = load_song("music/spice_it_up.mod")
+audio = song.get_sample(1).to_numpy()            # float32, one value per frame
+fade = np.linspace(1.0, 0.0, len(audio))
+song.set_sample_pcm(1, audio * fade)             # quantized back to the sample's 8 bits
+raw = song.get_sample(1).to_numpy(normalized=False)   # int8
 ```
 
 ```python

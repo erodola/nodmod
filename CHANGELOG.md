@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- NumPy support for sample data (optional: `pip install nodmod[numpy]`): `sample.to_numpy(normalized=True, dtype=None, right=False)` and `nodmod.pcm.pcm_to_numpy`; `set_sample_pcm`, `as_pcm` and `floats_to_pcm` take NumPy arrays and convert them without a Python loop, with the same rounding as plain floats (`int8` / `int16` arrays are integer samples, float arrays normalized ones).
+
+- `song.scale_tempo(factor)`: the whole song `factor` times as fast (starting tempo and every tempo command; S3M/IT tempo slides). `song.scale_volume(factor, sample= | instrument= | channel=)`: one sample, instrument or channel louder or quieter (MOD/XM/S3M: default volumes, set-volume values in the volume column and `Cxx`, and volume slides, following which sample each cell plays; IT: sample, instrument or channel volume and `Mxx` / `Nxy`). Both return notes on what did not scale exactly.
+
+- Scream Tracker 2 (`.stm`) modules: `STMSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is an `S3MSong` with STM's limits (4 channels, 31 8-bit samples, 64 patterns); `Axy` sets the speed and Scream Tracker 2's tick length (`nodmod.playback.st2_tempo`), and `Bxx` waits for the end of the pattern, as OpenMPT plays them. Song lengths match OpenMPT's on 231 STM files.
+- MultiTracker (`.mtm`) modules: `MTMSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is a `MODSong` with MTM's layout (1-32 channels, per-channel panning, song message); saving stores each distinct track once. The timing ignores the commands MultiTracker does not play (`8xx`, `E6x` loops, ...) and follows its speed/tempo rule (speed commands set tempo 125, tempo commands speed 6) when OpenMPT does. Song lengths match OpenMPT's on 206 MTM files.
+
+### Changed
+
+- Scanning is faster again (#82), with identical results on the whole test corpus (every cell field, samples, saved bytes, played rows and timing, used samples and instruments): median load + `get_song_duration()` + `get_used_samples()` per file went from 8.8 to 6.8 ms (MOD), 10.7 to 6.3 ms (XM), 13.7 to 7.2 ms (S3M) and 13.9 to 6.9 ms (IT) on one core. XM, S3M and IT patterns keep only their stored cells until `pattern.data` is first used, and the playback simulation no longer rebuilds per-row tempo lists or scans loop counters on every row. Code that reads every cell pays about what it did before.
+- NumPy arrays of other integer types (`int32`, `uint8`, ...) given as sample data are refused with a message (cast to `int8` / `int16`, or to floats); in 1.1.1 they were read as normalized floats.
+
 ## [1.1.1] - 2026-12-07
 
 ### Added

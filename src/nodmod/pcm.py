@@ -12,6 +12,11 @@ Sample data is signed integers: 8-bit (``array('b')``, -128..127) or 16-bit
 These two are exact inverses on integers: converting a sample to floats and
 back gives the same integers. Raw bytes are signed and little-endian, as
 module files store them.
+
+NumPy is optional. When it is installed, :func:`pcm_to_numpy` returns sample
+data as a NumPy array, and every function here that takes sample data also
+takes NumPy arrays (converted with the same rules, without a Python loop):
+``int8`` / ``int16`` arrays are integer samples, float arrays normalized ones.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ import numbers
 import sys
 from collections.abc import Iterable
 
-__all__ = ['pcm_to_floats', 'floats_to_pcm', 'as_pcm']
+__all__ = ['pcm_to_floats', 'floats_to_pcm', 'as_pcm', 'pcm_to_numpy']
 
 _TYPECODES = {1: 'b', 2: 'h'}
 _SCALE = {'b': 128, 'h': 32768}
@@ -32,6 +37,83 @@ def _check_width(sample_width: int) -> str:
     if sample_width not in _TYPECODES:
         raise ValueError(f"Invalid sample_width {sample_width!r} (expected 1 for 8-bit or 2 for 16-bit).")
     return _TYPECODES[sample_width]
+
+
+def _numpy():
+    """The NumPy module, imported on first use (nodmod itself does not need it)."""
+    try:
+        import numpy
+    except ImportError:
+        raise ImportError("This needs NumPy: pip install numpy (or nodmod[numpy]).") from None
+    return numpy
+
+
+def _ndarray(data):
+    """``data`` if it is a NumPy array (without importing NumPy when the caller has not), else None."""
+    np = sys.modules.get('numpy')
+    return data if np is not None and isinstance(data, np.ndarray) else None
+
+
+def _integer_width(data) -> int | None:
+    """1 or 2 if ``data`` holds integer samples by its type (array('b'/'h'), NumPy int8/int16), else None."""
+    if isinstance(data, array.array):
+        return {'b': 1, 'h': 2}.get(data.typecode)
+    if _ndarray(data) is not None:
+        return {'int8': 1, 'int16': 2}.get(data.dtype.name)
+    return None
+
+
+def pcm_to_numpy(pcm: array.array, *, normalized: bool = True, dtype=None):
+    """Sample data as a new 1-D NumPy array (needs NumPy).
+
+    :param pcm: ``array('b')`` or ``array('h')``, as ``get_sample_pcm`` returns it.
+    :param normalized: True for floats in ``[-1.0, 1.0)`` (divided by 128 or
+        32768, as :func:`pcm_to_floats`); False for the integers as ``int8`` /
+        ``int16``.
+    :param dtype: The array's type; default ``float32`` (normalized) or the
+        integers' own type. Normalized values are exact in ``float32``.
+    """
+    np = _numpy()
+    if not isinstance(pcm, array.array) or pcm.typecode not in _SCALE:
+        raise TypeError("Expected sample data as array('b') or array('h').")
+    raw = np.array(pcm, dtype=np.int8 if pcm.typecode == 'b' else np.int16)
+    if not normalized:
+        return raw if dtype is None else raw.astype(dtype)
+    return raw.astype(np.float32 if dtype is None else dtype) / _SCALE[pcm.typecode]
+
+
+def _numpy_to_pcm(data, sample_width: int | None) -> array.array:
+    """as_pcm for a NumPy array: the same rules, vectorized."""
+    np = sys.modules['numpy']
+    if data.ndim != 1:
+        raise ValueError(f"Sample data must be one-dimensional (got shape {data.shape}); "
+                         "a stereo IT sample takes each channel separately.")
+    width = _integer_width(data)
+    if width is not None:
+        if sample_width is not None and sample_width != width:
+            raise ValueError(f"{data.dtype.name} holds {8 * width}-bit samples, not {8 * sample_width}-bit.")
+        out = array.array(_TYPECODES[width])
+        out.frombytes(data.astype(data.dtype.newbyteorder('=')).tobytes())
+        return out
+    if data.dtype.kind == 'O':
+        if sample_width is None:
+            raise ValueError("Float samples need a sample_width (1 for 8-bit, 2 for 16-bit).")
+        return floats_to_pcm(data.tolist(), sample_width)
+    if data.dtype.kind != 'f':
+        raise TypeError(f"Unsupported NumPy sample data ({data.dtype.name}): use int8 / int16 for integer "
+                        "samples, or floats in [-1.0, 1.0].")
+    if sample_width is None:
+        raise ValueError("Float samples need a sample_width (1 for 8-bit, 2 for 16-bit).")
+    typecode = _check_width(sample_width)
+    values = data.astype(np.float64)  # exact for float16/32; the same arithmetic as floats_to_pcm
+    if not np.isfinite(values).all():
+        bad = values[~np.isfinite(values)][0]
+        raise ValueError(f"Invalid sample value {bad!r} (expected a finite number in [-1.0, 1.0]).")
+    scale = _SCALE[typecode]
+    ints = np.clip(np.floor(values * scale + 0.5), -scale, scale - 1)
+    out = array.array(typecode)
+    out.frombytes(ints.astype(np.int8 if typecode == 'b' else np.int16).tobytes())
+    return out
 
 
 def pcm_to_floats(pcm: array.array) -> list[float]:
@@ -51,6 +133,8 @@ def floats_to_pcm(values: Iterable[float], sample_width: int) -> array.array:
     :raises ValueError: A value is not a finite number.
     """
     typecode = _check_width(sample_width)
+    if _ndarray(values) is not None and values.dtype.kind == 'f':
+        return _numpy_to_pcm(values, sample_width)
     scale = _SCALE[typecode]
     lo, hi = -scale, scale - 1
     out = []
@@ -72,7 +156,9 @@ def as_pcm(data, sample_width: int | None = None) -> array.array:
       samples, ``sample_width`` bytes each (required);
     - a list, tuple, ``array('f')`` / ``array('d')`` or other iterable of
       numbers: normalized floats (see :func:`floats_to_pcm`), quantized to
-      ``sample_width`` (required).
+      ``sample_width`` (required);
+    - a 1-D NumPy array: ``int8`` / ``int16`` as integer samples, floats as
+      normalized ones (other types are refused: cast them first).
 
     :raises TypeError: Unsupported data, such as a string or an ``array('i')``.
     :raises ValueError: Missing or conflicting ``sample_width``, or a byte
@@ -80,6 +166,8 @@ def as_pcm(data, sample_width: int | None = None) -> array.array:
     """
     if sample_width is not None:
         _check_width(sample_width)
+    if _ndarray(data) is not None:
+        return _numpy_to_pcm(data, sample_width)
     if isinstance(data, array.array) and data.typecode in _SCALE:
         width = 1 if data.typecode == 'b' else 2
         if sample_width is not None and sample_width != width:

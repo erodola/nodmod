@@ -188,6 +188,33 @@ class InstrumentMemoryMixin:
                 if channel >= pat.n_channels:
                     position += len(rows)
                     continue
+                stored = pat._stored_cells()
+                if stored is not None:
+                    # The grid is not built: only stored cells can hold an instrument or a note.
+                    column = stored.get(channel)
+                    if not column:
+                        position += len(rows)
+                        continue
+                    base = position
+                    if isinstance(rows, range):     # a whole pattern: rows 0..n-1
+                        present = [(row, note) for row, note in column.items() if row < len(rows)]
+                    else:
+                        present = [(i, column[row]) for i, row in enumerate(rows) if row in column]
+                    for offset, note in present:
+                        instrument = note.instrument_idx
+                        if instrument:
+                            latched = instrument
+                        elif resolved and latched and note.period not in non_trigger:
+                            instrument = latched
+                        else:
+                            continue
+                        pair = (instrument, note.period)
+                        where = (base + offset, channel)
+                        known = first.get(pair)
+                        if known is None or where < known:
+                            first[pair] = where
+                    position = base + len(rows)
+                    continue
                 column = pat.data[channel]
                 for row in rows:
                     note = column[row]

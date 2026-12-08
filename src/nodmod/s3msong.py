@@ -185,8 +185,8 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self._n_channels = len(self.compact_to_raw_channel)
 
     def _new_pattern(self) -> Pattern:
-        """Create a new empty S3M pattern using S3M note objects."""
-        return Pattern(self.ROWS, self.n_channels, S3MNote)
+        """Create a new empty S3M pattern using S3M note objects (its grid is built when first used)."""
+        return Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, {})
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         raw1, raw2 = self.compact_to_raw_channel[ch1], self.compact_to_raw_channel[ch2]
@@ -537,9 +537,14 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
-            data = pat.data
-            for channel in range(pat.n_channels):
-                effect = data[channel][row].effect
+            stored = pat._rows_of_cells()
+            if stored is not None:
+                cells = stored[row]                 # only the stored cells: the grid is not built
+            else:
+                data = pat.data
+                cells = [(channel, data[channel][row]) for channel in range(pat.n_channels)]
+            for channel, cell in cells:
+                effect = cell.effect
                 if len(effect) != 3 or channel in disabled:
                     continue
                 parsed = parsed_effects.get(effect, _UNPARSED)
@@ -841,6 +846,8 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
         self._on_mutation()
+
+    _INITIAL_TEMPO_MIN = 33  # Scream Tracker 3's range
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo in BPM (33-255, Scream Tracker 3's range) the song starts with."""
@@ -1232,9 +1239,10 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     def _load_patterns(self, data: bytes, fname: str) -> None:
         """Load all packed S3M patterns from the file image into in-memory patterns."""
-        self.patterns = [self._new_pattern() for _ in range(self.pattern_count)]
+        self.patterns = []
         for pat_idx, pat_offset in enumerate(self.pattern_offsets):
             if pat_offset == 0:
+                self.patterns.append(Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, {}))  # empty
                 continue
             if pat_offset + 2 > len(data):
                 raise NotImplementedError(
@@ -1243,10 +1251,13 @@ class S3MSong(InstrumentMemoryMixin, Song):
             # The pattern starts with its packed length, which trackers write
             # inconsistently (with or without the two length bytes, or wrong).
             # Like Scream Tracker and OpenMPT, ignore it and read until 64 rows end.
-            self._decode_pattern_data(self.patterns[pat_idx], memoryview(data)[pat_offset + 2:])  # no copy
+            # Only the stored cells are decoded; the grid is built when first used (see Pattern._from_cells).
+            cells: dict[int, dict[int, S3MNote]] = {}
+            self._decode_pattern_data(cells, memoryview(data)[pat_offset + 2:])  # no copy
+            self.patterns.append(Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, cells))
 
-    def _decode_pattern_data(self, pat: Pattern, packed_data: bytes) -> None:
-        """Decode one packed S3M pattern block into note objects."""
+    def _decode_pattern_data(self, cells: dict[int, dict[int, S3MNote]], packed_data: bytes) -> None:
+        """Decode one packed S3M pattern block into ``cells`` (channel -> row -> note)."""
         row = 0
         pos = 0
         while row < self.ROWS and pos < len(packed_data):
@@ -1291,12 +1302,9 @@ class S3MSong(InstrumentMemoryMixin, Song):
             if compact_channel is None:
                 continue
 
-            # Fill the pattern's empty cell (every field, so a cell stored twice keeps the last one).
-            note = pat.data[compact_channel][row]
-            note.instrument_idx = instrument_idx
-            note.volume = volume
-            note.effect = effect
-            note.period = self._decode_note_value(note_value) if note_value is not None else ''
+            # A cell stored twice keeps the last one.
+            period = self._decode_note_value(note_value) if note_value is not None else ''
+            cells.setdefault(compact_channel, {})[row] = S3MNote(instrument_idx, period, effect, volume)
 
     @staticmethod
     def _align16(payload: bytearray) -> None:

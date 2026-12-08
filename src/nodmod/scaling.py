@@ -1,0 +1,359 @@
+"""Scale a song's tempo, or the volume of a sample, instrument or channel (``Song.scale_tempo``, ``Song.scale_volume``).
+
+Tempo: the starting tempo and every set-tempo command are multiplied (S3M/IT
+tempo slides too), so every row lasts ``1 / factor`` as long; the rows played
+do not change.
+
+Volume, in MOD, XM and S3M: a note plays at its sample's default volume unless
+a set-volume value overrides it (the volume column, or ``Cxx`` in MOD/XM).
+Scaling a sample multiplies its default volume and every set-volume value that
+applies to its notes; scaling a channel multiplies the set-volume values in
+that channel and writes one where an instrument number resets the volume to a
+default. In IT, the format's own volume controls are scaled instead: the
+sample's or instrument's global volume, or the channel volume and its ``Mxx``
+commands. Volume slides are scaled with the volumes they slide (their speed,
+1-15 per tick, rounded and kept at least 1), so fades keep their shape;
+tremolo is left as it is.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from typing import Any
+
+from .effects import decode_effect, format_named_effect
+
+__all__: list[str] = []
+
+_NON_TRIGGER = frozenset({'', 'off', 'cut', 'fade'})
+_MAX_LISTED = 5
+
+
+def check_factor(factor: Any, what: str, allow_zero: bool) -> float:
+    """Validate a scale factor (a finite number, positive or, for volume, zero)."""
+    if isinstance(factor, bool) or not isinstance(factor, (int, float)) and not hasattr(factor, '__float__'):
+        raise TypeError(f"Invalid {what} factor type {type(factor).__name__} (expected a number).")
+    value = float(factor)
+    if not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
+        raise ValueError(f"Invalid {what} factor {factor!r} (expected a number above 0{' or 0' if allow_zero else ''}).")
+    return value
+
+
+def scaled(value: int, factor: float) -> int:
+    """``value * factor`` rounded to the nearest integer (halves up)."""
+    return math.floor(value * factor + 0.5)
+
+
+def _decode(effect: str, fmt: str):
+    try:
+        return decode_effect(effect, fmt)
+    except ValueError:
+        return None
+
+
+_VOLUME_SLIDES = frozenset({'volume_slide', 'tone_portamento_volume_slide', 'vibrato_volume_slide',
+                            'fine_volume_slide_up', 'fine_volume_slide_down'})
+
+
+def scale_rate(rate: int, factor: float, top: int = 15) -> int:
+    """A slide speed scaled: 0 (repeat the last) stays 0, others stay within 1..top."""
+    return min(top, max(1, scaled(rate, factor))) if rate else 0
+
+
+def scale_slide_arg(arg: int, factor: float, st3_style: bool, extended: bool = False) -> int:
+    """Scale a slide's ``xy`` parameter (x up, y down).
+
+    ``st3_style``: S3M/IT ``DxF`` / ``DFy`` are fine slides (``DFF`` is a fine
+    slide up by 15, so a fine slide down stays below 15). ``extended``: MOD/XM
+    ``EAx`` / ``EBx``, whose speed is the low nibble.
+    """
+    x, y = arg >> 4, arg & 0x0F
+    if extended:
+        return x << 4 | scale_rate(y, factor)
+    if st3_style and y == 0x0F and x:
+        return scale_rate(x, factor) << 4 | 0x0F
+    if st3_style and x == 0x0F and y:
+        return 0xF0 | scale_rate(y, factor, 14)
+    return scale_rate(x, factor) << 4 | scale_rate(y, factor)
+
+
+def _where(cells: list[tuple[int, int, int]]) -> str:
+    shown = ", ".join(f"pattern {p} row {r} channel {c}" for p, r, c in cells[:_MAX_LISTED])
+    return shown + (f" and {len(cells) - _MAX_LISTED} more" if len(cells) > _MAX_LISTED else "")
+
+
+# Tempo ------------------------------------------------------------------------
+
+def scale_tempo(song, factor: float) -> list[str]:
+    """See ``Song.scale_tempo``."""
+    factor = check_factor(factor, "tempo", allow_zero=False)
+    fmt = song.file_extension
+    song._check_tempo_scalable()
+    notes: list[str] = []
+    before = song.get_song_duration()
+    edits: list[tuple[Any, str]] = []
+    errors: list[str] = []
+    for p_idx, pat in enumerate(song.patterns):
+        for ch, column in enumerate(pat.data):
+            for row, note in enumerate(column):
+                if not note.effect:
+                    continue
+                info = _decode(note.effect, fmt)
+                if info is None or info.name not in ('tempo', 'tempo_slide_up', 'tempo_slide_down'):
+                    continue
+                if info.name == 'tempo':
+                    new = scaled(info.value, factor)
+                    if not 32 <= new <= 255:
+                        errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {info.value} would become "
+                                      f"{new} (tempo commands take 32-255)")
+                elif info.value:  # T00 repeats the last slide
+                    new = min(15, max(1, scaled(info.value, factor)))
+                else:
+                    continue
+                edits.append((note, format_named_effect(fmt, info.name, new)))
+    initial = song._scaled_initial_tempo(factor, errors, notes)
+    if errors:
+        raise ValueError(f"Cannot scale the tempo by {factor:g}: " + "; ".join(errors[:_MAX_LISTED])
+                         + (f"; and {len(errors) - _MAX_LISTED} more" if len(errors) > _MAX_LISTED else "") + ".")
+    # Everything the edits and ``initial()`` may change, to restore if a check fails.
+    undo = [(note, note.effect) for pat in song.patterns for column in pat.data for note in column]
+    initial_tempo = getattr(song, 'initial_tempo', None)
+    for note, effect in edits:
+        note.effect = effect
+    try:
+        if initial is not None:
+            initial()
+        song._on_mutation()
+        song._check_tempo_scaled()
+    except Exception:
+        for note, effect in undo:
+            note.effect = effect
+        if getattr(song, 'initial_tempo', None) != initial_tempo:
+            song.initial_tempo = initial_tempo
+        song._on_mutation()
+        raise
+    after = song.get_song_duration()
+    if before and after and abs(before / after / factor - 1) > 0.01:
+        notes.append(f"the song now lasts {after:.1f} s (it lasted {before:.1f} s): {before / after:.3g} times "
+                     f"as fast, not {factor:g}; tempo slides of speed 1 and tempos held at the limits (32, 255) "
+                     "do not scale, and in MOD a tempo written on a pattern that plays again applies there too")
+    return notes
+
+
+# Volume (MOD, XM, S3M) --------------------------------------------------------
+
+class _Volumes:
+    """What ``scale_volume`` needs to know about one format (MOD, XM or S3M)."""
+
+    def __init__(self, song):
+        self.song = song
+        self.fmt = song.file_extension
+
+    def key(self, instrument: int, period: str | None):
+        """The sample a note of ``instrument`` at ``period`` plays (a key ``sample_of`` takes), or None."""
+        return instrument
+
+    def sample_of(self, key):
+        return self.song.get_sample(key)
+
+    def explicit(self, note) -> list[tuple[str, int]]:
+        """The set-volume values in a cell: ``('column', v)`` and ``('effect', v)``."""
+        out = []
+        if note.effect:
+            info = _decode(note.effect, self.fmt)
+            if info is not None and info.name == 'volume':
+                out.append(('effect', min(info.value, 64)))
+        return out
+
+    def write(self, note, where: str, value: int) -> None:
+        note.effect = format_named_effect(self.fmt, 'volume', value)
+
+    def slides(self, note, factor: float) -> list[Callable[[], None]]:
+        """Edits that scale the cell's volume slides (none if it has none)."""
+        if not note.effect:
+            return []
+        info = _decode(note.effect, self.fmt)
+        if info is None or info.name not in _VOLUME_SLIDES:
+            return []
+        arg = scale_slide_arg(info.arg, factor, self.fmt in ('s3m', 'it'), info.is_extended)
+        new = f"{info.raw[0]}{arg:02X}"
+        return [lambda: setattr(note, 'effect', new)] if new != info.raw else [lambda: None]
+
+    def free_place(self, note) -> str | None:
+        """Where a set-volume value can be added to a cell that has none, or None."""
+        return 'effect' if not note.effect else None
+
+
+class _XMVolumes(_Volumes):
+    def key(self, instrument, period):
+        if instrument < 1 or instrument > len(self.song.instruments):
+            return None
+        inst = self.song.instruments[instrument - 1]
+        if len(inst.samples) == 1:
+            return (instrument, 1)
+        if period and period not in _NON_TRIGGER and len(inst.sample_map) == 96:
+            try:
+                local = inst.sample_map[self.song.note_to_index(period)]
+            except (TypeError, ValueError):
+                return None
+            if 0 <= local < len(inst.samples):
+                return (instrument, local + 1)
+        return None
+
+    def sample_of(self, key):
+        return self.song.get_sample(*key)
+
+    def explicit(self, note):
+        out = [('column', note.vol_val)] if note.vol_cmd == 'v' else []
+        return out + super().explicit(note)
+
+    def slides(self, note, factor):
+        out = super().slides(note, factor)
+        if note.vol_cmd in ('a', 'b', 'c', 'd') and note.vol_val > 0:
+            new = scale_rate(note.vol_val, factor)
+            out.append(lambda: setattr(note, 'vol_val', new))
+        return out
+
+    def write(self, note, where, value):
+        if where == 'column':
+            note.vol_cmd, note.vol_val = 'v', value
+        else:
+            super().write(note, where, value)
+
+    def free_place(self, note):
+        return 'column' if not note.vol_cmd else super().free_place(note)
+
+
+class _S3MVolumes(_Volumes):
+    def explicit(self, note):
+        return [('column', note.volume)] if note.volume >= 0 else []
+
+    def write(self, note, where, value):
+        note.volume = value
+
+    def free_place(self, note):
+        return 'column'
+
+
+def _volumes_for(song) -> _Volumes:
+    return {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes}.get(song.file_extension, _Volumes)(song)
+
+
+def _cell_keys(song, vol: _Volumes) -> dict[tuple[int, int, int], set]:
+    """For every cell, the samples playing on its channel there, over every time it plays.
+
+    The order list is walked in order, with each channel's instrument and note
+    carried across rows and patterns. Patterns the order list does not play are
+    read on their own, starting with nothing playing.
+    """
+    keys: dict[tuple[int, int, int], set] = {}
+
+    def walk(pattern_indices, instrument, period):
+        for p_idx in pattern_indices:
+            pat = song.patterns[p_idx]
+            for row in range(pat.n_rows):
+                for ch in range(pat.n_channels):
+                    note = pat.data[ch][row]
+                    if note.instrument_idx > 0:
+                        instrument[ch] = note.instrument_idx
+                    if note.period not in _NON_TRIGGER:
+                        period[ch] = note.period
+                    key = vol.key(instrument[ch], period[ch]) if instrument[ch] else None
+                    keys.setdefault((p_idx, row, ch), set()).add(key)
+
+    n = max((pat.n_channels for pat in song.patterns), default=0)
+    played = [p for p in song.pattern_seq if 0 <= p < len(song.patterns)]
+    walk(played, [0] * n, [None] * n)
+    for p_idx in range(len(song.patterns)):
+        if p_idx not in set(played):
+            walk([p_idx], [0] * n, [None] * n)
+    return keys
+
+
+def scale_volume(song, factor: float, targets: set | None, channel: int | None) -> list[str]:
+    """MOD/XM/S3M ``scale_volume``: ``targets`` are sample keys, or ``channel`` is a channel."""
+    vol = _volumes_for(song)
+    keys = _cell_keys(song, vol)
+    capped = 0
+    ambiguous: list[tuple[int, int, int]] = []
+    no_room: list[tuple[int, int, int]] = []
+    edits: list[Callable[[], None]] = []
+
+    def scale_value(value: int) -> int:
+        nonlocal capped
+        new = scaled(value, factor)
+        if new > 64:
+            capped += 1
+            new = 64
+        return new
+
+    exclusive: set = set()
+    if channel is not None:
+        # Samples that only this channel plays: scaling their default volume is exact and needs no column.
+        channels_of: dict = {}
+        for (p_idx, row, ch), cell_keys in keys.items():
+            if song.patterns[p_idx].data[ch][row].instrument_idx > 0:
+                for key in cell_keys - {None}:
+                    channels_of.setdefault(key, set()).add(ch)
+        exclusive = {key for key, chans in channels_of.items() if chans == {channel}}
+    for key in sorted(targets if targets is not None else exclusive):
+        smp = vol.sample_of(key)
+        new = scale_value(smp.volume)
+        edits.append(lambda smp=smp, new=new: setattr(smp, 'volume', new))
+
+    for p_idx, pat in enumerate(song.patterns):
+        for ch in range(pat.n_channels):
+            if channel is not None and ch != channel:
+                continue
+            for row in range(pat.n_rows):
+                note = pat.data[ch][row]
+                explicit = vol.explicit(note)
+                slides = vol.slides(note, factor)
+                cell_keys = keys.get((p_idx, row, ch), set()) - {None}
+                if targets is not None:
+                    if not (explicit or slides) or not cell_keys & targets:
+                        continue
+                    if not cell_keys <= targets:
+                        ambiguous.append((p_idx, row, ch))
+                        continue
+                edits.extend(slides)
+                if targets is None and not explicit:
+                    if note.instrument_idx <= 0 or factor == 1:
+                        continue
+                    if cell_keys and cell_keys <= exclusive:
+                        continue  # its sample's default volume is scaled
+                    # The instrument number resets the volume to the sample's default: write it scaled.
+                    defaults = {vol.sample_of(k).volume for k in cell_keys}
+                    if len(defaults) != 1:
+                        if defaults:
+                            ambiguous.append((p_idx, row, ch))
+                        continue
+                    default = defaults.pop()
+                    new = scale_value(default)
+                    if new == default:
+                        continue
+                    place = vol.free_place(note)
+                    if place is None:
+                        no_room.append((p_idx, row, ch))
+                        continue
+                    edits.append(lambda note=note, place=place, new=new: vol.write(note, place, new))
+                    continue
+                for where, value in explicit:
+                    new = scale_value(value)
+                    edits.append(lambda note=note, where=where, new=new: vol.write(note, where, new))
+
+    for edit in edits:
+        edit()
+    song._on_mutation()
+    notes = []
+    if capped:
+        notes.append(f"{capped} volume{'s' if capped > 1 else ''} reached the maximum, 64, and "
+                     f"{'are' if capped > 1 else 'is'} louder by less than {factor:g}x")
+    if ambiguous:
+        notes.append(f"{len(ambiguous)} cell{'s' if len(ambiguous) > 1 else ''} also set the volume of other "
+                     f"samples (the pattern plays more than once, or the note's sample is unknown); left as "
+                     f"{'they are' if len(ambiguous) > 1 else 'it is'}: {_where(ambiguous)}")
+    if no_room:
+        notes.append(f"{len(no_room)} note{'s' if len(no_room) > 1 else ''} with an instrument number had no free "
+                     f"column for a volume; left at the default volume: {_where(no_room)}")
+    return notes
