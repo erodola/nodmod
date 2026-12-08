@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 - `EnvelopePoint` has a `repr`, so diffs of envelopes are readable (#115).
 - STM, STX and 669 channels can be muted (#116): `set_channel_enabled` keeps the mute in memory, as in MOD and MTM (the formats store none), and `render()` honours it. They raised `NotImplementedError`. OKT's `set_volume_slide` writes `V5x` / `V4x` (it raised `NotImplementedError`).
 - MTM, DIGI and OKT take MOD's `save(validate_samples=...)` and `load(metadata_from_filename=...)` (#117). `save` silently ignored any keyword, `validate_samples` included, and now refuses unknown ones as the other formats do; `load` raised `TypeError`. OKT stores no title, so the file name gives only its artist.
+- XM timing with an empty order list follows OpenMPT (#120): pattern 0 plays, as in FastTracker 2, unless the header shows a tracker that allows an empty song (OpenMPT, an FT2 clone, a newer ModPlug), when nothing plays. It always played pattern 0. The song and tracker name fields are saved as loaded while their text is unchanged, since OpenMPT reads their exact bytes to tell which tracker made a file.
 
 ## [1.1.3] - 2026-12-08
 

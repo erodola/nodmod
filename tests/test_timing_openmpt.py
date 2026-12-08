@@ -195,3 +195,26 @@ def test_stm_orders_after_the_end_marker_survive_edits(cls, tmp_dir: str) -> Non
     back = load_song(out)
     assert_true(abs(song.get_song_duration() - before) < 1e-9 and abs(back.get_song_duration() - before) < 1e-9,
                 "pattern 1 still plays after the jump")
+
+
+@pytest.mark.parametrize("tracker, name, pad, restart, flags, seconds", [
+    ('', 'new song', 0x20, 0, 0, 7.68),                         # unknown tracker: pattern 0, as FT2
+    ('OpenMPT 1.31', 'x', 0x20, 0, 0, 0.0),                     # OpenMPT allows an empty song
+    ('MilkyTracker 1.0', 'x', 0x20, 0, 0, 7.68),
+    ('FastTracker v2.00', 'abc', 0x20, 0, 0, 7.68),             # FT2
+    ('FastTracker v2.00', 'abc', 0x20, 0, 0x1000, 0.0),         # new ModPlug: extended filter range
+    ('FastTracker v2.00', 'abc', 0x00, 0, 0, 0.0),              # FT2 clone: zero-padded name
+    ('FastTracker v2.00', 'abc\x00', 0x20, 0, 0, 7.68),         # PlayerPRO: zero, then spaces
+    ('FastTracker v2.00', 'abc\x00', 0x20, 2, 0, 0.0),          # ... but a restart position: FT2 clone
+    ('FastTracker v2.00', 'abc\x00def', 0x20, 0, 0, 0.0),
+])
+def test_xm_empty_order_list(tmp_path, tracker, name, pad, restart, flags, seconds) -> None:
+    """An XM with no orders plays pattern 0, unless OpenMPT credits a tracker that allows an empty song (#120)."""
+    s = xm()
+    s.pattern_seq = []
+    s.tracker_name, s.songname, s.song_restart, s.flags = tracker, name, restart, flags
+    s._name_padding['songname'] = pad
+    path = tmp_path / "empty.xm"
+    s.save(str(path))
+    for song in (s, load_song(str(path))):
+        assert_true(abs(song.get_song_duration() - seconds) < 1e-6, f"{song.get_song_duration()} s, OpenMPT {seconds}")

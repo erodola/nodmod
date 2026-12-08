@@ -119,6 +119,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         # trackers with zeros. Players identify trackers by this field (OpenMPT
         # switches playback quirks for e.g. Skale Tracker), so loaded files keep theirs.
         self._name_padding = {'songname': 0x20, 'tracker_name': 0x20}
+        self._name_fields: dict[str, bytes] = {}   # the header's name fields as loaded (see _name_field)
         self.song_restart = 0      # Pattern position to restart from when song loops
         self.flags = 0             # bit 0: 0 = Amiga frequency table, 1 = Linear frequency table
         self.default_speed = 6     # Default ticks per row
@@ -229,6 +230,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         new_song.n_instruments = self.n_instruments
         new_song.tracker_name = self.tracker_name
         new_song._name_padding = dict(self._name_padding)
+        new_song._name_fields = dict(getattr(self, '_name_fields', {}))
         new_song.song_restart = self.song_restart
         new_song.flags = self.flags
         new_song.default_speed = self.default_speed
@@ -319,13 +321,13 @@ class XMSong(InstrumentMemoryMixin, Song):
         data += b'Extended Module: '
         
         # Module name (20 bytes, space-padded)
-        data += str_to_bytes_padded(self.songname, 20, pad=self._name_padding['songname'])
+        data += self._name_field('songname')
         
         # Always 0x1A
         data += bytes([0x1A])
         
         # Tracker name (20 bytes, padded like the loaded file, else with spaces)
-        data += str_to_bytes_padded(self.tracker_name, 20, pad=self._name_padding['tracker_name'])
+        data += self._name_field('tracker_name')
         
         # Version (2 bytes, little-endian: 0x0104 stored as 04 01)
         data += bytes([0x04, 0x01])
@@ -671,6 +673,18 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Return a pattern of empty XM cells with the song's channel count."""
         return Pattern._from_cells(n_rows, self.n_channels, XMNote, {})   # the grid is built when first used
 
+    def _name_field(self, kind: str) -> bytes:
+        """The 20 header bytes of ``songname`` or ``tracker_name``: as loaded while the text is the same.
+
+        OpenMPT reads the exact bytes (zero bytes inside the song name, say) to
+        tell which tracker made a file, which decides some playback rules.
+        """
+        text = getattr(self, kind)
+        stored = getattr(self, '_name_fields', {}).get(kind)
+        if stored is not None and stored.decode('latin-1').rstrip(' \x00') == text:
+            return stored
+        return _encode_name(text, 20, pad=self._name_padding[kind])
+
     @staticmethod
     def _padding_byte(field: bytes) -> int:
         """Return the byte that pads a fixed-width text field: 0x00 if it ends in zeros, else a space."""
@@ -710,6 +724,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                 'songname': self._padding_byte(header[17:37]),
                 'tracker_name': self._padding_byte(header[38:58]),
             }
+            self._name_fields = {'songname': bytes(header[17:37]), 'tracker_name': bytes(header[38:58])}
 
             if header[37] != 0x1A:
                 raise NotImplementedError("Invalid XM file format (header mismatch).")
@@ -2277,8 +2292,10 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Describe the song for the playback simulation (FastTracker 2 rules).
 
         Orders naming a pattern the file does not store are skipped; an empty
-        order list plays pattern 0, as in FT2. After the last order, playback
-        continues at ``song_restart``. A default speed or tempo of 0 means 6 / 125.
+        order list plays pattern 0, as in FT2, unless the file comes from a
+        tracker that allows an empty song (see :meth:`_empty_order_list_is_empty`).
+        After the last order, playback continues at ``song_restart``. A default
+        speed or tempo of 0 means 6 / 125.
         """
         parse = self._timing_effect
 
@@ -2299,9 +2316,33 @@ class XMSong(InstrumentMemoryMixin, Song):
             return out
 
         tempo = min(max(self.default_tempo, 32), 1000) if self.default_tempo else 125
-        return TimingSetup(family='xm', orders=list(self.pattern_seq) or [0], patterns=self.patterns,
+        orders = list(self.pattern_seq) or ([] if self._empty_order_list_is_empty() else [0])
+        return TimingSetup(family='xm', orders=orders, patterns=self.patterns,
                            commands=commands, tick_duration=self.get_tick_duration, speed=self.default_speed or 6, tempo=tempo,
                            restart=self.song_restart)
+
+    def _empty_order_list_is_empty(self) -> bool:
+        """Whether an empty order list plays nothing, as OpenMPT decides from the saved header.
+
+        FastTracker 2 plays pattern 0 when the order list is empty, and so does
+        OpenMPT, except for files it attributes to a tracker that allows an
+        empty song: OpenMPT itself, and FT2 clones or newer ModPlug versions
+        recognised by their FT2 header (a song name padded with zero bytes
+        unlike PlayerPRO's, a restart position, or the extended filter range
+        flag). nodmod always saves an XM 1.04 header of 276 bytes.
+        """
+        tracker = self._name_field('tracker_name')
+        if tracker.startswith(b'OpenMPT '):
+            return True
+        if tracker != b'FastTracker v2.00   ':
+            return False
+        name = self._name_field('songname')
+        null = name.find(b'\x00')
+        if null < 0:
+            return bool(self.flags & 0x1000)           # FT2 or new ModPlug: the filter flag decides
+        if self.song_restart or null == len(name) - 1:
+            return True
+        return bool(name[null + 1:].strip(b' '))      # PlayerPRO pads with spaces after the zero
 
     def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
         """
