@@ -213,3 +213,17 @@ def test_empty_order_list_has_no_length() -> None:
     song = _song()
     song.pattern_seq = []
     assert_true(song.get_song_duration() == 0 and list(song.iter_playback_rows()) == [], "nothing plays, as in OpenMPT")
+
+
+def test_volume_slides(tmp_dir: str) -> None:
+    """V4x / V5x slide on every tick but the first; V6x / V7x once (#116)."""
+    song = _song()
+    song.set_volume_slide(0, 0, 0, 3)
+    song.set_volume_slide(0, 1, 0, -5)
+    song.set_fine_volume_slide(0, 2, 0, 2)
+    assert_true([song.get_note_raw(0, 0, c).effect for c in range(3)] == ['V53', 'V45', 'V72'], "written")
+    with pytest.raises(ValueError):
+        song.set_volume_slide(0, 0, 1, 16)
+    out = os.path.join(tmp_dir, "slides.okt")
+    song.save(out)
+    assert_true(load_song(out).diff(song) == [], "saved")

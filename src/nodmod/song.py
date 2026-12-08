@@ -2479,14 +2479,14 @@ class Song(ABC):
             raise TypeError(f"{method} needs a {type(self).__name__} source, got {type(src).__name__}: "
                             "samples, instruments and patterns differ between formats.")
 
-    # MOD and XM: channels muted in memory, as the formats have no mute flag (IT and S3M store one).
+    # Channels muted in memory, for formats with no mute flag (IT and S3M store one).
     _muted_channels: frozenset[int] = frozenset()
 
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
         """Mute (``False``) or unmute a channel, keeping its notes.
 
-        MOD and XM files have nowhere to store a mute, so here it lives in
-        memory only: :meth:`render` leaves the channel's notes out (keeping its
+        MOD, XM, MTM, DIGI, OKT, STM, STX and 669 files have nowhere to store
+        a mute, so there it lives in memory only: :meth:`render` leaves the channel's notes out (keeping its
         speed, tempo and jump effects, as a tracker's mute does), while
         :meth:`save`, the timing and the analysis calls still see every note.
         Copies keep the mute. IT and S3M store the mute in the file.

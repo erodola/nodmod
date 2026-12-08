@@ -131,12 +131,17 @@ class STMSong(S3MSong):
         raise NotImplementedError("STM files have 4 channels.")
 
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
-        raise NotImplementedError("STM files cannot disable a channel.")
+        """Mute (``False``) or unmute a channel, keeping its notes, in memory: STM files store no mute.
+
+        As in MOD (see :meth:`Song.set_channel_enabled`): :meth:`render` leaves the
+        channel's notes out and keeps its speed and jump effects; saving, the
+        timing and the analysis calls still see every note.
+        """
+        Song.set_channel_enabled(self, channel, enabled)
 
     def is_channel_enabled(self, channel: int) -> bool:
-        if not 0 <= channel < 4:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
-        return True
+        """Return False if the channel is muted (see :meth:`set_channel_enabled`)."""
+        return Song.is_channel_enabled(self, channel)
 
     def _channel_plays_effects(self, channel: int) -> bool:
         return True

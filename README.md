@@ -167,7 +167,7 @@ song.save("music/lead.xm")
 - **Sample files.** `load_sample` / `save_sample` read and write WAV files; their arguments follow each format's structure: MOD `load_sample(fname, sample_idx)`, XM `load_sample(instrument_idx, fname)` (samples live inside instruments), S3M `load_sample(fname, sample_idx=None, name=None)`, IT `load_sample(fname, name=None)` (returns the new sample's number). `replace_sample` puts new audio (a WAV or a sample object) into an existing sample and keeps its name, volume and whatever plays it, and by default its loop (`keep_loop`); `keep_tuning=True` also keeps its tuning.
 - **Editing cells directly.** `song.patterns[p].data[channel][row]` is the stored note object; changing it skips the checks `set_note` makes, and needs `song.invalidate_caches()` afterwards so resolved views (sample and instrument memory) see the change. `save()` reports cells it cannot write by pattern, row and channel.
 - **Iterating.** `iter_cells()`, `iter_rows()` and `iter_effects()` walk the order list, so a pattern played at several positions is visited once per position (each view has `sequence_idx` and `pattern_idx`). `sequence_only=False` visits every stored pattern once instead (`sequence_idx` is `-1`). `iter_playback_rows()` follows what actually plays, jumps and loops included; with `include_cells=True` each row carries its cells, with sample and instrument memory followed in played order.
-- **Muting.** `clear_channel_notes(ch)` edits the patterns. IT and S3M can also mute a channel reversibly with `set_channel_enabled(ch, False)`; MOD and XM have no such flag. `mute_channel` is a deprecated alias of `clear_channel_notes`.
+- **Muting.** `clear_channel_notes(ch)` edits the patterns. `set_channel_enabled(ch, False)` mutes a channel reversibly, keeping its notes: IT and S3M store the mute in the file (in S3M, as in Scream Tracker 3, a muted channel's effects stop too, so its speed, tempo and jump commands no longer count); the other formats have no such flag, so the mute is kept in memory, `render()` leaves the channel's notes out (its speed, tempo and jump effects still play), and `save()` writes every note. `mute_channel` is a deprecated alias of `clear_channel_notes`.
 
 ## Core Model
 
@@ -372,7 +372,7 @@ Rendering can target mono or multi-channel output when `openmpt123` or a compati
 
 ```python
 song.render("music/render.wav", channels=2)
-song.set_channel_enabled(1, False)       # MOD/XM: a mute kept in memory, honoured by render()
+song.set_channel_enabled(1, False)       # MOD/XM/...: a mute kept in memory, honoured by render()
 song.render("music/no_bass.wav")
 ```
 

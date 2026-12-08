@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 - MOD cell sample numbers are read as OpenMPT reads them (#115): the first byte's top 3 bits, which only damaged files set, are ignored (with a `load_warnings` entry). Such files loaded sample numbers up to 255 and could not be saved.
 - NumPy (#115): `set_sample_pcm` takes a list of NumPy `int8` scalars (it raised `OverflowError`); `to_numpy(dtype=...)` returns the float type asked for, and refuses an integer type with `normalized=True` (it ignored the dtype).
 - `EnvelopePoint` has a `repr`, so diffs of envelopes are readable (#115).
+- STM, STX and 669 channels can be muted (#116): `set_channel_enabled` keeps the mute in memory, as in MOD and MTM (the formats store none), and `render()` honours it. They raised `NotImplementedError`. OKT's `set_volume_slide` writes `V5x` / `V4x` (it raised `NotImplementedError`).
 
 ## [1.1.3] - 2026-12-08
 

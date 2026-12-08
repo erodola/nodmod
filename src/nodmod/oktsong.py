@@ -168,6 +168,12 @@ class OKTSong(MODSong):
 
     set_bpm = set_tempo
 
+    @_effect_helper
+    def set_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int):
+        """Slide the volume up (positive, ``V5x``) or down (negative, ``V4x``) on every tick but the first."""
+        self._write_up_down(sequence_idx, channel, row, slide, 'volume_slide_up', 'volume_slide_down',
+                            "volume slide", 15)
+
     def scale_tempo(self, factor: float) -> list[str]:
         raise NotImplementedError("Oktalyzer plays at a fixed tempo, and speeds are whole ticks per row: "
                                   "they cannot be multiplied by a factor.")
