@@ -9,6 +9,7 @@ from nodmod import Note
 import array
 import copy
 import struct
+import warnings
 from .playback import TimingSetup, simulate
 from .probe import mod_tag_channels
 from . import soundtracker as _stk
@@ -718,7 +719,7 @@ class MODSong(Song):
             data += ((smp.finetune << 4) >> 4).to_bytes(1, byteorder='big', signed=False)
 
             if smp.volume > 64:
-                print(f"Warning: Truncating max sample volume from {smp.volume} to 64.")
+                warnings.warn(f"Truncating max sample volume from {smp.volume} to 64.")
             data += min(smp.volume, 64).to_bytes(1, byteorder='big', signed=False)
 
             loop_start = smp.repeat_point if stk else smp.repeat_point // 2  # Soundtracker: bytes
