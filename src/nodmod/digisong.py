@@ -21,6 +21,7 @@ import copy
 import struct
 
 from .modsong import MODSong, _encode_name
+from .song import _cut_sample_text, _frames_to_load
 from .playback import TimingSetup
 from .types import Note, Pattern, Sample
 
@@ -230,8 +231,12 @@ class DIGISong(MODSong):
             smp.volume = min(volumes[idx], 64)
             smp.finetune = finetunes[idx] & 0x0F
             length = lengths[idx]
-            raw = data[pos:pos + length]
+            kept = _frames_to_load(length, len(data) - pos, 1)
+            if kept < length:
+                self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length, kept))
+            raw = data[pos:pos + kept]
             pos += length
+            length = kept
             if len(raw) < length:
                 if length:
                     self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; "

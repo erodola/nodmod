@@ -18,7 +18,8 @@ from nodmod import Pattern
 from nodmod import Sample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
-from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list, _user_stacklevel
+from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _effect_helper, _encode_name, _frames_to_load,
+                   _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
@@ -2019,6 +2020,16 @@ class ITSong(InstrumentMemoryMixin, Song):
             return smp
 
         n_channels = 2 if smp.is_stereo else 1
+        if flags & _SMP_COMPRESSED:
+            # A compressed frame takes at least one bit per channel (OpenMPT's limit).
+            kept = min(length, max(len(data) - data_ptr, 0) * (8 // n_channels))
+        else:
+            kept = _frames_to_load(length, len(data) - data_ptr, n_channels * (2 if smp.is_16bit else 1))
+        if kept < length:
+            self.load_warnings.append(_cut_sample_text(f"Sample {sample_idx}", length, kept))
+            length = kept
+            if length == 0:
+                return smp
         if flags & _SMP_COMPRESSED:
             # Decoded when the sample data is first read (see ITSample.waveform).
             smp.was_compressed = True

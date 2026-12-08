@@ -33,7 +33,7 @@ import sys
 
 from .modsong import MODSong
 from .playback import TimingSetup
-from .song import Song, _encode_name
+from .song import Song, _cut_sample_text, _encode_name, _frames_to_load
 from .types import Note, Pattern, Sample
 
 __all__ = ['MTMSong']
@@ -467,8 +467,13 @@ class MTMSong(MODSong):
         self._extra_samples = []
         for idx, (length, wide) in enumerate(lengths):
             # OpenMPT reads the samples one after another, and none of a sample of 2 bytes or less.
-            raw = bytes(data[pos:pos + length])
+            width = 2 if wide else 1
+            kept = _frames_to_load(length // width, len(data) - pos, width)
+            if kept < length // width:
+                self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept))
+            raw = bytes(data[pos:pos + min(length, kept * width)])
             pos += length
+            length = min(length, kept * width)
             if len(raw) < length:
                 self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; the missing part is silent.")
                 raw += (b'\x00\x80' if wide else b'\x80') * ((length - len(raw)) // (2 if wide else 1))

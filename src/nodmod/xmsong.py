@@ -8,7 +8,7 @@ import sys
 import warnings
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
-from .song import Song, _effect_helper, _encode_name, _user_stacklevel
+from .song import Song, _cut_sample_text, _effect_helper, _encode_name, _frames_to_load, _user_stacklevel
 from ._openmpt_ext import OpenMPTExtensions
 from nodmod import XMSample
 from nodmod import Sample
@@ -1203,6 +1203,14 @@ class XMSong(InstrumentMemoryMixin, Song):
                                 continue
                         
                             data_start = sample_data_start + sample_data_offset
+                            sample_data_offset += sample_length
+                            width = 2 if is_16bit else 1
+                            frames = sample_length // width
+                            kept = _frames_to_load(frames, len(instrument_data) - data_start, width)
+                            if kept < frames:
+                                self.load_warnings.append(
+                                    _cut_sample_text(f"Sample {s + 1} of instrument {i + 1}", frames, kept))
+                                sample_length = kept * width
                             raw_data = bytes(instrument_data[data_start:data_start + sample_length])
                             if len(raw_data) < sample_length:
                                 self.load_warnings.append(
@@ -1210,8 +1218,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                                     "the missing part is silent.")
                             # Decoded when the sample data is first read (see Sample.waveform).
                             sample._pending = (_decode_xm_sample, (raw_data, sample_length, is_16bit),
-                                               sample_length // (2 if is_16bit else 1))
-                            sample_data_offset += sample_length
+                                               sample_length // width)
                     
                         total_inst_size = inst_header_size + n_samples * sample_header_size + total_sample_data_size
                 

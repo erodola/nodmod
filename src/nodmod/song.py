@@ -119,6 +119,27 @@ def _rebuild_order_list(raw: list[int], seq: list[int]) -> list[int]:
     return out + tail
 
 
+_OPENMPT_UNCUT_FRAMES = 0x40000
+
+
+def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int) -> int:
+    """How many of a sample's ``frames`` OpenMPT loads when ``bytes_left`` bytes of the file follow its start.
+
+    Samples of up to 0x40000 frames keep their length, and a part past the end
+    of the file is silent (ProTracker modules rely on this). Longer ones keep
+    only the frames the file holds, so that a damaged length cannot claim
+    gigabytes (OpenMPT's ``SampleIO::ReadSample``).
+    """
+    if frames <= _OPENMPT_UNCUT_FRAMES:
+        return frames
+    return min(frames, -(-max(bytes_left, 0) // bytes_per_frame))
+
+
+def _cut_sample_text(what: str, frames: int, kept: int) -> str:
+    return (f"{what} claims {frames} frames, but the file ends after {kept}; "
+            "only those are loaded, as OpenMPT does.")
+
+
 def _user_stacklevel() -> int:
     """Return the ``warnings.warn`` stacklevel of the first caller outside nodmod (for the caller of this function's caller)."""
     package_dir = os.path.dirname(os.path.abspath(__file__))
