@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-08
+
 ### Added
 
 - S3M files with Adlib (OPL2 FM) instruments load and save (#78): the instrument's 12 OPL2 register bytes are `sample.opl_registers` (`sample.is_adlib` is True), kept as stored; volume, rate and name edit as for PCM samples. Such files used to be refused.
