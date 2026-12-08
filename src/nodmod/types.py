@@ -281,6 +281,24 @@ class Pattern:
         return s
 
 
+def normalize_loop_type(loop_type: int | str) -> int:
+    """Normalize a loop type name or constant to 0/1/2."""
+    names = {
+        'none': Sample.LOOP_NONE,
+        'forward': Sample.LOOP_FORWARD,
+        'pingpong': Sample.LOOP_PINGPONG,
+        'bidi': Sample.LOOP_PINGPONG,
+    }
+    if isinstance(loop_type, str):
+        key = loop_type.lower()
+        if key not in names:
+            raise ValueError(f"Invalid loop_type {loop_type!r} (expected one of {list(names)}).")
+        return names[key]
+    if loop_type not in (Sample.LOOP_NONE, Sample.LOOP_FORWARD, Sample.LOOP_PINGPONG):
+        raise ValueError(f"Invalid loop_type {loop_type!r} (expected 0, 1, or 2).")
+    return int(loop_type)
+
+
 class Sample:
     """
     A sample is a digitized soundwave plus some additional attributes.
