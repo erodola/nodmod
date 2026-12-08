@@ -66,16 +66,21 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'it'
     if len(data) >= 48 and data[44:48] == b'SCRM':
         return 's3m'
-    if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]):
-        return 'mod'
+    # Signatures at the start of the file come before the MOD tag at byte 1080, which
+    # these formats can hold by chance (in a sample name, say).
     if data[:3] == b'MTM' and len(data) >= 66:
         return 'mtm'
     if data[:20] == b'DIGI Booster module\x00':
         return 'digi'
     if data[:8] == b'OKTASONG':
         return 'okt'
-    if len(data) >= 64 and data[60:64] == b'SCRM':
+    stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
+    if stx_signature and _stx_header_problem(data) is None:
         return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
+    if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]):
+        return 'mod'
+    if stx_signature:
+        return 'stx'  # a damaged one: probe_file and load say why
     if _stm_header_problem(data) is None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
     if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
@@ -380,6 +385,11 @@ def _probe_stx(path: str, data: bytes) -> ProbeResult:
         'n_channels': 4,
     }
     return ProbeResult(path, 'stx', True, 'STXSong', (), (), metadata)
+
+
+def _stx_header_problem(data: bytes) -> str | None:
+    from .stxsong import stx_header_problem
+    return stx_header_problem(data)
 
 
 def _c669_header_problem(data: bytes) -> str | None:

@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - IT and XM files saved by OpenMPT keep the data it stores after the samples (#112): its instrument and song properties (`XTPM` / `STPM`, which hold the playback-compatibility settings), and in XM also the song message, MIDI configuration, pattern and channel names and plugin settings. nodmod used to drop them, so a re-saved file could play differently in OpenMPT (one IT file went from 30:03 to 19:09). The data is saved back as stored; if the instrument count changes, the per-instrument properties are dropped with a warning, and OpenMPT's channel count follows added or removed channels. Other data after an IT file's samples is reported in `load_warnings`. All 528 IT files of the test corpus keep their OpenMPT length and subsong count when re-saved. So do all 336 XM files.
+- MTM, DIGI, OKT and STX files whose bytes 1080-1083 happen to read like a MOD tag (in a sample name, say) load as what they are (#114). The MOD tag used to be checked first, so such a file loaded as a `MODSong` full of garbage.
 
 ## [1.1.3] - 2026-12-08
 
