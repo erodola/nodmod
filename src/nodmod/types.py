@@ -535,7 +535,12 @@ class XMSample(Sample):
 
 class S3MSample(Sample):
     """
-    Sample class for S3M PCM instruments.
+    Sample class for S3M instruments: PCM samples (``instrument_type`` 1) and
+    Adlib (OPL2 FM) instruments (``instrument_type`` 2 for melody, 3-7 for drums).
+
+    An Adlib instrument has no waveform: its sound is ``opl_registers``, the 12
+    OPL2 register bytes Scream Tracker stores (modulator and carrier settings,
+    feedback / connection); ``volume`` and ``c2spd`` work as for PCM samples.
     """
 
     def __init__(self):
@@ -553,6 +558,12 @@ class S3MSample(Sample):
         self._reserved_byte = 0
         self._internal: bytes = b'\x00' * 12
         self._signature = "SCRS"
+        self.opl_registers = b''   # Adlib instruments: the 12 OPL2 register bytes
+
+    @property
+    def is_adlib(self) -> bool:
+        """True for an Adlib (OPL2 FM) instrument, which has no waveform."""
+        return 2 <= self.instrument_type <= 7
 
 
 

@@ -6,7 +6,7 @@ import tempfile
 
 from nodmod import S3MSong
 from nodmod.types import S3MSample
-from .test_helpers import assert_raises_msg, assert_true, pick_files
+from .test_helpers import assert_true, pick_files
 
 
 def _build_s3m_with_one_instrument(inst_type: int, sample_type: int, flags: int, sample_bytes: bytes) -> bytes:
@@ -95,14 +95,17 @@ def test_s3m_load_pcm_sample_16bit() -> None:
     assert_true(list(sample.waveform) == [-32768, 0, 32767], "S3M 16-bit unsigned decode mismatch")
 
 
-def test_s3m_rejects_adlib_instruments() -> None:
+def test_s3m_loads_adlib_instruments() -> None:
     payload = _build_s3m_with_one_instrument(2, 2, 0, b"")
     with tempfile.NamedTemporaryFile(suffix=".s3m", delete=False) as tmp:
         tmp.write(payload)
         path = tmp.name
     try:
         song = S3MSong()
-        assert_raises_msg(NotImplementedError, "Adlib S3M instruments", song.load, path, False)
+        song.load(path, False)
+        sample = song.get_sample(1)
+        assert_true(sample.is_adlib and len(sample.opl_registers) == 12 and len(sample.waveform) == 0,
+                    "Adlib instrument loaded without a waveform")
     finally:
         os.remove(path)
 
@@ -126,6 +129,6 @@ def test_s3m_load_real_pcm_samples() -> None:
 if __name__ == "__main__":
     test_s3m_load_pcm_sample_8bit()
     test_s3m_load_pcm_sample_16bit()
-    test_s3m_rejects_adlib_instruments()
+    test_s3m_loads_adlib_instruments()
     test_s3m_load_real_pcm_samples()
     print("OK: test_s3m_sample_api.py")

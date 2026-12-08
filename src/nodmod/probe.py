@@ -245,8 +245,7 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
                 continue
             inst_type = data[inst_offset]
             if 2 <= inst_type <= 7:
-                errors.append(f"Adlib S3M instruments are unsupported (instrument {inst_idx}).")
-                continue
+                continue  # Adlib instrument: loaded and saved as stored
             if inst_type not in (0, 1):
                 errors.append(f"Unsupported S3M instrument type {inst_type} at instrument {inst_idx}.")
                 continue

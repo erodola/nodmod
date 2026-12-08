@@ -23,7 +23,7 @@ The project is built around direct programmatic editing. You load or create a so
 
 ## What It Does
 
-- Load MOD, XM, S3M, IT, STM and MTM files (including IT compressed and stereo samples)
+- Load MOD, XM, S3M, IT, STM and MTM files (including IT compressed and stereo samples, and S3M Adlib instruments)
 - Save edited or newly created MOD, XM, S3M, IT, STM and MTM files
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
@@ -208,7 +208,7 @@ Current S3M scope:
 
 - PCM S3M modules are supported for load, edit, save, and round-trip tests.
 - Samples are edited with the same calls as in the other formats: `load_sample` / `save_sample` (WAV; stereo is mixed to mono), `load_sample_from_raw`, `remove_sample`, `set_sample_name` / `_volume` / `_loop` / `_rate`; the song with `set_default_speed` / `set_default_tempo` and `set_default_channel_panning`.
-- Adlib / OPL S3M instruments are detected and rejected explicitly; they are not supported yet.
+- Adlib (OPL2 FM) instruments load and save as stored: `sample.is_adlib` is True, `sample.opl_registers` holds the 12 OPL2 register bytes (`instrument_type` 2 for melody, 3-7 for drums), and `volume`, `c2spd`, `name` edit as for PCM samples. They have no waveform, so sample-data calls (`set_sample_pcm`, `save_sample`, ...) refuse them. Patterns, timing and analysis treat them like any instrument, and `render()` plays them through OpenMPT's OPL emulation (which plays melody instruments only).
 
 Current IT scope:
 
@@ -247,7 +247,7 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 
 `iter_playback_rows()` yields one view per played row with `sequence_idx`, `pattern_idx`, `row`, start and end time, `speed` and `tempo`. `timestamp()` returns lists of `(end_time, speed, tempo)`, one list per stretch of rows played in a row (a new list starts at every order change, jump, break or loop).
 
-Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 291 S3M, 528 IT, 231 STM and 206 MTM files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: S3M Adlib instruments, IT ADPCM samples and STX files. OpenMPT rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos, and with STM's fractional tempos (the STM and MTM comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
+Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 296 S3M (5 with Adlib instruments), 528 IT, 231 STM and 206 MTM files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also loads, saves and reloads unchanged. The files nodmod refuses are formats it does not support yet: IT ADPCM samples and STX files. OpenMPT rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos, and with STM's fractional tempos (the STM and MTM comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
 
 ## Performance
 

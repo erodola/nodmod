@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 - Scream Tracker 2 (`.stm`) modules: `STMSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is an `S3MSong` with STM's limits (4 channels, 31 8-bit samples, 64 patterns); `Axy` sets the speed and Scream Tracker 2's tick length (`nodmod.playback.st2_tempo`), and `Bxx` waits for the end of the pattern, as OpenMPT plays them. Song lengths match OpenMPT's on 231 STM files.
 - MultiTracker (`.mtm`) modules: `MTMSong` loads, edits, saves and times them (`load_song` and `probe_file` detect them). It is a `MODSong` with MTM's layout (1-32 channels, per-channel panning, song message); saving stores each distinct track once. The timing ignores the commands MultiTracker does not play (`8xx`, `E6x` loops, ...) and follows its speed/tempo rule (speed commands set tempo 125, tempo commands speed 6) when OpenMPT does. Song lengths match OpenMPT's on 206 MTM files.
+- S3M files with Adlib (OPL2 FM) instruments load and save (#78): the instrument's 12 OPL2 register bytes are `sample.opl_registers` (`sample.is_adlib` is True), kept as stored; volume, rate and name edit as for PCM samples. Such files used to be refused.
 
 ### Changed
 
