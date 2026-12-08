@@ -7,6 +7,7 @@ import copy
 import os
 import struct
 import sys
+import warnings
 import wave
 
 from nodmod import ITEnvelope
@@ -17,7 +18,8 @@ from nodmod import Pattern
 from nodmod import Sample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
-from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
+from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list, _user_stacklevel
+from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 
@@ -1290,8 +1292,10 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         Samples are written uncompressed (signed PCM). The order list is
         written as loaded (keeping ``+++`` markers) when ``pattern_seq`` is
-        unchanged, and rebuilt from ``pattern_seq`` otherwise. Data nodmod does
-        not model (e.g. ModPlug plugin settings, see ``load_warnings``) is not saved.
+        unchanged, and rebuilt from ``pattern_seq`` otherwise. OpenMPT's
+        extension data after the samples is saved back as loaded; other data
+        nodmod does not model (e.g. ModPlug plugin settings, see
+        ``load_warnings``) is not saved.
         """
         if verbose:
             print(f'Saving {fname}... ', end='', flush=True)
@@ -1599,6 +1603,13 @@ class ITSong(InstrumentMemoryMixin, Song):
         header[0x40:0x80] = bytes(self.channel_panning)
         header[0x80:0xC0] = bytes(self.channel_volume)
 
+        ext = getattr(self, '_openmpt_ext', None)
+        if ext is not None:   # after the last sample and pattern data, where OpenMPT reads it
+            tail, warning = ext.for_save(n_ins, self.n_channels)
+            if warning:
+                warnings.warn(warning, stacklevel=_user_stacklevel())
+            body += tail
+
         tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
         return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
 
@@ -1812,6 +1823,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         old_instruments = self.compatible_with < 0x200
         self.instruments = [self._load_instrument(data, ptr, old_instruments) for ptr in instrument_offsets]
+        first_data_block = len(self._blocks)
         self.samples = [self._load_sample(data, ptr, idx, name) for idx, ptr in enumerate(sample_offsets, start=1)]
 
         # Order entries may refer to patterns that are not stored. They stay in pattern_seq
@@ -1823,6 +1835,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         self._n_channels = max(1, used_channels, min(named_channels, self.MAX_CHANNELS))
         # The grid of each pattern is built when it is first used (see Pattern._from_cells).
         self.patterns = [Pattern._from_cells(n_rows, self._n_channels, ITNote, cells) for n_rows, cells in decoded]
+        self._read_openmpt_extensions(data, self._blocks[first_data_block:])
 
         self.pattern_seq = []
         for order in self.order_list_raw:
@@ -2066,6 +2079,27 @@ class ITSong(InstrumentMemoryMixin, Song):
                 acc = (acc + v) & mask
                 values[i] = acc
         return array.array('h' if is_16bit else 'b', ((v ^ sign) - sign for v in values))
+
+    def _read_openmpt_extensions(self, data: bytes, data_blocks: list[tuple[int, int]]) -> None:
+        """Keep OpenMPT's extension data (``XTPM`` / ``STPM``), which follows the sample and pattern data.
+
+        OpenMPT reads it from the end of the last sample header, sample data or
+        pattern (see ``_openmpt_ext``); nodmod writes it back after the saved
+        file's data. Other bytes there are reported in ``load_warnings``.
+        """
+        self._openmpt_ext = None
+        if not data_blocks:
+            return
+        start = max(end for _, end in data_blocks)
+        end = min((begin for begin, _ in self._blocks if begin >= start), default=len(data))
+        tail = bytes(data[start:end])
+        if tail[:4] in (b'XTPM', b'STPM'):
+            ext = OpenMPTExtensions(tail, len(self.instruments), self._n_channels)
+            if ext.found:
+                self._openmpt_ext = ext
+                return
+        if tail.strip(b'\x00'):
+            self.load_warnings.append(f"{len(tail)} bytes after the sample and pattern data are not kept.")
 
     def _load_pattern_cells(self, data: bytes, ptr: int, pat_idx: int) -> tuple[int, dict[int, dict[int, ITNote]]]:
         """Decode one packed pattern into ``(n_rows, {channel: {row: note}})``."""

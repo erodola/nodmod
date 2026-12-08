@@ -8,7 +8,8 @@ import sys
 import warnings
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
-from .song import Song, _effect_helper, _encode_name
+from .song import Song, _effect_helper, _encode_name, _user_stacklevel
+from ._openmpt_ext import OpenMPTExtensions
 from nodmod import XMSample
 from nodmod import Sample
 from nodmod import Instrument
@@ -234,6 +235,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         new_song.default_tempo = self.default_tempo
         new_song.n_channels = self.n_channels
         new_song._muted_channels = self._muted_channels
+        new_song._openmpt_ext = getattr(self, '_openmpt_ext', None)   # never changed in place
 
         return new_song
 
@@ -598,6 +600,13 @@ class XMSong(InstrumentMemoryMixin, Song):
                             delta = (val - old) & 0xFF
                             data += bytes([delta])
                             old = val
+
+        ext = getattr(self, '_openmpt_ext', None)
+        if ext is not None:   # after the last sample, where it was (see load)
+            tail, warning = ext.for_save(len(self.instruments), self.n_channels)
+            if warning:
+                warnings.warn(warning, stacklevel=_user_stacklevel())
+            data += tail
 
         # Write to file
         with open(fname, 'wb') as f:
@@ -989,11 +998,13 @@ class XMSong(InstrumentMemoryMixin, Song):
             
             instrument_data = pattern_data[cur_pat_idx:]
             cur_inst_idx = 0
-            
+            instruments_complete = True
+
             for i in range(self.n_instruments):
                 if cur_inst_idx + 29 > len(instrument_data):
                     self.load_warnings.append(
                         f"The file ends before instrument {i + 1}; {self._range_text('instrument', i + 1, self.n_instruments)} empty.")
+                    instruments_complete = False
                     break
                 try:
                     # Read instrument header size (4 bytes)
@@ -1210,7 +1221,14 @@ class XMSong(InstrumentMemoryMixin, Song):
                     self.instruments[i] = Instrument()
                     self.load_warnings.append(
                         f"The file ends inside instrument {i + 1}; {self._range_text('instrument', i + 1, self.n_instruments)} empty.")
+                    instruments_complete = False
                     break
+
+            # What follows the last sample is kept as stored and written back after the saved
+            # file's samples: OpenMPT reads its song text, MIDI configuration, pattern and channel
+            # names, plugins and extension blocks there (see _openmpt_ext).
+            tail = bytes(instrument_data[cur_inst_idx:]) if instruments_complete else b''
+            self._openmpt_ext = OpenMPTExtensions(tail, self.n_instruments, self.n_channels) if tail else None
 
         if verbose:
             print('done.')
