@@ -18,4 +18,4 @@ from .composer669song import *
 from .digisong import *
 from .oktsong import *
 
-__version__ = '1.1.4'
+__version__ = '1.1.5'
