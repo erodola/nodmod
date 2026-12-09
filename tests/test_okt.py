@@ -107,9 +107,7 @@ def test_cell_rules(tmp_dir: str) -> None:
     song.get_note_raw(0, 0, 0).period = 'C-4'          # and at save, for a cell changed directly
     with pytest.raises(ValueError, match="sample number"):
         song.save(os.path.join(tmp_dir, "x.okt"))
-    with pytest.raises(NotImplementedError):
-        song.set_restart_position(1)
-    assert_true(song.restart_position is None, "no restart position")
+    assert_true(song.view().restart_position is None, "no restart position")
     with pytest.raises(ValueError, match="title"):
         song.songname = "a title"
 

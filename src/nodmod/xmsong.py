@@ -9,7 +9,8 @@ import sys
 import warnings
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
-from .song import Song, _cut_sample_text, _effect_helper, _encode_name, _frames_to_load, _user_stacklevel
+from ._effect_helpers import _effect_helper
+from .song import Song, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Pattern, XMNote, normalize_loop_type
 from .instrument_memory import InstrumentMemoryMixin

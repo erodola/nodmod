@@ -1,9 +1,9 @@
 """Scream Tracker 2 (STM) modules: load, edit, save, and time them as OpenMPT plays them.
 
 STM is Scream Tracker 3's predecessor: 4 channels, 31 8-bit samples, up to 64
-patterns of 64 rows, and S3M's effect letters ``A`` to ``J``. ``STMSong`` is an
-:class:`S3MSong` with those limits, so cells, samples and the editing API work
-the same way. What differs:
+patterns of 64 rows, and S3M's effect letters ``A`` to ``J``. ``STMSong`` shares
+S3M's cells, samples and editing API (it is not an :class:`S3MSong`: S3M's channel
+table, header fields and file layout are S3M's own). What differs:
 
 - ``Axy`` sets the speed (``x`` ticks per row) and the tick length, which
   Scream Tracker 2 works out from both digits (``A60`` plays at about 125 BPM;
@@ -24,8 +24,9 @@ import copy
 import struct
 
 from .playback import ORDER_END, TimingSetup, st2_tempo
-from .s3msong import S3MSong
-from .song import Song, _effect_helper
+from .s3msong import _ScreamTrackerSong
+from ._effect_helpers import _effect_helper
+from .song import Song
 from .types import Pattern, S3MNote, S3MSample
 
 __all__ = ['STMSong']
@@ -69,8 +70,11 @@ def _hex_digits(byte: int) -> int:
     return (((byte // 10) << 4) + byte % 10) & 0xFF
 
 
-class STMSong(S3MSong):
-    """A Scream Tracker 2 module (``.stm``). See the module docstring for how it differs from S3M."""
+class _ScreamTracker2Song(_ScreamTrackerSong):
+    """What STM and STX share (internal): Scream Tracker 2's 4 channels, speed byte and timing."""
+
+    _FORMAT_NAME = 'STM'   # in error messages
+    _MAX_ORDERS = 128       # STM 2.10-2.21 and STX (STM 2.00 files hold 64: checked on save)
 
     ROWS = 64
     MAX_CHANNELS = 4
@@ -78,7 +82,7 @@ class STMSong(S3MSong):
     MAX_PATTERNS = 64
     _NOTE_OCTAVES = (0, 5)
     _RATE_NOTE = 'C-2'    # c2spd is the rate of C-2 (S3M's C-4)
-    _S3M_LOOP_RULES = False   # see S3MSong.validate_sample_loop
+    _S3M_LOOP_RULES = False   # see _ScreamTrackerSong.validate_sample_loop
 
     def _played_rate(self, smp, sample_idx: int) -> int:
         """OpenMPT plays an STM rate as stored (0 as 8363 Hz), without S3M's 1024 Hz floor."""
@@ -92,27 +96,13 @@ class STMSong(S3MSong):
     _INITIAL_TEMPO_MIN = 0
 
     def __init__(self):
-        """Create an empty Scream Tracker 2.21 module: 4 channels, one pattern, speed 6 at 125 BPM."""
-        self.__dict__['_stm_ready'] = False
         super().__init__()
         self.tracker_name = '!Scream!'
-        self.dos_eof = 0x1A
-        self.file_type = 2
-        self.version_major = 2
-        self.version_minor = 21
         self.tempo_byte = 0x60
         self.global_volume = 64
-        self._header_reserved = bytes(13)
-        self.order_list_raw = []
-        self.__dict__['_stm_ready'] = True
-
-    @property
-    def file_extension(self) -> str:
-        """File extension used when saving STM songs."""
-        return 'stm'
-
-    def _tracker_text(self) -> str:
-        return self.tracker_name.strip()
+        self.order_list_raw: list[int] = []
+        self._n_channels = 4
+        self.add_pattern()
 
     # Fixed layout ------------------------------------------------------------
 
@@ -123,71 +113,41 @@ class STMSong(S3MSong):
 
     @n_channels.setter
     def n_channels(self, n: int) -> None:
-        if self.__dict__.get('_stm_ready') and n != 4:
-            raise NotImplementedError("STM files have 4 channels.")
-        S3MSong.n_channels.fset(self, 4)
+        if n != 4:
+            raise NotImplementedError(f"{self._FORMAT_NAME} files have 4 channels.")
 
     def set_n_channels(self, n: int) -> None:
         self.n_channels = n
 
     def add_channel(self, count: int = 1) -> None:
-        raise NotImplementedError("STM files have 4 channels.")
+        raise NotImplementedError(f"{self._FORMAT_NAME} files have 4 channels.")
 
     def remove_channel(self, channel: int) -> None:
-        raise NotImplementedError("STM files have 4 channels.")
-
-    def set_channel_enabled(self, channel: int, enabled: bool) -> None:
-        """Mute (``False``) or unmute a channel, keeping its notes, in memory: STM files store no mute.
-
-        As in MOD (see :meth:`Song.set_channel_enabled`): :meth:`render` leaves the
-        channel's notes out and keeps its speed and jump effects; saving, the
-        timing and the analysis calls still see every note.
-        """
-        Song.set_channel_enabled(self, channel, enabled)
-
-    def is_channel_enabled(self, channel: int) -> bool:
-        """Return False if the channel is muted (see :meth:`set_channel_enabled`)."""
-        return Song.is_channel_enabled(self, channel)
-
-    def _channel_plays_effects(self, channel: int) -> bool:
-        return True
-
-    def set_default_channel_panning(self, channel: int, panning: int | None) -> None:
-        raise NotImplementedError("STM files store no channel panning.")
+        raise NotImplementedError(f"{self._FORMAT_NAME} files have 4 channels.")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
         if n_rows != self.ROWS:
-            raise ValueError("STM patterns have 64 rows.")
+            raise ValueError(f"{self._FORMAT_NAME} patterns have 64 rows.")
         if len(self.patterns) >= self.MAX_PATTERNS:
-            raise ValueError(f"STM files hold at most {self.MAX_PATTERNS} patterns.")
+            raise ValueError(f"{self._FORMAT_NAME} files hold at most {self.MAX_PATTERNS} patterns.")
         return super().add_pattern(n_rows)
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         if n_rows != self.ROWS:
-            raise ValueError("STM patterns have 64 rows.")
+            raise ValueError(f"{self._FORMAT_NAME} patterns have 64 rows.")
 
-    # The raw order list is padding around pattern_seq; S3M channel tables do not apply.
-    _DIFF_SKIP = S3MSong._DIFF_SKIP | {'order_list_raw', 'channel_settings', 'raw_channel_slots'}
-
-    def copy(self) -> 'STMSong':
-        """Create a deep copy of the song."""
-        return copy.deepcopy(self)
+    # The raw order list is padding around pattern_seq.
+    _DIFF_SKIP = _ScreamTrackerSong._DIFF_SKIP | {'order_list_raw'}
 
     # Speed and tempo ---------------------------------------------------------
 
     def _speed_byte(self, raw: int) -> int:
-        """A stored ``Axy`` / tempo byte as Scream Tracker 2.21 reads it (hex digits)."""
-        return raw if self.version_minor >= 21 else _hex_digits(raw)
+        """A stored ``Axy`` / tempo byte as Scream Tracker 2.21 reads it (STM files before 2.21 differ)."""
+        return raw
 
     def _stored_speed_byte(self, value: int) -> int:
-        """The byte to store for ``Axy`` value ``value`` (decimal digits before version 2.21)."""
-        if self.version_minor >= 21:
-            return value
-        x, y = value >> 4, value & 0x0F
-        if x > 9 or y > 9:
-            raise ValueError(f"Scream Tracker 2.{self.version_minor:02d} files store Axy as two decimal "
-                             f"digits: {value:02X} cannot be stored (x and y must be 0-9).")
-        return x * 10 + y
+        """The byte to store for ``Axy`` value ``value``."""
+        return value
 
     def _initial_speed_byte(self) -> int:
         return self._speed_byte(self.tempo_byte) or 0x60
@@ -195,26 +155,20 @@ class STMSong(S3MSong):
     @property
     def initial_speed(self) -> int:
         """Ticks per row at the start of the song (the high digit of ``tempo_byte``)."""
-        if not self.__dict__.get('_stm_ready'):
-            return 6
         return max(self._initial_speed_byte() >> 4, 1)
 
     @initial_speed.setter
     def initial_speed(self, value: int) -> None:
-        if self.__dict__.get('_stm_ready'):
-            self.set_default_speed(value)
+        self.set_default_speed(value)
 
     @property
     def initial_tempo(self) -> float:
         """Tempo (BPM) at the start of the song, as Scream Tracker 2 times ``tempo_byte``."""
-        if not self.__dict__.get('_stm_ready'):
-            return 125
         return st2_tempo(self._initial_speed_byte())
 
     @initial_tempo.setter
     def initial_tempo(self, value) -> None:
-        if self.__dict__.get('_stm_ready'):
-            self.set_default_tempo(value)
+        self.set_default_tempo(value)
 
     def set_default_speed(self, speed: int) -> None:
         """Set the ticks per row the song starts with (1-15), keeping the tick-length digit."""
@@ -222,7 +176,7 @@ class STMSong(S3MSong):
         self.tempo_byte = self._stored_speed_byte(speed << 4 | (self._initial_speed_byte() & 0x0F))
 
     def set_default_tempo(self, bpm) -> None:
-        raise NotImplementedError("STM files have no tempo setting: tempo_byte (xy) sets the speed (x) and "
+        raise NotImplementedError(f"{self._FORMAT_NAME} files have no tempo setting: tempo_byte (xy) sets the speed (x) and "
                                   "a tick length worked out from x and y; set tempo_byte or use set_default_speed.")
 
     @_effect_helper
@@ -235,14 +189,14 @@ class STMSong(S3MSong):
     @_effect_helper
     def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
         """STM has no tempo command (``Axy`` sets the speed and the tick length): refused."""
-        raise NotImplementedError("STM files have no tempo command: Axy sets the speed (x) and a tick length "
+        raise NotImplementedError(f"{self._FORMAT_NAME} files have no tempo command: Axy sets the speed (x) and a tick length "
                                   "worked out from x and y; write it with set_effect(..., 'Axy').")
 
     set_bpm = set_tempo
     set_ticks_per_row = set_speed
 
     def scale_tempo(self, factor: float) -> list[str]:
-        raise NotImplementedError("STM tempos come from each Axy's speed and tick-length digits; "
+        raise NotImplementedError(f"{self._FORMAT_NAME} tempos come from each Axy's speed and tick-length digits; "
                                   "they cannot be multiplied by a factor.")
 
     @staticmethod
@@ -259,14 +213,11 @@ class STMSong(S3MSong):
 
     # Samples -------------------------------------------------------------------
 
-    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
-        return 0xFFFF
-
     def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
         """Replace a sample's data (8-bit: STM stores no 16-bit samples). See :meth:`S3MSong.set_sample_pcm`."""
         from .pcm import _integer_width
         if sample_width == 2 or _integer_width(pcm) == 2:
-            raise ValueError("STM samples are 8-bit; give 8-bit data (sample_width=1).")
+            raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit; give 8-bit data (sample_width=1).")
         super().set_sample_pcm(sample_idx, pcm, sample_width=1 if sample_width is None and
                                _integer_width(pcm) is None else sample_width)
 
@@ -353,6 +304,59 @@ class STMSong(S3MSong):
         )
 
     # Loading -------------------------------------------------------------------
+
+    # Saving --------------------------------------------------------------------
+
+    def _sequence_changed(self) -> None:
+        """Apply an edit of ``pattern_seq`` to the stored order list, keeping the entries after its end marker.
+
+        A ``Bxx`` can jump past the end marker (99 or 255) to the orders stored there, so they stay.
+        """
+        raw = list(self.order_list_raw)
+        stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
+        self.order_list_raw = list(self.pattern_seq) + raw[stop:]
+
+
+class STMSong(_ScreamTracker2Song):
+    """A Scream Tracker 2 module (``.stm``). See the module docstring for how it differs from S3M."""
+
+    def __init__(self):
+        """Create an empty Scream Tracker 2.21 module: 4 channels, one pattern, speed 6 at 125 BPM."""
+        super().__init__()
+        self.dos_eof = 0x1A
+        self.file_type = 2
+        self.version_major = 2
+        self.version_minor = 21
+        self._header_reserved = bytes(13)
+
+    def copy(self) -> 'STMSong':
+        """Create a deep copy of the song."""
+        return copy.deepcopy(self)
+
+    @property
+    def file_extension(self) -> str:
+        """File extension used when saving STM songs."""
+        return 'stm'
+
+    def _tracker_text(self) -> str:
+        return self.tracker_name.strip()
+
+    def _speed_byte(self, raw: int) -> int:
+        """A stored ``Axy`` / tempo byte as Scream Tracker 2.21 reads it (hex digits)."""
+        return raw if self.version_minor >= 21 else _hex_digits(raw)
+
+    def _stored_speed_byte(self, value: int) -> int:
+        """The byte to store for ``Axy`` value ``value`` (decimal digits before version 2.21)."""
+        if self.version_minor >= 21:
+            return value
+        x, y = value >> 4, value & 0x0F
+        if x > 9 or y > 9:
+            raise ValueError(f"Scream Tracker 2.{self.version_minor:02d} files store Axy as two decimal "
+                             f"digits: {value:02X} cannot be stored (x and y must be 0-9).")
+        return x * 10 + y
+
+    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
+        return 0xFFFF
 
     def load(self, fname: str, verbose: bool = False):
         """Load a Scream Tracker 2 module."""
@@ -478,8 +482,6 @@ class STMSong(S3MSong):
             return ''
         return super()._decode_note_value(note_value)
 
-    # Saving --------------------------------------------------------------------
-
     def _encode_note_value(self, period: str) -> int:
         if period == '':
             return 0xFF
@@ -491,15 +493,6 @@ class STMSong(S3MSong):
                 raise ValueError(f"Note {period} is above the STM range (C-0 to B-5).")
             return 0x50 | (index - 60)
         return (index // 12) << 4 | index % 12
-
-    def _sequence_changed(self) -> None:
-        """Apply an edit of ``pattern_seq`` to the stored order list, keeping the entries after its end marker.
-
-        A ``Bxx`` can jump past the end marker (99 or 255) to the orders stored there, so they stay.
-        """
-        raw = list(self.order_list_raw)
-        stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
-        self.order_list_raw = list(self.pattern_seq) + raw[stop:]
 
     def _orders_for_save(self) -> list[int]:
         n_orders = 64 if self.version_minor == 0 else 128

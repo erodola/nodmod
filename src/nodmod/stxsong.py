@@ -3,8 +3,8 @@
 STX is Scream Tracker 2 music in Scream Tracker 3's file layout, written by
 STM2STX for the Music Interface Kit: 4 channels, up to 64 patterns of 64 rows,
 S3M's packed patterns and sample headers, and Scream Tracker 2's commands and
-timing. ``STXSong`` is an :class:`STMSong` with that layout, so cells, samples,
-the editing API and the timing are STM's. What differs:
+timing. ``STXSong`` shares STM's cells, samples, editing API and timing (it is
+not an :class:`STMSong`, nor an :class:`S3MSong`). What differs:
 
 - ``Axy`` is always read as hex digits (as in Scream Tracker 2.21).
 - Notes run from ``C-0`` to ``B-9``, volumes are stored only when set, and cells
@@ -18,8 +18,8 @@ from __future__ import annotations
 import copy
 import struct
 
-from .s3msong import S3MSong
-from .stmsong import STMSong, _ORDER_END
+from .s3msong import _S3MSampleHeaders, _ScreamTrackerSong
+from .stmsong import _ORDER_END, _ScreamTracker2Song
 from .types import Pattern, S3MNote
 
 __all__ = ['STXSong']
@@ -62,32 +62,33 @@ def _read_u16(data: bytes, pos: int) -> int:
     """A little-endian word, or 0 past the end of the data (as OpenMPT's FileReader reads)."""
     return struct.unpack_from('<H', data, pos)[0] if pos + 2 <= len(data) else 0
 
-class STXSong(STMSong):
+class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
     """A Scream Tracker Music Interface Kit module (``.stx``). See the module docstring."""
 
-    _played_rate = S3MSong._played_rate    # OpenMPT plays STX rates as S3M ones (1024 Hz floor)
+    _FORMAT_NAME = 'STX'   # in error messages
+    _played_rate = _ScreamTrackerSong._played_rate   # OpenMPT plays STX rates as S3M ones (1024 Hz floor)
     _S3M_LOOP_RULES = True                 # and STX loops as S3M ones
 
     MAX_SAMPLES = 96
     _CELL_INSTRUMENT_MAX = 255
     _STORES_SAMPLE_FILENAME = True   # S3M's sample headers
     _NOTE_OCTAVES = (0, 9)
-    _STM_HEADER_FIELDS = ('dos_eof', 'file_type', 'version_major', 'version_minor', '_header_reserved')
 
     def __init__(self):
         """Create an empty STX module: 4 channels, one pattern, speed 6 at 125 BPM."""
         super().__init__()
-        self.__dict__['_stm_ready'] = False
-        for name in self._STM_HEADER_FIELDS:
-            self.__dict__.pop(name, None)
-        self.sample_type = 1                  # STX sample data is signed
+        self.sample_type = 1                  # STX sample data is signed (read by _S3MSampleHeaders)
+        self.instrument_offsets: list[int] = []
         self._pattern_format = 1              # 0: each pattern starts with its size (STM2STX 1.0)
         self._pattern_size_raw = _NEW_PATTERN_SIZE
         self._header_unknown = bytes(6)
         self._channel_table = bytes(32)
         self._order_extra: list[bytes] = []   # the 4 bytes after each order, which players ignore
         self._n_sample_headers = 0
-        self.__dict__['_stm_ready'] = True
+
+    def copy(self) -> 'STXSong':
+        """Create a deep copy of the song."""
+        return copy.deepcopy(self)
 
     @property
     def file_extension(self) -> str:
@@ -97,30 +98,7 @@ class STXSong(STMSong):
     def _tracker_text(self) -> str:
         return f"STM2STX 1.{self._pattern_format}"
 
-    def copy(self) -> 'STXSong':
-        """Create a deep copy of the song."""
-        return copy.deepcopy(self)
-
-    _DIFF_SKIP = STMSong._DIFF_SKIP | {'sample_type'}
-
-    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
-        return None   # 32-bit lengths, as in S3M
-
-    # Axy is always hex ------------------------------------------------------------------
-
-    def _speed_byte(self, raw: int) -> int:
-        return raw
-
-    def _stored_speed_byte(self, value: int) -> int:
-        return value
-
-    # Notes: S3M's bytes, as STX stores them ------------------------------------------
-
-    def _decode_note_value(self, note_value: int) -> str:
-        return S3MSong._decode_note_value(note_value)
-
-    def _encode_note_value(self, period: str) -> int:
-        return S3MSong._encode_note_value(self, period)
+    _DIFF_SKIP = _ScreamTracker2Song._DIFF_SKIP | {'sample_type', 'instrument_offsets'}
 
     # Loading -------------------------------------------------------------------
 

@@ -1,7 +1,8 @@
-"""Support for loading, editing, and saving MOD modules: ProTracker's 4 channels, and 1-32 channel variants."""
+"""MOD modules (ProTracker's 4 channels, and 1-32 channel variants), and the ProTracker-style base MTM, DIGI and OKT share."""
 
 from __future__ import annotations
 from .instrument_memory import InstrumentMemoryMixin
+from ._sample_bank import _SampleBankMixin
 from .song import Song, _InvalidNote, _encode_name, _user_stacklevel
 from .types import Sample, Pattern, Note
 import array
@@ -18,17 +19,46 @@ from .scaling import scaled as _scaling_scaled
 __all__ = ['MODSong']
 
 
-
 _UNPARSED = object()  # cache-miss marker
 
-class MODSong(InstrumentMemoryMixin, Song):
+_PAL_CLOCK = 7093789.2  # Hz, classic Amiga PAL clock used by ProTracker-style MOD timing and period math.
+_NTSC_SR = 8287  # Hz, reference C-5 playback rate from the standard MOD period table.
+
+# OpenMPT period table for Tuning 0, Normal
+_PERIOD_TABLE = {
+    3424: 'C-2', 3232: 'C#2', 3048: 'D-2', 2880: 'D#2', 2712: 'E-2', 2560: 'F-2', 2416: 'F#2', 2280: 'G-2',
+    2152: 'G#2', 2032: 'A-2', 1920: 'A#2', 1812: 'B-2',
+    1712: 'C-3', 1616: 'C#3', 1524: 'D-3', 1440: 'D#3', 1356: 'E-3', 1280: 'F-3', 1208: 'F#3', 1140: 'G-3',
+    1076: 'G#3', 1016: 'A-3', 960: 'A#3', 906: 'B-3',
+    856: 'C-4', 808: 'C#4', 762: 'D-4', 720: 'D#4', 678: 'E-4', 640: 'F-4', 604: 'F#4', 570: 'G-4', 538: 'G#4',
+    508: 'A-4', 480: 'A#4', 453: 'B-4',
+    428: 'C-5', 404: 'C#5', 381: 'D-5', 360: 'D#5', 339: 'E-5', 320: 'F-5', 302: 'F#5', 285: 'G-5', 269: 'G#5',
+    254: 'A-5', 240: 'A#5', 226: 'B-5',
+    214: 'C-6', 202: 'C#6', 190: 'D-6', 180: 'D#6', 170: 'E-6', 160: 'F-6', 151: 'F#6', 143: 'G-6', 135: 'G#6',
+    127: 'A-6', 120: 'A#6', 113: 'B-6',
+    107: 'C-7', 101: 'C#7', 95: 'D-7', 90: 'D#7', 85: 'E-7', 80: 'F-7', 75: 'F#7', 71: 'G-7', 67: 'G#7', 63: 'A-7',
+    60: 'A#7', 56: 'B-7',
+    53: 'C-8', 50: 'C#8', 47: 'D-8', 45: 'D#8', 42: 'E-8', 40: 'F-8', 37: 'F#8', 35: 'G-8', 33: 'G#8', 31: 'A-8',
+    30: 'A#8', 28: 'B-8'
+}
+
+_INV_PERIOD_TABLE = {value: key for key, value in _PERIOD_TABLE.items()}
+_SORTED_PERIODS = sorted(_PERIOD_TABLE, reverse=True)  # for the nearest-note lookup
+
+class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
+    """ProTracker-style cells, effects and samples: what MOD, MTM, DIGI and OKT share (internal).
+
+    Not a format: MODSong adds MOD's own file layout, format tag, Soundtracker support and
+    timing rules; MTMSong, DIGISong and OKTSong their own.
+    """
+
+    _FORMAT_NAME = 'MOD'   # in error messages
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (2, 8)
     _EFFECT_LETTERS = '0123456789ABCDEF'
     _EFFECT_EXAMPLE = 'F06'
     _CELL_INSTRUMENT_MAX = 31
-    _SAVES_FORMAT_TAG = True   # format_tag follows the channel count, as save() writes it
     _CELL_INSTRUMENT_KIND = 'sample'
 
 
@@ -37,43 +67,16 @@ class MODSong(InstrumentMemoryMixin, Song):
     MAX_CHANNELS = 32   # the most a MOD format tag can name (32CH)
     SAMPLES = 31
     MAX_SAMPLE_BYTES = 2 * 65535  # sample lengths are stored in 16-bit words
-    PAL_CLOCK = 7093789.2  # Hz, classic Amiga PAL clock used by ProTracker-style MOD timing and period math.
-    NTSC_SR = 8287  # Hz, reference C-5 playback rate from the standard MOD period table.
     # Sample rates come from the period table and this clock: C-5 (period 428) plays at
     # _PERIOD_CLOCK / 856 Hz. WAVs are resampled to _C5_RATE. MTM uses the NTSC clock (8363 Hz).
-    _PERIOD_CLOCK = PAL_CLOCK
-    _C5_RATE = NTSC_SR
-
-    # OpenMPT period table for Tuning 0, Normal
-    PERIOD_TABLE = {
-        3424: 'C-2', 3232: 'C#2', 3048: 'D-2', 2880: 'D#2', 2712: 'E-2', 2560: 'F-2', 2416: 'F#2', 2280: 'G-2',
-        2152: 'G#2', 2032: 'A-2', 1920: 'A#2', 1812: 'B-2',
-        1712: 'C-3', 1616: 'C#3', 1524: 'D-3', 1440: 'D#3', 1356: 'E-3', 1280: 'F-3', 1208: 'F#3', 1140: 'G-3',
-        1076: 'G#3', 1016: 'A-3', 960: 'A#3', 906: 'B-3',
-        856: 'C-4', 808: 'C#4', 762: 'D-4', 720: 'D#4', 678: 'E-4', 640: 'F-4', 604: 'F#4', 570: 'G-4', 538: 'G#4',
-        508: 'A-4', 480: 'A#4', 453: 'B-4',
-        428: 'C-5', 404: 'C#5', 381: 'D-5', 360: 'D#5', 339: 'E-5', 320: 'F-5', 302: 'F#5', 285: 'G-5', 269: 'G#5',
-        254: 'A-5', 240: 'A#5', 226: 'B-5',
-        214: 'C-6', 202: 'C#6', 190: 'D-6', 180: 'D#6', 170: 'E-6', 160: 'F-6', 151: 'F#6', 143: 'G-6', 135: 'G#6',
-        127: 'A-6', 120: 'A#6', 113: 'B-6',
-        107: 'C-7', 101: 'C#7', 95: 'D-7', 90: 'D#7', 85: 'E-7', 80: 'F-7', 75: 'F#7', 71: 'G-7', 67: 'G#7', 63: 'A-7',
-        60: 'A#7', 56: 'B-7',
-        53: 'C-8', 50: 'C#8', 47: 'D-8', 45: 'D#8', 42: 'E-8', 40: 'F-8', 37: 'F#8', 35: 'G-8', 33: 'G#8', 31: 'A-8',
-        30: 'A#8', 28: 'B-8'
-    }
-
-    INV_PERIOD_TABLE = {value: key for key, value in PERIOD_TABLE.items()}
-    _SORTED_PERIODS = sorted(PERIOD_TABLE, reverse=True)  # for the nearest-note lookup
+    _PERIOD_CLOCK = _PAL_CLOCK
+    _C5_RATE = _NTSC_SR
 
     @property
     def n_channels(self) -> int:
         """Number of channels: 4 for ProTracker modules, 1-32 for multi-channel ones (``6CHN``, ``8CHN``, ``16CH``, ...)."""
         return self._n_channels
 
-    @property
-    def file_extension(self) -> str:
-        """File extension used when saving MOD songs."""
-        return 'mod'
 
     def __init__(self):
         """
@@ -82,14 +85,577 @@ class MODSong(InstrumentMemoryMixin, Song):
         """
         super().__init__()
 
-        self._n_channels = MODSong.CHANNELS
-        self.patterns = [Pattern(n_rows=MODSong.ROWS, n_channels=MODSong.CHANNELS)]
+        self._n_channels = self.CHANNELS
+        self.patterns = [Pattern(n_rows=self.ROWS, n_channels=self.CHANNELS)]
         self.pattern_seq = [0]
-        
-        # MOD files store samples directly (notes reference samples by index).
-        # We always store the maximum allowed slots, possibly with empty slots.
-        self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
+
+        # Notes name samples by number: every slot is kept, empty ones included.
+        self.samples = [Sample() for _ in range(self.SAMPLES)]
         self.n_actual_samples = 0  # The number of non-empty samples present in the song.
+        # Problems found while loading a damaged file (parts that are missing or cut short).
+        self.load_warnings: list[str] = []
+
+
+    _DIFF_SKIP = Song._DIFF_SKIP | {'n_actual_samples'}
+
+
+    # MOD has no header speed or tempo: a song starts at speed 6, tempo 125, and
+    # `Fxx` effects on its first row set other values.
+
+    @property
+    def default_speed(self) -> int:
+        """Ticks per row the song starts with (6 unless the first row sets another with ``Fxx``)."""
+        first = next(self.iter_playback_rows(), None)
+        return first.speed if first is not None else 6
+
+    @property
+    def default_tempo(self) -> int:
+        """Tempo (BPM) the song starts with (125 unless the first row sets another with ``Fxx``)."""
+        first = next(self.iter_playback_rows(), None)
+        return round(first.tempo) if first is not None else 125
+
+    def set_default_speed(self, speed: int) -> None:
+        """Make the song start at ``speed`` ticks per row (1-31) with an ``Fxx`` on its first row.
+
+        See :meth:`set_default_tempo`.
+        """
+        self._set_first_row_f(speed, 1, 31, "speed")
+
+
+    def set_default_tempo(self, bpm: int) -> None:
+        """Make the song start at ``bpm`` (32-255) with an ``Fxx`` on its first row.
+
+        The file stores no starting speed or tempo, so this writes the effect on
+        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
+        the tempo there, or uses the first channel with an empty effect. That
+        pattern sets the tempo again each time it is played.
+
+        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds another effect.
+        """
+        self._set_first_row_f(bpm, 32, 255, "tempo")
+
+
+    def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
+        if not self.pattern_seq:
+            return None
+        pat = self._get_sequence_pattern(0)
+        effects = [pat.data[ch][0].effect for ch in range(pat.n_channels)]
+        if any(e[:1] == 'F' and int(e[1:], 16) >= 0x20 for e in effects if len(e) == 3):
+            return None  # the first row sets the tempo: scaled with the other commands
+        new = _scaling_scaled(125, factor)
+        if new == 125:
+            return None
+        if not 32 <= new <= 255:
+            errors.append(f"the starting tempo 125 would become {new} (expected 32-255)")
+            return None
+        if not all(effects):
+            return lambda: self._set_first_row_f(new, 32, 255, "tempo")
+        free = next(((row, ch) for row in range(1, pat.n_rows) for ch in range(pat.n_channels)
+                     if not pat.data[ch][row].effect), None)
+        if free is None:
+            errors.append("the first pattern has no free effect column for the starting tempo")
+            return None
+        row, ch = free
+        notes.append(f"row 0 of the first pattern has an effect on every channel: the starting tempo ({new}) "
+                     f"is set on row {row} (channel {ch}), so the rows before it keep tempo 125")
+
+        def write() -> None:
+            pat.data[ch][row].effect = f"F{new:02X}"
+        return write
+
+    def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+            raise ValueError(f"Invalid {self._FORMAT_NAME} {what} {value!r} (expected {lo}-{hi}).")
+        pat = self._get_sequence_pattern(0)
+        same_kind = [ch for ch in range(pat.n_channels)
+                     if pat.data[ch][0].effect[:1] == 'F' and lo <= int(pat.data[ch][0].effect[1:], 16) <= hi]
+        free = [ch for ch in range(pat.n_channels) if pat.data[ch][0].effect == '']
+        if not same_kind and not free:
+            raise ValueError(f"Row 0 of the first pattern has an effect on every channel; "
+                             f"free one to set the starting {what}.")
+        channel = same_kind[-1] if same_kind else free[0]  # with several, the rightmost acts last
+        pat.data[channel][0].effect = f"F{value:02X}"
+        self._on_mutation()
+
+
+    '''
+    -------------------------------------
+    IMPORT AND EXPORT
+    -------------------------------------
+    '''
+
+
+    '''
+    -------------------------------------
+    SONG
+    -------------------------------------
+    '''
+
+    '''
+    -------------------------------------
+    SAMPLES AND INSTRUMENTS
+    -------------------------------------
+    '''
+
+    def load_sample(self, fname: str, sample_idx: int | None = None) -> tuple[int, Sample]:
+        """
+        Loads a sample from a WAV file, and stores it at the given sample index.
+
+        Stereo audio is mixed to mono and reduced to 8 bits, and the audio is
+        resampled to the rate ``C-5`` plays samples at (8287 Hz in MOD, DIGI
+        and OKT; 8363 Hz in MTM), so the note ``C-5`` plays it at its original pitch.
+
+        :param fname: The complete file path to the .wav file.
+        :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
+        :return: A tuple (int, Sample) containing:
+                 - the index of the added sample, from 1 to 31
+                 - the corresponding sample object
+        """
+        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        
+        if sample_idx is None:
+            for i in range(self.SAMPLES):
+                if len(self.samples[i].waveform) == 0:
+                    sample_idx = i + 1
+                    break
+            if sample_idx is None:
+                raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
+
+        self.samples[sample_idx - 1] = self._sample_from_wav(fname)  # all other attributes reset
+        self._update_n_actual_samples()
+
+        return sample_idx, self.samples[sample_idx - 1]
+
+    def _sample_from_wav(self, fname) -> Sample:
+        """A new sample holding a WAV's audio, mono, 8-bit, at the rate ``C-5`` plays samples at."""
+        rate = self._C5_RATE
+        audio = _wav.resample(_wav.to_mono(_wav.read_wav(fname)), rate)
+        waveform = _wav.to_array(_wav.to_width(audio, 1))
+        if len(waveform) > self.MAX_SAMPLE_BYTES:
+            raise ValueError(
+                f"{fname!r} is {len(waveform) / rate:.1f} s long at {rate} Hz; "
+                f"{type(self).__name__.removesuffix('Song')} samples hold at most {self.MAX_SAMPLE_BYTES} bytes "
+                f"({self.MAX_SAMPLE_BYTES / rate:.1f} s).")
+        smp = Sample()
+        smp.waveform = waveform
+        return smp
+
+    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
+        return self.MAX_SAMPLE_BYTES // (2 if is_16bit else 1)
+
+    def load_sample_from_raw(self, raw_samples: list[float], sample_idx: int | None = None,
+                             input_sr: int | None = None) -> tuple[int, Sample]:
+        """
+        Loads a sample from a raw list of samples, and stores it at the given sample index.
+        The raw samples should be a mono list of normalized float values in the range [-1.0, 1.0].
+
+        If the sample rate is different from the rate ``C-5`` plays samples at (8287 Hz in
+        MOD, DIGI and OKT; 8363 Hz in MTM), the samples are resampled to it.
+
+        :param raw_samples: Mono normalized PCM samples in the range [-1.0, 1.0].
+        :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
+        :param input_sr: The sample rate of the input raw samples (default: the ``C-5`` rate above).
+        :return: A tuple (int, Sample) containing:
+                 - the index of the added sample, from 1 to 31
+                 - the corresponding sample object
+        """
+        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        
+        if sample_idx is None:
+            for i in range(self.SAMPLES):
+                if len(self.samples[i].waveform) == 0:
+                    sample_idx = i + 1
+                    break
+            if sample_idx is None:
+                raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
+
+        # convert floats to signed 8-bit PCM bytes
+        pcm_bytes = bytearray()
+        for s in raw_samples:
+            # clip for safety
+            if s > 1.0:
+                s = 1.0
+            elif s < -1.0:
+                s = -1.0
+
+            # scale to signed int8 (-128..127)
+            pcm_bytes.append(struct.pack('b', int(s * 127))[0])
+
+        if input_sr is None:
+            input_sr = self._C5_RATE
+        audio = _wav.WavAudio(list(array.array('b', bytes(pcm_bytes))), 1, 1, input_sr)
+        waveform = _wav.to_array(_wav.resample(audio, self._C5_RATE))
+        self._check_sample_frames(len(waveform))
+
+        self.samples[sample_idx - 1] = Sample()  # reset all attributes
+        self.samples[sample_idx - 1].waveform = waveform
+        self._update_n_actual_samples()
+
+        return sample_idx, self.samples[sample_idx - 1]
+    
+    def _get_effective_sample_rate(self, smp: Sample, period: str = "C-5") -> int:
+        """
+        Return the effective playback sample rate of a MOD sample.
+
+        MOD stores finetune as a 4-bit value that shifts pitch in steps of one
+        eighth of a semitone. This helper converts that tuning plus a reference
+        note such as ``C-5`` into the effective WAV sample rate needed to hear
+        the sample at that pitch.
+
+        :param smp: The sample object.
+        :param period: Note text used as the playback reference pitch (None: ``C-5``).
+        :return: The effective sample rate in Hz.
+        :raises ValueError: (also a ``KeyError``) ``period`` is not a note of the format.
+        """
+        if period is None:
+            period = "C-5"
+        try:
+            note = self._canonical_note(period)
+            table_period = _INV_PERIOD_TABLE[note]
+        except (ValueError, TypeError, KeyError):
+            raise _InvalidNote(f"Invalid note {period!r} for a {type(self).__name__} sample "
+                               "(expected a note of the format, e.g. 'C-5').") from None
+        # frequency = clock / (period * 2): PAL for MOD, NTSC for MTM
+        base_freq = self._PERIOD_CLOCK / (table_period * 2)
+        
+        # account for finetune (-8 to +7, stored as 0-15).
+        # finetune shifts the pitch by 1/8 of a semitone per unit
+        finetune = smp.finetune
+        if finetune > 7:  # Convert from 0-15 to -8 to +7
+            finetune = finetune - 16
+        
+        # each finetune unit is 1/8 of a semitone
+        # 2^(finetune / (8 * 12)) gives the frequency multiplier
+        finetune_multiplier = 2 ** (finetune / 96.0)
+        
+        # calculate the effective sample rate
+        effective_sample_rate = int(base_freq * finetune_multiplier)
+
+        return effective_sample_rate
+    
+    _SAMPLE_TUNING_FIELDS = ('finetune',)
+    _SAMPLE_CLASS = Sample
+    _NOTE_CLASS = Note
+
+    @property
+    def _bank_size(self) -> int:
+        return self.SAMPLES
+
+    def set_sample_name(self, sample_idx: int, name: str) -> None:
+        """Set the name of one MOD sample slot."""
+        smp = self.get_sample(sample_idx)
+        smp.name = name
+
+    def set_sample_volume(self, sample_idx: int, volume: int) -> None:
+        """Set the volume of one MOD sample slot."""
+        if volume < 0 or volume > 64:
+            raise ValueError(f"Invalid volume {volume} (expected 0-64).")
+        smp = self.get_sample(sample_idx)
+        smp.volume = volume
+
+    def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:
+        """
+        Sets the raw MOD finetune nibble.
+
+        MOD stores finetune as 0-15, where 8-15 correspond to musical values -8 to -1.
+        """
+        if finetune < 0 or finetune > 15:
+            raise ValueError(f"Invalid finetune {finetune} (expected 0-15).")
+        smp = self.get_sample(sample_idx)
+        smp.finetune = finetune
+
+    def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
+        """Set the loop start and length for one MOD sample slot."""
+        smp = self.get_sample(sample_idx)
+        smp.repeat_point = max(0, start)
+        smp.repeat_len = max(0, length)
+
+
+    def sanitize_samples(self, *, mode: str = "coerce") -> None:
+        """Sanitize loop metadata for all MOD sample slots.
+
+        This is a convenience wrapper around ``Sample.sanitize_loop``.
+        """
+        for smp in self.samples:
+            smp.sanitize_loop(mode=mode)
+
+    def validate_samples(self) -> None:
+        """Validate loop metadata for all MOD sample slots.
+
+        :raises ValueError: If any slot contains invalid loop metadata.
+        """
+        for sample_idx, smp in enumerate(self.samples, start=1):
+            try:
+                smp.validate_loop()
+            except ValueError as exc:
+                raise ValueError(f"Sample {sample_idx}: {exc}") from exc
+
+    def validate_sample_loop(self, sample_idx: int) -> None:
+        """Validate one MOD sample loop using canonical safety rules.
+
+        This delegates to ``Sample.validate_loop`` for the selected slot.
+
+        :param sample_idx: The 1-based sample index to validate.
+        """
+        smp = self.get_sample(sample_idx)
+        smp.validate_loop()
+
+
+    def get_sample_duration(self, sample_idx: int, period: str | None = "C-5") -> float:
+        """
+        Return the playback duration of a MOD sample in seconds.
+
+        Duration depends on the effective playback rate, so the same waveform can
+        produce a different result for a different reference note or finetune.
+
+        :param sample_idx: The sample index to query, 1 to 31.
+        :param period: Note text used as the playback reference pitch (None: ``C-5``).
+        :return: The sample duration in seconds.
+        :raises ValueError: The sample is empty, or ``period`` is not a note of the
+            format (that error is also a ``KeyError``, as before).
+        """
+        if sample_idx <= 0 or sample_idx > self.SAMPLES:
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+
+        smp = self.samples[sample_idx - 1]
+
+        if len(smp.waveform) == 0:
+            raise ValueError(f"Sample {sample_idx} has no waveform data")
+        
+        effective_sample_rate = self._get_effective_sample_rate(smp, period)
+        duration = len(smp.waveform) / effective_sample_rate
+
+        return duration
+
+    def save_sample(self, sample_idx: int, fname: str, period: str | None = "C-5", force_sample_rate: int = None):
+        """
+        Save one MOD sample as a WAV file.
+
+        By default the exported WAV uses the effective playback sample rate implied
+        by the MOD finetune and the chosen reference pitch. ``force_sample_rate``
+        can be used to resample the exported audio to a fixed output rate instead.
+
+        :param sample_idx: The sample index to save, 1 to 31.
+        :param fname: The complete file path to the output .wav file.
+        :param period: Note text used as the playback reference pitch (None: ``C-5``).
+        :param force_sample_rate: Optional output WAV rate to resample to.
+        :return: None.
+        """
+        if sample_idx <= 0 or sample_idx > self.SAMPLES:
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+
+        smp = self.samples[sample_idx - 1]
+
+        if len(smp.waveform) == 0:
+            raise ValueError(f"Sample {sample_idx} has no waveform data")
+        
+        effective_sample_rate = self._get_effective_sample_rate(smp, period)
+        audio = _wav.WavAudio(list(smp.waveform), smp.waveform.itemsize, 1, effective_sample_rate)
+        if force_sample_rate is not None:
+            audio = _wav.resample(audio, force_sample_rate)
+        _wav.write_wav(fname, audio)
+
+    def get_used_samples(
+        self,
+        *,
+        scope: str = "sequence",
+        order: str = "sorted",
+        resolved: bool = True,
+    ) -> list[int]:
+        """Return MOD sample indices referenced under sequence or reachable scope.
+
+        Definitions:
+        - raw sample: the 4+4-bit sample number stored in a MOD cell (`00..31`)
+        - effective sample: channel-memory resolved sample used when a note period
+          is present with raw sample `00`
+
+        By default (`resolved=True`), MOD sample-memory semantics are applied:
+        note rows with raw `00` inherit the channel's most recently latched sample,
+        including across pattern boundaries in sequence/reachable traversal order.
+        If no sample has been latched yet in that channel, effective sample is `0`.
+
+        `resolved=False` returns legacy raw-cell behavior.
+        """
+        self._validate_used_resource_args(scope, order)
+        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
+
+
+    '''
+    -------------------------------------
+    PATTERNS
+    -------------------------------------
+    '''
+
+    def resize_pattern(self, pattern: int, n_rows: int) -> None:
+        """
+        MOD patterns have a fixed length of 64 rows; resizing is not supported.
+        """
+        if n_rows != self.ROWS:
+            raise ValueError(f"{self._FORMAT_NAME} patterns have fixed 64 rows (got {n_rows}).")
+
+
+    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
+        """Insert a pattern into the MOD order list, enforcing the 128-order limit."""
+        if len(self.pattern_seq) + 1 > 128:
+            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to 128.")
+        super().add_to_sequence(pattern_idx, sequence_position)
+
+
+    def set_sequence(self, seq: list[int]) -> None:
+        """Replace the MOD order list, enforcing the 128-order limit."""
+        if len(seq) > 128:
+            raise ValueError(f"Pattern sequence too long ({len(seq)}). {self._FORMAT_NAME} supports up to 128.")
+        super().set_sequence(seq)
+
+
+    def add_pattern(self) -> int:
+        """
+        Creates a brand new pattern, appends it to the pattern pool, and adds that pool index to the song sequence.
+
+        :return: The new pattern pool index.
+        """
+        self.patterns.append(Pattern(self.ROWS, self.n_channels))
+        n = len(self.patterns) - 1
+        self.pattern_seq.append(n)
+        self._on_mutation()
+
+        return n
+        
+
+    def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
+        """
+        Returns the effective number of rows that get played in a sequence pattern.
+        Accounts for position jumps, loops, and breaks.
+
+        TODO: Implement a version for the entire song. 
+              It's not so trivial, because of position jumps effects (Dxx) and such.
+
+        :param sequence_idx: The 0-based sequence index to inspect.
+        :param include_loops: True to count rows replayed by ``E6x`` pattern loops.
+        :return: The effective number of rows that gets played in the pattern.
+        """
+        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
+            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+
+        loop_start_row = 0  # used by E6x effect
+
+        data = copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]].data)
+
+        unrolled_data = [[] for _ in range(self.n_channels)]
+
+        for r in range(len(data[0]) if data else 0):
+
+            interrupt = False  # if true, the pattern is cut short by Bxx or Dxx effects
+
+            for c in range(self.n_channels):
+
+                unrolled_data[c].append(data[c][r])
+
+                efx = data[c][r].effect
+                if efx != "":
+
+                    if efx[0] == "B" or efx[0] == "D":
+                        interrupt = True
+
+                    if include_loops and efx[:2] == "E6":
+
+                        if int(efx[2], 16) == 0:  # E60 means loop start
+                            loop_start_row = r
+                        
+                        loop_end_row = r
+                        loop_count = int(efx[2], 16)
+
+                        for loop in range(loop_count):
+                            unrolled_data[c] += unrolled_data[c][loop_start_row:loop_end_row + 1]
+
+            if interrupt:
+                break
+    
+        return max([len(unrolled_data[c]) for c in range(self.n_channels)])
+
+    '''
+    -------------------------------------
+    CHANNELS
+    -------------------------------------
+    '''
+
+    def add_channel(self, count: int = 1) -> None:
+        """Append empty channels to every pattern (up to ``MAX_CHANNELS``)."""
+        if count <= 0:
+            raise ValueError(f"Invalid channel count {count} (expected >=1).")
+        if self.n_channels + count > self.MAX_CHANNELS:
+            raise ValueError(f"Too many channels: {self.n_channels + count} "
+                             f"({self._FORMAT_NAME} supports 1-{self.MAX_CHANNELS}).")
+        for pat in self.patterns:
+            for _ in range(count):
+                pat.data.append([Note() for _ in range(pat.n_rows)])
+            pat.n_channels += count
+        self._n_channels += count
+        self._on_mutation()
+
+    def remove_channel(self, channel: int) -> None:
+        """Remove a channel from every pattern."""
+        if self.n_channels <= 1:
+            raise ValueError("Cannot remove the last channel.")
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        for pat in self.patterns:
+            pat.data.pop(channel)
+            pat.n_channels -= 1
+        self._n_channels -= 1
+        self._channel_removed(channel)
+        self._on_mutation()
+
+    def set_n_channels(self, n: int) -> None:
+        """Add or remove channels at the end so the song has ``n`` (1-``MAX_CHANNELS``)."""
+        if not 1 <= n <= self.MAX_CHANNELS:
+            raise ValueError(f"Invalid channel count {n} ({self._FORMAT_NAME} supports 1-{self.MAX_CHANNELS}).")
+        if n > self.n_channels:
+            self.add_channel(n - self.n_channels)
+        while self.n_channels > n:
+            self.remove_channel(self.n_channels - 1)
+
+
+    '''
+    -------------------------------------
+    NOTES
+    -------------------------------------
+    '''
+
+
+    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note:
+        """Return the stored raw MOD note cell without sample-memory resolution.
+
+        Raw sample values are the exact MOD cell sample nibble (`00..31`).
+        Use this accessor when byte-level fidelity is required.
+        """
+        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
+            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+
+        pat = self.patterns[self.pattern_seq[sequence_idx]]
+        if row < 0 or row >= pat.n_rows:
+            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
+
+        if channel < 0 or channel >= self.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+
+        return pat.data[channel][row]
+
+
+class MODSong(_ProTrackerSong):
+    """A ProTracker MOD module (``.mod``): 4 channels, or 1-32 in multi-channel variants (``6CHN``, ``8CHN``, ...)."""
+
+    PAL_CLOCK = _PAL_CLOCK
+    NTSC_SR = _NTSC_SR
+    PERIOD_TABLE = _PERIOD_TABLE
+    INV_PERIOD_TABLE = _INV_PERIOD_TABLE
+    _SORTED_PERIODS = _SORTED_PERIODS
+
+    def __init__(self):
+        """An empty 4-channel ProTracker module (``M.K.``) with one pattern: it can be saved as it is."""
+        super().__init__()
         self._restart_position_raw = 127
         self._magic = "M.K."  # format tag read from the file; decides the old-timing heuristic
         # 15-sample Soundtracker modules (no tag): the version OpenMPT's heuristics
@@ -97,13 +663,51 @@ class MODSong(InstrumentMemoryMixin, Song):
         self._stk_version: int | None = None
         self._stk_auto_slides = False
         self._stk_order_tail = b''  # orders past the song length, kept for saving
-        # Problems found while loading a damaged file (parts that are missing or cut short).
-        self.load_warnings: list[str] = []
 
+    def set_default_speed(self, speed: int) -> None:
+        """Make the song start at ``speed`` ticks per row (1-31) with an ``Fxx`` on its first row.
 
-    def _update_n_actual_samples(self) -> None:
-        """Refresh the cached count of non-empty sample slots."""
-        self.n_actual_samples = sum(1 for sample in self.samples if len(sample.waveform) > 0)
+        See :meth:`set_default_tempo`.
+        """
+        self._refuse_soundtracker("set_default_speed")
+        super().set_default_speed(speed)
+
+    def set_default_tempo(self, bpm: int) -> None:
+        """Make the song start at ``bpm`` (32-255) with an ``Fxx`` on its first row.
+
+        MOD files store no starting speed or tempo, so this writes the effect on
+        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
+        the tempo there, or uses the first channel with an empty effect. That
+        pattern sets the tempo again each time it is played.
+
+        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds another effect.
+        :raises NotImplementedError: A 15-sample Soundtracker module (see :meth:`convert_to_31_samples`).
+        """
+        self._refuse_soundtracker("set_default_tempo")
+        super().set_default_tempo(bpm)
+
+    def add_channel(self, count: int = 1) -> None:
+        """Append empty channels to every pattern (up to 32).
+
+        A song with other than 4 channels is saved with the tag that names its
+        count (``6CHN``, ``8CHN``, ``16CH``, ...): FastTracker 2 and OpenMPT play
+        those, ProTracker only plays 4-channel modules.
+        """
+        if count > 0:
+            self._refuse_soundtracker("add_channel")
+        super().add_channel(count)
+        self._magic = self._tag_for_save()
+
+    def remove_channel(self, channel: int) -> None:
+        """Remove a channel from every pattern (see :meth:`add_channel` for the saved tag)."""
+        self._refuse_soundtracker("remove_channel")
+        super().remove_channel(channel)
+        self._magic = self._tag_for_save()
+
+    @property
+    def file_extension(self) -> str:
+        """File extension used when saving MOD songs."""
+        return 'mod'
 
     @staticmethod
     def period_to_note(period_value: int) -> str:
@@ -119,7 +723,6 @@ class MODSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Unknown MOD note {note_str!r}.")
         return MODSong.INV_PERIOD_TABLE[note_str]
 
-    _DIFF_SKIP = Song._DIFF_SKIP | {'n_actual_samples'}
     _DIFF_PRIVATE = {**Song._DIFF_PRIVATE, '_magic': 'format_tag', '_restart_position_raw': 'restart_position_raw',
                      '_stk_version': 'soundtracker_version', '_stk_auto_slides': 'soundtracker_auto_slides'}
 
@@ -172,29 +775,6 @@ class MODSong(InstrumentMemoryMixin, Song):
             return 0  # 0x78 is Soundtracker's tempo byte, 127 means "none"
         return restart
 
-    # MOD has no header speed or tempo: a song starts at speed 6, tempo 125, and
-    # `Fxx` effects on its first row set other values.
-
-    @property
-    def default_speed(self) -> int:
-        """Ticks per row the song starts with (6 unless the first row sets another with ``Fxx``)."""
-        first = next(self.iter_playback_rows(), None)
-        return first.speed if first is not None else 6
-
-    @property
-    def default_tempo(self) -> int:
-        """Tempo (BPM) the song starts with (125 unless the first row sets another with ``Fxx``)."""
-        first = next(self.iter_playback_rows(), None)
-        return round(first.tempo) if first is not None else 125
-
-    def set_default_speed(self, speed: int) -> None:
-        """Make the song start at ``speed`` ticks per row (1-31) with an ``Fxx`` on its first row.
-
-        See :meth:`set_default_tempo`.
-        """
-        self._refuse_soundtracker("set_default_speed")
-        self._set_first_row_f(speed, 1, 31, "speed")
-
     def _patterns_renumbered(self, mapping: dict[int, int]) -> None:
         # Orders past a Soundtracker song's length: keep those whose pattern stays.
         if self._stk_order_tail:
@@ -213,20 +793,6 @@ class MODSong(InstrumentMemoryMixin, Song):
     def _tracker_text(self) -> str:
         return self.soundtracker_version or ''
 
-    def set_default_tempo(self, bpm: int) -> None:
-        """Make the song start at ``bpm`` (32-255) with an ``Fxx`` on its first row.
-
-        MOD files store no starting speed or tempo, so this writes the effect on
-        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
-        the tempo there, or uses the first channel with an empty effect. That
-        pattern sets the tempo again each time it is played.
-
-        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds another effect.
-        :raises NotImplementedError: A 15-sample Soundtracker module (see :meth:`convert_to_31_samples`).
-        """
-        self._refuse_soundtracker("set_default_tempo")
-        self._set_first_row_f(bpm, 32, 255, "tempo")
-
     def _check_tempo_scalable(self) -> None:
         self._refuse_soundtracker("scale_tempo")
         if self._uses_vblank_timing():
@@ -237,48 +803,6 @@ class MODSong(InstrumentMemoryMixin, Song):
         if self._uses_vblank_timing():
             raise ValueError("With the scaled tempos this module would play with VBlank timing "
                              "(see the timing notes in the README); try a factor closer to 1.")
-
-    def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
-        if not self.pattern_seq:
-            return None
-        pat = self._get_sequence_pattern(0)
-        effects = [pat.data[ch][0].effect for ch in range(pat.n_channels)]
-        if any(e[:1] == 'F' and int(e[1:], 16) >= 0x20 for e in effects if len(e) == 3):
-            return None  # the first row sets the tempo: scaled with the other commands
-        new = _scaling_scaled(125, factor)
-        if new == 125:
-            return None
-        if not 32 <= new <= 255:
-            errors.append(f"the starting tempo 125 would become {new} (expected 32-255)")
-            return None
-        if not all(effects):
-            return lambda: self._set_first_row_f(new, 32, 255, "tempo")
-        free = next(((row, ch) for row in range(1, pat.n_rows) for ch in range(pat.n_channels)
-                     if not pat.data[ch][row].effect), None)
-        if free is None:
-            errors.append("the first pattern has no free effect column for the starting tempo")
-            return None
-        row, ch = free
-        notes.append(f"row 0 of the first pattern has an effect on every channel: the starting tempo ({new}) "
-                     f"is set on row {row} (channel {ch}), so the rows before it keep tempo 125")
-
-        def write() -> None:
-            pat.data[ch][row].effect = f"F{new:02X}"
-        return write
-
-    def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
-            raise ValueError(f"Invalid MOD {what} {value!r} (expected {lo}-{hi}).")
-        pat = self._get_sequence_pattern(0)
-        same_kind = [ch for ch in range(pat.n_channels)
-                     if pat.data[ch][0].effect[:1] == 'F' and lo <= int(pat.data[ch][0].effect[1:], 16) <= hi]
-        free = [ch for ch in range(pat.n_channels) if pat.data[ch][0].effect == '']
-        if not same_kind and not free:
-            raise ValueError(f"Row 0 of the first pattern has an effect on every channel; "
-                             f"free one to set the starting {what}.")
-        channel = same_kind[-1] if same_kind else free[0]  # with several, the rightmost acts last
-        pat.data[channel][0].effect = f"F{value:02X}"
-        self._on_mutation()
 
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set MOD restart position as normalized value or raw header byte."""
@@ -293,12 +817,6 @@ class MODSong(InstrumentMemoryMixin, Song):
             self._restart_position_raw = position
             return
         self._restart_position_raw = position
-
-    '''
-    -------------------------------------
-    IMPORT AND EXPORT
-    -------------------------------------
-    '''
 
     def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
         """
@@ -736,225 +1254,6 @@ class MODSong(InstrumentMemoryMixin, Song):
         if verbose:
             print('done.')
 
-    # Alias for backwards compatibility
-    
-    '''
-    -------------------------------------
-    SONG
-    -------------------------------------
-    '''
-
-    '''
-    -------------------------------------
-    SAMPLES AND INSTRUMENTS
-    -------------------------------------
-    '''
-
-    def load_sample(self, fname: str, sample_idx: int | None = None) -> tuple[int, Sample]:
-        """
-        Loads a sample from a WAV file, and stores it at the given sample index.
-
-        Stereo audio is mixed to mono and reduced to 8 bits, and the audio is
-        resampled to the rate ``C-5`` plays samples at (``NTSC_SR``, 8287 Hz; MTM
-        8363 Hz), so the note ``C-5`` plays it at its original pitch.
-
-        :param fname: The complete file path to the .wav file.
-        :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
-        :return: A tuple (int, Sample) containing:
-                 - the index of the added sample, from 1 to 31
-                 - the corresponding sample object
-        """
-        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-        
-        if sample_idx is None:
-            for i in range(self.SAMPLES):
-                if len(self.samples[i].waveform) == 0:
-                    sample_idx = i + 1
-                    break
-            if sample_idx is None:
-                raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
-
-        self.samples[sample_idx - 1] = self._sample_from_wav(fname)  # all other attributes reset
-        self._update_n_actual_samples()
-
-        return sample_idx, self.samples[sample_idx - 1]
-
-    def _sample_from_wav(self, fname) -> Sample:
-        """A new sample holding a WAV's audio, mono, 8-bit, at the rate ``C-5`` plays samples at."""
-        rate = self._C5_RATE
-        audio = _wav.resample(_wav.to_mono(_wav.read_wav(fname)), rate)
-        waveform = _wav.to_array(_wav.to_width(audio, 1))
-        if len(waveform) > self.MAX_SAMPLE_BYTES:
-            raise ValueError(
-                f"{fname!r} is {len(waveform) / rate:.1f} s long at {rate} Hz; "
-                f"{type(self).__name__.removesuffix('Song')} samples hold at most {self.MAX_SAMPLE_BYTES} bytes "
-                f"({self.MAX_SAMPLE_BYTES / rate:.1f} s).")
-        smp = Sample()
-        smp.waveform = waveform
-        return smp
-
-    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
-        return self.MAX_SAMPLE_BYTES // (2 if is_16bit else 1)
-
-    def load_sample_from_raw(self, raw_samples: list[float], sample_idx: int | None = None,
-                             input_sr: int | None = None) -> tuple[int, Sample]:
-        """
-        Loads a sample from a raw list of samples, and stores it at the given sample index.
-        The raw samples should be a mono list of normalized float values in the range [-1.0, 1.0].
-
-        If the sample rate is different from the rate ``C-5`` plays samples at (``NTSC_SR``,
-        8287 Hz; MTM 8363 Hz), the samples are resampled to it.
-
-        :param raw_samples: Mono normalized PCM samples in the range [-1.0, 1.0].
-        :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
-        :param input_sr: The sample rate of the input raw samples (default: the ``C-5`` rate above).
-        :return: A tuple (int, Sample) containing:
-                 - the index of the added sample, from 1 to 31
-                 - the corresponding sample object
-        """
-        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-        
-        if sample_idx is None:
-            for i in range(self.SAMPLES):
-                if len(self.samples[i].waveform) == 0:
-                    sample_idx = i + 1
-                    break
-            if sample_idx is None:
-                raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
-
-        # convert floats to signed 8-bit PCM bytes
-        pcm_bytes = bytearray()
-        for s in raw_samples:
-            # clip for safety
-            if s > 1.0:
-                s = 1.0
-            elif s < -1.0:
-                s = -1.0
-
-            # scale to signed int8 (-128..127)
-            pcm_bytes.append(struct.pack('b', int(s * 127))[0])
-
-        if input_sr is None:
-            input_sr = self._C5_RATE
-        audio = _wav.WavAudio(list(array.array('b', bytes(pcm_bytes))), 1, 1, input_sr)
-        waveform = _wav.to_array(_wav.resample(audio, self._C5_RATE))
-        self._check_sample_frames(len(waveform))
-
-        self.samples[sample_idx - 1] = Sample()  # reset all attributes
-        self.samples[sample_idx - 1].waveform = waveform
-        self._update_n_actual_samples()
-
-        return sample_idx, self.samples[sample_idx - 1]
-    
-    def _get_effective_sample_rate(self, smp: Sample, period: str = "C-5") -> int:
-        """
-        Return the effective playback sample rate of a MOD sample.
-
-        MOD stores finetune as a 4-bit value that shifts pitch in steps of one
-        eighth of a semitone. This helper converts that tuning plus a reference
-        note such as ``C-5`` into the effective WAV sample rate needed to hear
-        the sample at that pitch.
-
-        :param smp: The sample object.
-        :param period: Note text used as the playback reference pitch (None: ``C-5``).
-        :return: The effective sample rate in Hz.
-        :raises ValueError: (also a ``KeyError``) ``period`` is not a note of the format.
-        """
-        if period is None:
-            period = "C-5"
-        try:
-            note = self._canonical_note(period)
-            table_period = MODSong.INV_PERIOD_TABLE[note]
-        except (ValueError, TypeError, KeyError):
-            raise _InvalidNote(f"Invalid note {period!r} for a {type(self).__name__} sample "
-                               "(expected a note of the format, e.g. 'C-5').") from None
-        # frequency = clock / (period * 2): PAL for MOD, NTSC for MTM
-        base_freq = self._PERIOD_CLOCK / (table_period * 2)
-        
-        # account for finetune (-8 to +7, stored as 0-15).
-        # finetune shifts the pitch by 1/8 of a semitone per unit
-        finetune = smp.finetune
-        if finetune > 7:  # Convert from 0-15 to -8 to +7
-            finetune = finetune - 16
-        
-        # each finetune unit is 1/8 of a semitone
-        # 2^(finetune / (8 * 12)) gives the frequency multiplier
-        finetune_multiplier = 2 ** (finetune / 96.0)
-        
-        # calculate the effective sample rate
-        effective_sample_rate = int(base_freq * finetune_multiplier)
-
-        return effective_sample_rate
-    
-    _SAMPLE_TUNING_FIELDS = ('finetune',)
-
-    def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
-        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
-
-        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
-        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
-            new sample's (none, for a WAV).
-        :param keep_tuning: Keep the tuning (``finetune``; a WAV is resampled to the ``C-5`` rate); ``False`` (default) tunes it to the
-            WAV's rate, so the new audio plays at its own pitch.
-        """
-        target = self.get_sample(sample_idx)
-        self._replace_sample_data(target, source, keep_loop, keep_tuning,
-                                  self._sample_from_wav)
-        self._update_n_actual_samples()
-
-    def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False):
-        """Return a sample's data (MOD samples are 8-bit).
-
-        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
-        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
-        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
-        """
-        return self._get_pcm(self.get_sample(sample_idx), normalized)
-
-    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
-        """Replace a sample's data (MOD samples are 8-bit: ``sample_width`` 1).
-
-        ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
-        or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
-        see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
-        and of the stored result for floats; it defaults to the sample's own.
-        Name, volume, tuning and everything that uses the sample stay; the loop
-        stays too, cut to the new length.
-        """
-        self._set_pcm(self.get_sample(sample_idx), pcm, sample_width)
-        self._update_n_actual_samples()
-
-    def set_sample_name(self, sample_idx: int, name: str) -> None:
-        """Set the name of one MOD sample slot."""
-        smp = self.get_sample(sample_idx)
-        smp.name = name
-
-    def set_sample_volume(self, sample_idx: int, volume: int) -> None:
-        """Set the volume of one MOD sample slot."""
-        if volume < 0 or volume > 64:
-            raise ValueError(f"Invalid volume {volume} (expected 0-64).")
-        smp = self.get_sample(sample_idx)
-        smp.volume = volume
-
-    def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:
-        """
-        Sets the raw MOD finetune nibble.
-
-        MOD stores finetune as 0-15, where 8-15 correspond to musical values -8 to -1.
-        """
-        if finetune < 0 or finetune > 15:
-            raise ValueError(f"Invalid finetune {finetune} (expected 0-15).")
-        smp = self.get_sample(sample_idx)
-        smp.finetune = finetune
-
-    def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
-        """Set the loop start and length for one MOD sample slot."""
-        smp = self.get_sample(sample_idx)
-        smp.repeat_point = max(0, start)
-        smp.repeat_len = max(0, length)
-
     def get_sample_pcm_i8(self, sample_idx: int) -> bytes:
         """Return raw signed 8-bit PCM bytes for one MOD sample slot."""
         smp = self.get_sample(sample_idx)
@@ -1006,300 +1305,6 @@ class MODSong(InstrumentMemoryMixin, Song):
         smp.repeat_point = start_byte
         smp.repeat_len = length_byte
 
-    def sanitize_samples(self, *, mode: str = "coerce") -> None:
-        """Sanitize loop metadata for all MOD sample slots.
-
-        This is a convenience wrapper around ``Sample.sanitize_loop``.
-        """
-        for smp in self.samples:
-            smp.sanitize_loop(mode=mode)
-
-    def validate_samples(self) -> None:
-        """Validate loop metadata for all MOD sample slots.
-
-        :raises ValueError: If any slot contains invalid loop metadata.
-        """
-        for sample_idx, smp in enumerate(self.samples, start=1):
-            try:
-                smp.validate_loop()
-            except ValueError as exc:
-                raise ValueError(f"Sample {sample_idx}: {exc}") from exc
-
-    def validate_sample_loop(self, sample_idx: int) -> None:
-        """Validate one MOD sample loop using canonical safety rules.
-
-        This delegates to ``Sample.validate_loop`` for the selected slot.
-
-        :param sample_idx: The 1-based sample index to validate.
-        """
-        smp = self.get_sample(sample_idx)
-        smp.validate_loop()
-
-
-    def get_sample_duration(self, sample_idx: int, period: str | None = "C-5") -> float:
-        """
-        Return the playback duration of a MOD sample in seconds.
-
-        Duration depends on the effective playback rate, so the same waveform can
-        produce a different result for a different reference note or finetune.
-
-        :param sample_idx: The sample index to query, 1 to 31.
-        :param period: Note text used as the playback reference pitch (None: ``C-5``).
-        :return: The sample duration in seconds.
-        :raises ValueError: The sample is empty, or ``period`` is not a note of the
-            format (that error is also a ``KeyError``, as before).
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-
-        smp = self.samples[sample_idx - 1]
-
-        if len(smp.waveform) == 0:
-            raise ValueError(f"Sample {sample_idx} has no waveform data")
-        
-        effective_sample_rate = self._get_effective_sample_rate(smp, period)
-        duration = len(smp.waveform) / effective_sample_rate
-
-        return duration
-
-    def save_sample(self, sample_idx: int, fname: str, period: str | None = "C-5", force_sample_rate: int = None):
-        """
-        Save one MOD sample as a WAV file.
-
-        By default the exported WAV uses the effective playback sample rate implied
-        by the MOD finetune and the chosen reference pitch. ``force_sample_rate``
-        can be used to resample the exported audio to a fixed output rate instead.
-
-        :param sample_idx: The sample index to save, 1 to 31.
-        :param fname: The complete file path to the output .wav file.
-        :param period: Note text used as the playback reference pitch (None: ``C-5``).
-        :param force_sample_rate: Optional output WAV rate to resample to.
-        :return: None.
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-
-        smp = self.samples[sample_idx - 1]
-
-        if len(smp.waveform) == 0:
-            raise ValueError(f"Sample {sample_idx} has no waveform data")
-        
-        effective_sample_rate = self._get_effective_sample_rate(smp, period)
-        audio = _wav.WavAudio(list(smp.waveform), smp.waveform.itemsize, 1, effective_sample_rate)
-        if force_sample_rate is not None:
-            audio = _wav.resample(audio, force_sample_rate)
-        _wav.write_wav(fname, audio)
-
-    def get_sample(self, sample_idx: int) -> Sample:
-        """
-        Returns the sample object at the given index.
-        
-        :param sample_idx: The sample index to retrieve, 1 to 31.
-        :return: The sample object.
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-
-        return self.samples[sample_idx - 1]
-
-    def list_samples(self) -> list[Sample]:
-        """
-        Return the fixed 31-slot MOD sample bank.
-
-        Empty sample slots are included in the returned list.
-
-        :return: The ordered list of MOD sample slots.
-        """
-        return self.samples
-
-    def set_sample(self, sample_idx: int, sample: Sample) -> None:
-        """
-        Replaces the sample at the given index.
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-        self.samples[sample_idx - 1] = sample
-        self._update_n_actual_samples()
-
-    def copy_sample_from(self, src: 'MODSong', src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
-        """
-        Copies a single sample from another MODSong into this song.
-
-        :param src: The source MOD song.
-        :param src_sample_idx: The 1-based sample index to copy from the source.
-        :param dst_sample_idx: The destination 1-based sample index, or None to use the next empty slot.
-        :return: The destination 1-based sample index.
-        """
-        self._check_same_format(src, 'copy_sample_from')
-        if src_sample_idx <= 0 or src_sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid source sample index {src_sample_idx} (expected 1-{self.SAMPLES}).")
-        if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > self.SAMPLES):
-            raise IndexError(f"Invalid destination sample index {dst_sample_idx} (expected 1-{self.SAMPLES}).")
-
-        src_smp = src.samples[src_sample_idx - 1]
-        new_smp = Sample()
-        new_smp.name = src_smp.name
-        new_smp.finetune = src_smp.finetune
-        new_smp.volume = src_smp.volume
-        new_smp.repeat_point = src_smp.repeat_point
-        new_smp.repeat_len = src_smp.repeat_len
-        new_smp.waveform = src_smp.waveform.__class__(src_smp.waveform.typecode, src_smp.waveform)
-        new_smp.tune = src_smp.tune
-
-        if dst_sample_idx is None:
-            for i in range(self.SAMPLES):
-                if len(self.samples[i].waveform) == 0:
-                    dst_sample_idx = i + 1
-                    break
-            if dst_sample_idx is None:
-                raise ValueError("Couldn't find an empty slot for the new sample.")
-
-        self.samples[dst_sample_idx - 1] = new_smp
-        self._update_n_actual_samples()
-        return dst_sample_idx
-
-    def copy_samples_from(self, src: 'MODSong', src_sample_indices: list[int]) -> list[int]:
-        """
-        Copy multiple samples from another MOD song.
-
-        Samples are inserted one by one into the next available empty slots.
-
-        :param src: The source MOD song.
-        :param src_sample_indices: 1-based source sample indices to copy.
-        :return: The destination 1-based sample indices in copy order.
-        """
-        new_indices: list[int] = []
-        for idx in src_sample_indices:
-            new_indices.append(self.copy_sample_from(src, idx, None))
-        return new_indices
-
-    def remove_sample(self, sample_idx: int):
-        """
-        Deletes the sample from the sample bank.
-        WARNING: This does not remove the sample notes from the song. The notes will stay, but will play mute.
-
-        :param sample_idx: The sample index to remove, 1 to 31.
-        :return: None.
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-
-        self.samples[sample_idx - 1] = Sample()
-        self._update_n_actual_samples()
-
-    def keep_sample(self, sample_idx: int):
-        """
-        Deletes all samples in the sample bank, except for the one specified by the given index.
-        WARNING: This does not remove the sample notes from the song. The notes will stay, but will play mute.
-
-        :param sample_idx: The sample index to be kept, 1 to 31.
-        :return: None.
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-
-        for s in range(self.SAMPLES):
-            if s + 1 != sample_idx:
-                self.samples[s] = Sample()
-        self._update_n_actual_samples()
-
-    def remove_unused_samples(self) -> dict[int, int]:
-        """Empty the samples no note names and move the rest to the front; return ``{old: new}``.
-
-        Notes are renumbered to match. A sample counts as used when a note in any
-        stored pattern names it (call ``remove_unused_patterns()`` first to count
-        only the patterns the song plays).
-        """
-        used = self._note_numbers_used(self.SAMPLES)
-        self.samples, mapping = self._compact_note_slots(self.samples, used, Sample)
-        self._renumber_notes(mapping)
-        self._update_n_actual_samples()
-        self._on_mutation()
-        return mapping
-
-    def get_used_samples(
-        self,
-        *,
-        scope: str = "sequence",
-        order: str = "sorted",
-        resolved: bool = True,
-    ) -> list[int]:
-        """Return MOD sample indices referenced under sequence or reachable scope.
-
-        Definitions:
-        - raw sample: the 4+4-bit sample number stored in a MOD cell (`00..31`)
-        - effective sample: channel-memory resolved sample used when a note period
-          is present with raw sample `00`
-
-        By default (`resolved=True`), MOD sample-memory semantics are applied:
-        note rows with raw `00` inherit the channel's most recently latched sample,
-        including across pattern boundaries in sequence/reachable traversal order.
-        If no sample has been latched yet in that channel, effective sample is `0`.
-
-        `resolved=False` returns legacy raw-cell behavior.
-        """
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
-
-
-    '''
-    -------------------------------------
-    PATTERNS
-    -------------------------------------
-    '''
-
-    def resize_pattern(self, pattern: int, n_rows: int) -> None:
-        """
-        MOD patterns have a fixed length of 64 rows; resizing is not supported.
-        """
-        if n_rows != MODSong.ROWS:
-            raise ValueError(f"MOD patterns have fixed 64 rows (got {n_rows}).")
-
-
-    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        """Insert a pattern into the MOD order list, enforcing the 128-order limit."""
-        if len(self.pattern_seq) + 1 > 128:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). MOD supports up to 128.")
-        super().add_to_sequence(pattern_idx, sequence_position)
-
-
-    def set_sequence(self, seq: list[int]) -> None:
-        """Replace the MOD order list, enforcing the 128-order limit."""
-        if len(seq) > 128:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}). MOD supports up to 128.")
-        super().set_sequence(seq)
-
-
-    def clear_pattern(self, sequence_idx: int):
-        """
-        Clears completely a specified sequence pattern.
-        The pattern is not removed from the song sequence, but all the notes are set to empty.
-
-        :param sequence_idx: The 0-based sequence index to clear.
-        :return: None.
-        """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        p = self.pattern_seq[sequence_idx]
-        for r in range(self.patterns[p].n_rows):
-            for c in range(self.n_channels):
-                self.patterns[p].data[c][r] = Note()
-        self._on_mutation()
-
-    def add_pattern(self) -> int:
-        """
-        Creates a brand new pattern, appends it to the pattern pool, and adds that pool index to the song sequence.
-
-        :return: The new pattern pool index.
-        """
-        self.patterns.append(Pattern(MODSong.ROWS, self.n_channels))
-        n = len(self.patterns) - 1
-        self.pattern_seq.append(n)
-        self._on_mutation()
-
-        return n
-        
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
         """Describe the song for the playback simulation (ProTracker rules).
 
@@ -1355,6 +1360,7 @@ class MODSong(InstrumentMemoryMixin, Song):
 
     # Tags whose trackers had VBlank timing only (OpenMPT plays every Fxx as a speed).
     _NOISETRACKER_TAGS = frozenset({'N.T.', 'M&K!', 'FEST'})
+
     _STARTREKKER_TAGS = frozenset({'FLT4', 'FLT8', 'EXO4', 'EXO8'})
 
     def _is_noisetracker(self) -> bool:
@@ -1432,109 +1438,6 @@ class MODSong(InstrumentMemoryMixin, Song):
         tempo_length = length(False)
         return tempo_length >= 480.0 and length(True) < tempo_length
 
-    def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
-        """
-        Returns the effective number of rows that get played in a sequence pattern.
-        Accounts for position jumps, loops, and breaks.
-
-        TODO: Implement a version for the entire song. 
-              It's not so trivial, because of position jumps effects (Dxx) and such.
-
-        :param sequence_idx: The 0-based sequence index to inspect.
-        :param include_loops: True to count rows replayed by ``E6x`` pattern loops.
-        :return: The effective number of rows that gets played in the pattern.
-        """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        loop_start_row = 0  # used by E6x effect
-
-        data = copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]].data)
-
-        unrolled_data = [[] for _ in range(self.n_channels)]
-
-        for r in range(len(data[0]) if data else 0):
-
-            interrupt = False  # if true, the pattern is cut short by Bxx or Dxx effects
-
-            for c in range(self.n_channels):
-
-                unrolled_data[c].append(data[c][r])
-
-                efx = data[c][r].effect
-                if efx != "":
-
-                    if efx[0] == "B" or efx[0] == "D":
-                        interrupt = True
-
-                    if include_loops and efx[:2] == "E6":
-
-                        if int(efx[2], 16) == 0:  # E60 means loop start
-                            loop_start_row = r
-                        
-                        loop_end_row = r
-                        loop_count = int(efx[2], 16)
-
-                        for loop in range(loop_count):
-                            unrolled_data[c] += unrolled_data[c][loop_start_row:loop_end_row + 1]
-
-            if interrupt:
-                break
-    
-        return max([len(unrolled_data[c]) for c in range(self.n_channels)])
-
-    '''
-    -------------------------------------
-    CHANNELS
-    -------------------------------------
-    '''
-
-    def add_channel(self, count: int = 1) -> None:
-        """Append empty channels to every pattern (up to 32).
-
-        A song with other than 4 channels is saved with the tag that names its
-        count (``6CHN``, ``8CHN``, ``16CH``, ...): FastTracker 2 and OpenMPT play
-        those, ProTracker only plays 4-channel modules.
-        """
-        if count <= 0:
-            raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        self._refuse_soundtracker("add_channel")
-        if self.n_channels + count > self.MAX_CHANNELS:
-            raise ValueError(f"Too many channels: {self.n_channels + count} (MOD supports 1-{self.MAX_CHANNELS}).")
-        for pat in self.patterns:
-            for _ in range(count):
-                pat.data.append([Note() for _ in range(pat.n_rows)])
-            pat.n_channels += count
-        self._n_channels += count
-        if self._SAVES_FORMAT_TAG:
-            self._magic = self._tag_for_save()
-        self._on_mutation()
-
-    def remove_channel(self, channel: int) -> None:
-        """Remove a channel from every pattern (see :meth:`add_channel` for the saved tag)."""
-        self._refuse_soundtracker("remove_channel")
-        if self.n_channels <= 1:
-            raise ValueError("Cannot remove the last channel.")
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-        for pat in self.patterns:
-            pat.data.pop(channel)
-            pat.n_channels -= 1
-        self._n_channels -= 1
-        self._channel_removed(channel)
-        if self._SAVES_FORMAT_TAG:
-            self._magic = self._tag_for_save()
-        self._on_mutation()
-
-    def set_n_channels(self, n: int) -> None:
-        """Add or remove channels at the end so the song has ``n`` (1-32)."""
-        if not 1 <= n <= self.MAX_CHANNELS:
-            raise ValueError(f"Invalid channel count {n} (MOD supports 1-{self.MAX_CHANNELS}).")
-        if n > self.n_channels:
-            self.add_channel(n - self.n_channels)
-        while self.n_channels > n:
-            self.remove_channel(self.n_channels - 1)
-
     def _tag_for_save(self) -> str:
         """The format tag to write: the loaded one if it still names the channel count, else the usual one."""
         if mod_tag_channels(self._magic) == self.n_channels:
@@ -1542,44 +1445,6 @@ class MODSong(InstrumentMemoryMixin, Song):
         if self.n_channels == 4:
             return 'M.K.'
         return f"{self.n_channels}CHN" if self.n_channels < 10 else f"{self.n_channels}CH"
-
-    def clear_channel(self, channel: int):
-        """
-        Clears completely a specified channel in the entire song.
-        WARNING: Don't use this as a way to mute channels, as it also removes global effects.
-
-        :param channel: The 0-based channel index to clear.
-        :return: None.
-        """
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-
-        for p in range(len(self.patterns)):
-            for r in range(self.patterns[p].n_rows):
-                self.patterns[p].data[channel][r] = Note()
-        self._on_mutation()
-
-    def clear_channel_notes(self, channel: int) -> None:
-        """Remove a channel's notes, instruments and channel effects in every pattern.
-
-        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
-        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
-        unchanged. This edits the patterns; it is not a reversible mute. MOD has no channel mute flag, so this
-        is the way to silence a channel in a saved file.
-
-        :param channel: 0-based channel index.
-        """
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-        for pat in self.patterns:
-            pat.data[channel] = [Note(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
-        self._on_mutation()
-
-    '''
-    -------------------------------------
-    NOTES
-    -------------------------------------
-    '''
 
     @staticmethod
     def get_sample_from_note(note: bytearray) -> int:
@@ -1626,28 +1491,3 @@ class MODSong(InstrumentMemoryMixin, Song):
                     table_period = periods[i - 1]
                 return MODSong.PERIOD_TABLE[table_period]
         return MODSong.PERIOD_TABLE[periods[-1]]
-
-    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note:
-        """Return the stored raw MOD note cell without sample-memory resolution.
-
-        Raw sample values are the exact MOD cell sample nibble (`00..31`).
-        Use this accessor when byte-level fidelity is required.
-        """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        pat = self.patterns[self.pattern_seq[sequence_idx]]
-        if row < 0 or row >= pat.n_rows:
-            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
-
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-
-        return pat.data[channel][row]
-
-    
-    '''
-    -------------------------------------
-    EFFECTS
-    -------------------------------------
-    '''

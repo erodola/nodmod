@@ -10,6 +10,7 @@ import wave
 
 from nodmod import (Composer669Song, DIGISong, ITSong, MODSong, MTMSong, OKTSong, S3MSong, STMSong,
                     STXSong, XMSong, load_song)
+from nodmod.modsong import _ProTrackerSong
 from nodmod.types import S3MSample, XMSample
 
 MUSIC = os.path.join(os.path.dirname(__file__), '..', 'music')
@@ -84,7 +85,7 @@ def _song_with(cls):
     song = cls()
     if cls is XMSong:
         song.load_sample_from_raw(song.new_instrument('x'), bytes(100), 1)
-    elif issubclass(cls, MODSong):
+    elif issubclass(cls, _ProTrackerSong):            # MOD, MTM, DIGI, OKT
         song.samples[0].waveform = array.array('b', bytes(100))
     else:
         song.load_sample_from_raw(bytes(100), 1)

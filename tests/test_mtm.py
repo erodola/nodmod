@@ -100,8 +100,7 @@ def test_unplayed_commands_and_mod_quirks() -> None:
     song.set_effect(0, 0, 3, 'D10')
     song.set_effect(0, 1, 3, 'B01')       # Bxx after Dxx keeps the break row (ProTracker: row 0)
     assert_true(_rows(song)[4] == (1, 10), "jump keeps the row")
-    with pytest.raises(NotImplementedError):
-        song.set_restart_position(1)
+    assert_true(song.view().restart_position is None, "no restart position")
     assert_true(song.set_panning(0, 0, 0, 0x80) == 0 and song.get_note_raw(0, 0, 0).effect == 'E88', "E8x panning")
 
 

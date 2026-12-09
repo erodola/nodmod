@@ -1,8 +1,9 @@
 """MultiTracker (MTM) modules: load, edit, save, and time them as OpenMPT plays them.
 
 MTM is a multi-channel ProTracker variant: up to 32 channels, 63 samples (8- or
-16-bit), patterns of 1-64 rows and ProTracker's effects (``0xy``-``Fxx``). ``MTMSong`` is a :class:`MODSong` with
-MTM's file layout, so cells, samples and the editing API work the same way.
+16-bit), patterns of 1-64 rows and ProTracker's effects (``0xy``-``Fxx``). ``MTMSong``
+shares MOD's cells, samples and editing API (not ``MODSong`` itself: MOD's format
+tag, Soundtracker support, restart position and period tables are MOD's own).
 What differs:
 
 - Notes are numbered from ``C#3`` to ``D#8`` (OpenMPT's octave numbers, as in MOD).
@@ -31,7 +32,7 @@ import functools
 import struct
 import sys
 
-from .modsong import MODSong
+from .modsong import _ProTrackerSong
 from .playback import TimingSetup
 from .song import Song, _cut_sample_text, _encode_name, _frames_to_load
 from .types import Note, Pattern, Sample
@@ -120,17 +121,26 @@ def _encode_pcm(waveform: array.array) -> bytes:
     return bytes(data)
 
 
-class MTMSong(MODSong):
+class MTMSong(_ProTrackerSong):
     """A MultiTracker module (``.mtm``). See the module docstring for how it differs from MOD."""
+
+    _FORMAT_NAME = 'MTM'   # in error messages
 
     # OpenMPT plays MTM notes from MOD's period table with the NTSC clock: C-5 at 8363 Hz,
     # not MOD's 8287 (sample rates, WAV import/export and durations use these).
     _PERIOD_CLOCK = 7159090.5
     _C5_RATE = 8363
 
+    @staticmethod
+    def _sample_can_be_16bit(sample: Sample) -> bool:
+        return True   # MTM samples are 8- or 16-bit (the waveform's type says which)
+
+    @staticmethod
+    def _sample_is_16bit(sample: Sample) -> bool:
+        return sample.waveform.typecode == 'h'
+
     _NOTE_OCTAVES = (3, 8)
     _CELL_INSTRUMENT_MAX = 63
-    _SAVES_FORMAT_TAG = False   # no MOD format tag in the file
     SAMPLES = 63
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'EE'})
     MAX_SAMPLE_BYTES = 0xFFFFFFFF
@@ -171,28 +181,7 @@ class MTMSong(MODSong):
             raise ValueError(f"Invalid MTM note {period!r}: expected a note from C#3 to D#8, or '' for none.")
         return note
 
-    # Song settings -------------------------------------------------------------
-
-    def _uses_vblank_timing(self) -> bool:
-        return False
-
-    def _is_noisetracker(self) -> bool:
-        return False
-
-    def _played_restart(self) -> int:
-        return 0
-
-    def get_restart_position(self, raw: bool = False) -> int | None:
-        """MTM files store no restart position: always None."""
-        return None
-
-    @property
-    def restart_position(self) -> int | None:
-        """MTM files store no restart position: always None."""
-        return None
-
-    def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
-        raise NotImplementedError("MTM files store no restart position; the song restarts at order 0.")
+    # Song settings (MTM files store no restart position: the song restarts at order 0) ---
 
     def set_default_channel_panning(self, channel: int, panning: int) -> None:
         """Set a channel's starting panning, 0 (left) to 255 (right), stored in 16 steps (``channel_panning``)."""
@@ -249,16 +238,6 @@ class MTMSong(MODSong):
         if n_rows != self.rows_per_pattern:
             raise ValueError(f"MTM patterns all have {self.rows_per_pattern} rows; "
                              "use set_rows_per_pattern to change them all.")
-
-    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
-        """Replace a sample's data, 8-bit or 16-bit (``sample_width`` 1 or 2; see :meth:`MODSong.set_sample_pcm`)."""
-        target = self.get_sample(sample_idx)
-        target.is_16bit = target.waveform.typecode == 'h'   # lets the shared code take 16-bit data
-        try:
-            super().set_sample_pcm(sample_idx, pcm, sample_width=sample_width)
-        finally:
-            for smp in (target, self.get_sample(sample_idx)):
-                smp.__dict__.pop('is_16bit', None)
 
     # Timing --------------------------------------------------------------------
 
