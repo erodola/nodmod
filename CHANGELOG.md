@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - `render()` no longer overwrites and deletes a module next to the WAV with the same name (#91): `song.render("music/song.wav")` saved its temporary module as `music/song.mod`, the most likely name of the song's own file, and deleted it afterwards. It now renders in a private temporary folder. `render(cleanup=False)` still keeps the module next to the WAV, and raises `FileExistsError` rather than overwrite a file there; an existing WAV is replaced only once the render succeeds.
+- `XMSong.iter_samples()` no longer decodes every sample to report its length (#94): like the other formats, it reads the stored length, so a scan that only lists samples stays as fast as loading.
 
 ## [1.1.4] - 2026-12-09
 

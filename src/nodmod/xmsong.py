@@ -1444,7 +1444,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         sample_idx = 1
         for inst in self.instruments:
             for sample in inst.samples:
-                length = len(sample.waveform)
+                length = sample._frame_count()   # without decoding data still pending
                 if not include_empty and length == 0:
                     sample_idx += 1
                     continue

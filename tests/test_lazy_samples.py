@@ -24,8 +24,10 @@ def test_xm_samples_decode_on_first_read(tmp_dir: str) -> None:
     song.view()
     song.get_used_samples()
     song.get_song_duration()
+    views = list(song.iter_samples())                          # #94: it decoded every sample
     assert_true(all('_pending' in vars(smp) for smp in pending), "still undecoded")
     assert_true(lengths == [len(smp.waveform) for smp in samples], "lengths match the decoded data")
+    assert_true([v.length for v in views] == lengths, "iter_samples() reports the decoded lengths")
     # Copies and pickles decode to the same data; diff sees no difference.
     song = load_song(path)
     for other in (copy.deepcopy(song), song.copy(), pickle.loads(pickle.dumps(song))):
