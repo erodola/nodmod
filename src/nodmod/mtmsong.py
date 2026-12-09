@@ -393,8 +393,7 @@ class MTMSong(MODSong):
         """Load a MultiTracker module."""
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
-        with open(fname, 'rb') as handle:
-            data = handle.read()
+        data = self._read_module(fname)
         problem = mtm_header_problem(data)
         if problem:
             raise NotImplementedError(f"Not a supported MTM module: {problem}.")

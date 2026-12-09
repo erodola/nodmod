@@ -610,8 +610,7 @@ class Composer669Song(S3MSong):
         self._on_mutation()
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
-        with open(fname, 'rb') as handle:
-            data = handle.read()
+        data = self._read_module(fname)
         problem = c669_header_problem(data)
         if problem:
             raise NotImplementedError(f"Not a 669 module: {problem}.")

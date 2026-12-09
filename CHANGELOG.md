@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - `render()` no longer overwrites and deletes a module next to the WAV with the same name (#91): `song.render("music/song.wav")` saved its temporary module as `music/song.mod`, the most likely name of the song's own file, and deleted it afterwards. It now renders in a private temporary folder. `render(cleanup=False)` still keeps the module next to the WAV, and raises `FileExistsError` rather than overwrite a file there; an existing WAV is replaced only once the render succeeds.
 - `XMSong.iter_samples()` no longer decodes every sample to report its length (#94): like the other formats, it reads the stored length, so a scan that only lists samples stays as fast as loading.
 - `transpose_note` and `note_in_range` take notes from `C-0` to `B-9` in every format (#95): they stopped at octaves 1-8, so S3M and STX notes in octaves 0 and 9 raised `ValueError`. Integer bounds of `note_in_range` keep their meaning (`note_to_index` values), and `note_to_index` / `index_to_note` keep their 0-95 range.
+- `load_song()` reads the file once (#92): format detection, the support check and the loader share the bytes, where it opened and read the whole file three times. Each format's own `load()` still reads the file itself.
 
 ## [1.1.4] - 2026-12-09
 

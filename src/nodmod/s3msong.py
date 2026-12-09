@@ -376,8 +376,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
-        with open(fname, 'rb') as s3m_file:
-            data = s3m_file.read()
+        data = self._read_module(fname)
 
         if len(data) < 96:
             raise NotImplementedError("Invalid S3M file format (header too short).")

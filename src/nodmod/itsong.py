@@ -1737,8 +1737,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
-        with open(fname, 'rb') as it_file:
-            data = it_file.read()
+        data = self._read_module(fname)
         name = os.path.basename(fname)
 
         if len(data) < _HEADER_SIZE or data[:4] != b'IMPM':

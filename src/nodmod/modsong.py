@@ -7,6 +7,7 @@ from nodmod import Sample
 from nodmod import Pattern
 from nodmod import Note
 import array
+import contextlib
 import copy
 import struct
 import warnings
@@ -434,9 +435,7 @@ class MODSong(Song):
             print(f'Loading {fname}... ', end='', flush=True)
 
         self.load_warnings = []
-        with (open(fname, 'rb') as mod_file):
-
-            data = bytearray(mod_file.read())
+        with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
             if len(data) < 1084 and not _stk.looks_like_soundtracker(data):
                 raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
 

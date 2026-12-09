@@ -126,8 +126,7 @@ class STXSong(STMSong):
         self._on_mutation()
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
-        with open(fname, 'rb') as handle:
-            data = handle.read()
+        data = self._read_module(fname)
         problem = stx_header_problem(data)
         if problem:
             raise NotImplementedError(f"Not an STX module: {problem}.")

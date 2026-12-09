@@ -799,6 +799,14 @@ class Song(ABC):
 
         return 2.5 / bpm  # See the 'Classic' tempo mode at https://wiki.openmpt.org/Manual:_Song_Properties
 
+    def _read_module(self, fname: str) -> bytes:
+        """The bytes of the file to load: those :func:`load_song` already read, or the file's (#92)."""
+        preloaded = self.__dict__.pop('_preloaded', None)
+        if preloaded is not None and preloaded[0] == fname:
+            return preloaded[1]
+        with open(fname, 'rb') as handle:
+            return handle.read()
+
     @staticmethod
     def note_to_index(note: str | int) -> int:
         """

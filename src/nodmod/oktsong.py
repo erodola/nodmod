@@ -386,8 +386,7 @@ class OKTSong(MODSong):
         """Load an Oktalyzer module."""
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
-        with open(fname, 'rb') as handle:
-            data = handle.read()
+        data = self._read_module(fname)
         problem = okt_header_problem(data)
         if problem:
             raise NotImplementedError(f"Not an Oktalyzer module: {problem}.")

@@ -1,6 +1,7 @@
 """Support for loading, editing, and saving FastTracker 2 XM modules."""
 
 import array
+import contextlib
 import copy
 import itertools
 import math
@@ -703,9 +704,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
-        with (open(fname, 'rb') as xm_file):
-
-            data = bytearray(xm_file.read())
+        with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
             if len(data) < 80:
                 raise NotImplementedError(f"Invalid XM file (truncated header, {len(data)} bytes).")
 

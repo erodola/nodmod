@@ -451,7 +451,11 @@ def probe_file(path: str) -> ProbeResult:
     resolved = os.fspath(path)
     with open(resolved, 'rb') as handle:
         data = handle.read()
+    return _probe_data(resolved, data)
 
+
+def _probe_data(resolved: str, data: bytes) -> ProbeResult:
+    """probe_file for bytes already read (load_song reads the file once)."""
     detected = _detect_format_from_data(resolved, data)
     if detected == 'mod':
         return _probe_mod(resolved, data)
