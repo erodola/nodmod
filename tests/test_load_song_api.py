@@ -90,3 +90,29 @@ def test_mod_family_takes_the_shared_keywords(cls, tmp_path) -> None:
     back.load(str(path), metadata_from_filename=True)
     title = "" if cls == "OKTSong" else "Some Song"                         # OKT stores no title
     assert back.artist == "Some Artist" and back.songname == title
+
+
+def test_load_song_reads_the_file_once(tmp_path, monkeypatch) -> None:
+    """Detection, probe and loader share one read (#92)."""
+    import builtins
+    import nodmod
+    for cls in ("MODSong", "XMSong", "S3MSong", "ITSong", "STMSong", "MTMSong", "Composer669Song",
+                "DIGISong", "OKTSong", "STXSong"):
+        song = getattr(nodmod, cls)()
+        if not song.patterns:
+            song.add_pattern()
+        path = tmp_path / f"a.{song.file_extension}"
+        song.save(str(path))
+        opened = []
+        real_open = builtins.open
+
+        def counting_open(file, mode='r', *args, **kwargs):
+            if str(file) == str(path):
+                opened.append(mode)
+            return real_open(file, mode, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", counting_open)
+        back = load_song(str(path))
+        monkeypatch.setattr(builtins, "open", real_open)
+        assert opened == ['rb'], f"{cls}: {opened}"
+        assert back.diff(song) == [] and '_preloaded' not in vars(back), cls

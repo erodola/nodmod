@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from .modsong import MODSong
-from .probe import detect_format, probe_file
+import os
+
+from .probe import _detect_format_from_data, _probe_data
 from .itsong import ITSong
 from .s3msong import S3MSong
 from .stmsong import STMSong
@@ -19,11 +21,14 @@ __all__ = ["load_song"]
 
 def load_song(path: str, *, verbose: bool = False):
     """Detect file format, instantiate the matching Song subtype, and load it."""
-    detected = detect_format(path)
+    path = os.fspath(path)
+    with open(path, 'rb') as handle:
+        data = handle.read()               # read once: detection, probe and loader share it
+    detected = _detect_format_from_data(path, data)
     if detected is None:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
 
-    probe = probe_file(path)
+    probe = _probe_data(path, data)
     if not probe.supported:
         if detected == "mod":
             fmt = "MOD"
@@ -61,5 +66,9 @@ def load_song(path: str, *, verbose: bool = False):
     else:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
 
-    song.load(path, verbose=verbose)
+    song._preloaded = (path, data)
+    try:
+        song.load(path, verbose=verbose)
+    finally:
+        song.__dict__.pop('_preloaded', None)
     return song

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/erodola/nodmod/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/erodola/nodmod/actions/workflows/ci.yml?query=branch%3Amain)
 [![Ruff](https://github.com/erodola/nodmod/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/erodola/nodmod/actions/workflows/lint.yml?query=branch%3Amain)
-[![Release](https://img.shields.io/github/v/release/erodola/nodmod?sort=semver)](https://github.com/erodola/nodmod/releases/tag/v1.1.4)
+[![Release](https://img.shields.io/github/v/release/erodola/nodmod?sort=semver)](https://github.com/erodola/nodmod/releases/latest)
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
@@ -508,9 +508,8 @@ Scope semantics:
 
 ## Requirements
 
-- Python 3.10, 3.11, 3.12, 3.13, or 3.14
-- pydub 0.25.1+
-- `audioop-lts` is pulled automatically on Python 3.13+
+- Python 3.10, 3.11, 3.12, 3.13, or 3.14; no other packages (WAV samples are read and written with the standard library)
+- Optional: NumPy, to pass sample data as NumPy arrays
 - Optional: `openmpt123` or `ffmpeg` for WAV rendering
 
 ## Project Status

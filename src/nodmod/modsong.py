@@ -7,9 +7,11 @@ from nodmod import Sample
 from nodmod import Pattern
 from nodmod import Note
 import array
+import contextlib
 import copy
 import struct
 import warnings
+from . import _wav
 from .playback import TimingSetup, simulate
 from .probe import mod_tag_channels
 from . import soundtracker as _stk
@@ -18,19 +20,6 @@ from .views import CellView, PlaybackRowView, RowView
 
 __all__ = ['MODSong']
 
-def _require_pydub():
-    """Import pydub lazily so core module APIs stay usable without WAV extras."""
-    try:
-        import pydub
-    except ImportError as exc:
-        missing = getattr(exc, "name", "")
-        if missing in {"audioop", "pyaudioop"}:
-            raise ImportError(
-                "WAV sample I/O requires audioop compatibility on this Python. "
-                "Install `audioop-lts`."
-            ) from exc
-        raise ImportError("WAV sample I/O requires `pydub`.") from exc
-    return pydub
 
 
 _UNPARSED = object()  # cache-miss marker
@@ -434,9 +423,7 @@ class MODSong(Song):
             print(f'Loading {fname}... ', end='', flush=True)
 
         self.load_warnings = []
-        with (open(fname, 'rb') as mod_file):
-
-            data = bytearray(mod_file.read())
+        with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
             if len(data) < 1084 and not _stk.looks_like_soundtracker(data):
                 raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
 
@@ -895,11 +882,8 @@ class MODSong(Song):
             if sample_idx is None:
                 raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
 
-        pydub = _require_pydub()
-        audio = pydub.AudioSegment.from_wav(fname).set_channels(1).set_frame_rate(self.NTSC_SR)
-        if audio.sample_width != 1:
-            audio = audio.set_sample_width(1)
-        waveform = audio.get_array_of_samples()
+        audio = _wav.resample(_wav.to_mono(_wav.read_wav(fname)), self.NTSC_SR)
+        waveform = _wav.to_array(_wav.to_width(audio, 1))
         if len(waveform) > self.MAX_SAMPLE_BYTES:
             raise ValueError(
                 f"{fname!r} is {len(waveform) / self.NTSC_SR:.1f} s long at {self.NTSC_SR} Hz; "
@@ -952,16 +936,8 @@ class MODSong(Song):
             # scale to signed int8 (-128..127)
             pcm_bytes.append(struct.pack('b', int(s * 127))[0])
 
-        pydub = _require_pydub()
-        # create AudioSegment
-        audio = pydub.AudioSegment(
-            data=bytes(pcm_bytes),
-            sample_width=1,   # 8-bit signed PCM
-            frame_rate=input_sr,
-            channels=1
-        )
-        audio = audio.set_frame_rate(self.NTSC_SR)
-        waveform = audio.get_array_of_samples()
+        audio = _wav.WavAudio(list(array.array('b', bytes(pcm_bytes))), 1, 1, input_sr)
+        waveform = _wav.to_array(_wav.resample(audio, self.NTSC_SR))
         self._check_sample_frames(len(waveform))
 
         self.samples[sample_idx - 1] = Sample()  # reset all attributes
@@ -1197,20 +1173,10 @@ class MODSong(Song):
             raise ValueError(f"Sample {sample_idx} has no waveform data")
         
         effective_sample_rate = self._get_effective_sample_rate(smp, period)
-        pydub = _require_pydub()
-        
-        audio = pydub.AudioSegment(
-            data=smp.waveform.tobytes(),
-            sample_width=smp.waveform.itemsize,
-            frame_rate=effective_sample_rate,
-            channels=1
-        )
-        
-        # export at the specified sample rate
-        if force_sample_rate is not None and force_sample_rate != effective_sample_rate:
-            audio = audio.set_frame_rate(force_sample_rate)
-        
-        audio.export(fname, format="wav")
+        audio = _wav.WavAudio(list(smp.waveform), smp.waveform.itemsize, 1, effective_sample_rate)
+        if force_sample_rate is not None:
+            audio = _wav.resample(audio, force_sample_rate)
+        _wav.write_wav(fname, audio)
 
     def get_sample(self, sample_idx: int) -> Sample:
         """

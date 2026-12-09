@@ -26,72 +26,46 @@ def _run_subprocess(script: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_import_does_not_require_pydub_at_module_import_time() -> None:
-    script = r"""
+# audioop is blocked too (Python 3.13+ has none; audioop-lts installs it), except on
+# 3.10, whose own ``wave`` module imports it from the standard library.
+_BLOCK_AUDIO_PACKAGES = r"""
 import builtins
+import sys
 
 real_import = builtins.__import__
+blocked = ("pydub", "pyaudioop") + (("audioop",) if sys.version_info >= (3, 11) else ())
 
 def guard(name, globals=None, locals=None, fromlist=(), level=0):
-    if name == "pydub" or name.startswith("pydub."):
-        raise ModuleNotFoundError("No module named 'pydub'")
+    if name.split(".")[0] in blocked:
+        raise ModuleNotFoundError(f"No module named {name!r}")
     return real_import(name, globals, locals, fromlist, level)
 
 builtins.__import__ = guard
-import nodmod
-print("import-ok")
 """
-    result = _run_subprocess(script)
-    assert_true(
-        result.returncode == 0,
-        f"nodmod import should not require pydub at import time.\nstdout={result.stdout}\nstderr={result.stderr}",
-    )
-    assert_true("import-ok" in result.stdout, "subprocess should confirm successful import")
 
 
-def test_wav_apis_raise_clear_error_when_pydub_is_missing() -> None:
-    script = r"""
-import builtins
+def test_import_needs_no_audio_packages() -> None:
+    result = _run_subprocess(_BLOCK_AUDIO_PACKAGES + "import nodmod\nprint('import-ok')\n")
+    assert_true(result.returncode == 0 and "import-ok" in result.stdout,
+                f"import nodmod without pydub/audioop.\nstdout={result.stdout}\nstderr={result.stderr}")
+
+
+def test_wav_sample_io_needs_no_audio_packages(tmp_path) -> None:
+    """MOD and XM WAV load/save work with pydub and audioop unavailable (#96)."""
+    script = _BLOCK_AUDIO_PACKAGES + f"""
+import os
 from nodmod import MODSong, XMSong
-
-real_import = builtins.__import__
-
-def guard(name, globals=None, locals=None, fromlist=(), level=0):
-    if name == "pydub" or name.startswith("pydub."):
-        raise ModuleNotFoundError("No module named 'pydub'")
-    return real_import(name, globals, locals, fromlist, level)
-
-builtins.__import__ = guard
-
+folder = {str(tmp_path)!r}
 mod = MODSong()
-try:
-    mod.load_sample_from_raw([0.0], 1)
-except ImportError as exc:
-    if "WAV sample I/O requires `pydub`." not in str(exc):
-        print(f"bad-mod-msg: {exc}")
-        raise SystemExit(11)
-else:
-    print("mod did not raise ImportError")
-    raise SystemExit(10)
-
+mod.load_sample_from_raw([0.5, -0.5] * 500, 1, input_sr=22050)
+mod.save_sample(1, os.path.join(folder, "mod.wav"), force_sample_rate=44100)
+idx, smp = MODSong().load_sample(os.path.join(folder, "mod.wav"))
 xm = XMSong()
 inst = xm.new_instrument("Guard")
-try:
-    xm.load_sample(inst, "not_used.wav")
-except ImportError as exc:
-    if "WAV sample I/O requires `pydub`." not in str(exc):
-        print(f"bad-xm-msg: {exc}")
-        raise SystemExit(21)
-else:
-    print("xm did not raise ImportError")
-    raise SystemExit(20)
-
-print("wav-errors-ok")
+xm.load_sample(inst, os.path.join(folder, "mod.wav"))
+xm.save_sample(inst, 1, os.path.join(folder, "xm.wav"))
+print("wav-ok", len(smp.waveform))
 """
     result = _run_subprocess(script)
-    assert_true(
-        result.returncode == 0,
-        f"WAV APIs should fail with clear pydub guidance when unavailable.\nstdout={result.stdout}\nstderr={result.stderr}",
-    )
-    assert_true("wav-errors-ok" in result.stdout, "subprocess should confirm WAV API error guardrails")
-
+    assert_true(result.returncode == 0 and "wav-ok" in result.stdout,
+                f"WAV sample I/O without pydub/audioop.\nstdout={result.stdout}\nstderr={result.stderr}")

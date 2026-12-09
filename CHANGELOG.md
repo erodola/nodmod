@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `render()` no longer overwrites and deletes a module next to the WAV with the same name (#91): `song.render("music/song.wav")` saved its temporary module as `music/song.mod`, the most likely name of the song's own file, and deleted it afterwards. It now renders in a private temporary folder. `render(cleanup=False)` still keeps the module next to the WAV, and raises `FileExistsError` rather than overwrite a file there; an existing WAV is replaced only once the render succeeds.
+- `XMSong.iter_samples()` no longer decodes every sample to report its length (#94): like the other formats, it reads the stored length, so a scan that only lists samples stays as fast as loading.
+- `transpose_note` and `note_in_range` take notes from `C-0` to `B-9` in every format (#95): they stopped at octaves 1-8, so S3M and STX notes in octaves 0 and 9 raised `ValueError`. Integer bounds of `note_in_range` keep their meaning (`note_to_index` values), and `note_to_index` / `index_to_note` keep their 0-95 range.
+- `load_song()` reads the file once (#92): format detection, the support check and the loader share the bytes, where it opened and read the whole file three times. Each format's own `load()` still reads the file itself.
+- `S3MSample.dsk` holds the sample header's byte 29 as loaded (#134); it was always 0, while the byte itself was kept in a private attribute (it is saved as before, and `_reserved_byte` still reads and writes it).
+- `XMSong.copy()` and `remove_instrument()` keep `n_instruments` equal to the number of instruments (#134).
+- S3M tests that read files from a hard-coded Windows path use the repository's `music/` folder, so they run everywhere; the MOD sample API checks run under pytest (#134).
+
+### Changed
+
+- The effect helpers take `if_occupied` as a keyword-only argument of their own and return the channel the writer reports (#106). Before, the decorator stored the policy and the written channel on the song while a helper ran. Calls and results are unchanged; `if_occupied` now shows in each helper's signature (`help()`, IDEs), and helpers leave no state on the song.
+- nodmod has no required dependencies (#96): `pydub` and `audioop-lts` are gone. MOD and XM `load_sample`, `save_sample` and MOD `load_sample_from_raw` read, convert, resample and write WAV files with the standard library, reproducing the `audioop` arithmetic pydub used, so samples and WAV files come out byte for byte as before. Tests compare with hashes made by pydub itself (and ffmpeg, which pydub used for the files its own parser could not read). WAV files that load the same as before: 8/16/24/32-bit PCM, any number of channels, extensible headers, 32-bit float (pydub needed ffmpeg for it; it is no longer needed), RF64, padded and unpadded odd-sized chunks, and fmt chunks after the data. Paths, `os.PathLike` and binary file objects are accepted as before. Differences:
+  - 64-bit float WAVs load (pydub failed).
+  - Extensible headers with float data load correctly; pydub read the float bits as integers.
+  - Compressed encodings (A-law, ADPCM, ...), which pydub handed to ffmpeg, and 12/20-bit data, which pydub read as garbage, raise `ValueError`: convert them to PCM first. A file that is not a WAV raises `ValueError`.
+  - Mixing 3 or more channels at full negative level no longer overflows (pydub raised `OverflowError`).
+  - A trailing partial frame is dropped rather than raising, an empty 24-bit WAV loads as an empty sample, and `force_sample_rate` <= 0 raises `ValueError` (was `audioop.error`).
+
 ## [1.1.4] - 2026-12-09
 
 ### Fixed

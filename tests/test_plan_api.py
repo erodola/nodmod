@@ -274,7 +274,9 @@ class SongPlanTests(unittest.TestCase):
                 song.render(out_file, verbose=False, cleanup=False, channels=2)
 
             args = run_mock.call_args.args[0]
-            self.assertEqual(args[:5], ["openmpt123", out_file[:-4] + ".mod", "-q", "--channels", "2"])
+            self.assertEqual(args[0], "openmpt123")
+            self.assertTrue(args[1].endswith(".mod"))
+            self.assertEqual(args[2:5], ["-q", "--channels", "2"])
 
 
 if __name__ == "__main__":

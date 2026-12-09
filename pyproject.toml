@@ -20,10 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 requires-python = ">=3.10,<3.15"
-dependencies = [
-    "pydub>=0.25.1",
-    'audioop-lts; python_version >= "3.13"',
-]
+dependencies = []
 
 [project.optional-dependencies]
 numpy = ["numpy"]

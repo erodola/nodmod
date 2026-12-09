@@ -220,13 +220,14 @@ class STMSong(S3MSong):
                                   "a tick length worked out from x and y; set tempo_byte or use set_default_speed.")
 
     @_effect_helper
-    def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int):
+    def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Set the speed in ticks per row (1-15) with ``Ax0``, which plays at about 125 BPM."""
         self._check_range("ticks per row", ticks, 1, 15)
-        self._write_named_effect(sequence_idx, channel, row, 'speed', self._stored_speed_byte(ticks << 4))
+        return self._write_named_effect(sequence_idx, channel, row, 'speed', self._stored_speed_byte(ticks << 4),
+                                        if_occupied=if_occupied)
 
     @_effect_helper
-    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int):
+    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
         """STM has no tempo command (``Axy`` sets the speed and the tick length): refused."""
         raise NotImplementedError("STM files have no tempo command: Axy sets the speed (x) and a tick length "
                                   "worked out from x and y; write it with set_effect(..., 'Axy').")
@@ -352,8 +353,7 @@ class STMSong(S3MSong):
         self._on_mutation()
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
-        with open(fname, 'rb') as handle:
-            data = handle.read()
+        data = self._read_module(fname)
         problem = stm_header_problem(data)
         if problem:
             raise NotImplementedError(f"Not a Scream Tracker 2 module: {problem}.")

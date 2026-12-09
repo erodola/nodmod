@@ -162,17 +162,17 @@ class OKTSong(MODSong):
         raise NotImplementedError("Oktalyzer plays at a fixed tempo (125 BPM); only the speed changes.")
 
     @_effect_helper
-    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int):
+    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
         """Oktalyzer has no tempo command: refused."""
         raise NotImplementedError("Oktalyzer plays at a fixed tempo (125 BPM); Sxx sets the speed (set_speed).")
 
     set_bpm = set_tempo
 
     @_effect_helper
-    def set_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int):
+    def set_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
         """Slide the volume up (positive, ``V5x``) or down (negative, ``V4x``) on every tick but the first."""
-        self._write_up_down(sequence_idx, channel, row, slide, 'volume_slide_up', 'volume_slide_down',
-                            "volume slide", 15)
+        return self._write_up_down(sequence_idx, channel, row, slide, 'volume_slide_up', 'volume_slide_down',
+                                   "volume slide", 15, if_occupied=if_occupied)
 
     def scale_tempo(self, factor: float) -> list[str]:
         raise NotImplementedError("Oktalyzer plays at a fixed tempo, and speeds are whole ticks per row: "
@@ -386,8 +386,7 @@ class OKTSong(MODSong):
         """Load an Oktalyzer module."""
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
-        with open(fname, 'rb') as handle:
-            data = handle.read()
+        data = self._read_module(fname)
         problem = okt_header_problem(data)
         if problem:
             raise NotImplementedError(f"Not an Oktalyzer module: {problem}.")

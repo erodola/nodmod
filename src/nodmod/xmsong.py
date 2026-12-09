@@ -1,6 +1,7 @@
 """Support for loading, editing, and saving FastTracker 2 XM modules."""
 
 import array
+import contextlib
 import copy
 import itertools
 import math
@@ -17,24 +18,12 @@ from nodmod import EnvelopePoint
 from nodmod import Pattern
 from nodmod import XMNote
 from .instrument_memory import InstrumentMemoryMixin
+from . import _wav
 from .playback import TimingSetup
 from .views import SampleView
 
 __all__ = ['XMSong']
 
-def _require_pydub():
-    """Import pydub lazily so non-WAV XM APIs work without WAV extras."""
-    try:
-        import pydub
-    except ImportError as exc:
-        missing = getattr(exc, "name", "")
-        if missing in {"audioop", "pyaudioop"}:
-            raise ImportError(
-                "WAV sample I/O requires audioop compatibility on this Python. "
-                "Install `audioop-lts`."
-            ) from exc
-        raise ImportError("WAV sample I/O requires `pydub`.") from exc
-    return pydub
 
 
 
@@ -227,7 +216,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         
         # XM-specific attributes
         new_song.instruments = copy.deepcopy(self.instruments)
-        new_song.n_instruments = self.n_instruments
+        new_song.n_instruments = len(new_song.instruments)
         new_song.tracker_name = self.tracker_name
         new_song._name_padding = dict(self._name_padding)
         new_song._name_fields = dict(getattr(self, '_name_fields', {}))
@@ -703,9 +692,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
-        with (open(fname, 'rb') as xm_file):
-
-            data = bytearray(xm_file.read())
+        with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
             if len(data) < 80:
                 raise NotImplementedError(f"Invalid XM file (truncated header, {len(data)} bytes).")
 
@@ -1444,7 +1431,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         sample_idx = 1
         for inst in self.instruments:
             for sample in inst.samples:
-                length = len(sample.waveform)
+                length = sample._frame_count()   # without decoding data still pending
                 if not include_empty and length == 0:
                     sample_idx += 1
                     continue
@@ -1466,7 +1453,7 @@ class XMSong(InstrumentMemoryMixin, Song):
     '''
 
     @_effect_helper
-    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (leaving the effect column free).
 
         To write the ``Cxx`` effect instead, use ``set_effect(..., 'C20')``.
@@ -1477,16 +1464,17 @@ class XMSong(InstrumentMemoryMixin, Song):
         self._on_mutation()
 
     @_effect_helper
-    def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int):
+    def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Release the note (like a key-off note) after ``ticks`` ticks (XM ``Kxx``)."""
         self._check_range("key-off tick", ticks, 0, 255)
-        self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks)
+        return self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_envelope_position(self, sequence_idx: int, channel: int, row: int, pos: int):
+    def set_envelope_position(self, sequence_idx: int, channel: int, row: int, pos: int,
+                              *, if_occupied: str = 'replace'):
         """Jump the instrument's envelopes to tick ``pos`` (XM ``Lxx``)."""
         self._check_range("envelope position", pos, 0, 255)
-        self._write_named_effect(sequence_idx, channel, row, 'envelope_position', pos)
+        return self._write_named_effect(sequence_idx, channel, row, 'envelope_position', pos, if_occupied=if_occupied)
 
     '''
     -------------------------------------
@@ -1706,6 +1694,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         if inst_idx <= 0 or inst_idx > len(self.instruments):
             raise IndexError(f"Invalid instrument index {inst_idx} (expected 1-{len(self.instruments)}).")
         self.instruments[inst_idx - 1] = Instrument()
+        # Keep public header-style count synchronized with the live instrument list.
+        self.n_instruments = len(self.instruments)
 
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
@@ -1883,14 +1873,13 @@ class XMSong(InstrumentMemoryMixin, Song):
         so the note ``C-5`` plays it at its original pitch.
         """
         inst = self.get_instrument(inst_idx)
-        pydub = _require_pydub()
-        audio = pydub.AudioSegment.from_wav(fname).set_channels(1)
-        if audio.sample_width > 2:
-            audio = audio.set_sample_width(2)
+        audio = _wav.to_mono(_wav.read_wav(fname))
+        if audio.width > 2:
+            audio = _wav.to_width(audio, 2)
         sample = XMSample()
-        sample.waveform = audio.get_array_of_samples()
-        sample.is_16bit = audio.sample_width == 2
-        sample.relative_note, sample.finetune = self._tuning_for_rate(audio.frame_rate)
+        sample.waveform = _wav.to_array(audio)
+        sample.is_16bit = audio.width == 2
+        sample.relative_note, sample.finetune = self._tuning_for_rate(audio.rate)
         inst.samples.append(sample)
         if not inst.sample_map:
             inst.sample_map = [0] * 96
@@ -2118,17 +2107,10 @@ class XMSong(InstrumentMemoryMixin, Song):
         if len(smp.waveform) == 0:
             raise ValueError(f"Sample {sample_idx} has no waveform data")
 
-        sample_width = 2 if smp.is_16bit else 1
-        pydub = _require_pydub()
-        audio = pydub.AudioSegment(
-            data=smp.waveform.tobytes(),
-            sample_width=sample_width,
-            frame_rate=sample_rate,
-            channels=1,
-        )
-        if force_sample_rate is not None and force_sample_rate != sample_rate:
-            audio = audio.set_frame_rate(force_sample_rate)
-        audio.export(fname, format="wav")
+        audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, sample_rate)
+        if force_sample_rate is not None:
+            audio = _wav.resample(audio, force_sample_rate)
+        _wav.write_wav(fname, audio)
 
     '''
     -------------------------------------

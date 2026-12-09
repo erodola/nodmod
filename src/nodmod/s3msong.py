@@ -376,8 +376,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
 
-        with open(fname, 'rb') as s3m_file:
-            data = s3m_file.read()
+        data = self._read_module(fname)
 
         if len(data) < 96:
             raise NotImplementedError("Invalid S3M file format (header too short).")
@@ -741,7 +740,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
 
     @_effect_helper
-    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
         self._check_range("volume", volume, 0, 64)
         self.get_note_raw(sequence_idx, row, channel).volume = volume
@@ -1202,7 +1201,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
             loop_start = struct.unpack_from('<I', inst, 20)[0]
             loop_end = struct.unpack_from('<I', inst, 24)[0]
             sample.volume = inst[28]
-            sample._reserved_byte = inst[29]
+            sample.dsk = inst[29]  # Preserve instrument-header byte 29 ("dsk") for exact round-trip.
             sample.pack = inst[30]
             sample.flags = inst[31]
             sample.is_stereo = bool(sample.flags & 0x02)
@@ -1403,7 +1402,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
             struct.pack_into('<I', header, 20, loop_start)
             struct.pack_into('<I', header, 24, loop_end)
             header[28] = max(0, min(64, sample.volume))
-            header[29] = getattr(sample, '_reserved_byte', 0)
+            header[29] = int(getattr(sample, 'dsk', 0)) & 0xFF  # Persist S3M instrument-header byte 29 ("dsk").
             header[30] = sample.pack
             flags = sample.flags & ~0x07
             if sample.repeat_len > 0:

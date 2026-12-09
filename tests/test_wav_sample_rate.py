@@ -10,8 +10,6 @@ import pytest
 from nodmod import ITSong, MODSong, XMSong
 from .test_helpers import assert_raises_msg, assert_true
 
-pytest.importorskip("pydub")
-
 
 def _write_wav(path, rate: int, seconds: float, width: int = 2, channels: int = 1) -> None:
     n = int(rate * seconds)
