@@ -13,7 +13,8 @@ import wave
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
-from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _effect_helper, _encode_name, _frames_to_load,
+from ._effect_helpers import _effect_helper
+from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _encode_name, _frames_to_load,
                    _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin

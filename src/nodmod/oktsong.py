@@ -29,7 +29,8 @@ import struct
 
 from .modsong import MODSong, _encode_name
 from .playback import ORDER_SKIP, TimingSetup
-from .song import Song, _effect_helper
+from ._effect_helpers import _effect_helper
+from .song import Song
 from .types import Note, Pattern, Sample
 
 __all__ = ['OKTSong']

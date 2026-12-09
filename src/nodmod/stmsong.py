@@ -25,7 +25,8 @@ import struct
 
 from .playback import ORDER_END, TimingSetup, st2_tempo
 from .s3msong import S3MSong
-from .song import Song, _effect_helper
+from ._effect_helpers import _effect_helper
+from .song import Song
 from .types import Pattern, S3MNote, S3MSample
 
 __all__ = ['STMSong']

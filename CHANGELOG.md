@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - `Song.diff()`'s comparison engine lives in `nodmod/_diff.py` (#138); `diff()` and its results are unchanged.
+- The named effect helpers (`set_vibrato`, `set_volume`, ... and the code that writes them) live in `nodmod/_effect_helpers.py`, mixed into `Song` (#139); every helper keeps its signature, documentation and behaviour. `song.py` is down from about 2,650 to 1,930 lines.
 
 ## [1.1.6] - 2026-12-09
 
