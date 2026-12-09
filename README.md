@@ -508,9 +508,8 @@ Scope semantics:
 
 ## Requirements
 
-- Python 3.10, 3.11, 3.12, 3.13, or 3.14
-- pydub 0.25.1+
-- `audioop-lts` is pulled automatically on Python 3.13+
+- Python 3.10, 3.11, 3.12, 3.13, or 3.14; no other packages (WAV samples are read and written with the standard library)
+- Optional: NumPy, to pass sample data as NumPy arrays
 - Optional: `openmpt123` or `ffmpeg` for WAV rendering
 
 ## Project Status

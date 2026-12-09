@@ -18,24 +18,12 @@ from nodmod import EnvelopePoint
 from nodmod import Pattern
 from nodmod import XMNote
 from .instrument_memory import InstrumentMemoryMixin
+from . import _wav
 from .playback import TimingSetup
 from .views import SampleView
 
 __all__ = ['XMSong']
 
-def _require_pydub():
-    """Import pydub lazily so non-WAV XM APIs work without WAV extras."""
-    try:
-        import pydub
-    except ImportError as exc:
-        missing = getattr(exc, "name", "")
-        if missing in {"audioop", "pyaudioop"}:
-            raise ImportError(
-                "WAV sample I/O requires audioop compatibility on this Python. "
-                "Install `audioop-lts`."
-            ) from exc
-        raise ImportError("WAV sample I/O requires `pydub`.") from exc
-    return pydub
 
 
 
@@ -1883,14 +1871,13 @@ class XMSong(InstrumentMemoryMixin, Song):
         so the note ``C-5`` plays it at its original pitch.
         """
         inst = self.get_instrument(inst_idx)
-        pydub = _require_pydub()
-        audio = pydub.AudioSegment.from_wav(fname).set_channels(1)
-        if audio.sample_width > 2:
-            audio = audio.set_sample_width(2)
+        audio = _wav.to_mono(_wav.read_wav(fname))
+        if audio.width > 2:
+            audio = _wav.to_width(audio, 2)
         sample = XMSample()
-        sample.waveform = audio.get_array_of_samples()
-        sample.is_16bit = audio.sample_width == 2
-        sample.relative_note, sample.finetune = self._tuning_for_rate(audio.frame_rate)
+        sample.waveform = _wav.to_array(audio)
+        sample.is_16bit = audio.width == 2
+        sample.relative_note, sample.finetune = self._tuning_for_rate(audio.rate)
         inst.samples.append(sample)
         if not inst.sample_map:
             inst.sample_map = [0] * 96
@@ -2118,17 +2105,10 @@ class XMSong(InstrumentMemoryMixin, Song):
         if len(smp.waveform) == 0:
             raise ValueError(f"Sample {sample_idx} has no waveform data")
 
-        sample_width = 2 if smp.is_16bit else 1
-        pydub = _require_pydub()
-        audio = pydub.AudioSegment(
-            data=smp.waveform.tobytes(),
-            sample_width=sample_width,
-            frame_rate=sample_rate,
-            channels=1,
-        )
-        if force_sample_rate is not None and force_sample_rate != sample_rate:
-            audio = audio.set_frame_rate(force_sample_rate)
-        audio.export(fname, format="wav")
+        audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, sample_rate)
+        if force_sample_rate is not None:
+            audio = _wav.resample(audio, force_sample_rate)
+        _wav.write_wav(fname, audio)
 
     '''
     -------------------------------------

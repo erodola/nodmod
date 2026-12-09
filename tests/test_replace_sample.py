@@ -5,8 +5,6 @@ import array
 import os
 import wave
 
-import pytest
-
 from nodmod import ITSong, MODSong, S3MSong, XMSong
 from .test_helpers import assert_raises_msg, assert_true
 
@@ -48,7 +46,6 @@ def test_replace_sample_s3m_and_it(tmp_dir: str) -> None:
 
 
 def test_replace_sample_mod_and_xm(tmp_dir: str) -> None:
-    pytest.importorskip("pydub")
     wav = _wav(os.path.join(tmp_dir, "new.wav"), 400, 8287)
     mod = MODSong()
     mod.load_sample_from_raw([0.3] * 1000, 1)
