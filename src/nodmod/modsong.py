@@ -1,11 +1,8 @@
 """Support for loading, editing, and saving MOD modules: ProTracker's 4 channels, and 1-32 channel variants."""
 
 from __future__ import annotations
-from nodmod import Song
-from .song import _encode_name, _user_stacklevel
-from nodmod import Sample
-from nodmod import Pattern
-from nodmod import Note
+from .song import Song, _encode_name, _user_stacklevel
+from .types import Sample, Pattern, Note
 import array
 import contextlib
 import copy

@@ -10,6 +10,10 @@ All notable changes to this project will be documented in this file.
 - `XMSong.restart_position`, `get_restart_position()` and `set_restart_position()`, the same calls as in the other formats (#109; `set_song_restart` still works). `None` restarts at order 0, and an order position outside the list raises `IndexError` as before. Contributed in #123 by @dinsesh-builds.
 - XM sample views from `iter_samples()` carry `instrument_idx` and `instrument_sample_idx`, the pair `get_sample()` takes; `sample_idx` is still the flattened index (#105). Other formats leave them `None`. Contributed in #127 by @dinsesh-builds.
 
+### Changed
+
+- The package's exports are explicit (#103): `nodmod/__init__.py` imports each public name and lists them in `__all__`, and the format modules import their siblings directly (`from .types import Sample`) rather than through the package, so the import order in `__init__.py` no longer matters (before, almost any reordering broke `import nodmod`). Every `nodmod.X` name is unchanged; `from nodmod import *` now gives the 50 public names only, no longer the submodules (`types`, `song`, `modsong`, ...), which shadowed modules such as the standard library's `types` in the importing file.
+
 ### Deprecated
 
 - `XMSong.get_pattern_duration()`, which was never implemented and only raised `NotImplementedError`, now also issues a `DeprecationWarning` and will be removed in 2.0 (#108). The time an order position plays comes from `iter_playback_rows()`: `sum(r.end_sec - r.start_sec for r in song.iter_playback_rows() if r.sequence_idx == i)`.

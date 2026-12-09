@@ -11,13 +11,7 @@ import warnings
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .song import Song, _cut_sample_text, _effect_helper, _encode_name, _frames_to_load, _user_stacklevel
 from ._openmpt_ext import OpenMPTExtensions
-from nodmod import XMSample
-from nodmod import Sample
-from nodmod import Instrument
-from nodmod import EnvelopePoint
-from nodmod import Pattern
-from nodmod import XMNote
-from nodmod.types import normalize_loop_type
+from .types import XMSample, Sample, Instrument, EnvelopePoint, Pattern, XMNote, normalize_loop_type
 from .instrument_memory import InstrumentMemoryMixin
 from . import _wav
 from .playback import TimingSetup

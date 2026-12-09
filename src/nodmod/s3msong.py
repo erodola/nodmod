@@ -9,9 +9,7 @@ import struct
 import sys
 import wave
 
-from nodmod import Pattern
-from nodmod import S3MNote
-from nodmod import S3MSample
+from .types import Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from .song import ORDER_END_MARKER, Song, _effect_helper, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin

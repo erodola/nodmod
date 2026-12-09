@@ -10,13 +10,7 @@ import sys
 import warnings
 import wave
 
-from nodmod import ITEnvelope
-from nodmod import ITInstrument
-from nodmod import ITNote
-from nodmod import ITSample
-from nodmod import Pattern
-from nodmod import Sample
-from .types import normalize_loop_type
+from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _effect_helper, _encode_name, _frames_to_load,
