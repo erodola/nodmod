@@ -1,12 +1,12 @@
-"""Channel-local instrument memory for XM, S3M and IT read APIs.
+"""Channel-local instrument (MOD: sample) memory for the resolved read APIs of every format.
 
 In XM and S3M a cell may carry a note without restating its instrument
 (instrument ``0`` means "no instrument in this cell"). Playback then uses the
-instrument most recently latched on that channel. This module provides resolved
-("effective") read views on top of the raw stored cells, mirroring the
-sample-memory model already used by ``MODSong``.
+instrument most recently latched on that channel; MOD and the formats built on
+it (MTM, DIGI, OKT) recall the sample number the same way. This module provides
+resolved ("effective") read views on top of the raw stored cells.
 
-Resolution rules (shared by XM, S3M and IT):
+Resolution rules (shared by every format):
 
 1. A cell with ``instrument_idx > 0`` latches that instrument on its channel.
 2. A note-trigger cell is one whose period is a note (not ``''``, ``'off'``, or IT's ``'cut'``/``'fade'``).

@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- MOD (and MTM, DIGI, OKT) resolve sample memory with the code XM, S3M and IT use (`InstrumentMemoryMixin`) instead of their own copy (#97). Resolved `get_note()`, `iter_cells()`, `iter_rows()` and `get_used_samples()` give the same results (checked on 816 files), with caches about 60 times smaller (they hold only cells whose sample differs from the stored one). `get_used_samples()` now scans the cells on every call, as in the other formats, so it also sees direct `pattern.data` edits: a first call is about 3 times faster (sequence scope), and repeated calls on an unchanged song are no longer free.
 - The package's exports are explicit (#103): `nodmod/__init__.py` imports each public name and lists them in `__all__`, and the format modules import their siblings directly (`from .types import Sample`) rather than through the package, so the import order in `__init__.py` no longer matters (before, almost any reordering broke `import nodmod`). Every `nodmod.X` name is unchanged; `from nodmod import *` now gives the 50 public names only, no longer the submodules (`types`, `song`, `modsong`, ...), which shadowed modules such as the standard library's `types` in the importing file.
 
 ### Deprecated

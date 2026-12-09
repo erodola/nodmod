@@ -1,6 +1,7 @@
 """Support for loading, editing, and saving MOD modules: ProTracker's 4 channels, and 1-32 channel variants."""
 
 from __future__ import annotations
+from .instrument_memory import InstrumentMemoryMixin
 from .song import Song, _InvalidNote, _encode_name, _user_stacklevel
 from .types import Sample, Pattern, Note
 import array
@@ -13,7 +14,6 @@ from .playback import TimingSetup, simulate
 from .probe import mod_tag_channels
 from . import soundtracker as _stk
 from .scaling import scaled as _scaling_scaled
-from .views import CellView, PlaybackRowView, RowView
 
 __all__ = ['MODSong']
 
@@ -21,7 +21,7 @@ __all__ = ['MODSong']
 
 _UNPARSED = object()  # cache-miss marker
 
-class MODSong(Song):
+class MODSong(InstrumentMemoryMixin, Song):
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (2, 8)
@@ -100,118 +100,10 @@ class MODSong(Song):
         # Problems found while loading a damaged file (parts that are missing or cut short).
         self.load_warnings: list[str] = []
 
-        # Mutation-versioned caches for MOD sample-memory resolution.
-        self._resolution_version = 0
-        self._resolved_sequence_cache_version = -1
-        self._resolved_reachable_cache_version = -1
-        self._resolved_sequence_cells: dict[tuple[int, int, int], int] = {}
-        self._resolved_sequence_first_use: list[int] = []
-        self._resolved_reachable_cells: dict[tuple[int, int], int] = {}
-        self._resolved_reachable_first_use: list[int] = []
-        self._resolved_reachable_rows: tuple[PlaybackRowView, ...] = ()
 
     def _update_n_actual_samples(self) -> None:
         """Refresh the cached count of non-empty sample slots."""
         self.n_actual_samples = sum(1 for sample in self.samples if len(sample.waveform) > 0)
-
-    def _on_mutation(self) -> None:
-        """Invalidate MOD resolved-sample caches after note/sequence mutations."""
-        self._resolution_version += 1
-
-    def _resolve_cell_instrument(self, raw_sample: int, period: str, latched_sample: int) -> tuple[int, int]:
-        return self._resolve_effective_sample(raw_sample, period, latched_sample)
-
-    @staticmethod
-    def _resolve_effective_sample(raw_sample: int, period: str, latched_sample: int) -> tuple[int, int]:
-        """Resolve a MOD cell's effective sample under channel-local sample memory.
-
-        MOD cells can omit the raw sample nibble while still specifying a note
-        period. In that case playback reuses the most recently latched sample in
-        the same channel. The returned tuple contains both the effective sample
-        for the current cell and the updated latched sample for the next cell.
-        """
-        if raw_sample > 0:
-            latched_sample = raw_sample
-        if period != '':
-            if raw_sample > 0:
-                return raw_sample, latched_sample
-            return latched_sample, latched_sample
-        return raw_sample, latched_sample
-
-    def _ensure_sequence_resolution_cache(self) -> None:
-        """Build or reuse the sequence-scope effective-sample cache."""
-        if self._resolved_sequence_cache_version == self._resolution_version:
-            return
-        latched = [0] * self.n_channels
-        cells: dict[tuple[int, int, int], int] = {}
-        seen: set[int] = set()
-        first_use: list[int] = []
-
-        for sequence_idx, pattern_idx in enumerate(self.pattern_seq):
-            if pattern_idx < 0 or pattern_idx >= len(self.patterns):
-                continue
-            pat = self.patterns[pattern_idx]
-            n_channels = min(pat.n_channels, self.n_channels)
-            data = pat.data
-            for row in range(pat.n_rows):
-                for channel in range(n_channels):
-                    note = data[channel][row]
-                    raw_sample = int(getattr(note, 'instrument_idx', 0))
-                    period = getattr(note, 'period', '')
-                    effective_sample, latched[channel] = self._resolve_effective_sample(
-                        raw_sample,
-                        period,
-                        latched[channel],
-                    )
-                    cells[(sequence_idx, row, channel)] = effective_sample
-                    used_sample = effective_sample if period != '' else raw_sample
-                    if used_sample > 0 and used_sample not in seen:
-                        seen.add(used_sample)
-                        first_use.append(used_sample)
-
-        self._resolved_sequence_cells = cells
-        self._resolved_sequence_first_use = first_use
-        self._resolved_sequence_cache_version = self._resolution_version
-
-    def _ensure_reachable_resolution_cache(self) -> None:
-        """Build or reuse the reachable-scope effective-sample cache."""
-        if self._resolved_reachable_cache_version == self._resolution_version:
-            return
-        played_rows = tuple(self.iter_playback_rows())
-        latched = [0] * self.n_channels
-        cells: dict[tuple[int, int], int] = {}
-        seen: set[int] = set()
-        first_use: list[int] = []
-
-        for played_row in played_rows:
-            pattern_idx = played_row.pattern_idx
-            if pattern_idx < 0 or pattern_idx >= len(self.patterns):
-                continue
-            pat = self.patterns[pattern_idx]
-            row = played_row.row
-            if row < 0 or row >= pat.n_rows:
-                continue
-            n_channels = min(pat.n_channels, self.n_channels)
-            data = pat.data
-            for channel in range(n_channels):
-                note = data[channel][row]
-                raw_sample = int(getattr(note, 'instrument_idx', 0))
-                period = getattr(note, 'period', '')
-                effective_sample, latched[channel] = self._resolve_effective_sample(
-                    raw_sample,
-                    period,
-                    latched[channel],
-                )
-                cells[(played_row.visit_idx, channel)] = effective_sample
-                used_sample = effective_sample if period != '' else raw_sample
-                if used_sample > 0 and used_sample not in seen:
-                    seen.add(used_sample)
-                    first_use.append(used_sample)
-
-        self._resolved_reachable_cells = cells
-        self._resolved_reachable_first_use = first_use
-        self._resolved_reachable_rows = played_rows
-        self._resolved_reachable_cache_version = self._resolution_version
 
     @staticmethod
     def period_to_note(period_value: int) -> str:
@@ -1347,137 +1239,9 @@ class MODSong(Song):
         `resolved=False` returns legacy raw-cell behavior.
         """
         self._validate_used_resource_args(scope, order)
-        if resolved:
-            if scope == "sequence":
-                self._ensure_sequence_resolution_cache()
-                first_use = list(self._resolved_sequence_first_use)
-            else:
-                self._ensure_reachable_resolution_cache()
-                first_use = list(self._resolved_reachable_first_use)
-            return self._finalize_used_values(first_use, order)
+        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
-        seen: set[int] = set()
-        first_use: list[int] = []
-        for note in self._iter_notes_by_scope(scope):
-            sample_idx = getattr(note, 'instrument_idx', 0)
-            if sample_idx > 0 and sample_idx not in seen:
-                seen.add(sample_idx)
-                first_use.append(sample_idx)
-        return self._finalize_used_values(first_use, order)
 
-    def iter_cells(self, *, sequence_only: bool = True, resolved: bool = True):
-        """Yield immutable MOD cell snapshots.
-
-        With ``resolved=True`` (default) and ``sequence_only=True``, returned
-        ``CellView.instrument_idx`` uses MOD effective sample-memory semantics.
-        With ``resolved=False`` or ``sequence_only=False``, raw stored sample
-        nibbles are exposed.
-        """
-        if not resolved or not sequence_only:
-            yield from super().iter_cells(sequence_only=sequence_only)
-            return
-
-        self._ensure_sequence_resolution_cache()
-        for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only=True):
-            pat = self.patterns[pattern_idx]
-            for row in range(pat.n_rows):
-                for channel in range(pat.n_channels):
-                    raw_note = pat.data[channel][row]
-                    raw_sample = int(getattr(raw_note, 'instrument_idx', 0))
-                    effective_sample = self._resolved_sequence_cells.get((sequence_idx, row, channel), raw_sample)
-                    view_note = raw_note
-                    if effective_sample != raw_sample:
-                        view_note = Note(effective_sample, raw_note.period, raw_note.effect)
-                    yield self._make_cell_view(
-                        sequence_idx=sequence_idx,
-                        pattern_idx=pattern_idx,
-                        row=row,
-                        channel=channel,
-                        note=view_note,
-                    )
-
-    def iter_rows(
-        self,
-        *,
-        sequence_only: bool = True,
-        reachable_only: bool = False,
-        resolved: bool = True,
-    ):
-        """Yield immutable MOD row snapshots.
-
-        With ``resolved=True`` (default), ``CellView.instrument_idx`` follows
-        MOD effective sample-memory semantics under sequence or reachable
-        traversal. With ``resolved=False``, raw stored sample nibbles are used.
-        """
-        if not resolved:
-            yield from super().iter_rows(sequence_only=sequence_only, reachable_only=reachable_only)
-            return
-
-        if reachable_only:
-            self._ensure_reachable_resolution_cache()
-            for played_row in self._resolved_reachable_rows:
-                if played_row.pattern_idx < 0 or played_row.pattern_idx >= len(self.patterns):
-                    continue
-                pat = self.patterns[played_row.pattern_idx]
-                if played_row.row < 0 or played_row.row >= pat.n_rows:
-                    continue
-                cells: list[CellView] = []
-                for channel in range(pat.n_channels):
-                    raw_note = pat.data[channel][played_row.row]
-                    raw_sample = int(getattr(raw_note, 'instrument_idx', 0))
-                    effective_sample = self._resolved_reachable_cells.get((played_row.visit_idx, channel), raw_sample)
-                    view_note = raw_note
-                    if effective_sample != raw_sample:
-                        view_note = Note(effective_sample, raw_note.period, raw_note.effect)
-                    cells.append(
-                        self._make_cell_view(
-                            sequence_idx=played_row.sequence_idx,
-                            pattern_idx=played_row.pattern_idx,
-                            row=played_row.row,
-                            channel=channel,
-                            note=view_note,
-                        )
-                    )
-                yield RowView(
-                    sequence_idx=played_row.sequence_idx,
-                    pattern_idx=played_row.pattern_idx,
-                    row=played_row.row,
-                    cells=tuple(cells),
-                )
-            return
-
-        if not sequence_only:
-            yield from super().iter_rows(sequence_only=False, reachable_only=False)
-            return
-
-        self._ensure_sequence_resolution_cache()
-        for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only=True):
-            pat = self.patterns[pattern_idx]
-            for row in range(pat.n_rows):
-                cells: list[CellView] = []
-                for channel in range(pat.n_channels):
-                    raw_note = pat.data[channel][row]
-                    raw_sample = int(getattr(raw_note, 'instrument_idx', 0))
-                    effective_sample = self._resolved_sequence_cells.get((sequence_idx, row, channel), raw_sample)
-                    view_note = raw_note
-                    if effective_sample != raw_sample:
-                        view_note = Note(effective_sample, raw_note.period, raw_note.effect)
-                    cells.append(
-                        self._make_cell_view(
-                            sequence_idx=sequence_idx,
-                            pattern_idx=pattern_idx,
-                            row=row,
-                            channel=channel,
-                            note=view_note,
-                        )
-                    )
-                yield RowView(
-                    sequence_idx=sequence_idx,
-                    pattern_idx=pattern_idx,
-                    row=row,
-                    cells=tuple(cells),
-                )
-    
     '''
     -------------------------------------
     PATTERNS
@@ -1881,42 +1645,6 @@ class MODSong(Song):
 
         return pat.data[channel][row]
 
-    def get_note(self, sequence_idx: int, row: int, channel: int, *, resolved: bool = True) -> Note:
-        """Return a MOD note cell with raw or effective sample semantics.
-
-        Definitions:
-        - raw sample: sample nibble stored in the MOD cell (`00..31`)
-        - effective sample: channel-memory resolved sample used when a note
-          period is present and raw sample is `00`
-
-        Default behavior (`resolved=True`):
-        - if period is present and raw sample is `00`, the most recently latched
-          sample for that channel is returned
-        - if no sample was ever latched on that channel, effective sample is `0`
-        - sample-only rows (raw sample > 0 with empty period) update latch state
-          for later note rows in that same channel
-        - sample memory carries across rows and pattern boundaries in sequence order
-
-        Performance:
-        - resolution is backed by a mutation-versioned lazy cache and is not
-          recomputed from scratch on every query
-
-        Return shape:
-        - when ``resolved=False``, returns the stored mutable note object
-        - when ``resolved=True``, returns the stored note object if raw/effective
-          sample match; otherwise returns a detached note snapshot with the
-          effective sample index
-        """
-        raw_note = self.get_note_raw(sequence_idx, row, channel)
-        if not resolved:
-            return raw_note
-
-        self._ensure_sequence_resolution_cache()
-        raw_sample = int(getattr(raw_note, 'instrument_idx', 0))
-        effective_sample = self._resolved_sequence_cells.get((sequence_idx, row, channel), raw_sample)
-        if effective_sample == raw_sample:
-            return raw_note
-        return Note(effective_sample, raw_note.period, raw_note.effect)
     
     '''
     -------------------------------------
