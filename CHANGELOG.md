@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-09
+
 ### Changed (breaking)
 
 - `MTMSong`, `DIGISong` and `OKTSong` no longer subclass `MODSong` (#141): they share MOD's ProTracker-style cells, effects and samples through an internal base class, without MOD's own API. `isinstance(song, MODSong)` is False for them, and MOD's Soundtracker support (`convert_to_31_samples`, `soundtracker_version`, `soundtracker_tempo`, `n_sample_slots`), period tables (`PERIOD_TABLE`, `INV_PERIOD_TABLE`, `period_to_note`, `note_to_period`, `PAL_CLOCK`, `NTSC_SR`), 8-bit byte helpers (`get_sample_pcm_i8`, `set_sample_pcm_i8`, `set_sample_loop_bytes`), raw-cell decoders (`get_sample_from_note`, `get_effect_from_note`, `get_period_from_note`) and restart-position calls (`restart_position`, `get_restart_position`, `set_restart_position`, which only returned None or refused) are gone from them. Their `view().restart_position` is None (it was 0) and `get_song_info()` has no `restart_position` key (it was None), as for other formats that store none; they still restart at order 0. Error messages name the format (`MTM supports 1-32`, not `MOD supports`).
