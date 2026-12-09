@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import warnings
 from abc import ABC, abstractmethod
 from typing import Any
@@ -868,62 +869,60 @@ class Song(ABC):
     def render(self, fname: str, verbose: bool = False, cleanup: bool = True, channels: int = 1):
         """
         Renders the current song as a WAV file at 44.1kHz.
-        
+
         NOTE: Requires openmpt123 or ffmpeg to be installed and available in PATH.
+
+        The song is saved to a private temporary folder and rendered there, so
+        no other file is touched: a module next to ``fname`` with the same name
+        (``song.mod`` for ``song.wav``) stays as it is. ``fname`` is replaced
+        only once the render has succeeded.
 
         :param fname: Complete path of the output WAV file.
         :param verbose: True to print progress messages (default: quiet).
-        :param cleanup: True to remove the temporary module file generated for rendering.
+        :param cleanup: True (default) to delete the module file rendered;
+            False keeps it next to the WAV, with the same name and the format's
+            extension (``FileExistsError`` if a file is already there).
         :param channels: Number of output channels for the render command.
         :return: None.
         """
 
         if channels <= 0:
             raise ValueError(f"Invalid channel count {channels} (expected >=1).")
+        ext = self.file_extension
+        kept_module = f"{os.path.splitext(fname)[0]}.{ext}"
+        if not cleanup and os.path.exists(kept_module):
+            raise FileExistsError(f"{kept_module!r} exists; render(cleanup=False) keeps the rendered module "
+                                  "there and does not overwrite files.")
 
         if verbose:
             print("Rendering as wav... ", end='', flush=True)
 
-        if os.path.isfile(fname):
-            os.remove(fname)
-
-        noext = os.path.splitext(fname)[0]
-        ext = self.file_extension
-        temp_file = f"{noext}.{ext}"
-        temp_wav = f"{temp_file}.wav"
-
-        if os.path.isfile(temp_file):
-            os.remove(temp_file)
-
-        self._render_source().save(temp_file, verbose=False)
-
-        if os.path.isfile(temp_wav):
-            os.remove(temp_wav)
-
-        try:
-            subprocess.run(
-                ["openmpt123", temp_file, "-q", "--channels", str(channels), "--samplerate", "44100", "--render"],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except FileNotFoundError:
+        with tempfile.TemporaryDirectory(prefix="nodmod-render-") as folder:
+            temp_file = os.path.join(folder, f"song.{ext}")
+            temp_wav = f"{temp_file}.wav"
+            self._render_source().save(temp_file, verbose=False)
             try:
                 subprocess.run(
-                    ["ffmpeg", "-ar", "44100", "-i", temp_file, temp_wav], 
+                    ["openmpt123", temp_file, "-q", "--channels", str(channels), "--samplerate", "44100", "--render"],
                     check=True,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-            except FileNotFoundError as e:
-                raise FileNotFoundError(
-                    "Neither openmpt123 nor ffmpeg found. Install one of them to render WAV files."
-                ) from e
-
-        shutil.move(temp_wav, fname)
-
-        if cleanup:
-            os.remove(temp_file)
+            except FileNotFoundError:
+                try:
+                    subprocess.run(
+                        ["ffmpeg", "-ar", "44100", "-i", temp_file, temp_wav],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except FileNotFoundError as e:
+                    raise FileNotFoundError(
+                        "Neither openmpt123 nor ffmpeg found. Install one of them to render WAV files."
+                    ) from e
+            shutil.move(temp_wav, fname)
+            if not cleanup:
+                shutil.move(temp_file, kept_module)
 
         if verbose:
             print("done.")
