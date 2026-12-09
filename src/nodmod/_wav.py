@@ -16,6 +16,8 @@ Samples are lists of signed integers at a given width in bytes (1, 2 or 4).
 from __future__ import annotations
 
 import array
+import math
+import os
 import struct
 import sys
 import wave
@@ -37,36 +39,68 @@ class WavAudio:
     rate: int
 
 
-def _chunks(data: bytes):
-    """Yield (id, start, size) for each RIFF chunk after the WAVE header."""
-    pos = 12
-    while pos + 8 <= len(data):
+def _pydub_chunks(data: bytes) -> tuple[bytes, bytes] | None:
+    """(fmt, data) found as pydub's own parser found them, or None where it failed.
+
+    It scans at most 10 chunks from byte 12, without pad bytes, stops at the
+    data chunk and takes the first fmt chunk; it does not check the RIFF header.
+    """
+    pos, chunks = 12, []
+    while pos + 8 <= len(data) and len(chunks) < 10:
         chunk_id = data[pos:pos + 4]
         size = struct.unpack_from('<I', data, pos + 4)[0]
-        yield chunk_id, pos + 8, size
+        chunks.append((chunk_id, pos + 8, size))
         if chunk_id == b'data':
-            return
-        pos += 8 + size + (size & 1)   # chunks are padded to an even length
+            break
+        pos += size + 8
+    fmts = [c for c in chunks if c[0] == b'fmt ']
+    if not fmts or fmts[0][2] < 16 or not chunks or chunks[-1][0] != b'data':
+        return None
+    (_, fmt_start, fmt_size), (_, data_start, data_size) = fmts[0], chunks[-1]
+    return data[fmt_start:fmt_start + fmt_size], data[data_start:data_start + data_size]
 
 
-def read_wav(fname: str) -> WavAudio:
-    """Read a PCM or floating-point WAV file.
+def _riff_chunks(data: bytes) -> tuple[bytes | None, bytes | None]:
+    """(fmt, data) of a well-formed RIFF or RF64 file: chunks padded to an even
+    length, in any order (what pydub's ffmpeg fallback read)."""
+    fmt = audio = None
+    pos = 12
+    while pos + 8 <= len(data) and (fmt is None or audio is None):
+        chunk_id = data[pos:pos + 4]
+        size = struct.unpack_from('<I', data, pos + 4)[0]
+        if chunk_id == b'fmt ' and fmt is None and size >= 16:
+            fmt = data[pos + 8:pos + 8 + size]
+        elif chunk_id == b'data' and audio is None:
+            audio = data[pos + 8:pos + 8 + size]       # RF64 stores 0xFFFFFFFF: to the end
+        pos += 8 + size + (size & 1)
+    return fmt, audio
+
+
+def _read_bytes(source) -> bytes:
+    if hasattr(source, 'read'):
+        if hasattr(source, 'seek'):
+            source.seek(0)                             # as pydub did
+        return source.read()
+    with open(os.fspath(source), 'rb') as handle:
+        return handle.read()
+
+
+def read_wav(fname) -> WavAudio:
+    """Read a PCM or floating-point WAV file (a path, ``os.PathLike`` or binary file object).
 
     Floating-point data becomes 32-bit integers as ffmpeg converts it, which is
     what pydub did for such files (it handed them to ffmpeg).
     """
-    with open(fname, 'rb') as handle:
-        data = handle.read()
-    if len(data) < 12 or data[:4] != b'RIFF' or data[8:12] != b'WAVE':
-        raise ValueError(f"{fname!r} is not a WAV file.")
-    fmt = audio = None
-    for chunk_id, start, size in _chunks(data):
-        if chunk_id == b'fmt ' and size >= 16:
-            fmt = data[start:start + size]
-        elif chunk_id == b'data':
-            audio = data[start:start + size]
-    if fmt is None or audio is None:
-        raise ValueError(f"{fname!r} has no {'fmt' if fmt is None else 'data'} chunk.")
+    data = _read_bytes(fname)
+    found = _pydub_chunks(data)
+    if found is not None:
+        fmt, audio = found
+    else:
+        if len(data) < 12 or data[:4] not in (b'RIFF', b'RF64') or data[8:12] != b'WAVE':
+            raise ValueError(f"{fname!r} is not a WAV file.")
+        fmt, audio = _riff_chunks(data)
+        if fmt is None or audio is None:
+            raise ValueError(f"{fname!r} has no {'fmt' if fmt is None else 'data'} chunk.")
     tag, channels, rate = struct.unpack_from('<HHI', fmt, 0)
     bits = struct.unpack_from('<H', fmt, 14)[0]
     if tag == _WAVE_FORMAT_EXTENSIBLE and len(fmt) >= 26:
@@ -80,8 +114,15 @@ def read_wav(fname: str) -> WavAudio:
         count = len(audio) // (step * channels) * channels
         values = struct.unpack_from(f'<{count}{code}', audio)
         top = 2 ** 31
-        samples = [max(-top, min(top - 1, round(v * top))) for v in values]
-        return WavAudio(samples, 4, channels, rate)
+
+        def to_int(v: float) -> int:
+            if math.isnan(v):
+                return 0                               # as ffmpeg gave
+            if math.isinf(v):
+                return top - 1 if v > 0 else -top
+            return max(-top, min(top - 1, round(v * top)))
+
+        return WavAudio([to_int(v) for v in values], 4, channels, rate)
 
     width = bits // 8
     if tag != _WAVE_FORMAT_PCM or width not in (1, 2, 3, 4) or bits % 8:
@@ -121,7 +162,10 @@ def to_mono(audio: WavAudio) -> WavAudio:
     if n == 2:
         mono = [(left + right) >> 1 for left, right in zip(s[0::2], s[1::2])]
     else:
-        mono = [sum(value // n for value in s[i:i + n]) for i in range(0, len(s), n)]
+        # Each share rounds down, so the sum can fall one step under the minimum
+        # (pydub then failed): it is held at the minimum.
+        low = -(1 << (8 * audio.width - 1))
+        mono = [max(low, sum(value // n for value in s[i:i + n])) for i in range(0, len(s), n)]
     return WavAudio(mono, audio.width, 1, audio.rate)
 
 
@@ -139,6 +183,8 @@ def to_width(audio: WavAudio, width: int) -> WavAudio:
 
 def resample(audio: WavAudio, rate: int) -> WavAudio:
     """``audioop.ratecv`` (linear interpolation, no filter), for mono audio."""
+    if rate <= 0:
+        raise ValueError(f"Invalid sample rate {rate} (expected a positive number of Hz).")
     if rate == audio.rate or not audio.samples:
         return WavAudio(audio.samples, audio.width, audio.channels, rate)
     if audio.channels != 1:
@@ -154,9 +200,8 @@ def resample(audio: WavAudio, rate: int) -> WavAudio:
         prev, cur = cur, value << up
         d += outrate
         while d >= 0:
-            # C: (int)(((double)prev * d + (double)cur * (outrate - d)) / outrate); the
-            # products are exact doubles and Python's int division rounds the same way.
-            append(int((prev * d + cur * (outrate - d)) / outrate) >> up)
+            # C: (int)(((double)prev * d + (double)cur * (outrate - d)) / outrate), in doubles.
+            append(int((float(prev) * d + float(cur) * (outrate - d)) / outrate) >> up)
             d -= inrate
     return WavAudio(out, audio.width, 1, rate)
 
@@ -166,8 +211,8 @@ def to_array(audio: WavAudio) -> array.array:
     return array.array(_TYPECODES[audio.width], audio.samples)
 
 
-def write_wav(fname: str, audio: WavAudio) -> None:
-    """Write a PCM WAV file (8-bit data made unsigned, as WAV stores it)."""
+def write_wav(fname, audio: WavAudio) -> None:
+    """Write a PCM WAV file (a path, ``os.PathLike`` or binary file object; 8-bit data made unsigned)."""
     if audio.width == 1:
         data = bytes((v + 128) & 0xFF for v in audio.samples)
     else:
@@ -175,7 +220,7 @@ def write_wav(fname: str, audio: WavAudio) -> None:
         if sys.byteorder == 'big':
             values.byteswap()
         data = values.tobytes()
-    with wave.open(fname, 'wb') as out:
+    with wave.open(fname if hasattr(fname, 'write') else os.fspath(fname), 'wb') as out:
         out.setnchannels(audio.channels)
         out.setsampwidth(audio.width)
         out.setframerate(audio.rate)

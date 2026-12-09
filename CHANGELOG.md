@@ -14,7 +14,12 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - The effect helpers take `if_occupied` as a keyword-only argument of their own and return the channel the writer reports (#106). Before, the decorator stored the policy and the written channel on the song while a helper ran. Calls and results are unchanged; `if_occupied` now shows in each helper's signature (`help()`, IDEs), and helpers leave no state on the song.
-- nodmod has no required dependencies (#96): `pydub` and `audioop-lts` are gone. MOD and XM `load_sample`, `save_sample` and MOD `load_sample_from_raw` read, convert, resample and write WAV files with the standard library, reproducing the arithmetic of the `audioop` calls pydub made, so samples and WAV files come out byte for byte as before (checked against pydub on 2,000+ random files and conversions: 8/16/24/32-bit, 1-6 channels, extensible headers, every resampling path). 32-bit float WAVs, which pydub could only load through ffmpeg, load without it, with the same values; 64-bit float WAVs, which failed, now load too. Other encodings that pydub handed to ffmpeg (A-law, ADPCM, ...) raise `ValueError`: convert them to PCM first. A file that is not a WAV raises `ValueError`.
+- nodmod has no required dependencies (#96): `pydub` and `audioop-lts` are gone. MOD and XM `load_sample`, `save_sample` and MOD `load_sample_from_raw` read, convert, resample and write WAV files with the standard library, reproducing the `audioop` arithmetic pydub used, so samples and WAV files come out byte for byte as before. Tests compare with hashes made by pydub itself (and ffmpeg, which pydub used for the files its own parser could not read). WAV files that load the same as before: 8/16/24/32-bit PCM, any number of channels, extensible headers, 32-bit float (pydub needed ffmpeg for it; it is no longer needed), RF64, padded and unpadded odd-sized chunks, and fmt chunks after the data. Paths, `os.PathLike` and binary file objects are accepted as before. Differences:
+  - 64-bit float WAVs load (pydub failed).
+  - Extensible headers with float data load correctly; pydub read the float bits as integers.
+  - Compressed encodings (A-law, ADPCM, ...), which pydub handed to ffmpeg, and 12/20-bit data, which pydub read as garbage, raise `ValueError`: convert them to PCM first. A file that is not a WAV raises `ValueError`.
+  - Mixing 3 or more channels at full negative level no longer overflows (pydub raised `OverflowError`).
+  - A trailing partial frame is dropped rather than raising, an empty 24-bit WAV loads as an empty sample, and `force_sample_rate` <= 0 raises `ValueError` (was `audioop.error`).
 
 ## [1.1.4] - 2026-12-09
 
