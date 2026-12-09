@@ -177,10 +177,10 @@ At a high level, the library exposes a small set of central objects:
 - `XMSong` for XM modules
 - `S3MSong` for S3M modules
 - `ITSong` for IT modules
-- `STMSong` for Scream Tracker 2 modules (an `S3MSong` with STM's limits)
-- `STXSong` for Scream Tracker Music Interface Kit modules (an `STMSong` in S3M's file layout)
+- `STMSong` for Scream Tracker 2 modules (S3M's cells and samples, STM's limits)
+- `STXSong` for Scream Tracker Music Interface Kit modules (STM's music in S3M's file layout)
 - `MTMSong` for MultiTracker modules (MOD's cells and samples, MTM's layout)
-- `Composer669Song` for Composer 669 and UNIS 669 modules (an `S3MSong` with 669's limits)
+- `Composer669Song` for Composer 669 and UNIS 669 modules (S3M's cells and samples, 669's limits)
 - `DIGISong` for DigiBooster 1.x modules (MOD's cells and samples, DigiBooster's layout)
 - `OKTSong` for Oktalyzer modules (MOD's cells and samples, Oktalyzer's layout)
 - `Pattern` for pattern data
@@ -233,14 +233,14 @@ Current IT scope:
 
 Current STM scope (Scream Tracker 2):
 
-- `STMSong` is an `S3MSong` with Scream Tracker 2's limits: 4 channels, 31 8-bit samples, up to 64 patterns of 64 rows, notes `C-0`-`B-5`, effects `A`-`J` (S3M's letters; `K`-`O` load and save but do nothing). Cells, samples and the editing API are S3M's; adding channels, panning and 16-bit samples are refused (`load_sample` reduces a 16-bit WAV to 8 bits).
+- `STMSong` has S3M's cells and samples with Scream Tracker 2's limits (it is not an `S3MSong` since 1.1.7: S3M's channel table, header fields and `set_default_channel_panning` are not there): 4 channels, 31 8-bit samples, up to 64 patterns of 64 rows, notes `C-0`-`B-5`, effects `A`-`J` (S3M's letters; `K`-`O` load and save but do nothing). Cells, samples and the editing API are S3M's; adding channels, panning and 16-bit samples are refused (`load_sample` reduces a 16-bit WAV to 8 bits).
 - `Axy` sets both the speed (`x`) and the tick length, which Scream Tracker 2 works out from both digits (`A60`, the default, plays at about 125 BPM; `nodmod.playback.st2_tempo(0x60)` gives the tempo). There is no tempo command: `set_tempo`, `set_default_tempo` and `scale_tempo` raise `NotImplementedError`; `set_speed(..., ticks)` writes `Ax0` and `set_default_speed` changes the header's `tempo_byte`.
 - Files from Scream Tracker 2.0-2.1 (`version_minor` below 21) store `Axy` and `tempo_byte` as decimal digits; cells keep the stored byte, and the helpers write it the way the file's version reads it.
 - `Bxx` jumps when the pattern ends (or at the pattern's first `Cxx` break), not at once, as OpenMPT plays STM files.
 
 Current STX scope (Scream Tracker Music Interface Kit):
 
-- `STXSong` is an `STMSong` stored in Scream Tracker 3's file layout (S3M packed patterns and sample headers), as STM2STX wrote it: STM's channels, patterns, effects, timing and editing API, with `Axy` always read as hex, notes `C-0`-`B-9`, volumes stored only when set and up to 96 8-bit samples. STX files are often named `.stm`; `load_song` and `probe_file` tell them apart by content, and `STMSong().load` refuses them with a message naming `STXSong`.
+- `STXSong` is Scream Tracker 2 music stored in Scream Tracker 3's file layout (not an `STMSong` or `S3MSong` since 1.1.7) (S3M packed patterns and sample headers), as STM2STX wrote it: STM's channels, patterns, effects, timing and editing API, with `Axy` always read as hex, notes `C-0`-`B-9`, volumes stored only when set and up to 96 8-bit samples. STX files are often named `.stm`; `load_song` and `probe_file` tell them apart by content, and `STMSong().load` refuses them with a message naming `STXSong`.
 - Effects are read as OpenMPT reads them (the command byte's low four bits; volumes above 64 as 64), and cells on channels past the fourth are ignored. Unchanged patterns and sample headers save back as stored, in either STM2STX pattern format (1.0, with a size before each pattern, or 1.1).
 
 Current MTM scope (MultiTracker):
@@ -253,7 +253,7 @@ Current MTM scope (MultiTracker):
 
 Current 669 scope (Composer 669 and UNIS 669):
 
-- `Composer669Song` is an `S3MSong` with 669's limits: 8 channels, 64 unsigned 8-bit samples (no volume or rate of their own), up to 128 patterns of 64 rows and 128 orders, notes `C-3`-`D#8` (OpenMPT's octave numbers). Cells, samples and the editing API are S3M's, with these rules: a note always has a sample and a volume, a cell can hold a volume alone, and volumes are 0-15 (`set_volume`, `set_note(..., volume=)`; `scale_volume` stops at 15).
+- `Composer669Song` has S3M's cells and samples with 669's limits (it is not an `S3MSong` since 1.1.7; see STM): 8 channels, 64 unsigned 8-bit samples (no volume or rate of their own), up to 128 patterns of 64 rows and 128 orders, notes `C-3`-`D#8` (OpenMPT's octave numbers). Cells, samples and the editing API are S3M's, with these rules: a note always has a sample and a volume, a cell can hold a volume alone, and volumes are 0-15 (`set_volume`, `set_note(..., volume=)`; `scale_volume` stops at 15).
 - Effects are a letter and one hex digit, `A00`-`A0F`: `A`/`B` portamento up/down, `C` tone portamento, `D` frequency adjust, `E` vibrato, `F` speed; UNIS 669 (`signature == 'JN'`) adds `G00`/`G01` balance slides and `H` retrigger. `I`-`P` load and save but do nothing.
 - Each pattern starts at its own speed and ends after its break row, both stored in the header: `get_pattern_speed` / `set_pattern_speed(seq, 1-15)` and `get_break_row` / `set_break_row(seq, 0-63)`. The tempo is fixed (78 BPM in OpenMPT's terms), so `set_tempo`, `set_default_speed` and `scale_tempo` are refused, and there are no jump or break commands.
 - The song message is three lines of 36 characters (`message`); its first line is the title (`songname`). The restart position is `restart_position`.

@@ -3,8 +3,8 @@
 Composer 669 (1992, PC) has 8 channels, up to 64 unsigned 8-bit samples and up to
 128 patterns of 64 rows, played at a fixed tick rate (OpenMPT plays it at 78 BPM).
 UNIS 669 files (``JN`` instead of ``if``) add two commands. ``Composer669Song``
-is an :class:`S3MSong` with those limits, so cells, samples and the editing API
-work the same way. What differs:
+shares S3M's cells, samples and editing API (it is not an :class:`S3MSong`: S3M's
+channel table, header fields and file layout are S3M's own). What differs:
 
 - Each pattern starts at its own speed and ends after its break row; both are
   kept in the header, not in the cells. See :meth:`Composer669Song.set_pattern_speed`
@@ -32,7 +32,7 @@ import struct
 
 from . import scaling as _scaling
 from .playback import ORDER_SKIP, TimingSetup
-from .s3msong import S3MSong
+from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song
 from .types import Pattern, S3MNote, S3MSample
@@ -129,8 +129,10 @@ class _669Volumes(_scaling._S3MVolumes):
     SAMPLE_DEFAULTS = False
 
 
-class Composer669Song(S3MSong):
+class Composer669Song(_ScreamTrackerSong):
     """A Composer 669 or UNIS 669 module (``.669``). See the module docstring for how it differs from S3M."""
+
+    _FORMAT_NAME = '669'   # in error messages
 
     ROWS = 64
     MAX_CHANNELS = 8
@@ -138,7 +140,7 @@ class Composer669Song(S3MSong):
     MAX_PATTERNS = 128
     MAX_ORDERS = 128
     _RATE_NOTE = 'C-5'    # 669 plays C-5 at the sample's 8363 Hz
-    _S3M_LOOP_RULES = False   # see S3MSong.validate_sample_loop
+    _S3M_LOOP_RULES = False   # see _ScreamTrackerSong.validate_sample_loop
 
     def _played_rate(self, smp, sample_idx: int) -> int:
         """669 files store no sample rate: every sample plays C-5 at 8363 Hz."""
@@ -157,7 +159,6 @@ class Composer669Song(S3MSong):
 
     def __init__(self):
         """Create an empty Composer 669 module: 8 channels and one pattern at speed 4."""
-        self.__dict__['_c669_ready'] = False
         self.__dict__['message'] = ''
         super().__init__()
         self.signature = 'if'
@@ -168,7 +169,8 @@ class Composer669Song(S3MSong):
         self._speeds_raw = bytes(128)
         self._breaks_raw = bytes(128)
         self._n_sample_headers = 0
-        self.__dict__['_c669_ready'] = True
+        self._n_channels = 8
+        self.add_pattern()
 
     @property
     def file_extension(self) -> str:
@@ -224,9 +226,8 @@ class Composer669Song(S3MSong):
 
     @n_channels.setter
     def n_channels(self, n: int) -> None:
-        if self.__dict__.get('_c669_ready') and n != 8:
+        if n != 8:
             raise NotImplementedError("669 files have 8 channels.")
-        S3MSong.n_channels.fset(self, 8)
 
     def set_n_channels(self, n: int) -> None:
         self.n_channels = n
@@ -236,25 +237,6 @@ class Composer669Song(S3MSong):
 
     def remove_channel(self, channel: int) -> None:
         raise NotImplementedError("669 files have 8 channels.")
-
-    def set_channel_enabled(self, channel: int, enabled: bool) -> None:
-        """Mute (``False``) or unmute a channel, keeping its notes, in memory: 669 files store no mute.
-
-        As in MOD (see :meth:`Song.set_channel_enabled`): :meth:`render` leaves the
-        channel's notes out and keeps its speed and jump effects; saving, the
-        timing and the analysis calls still see every note.
-        """
-        Song.set_channel_enabled(self, channel, enabled)
-
-    def is_channel_enabled(self, channel: int) -> bool:
-        """Return False if the channel is muted (see :meth:`set_channel_enabled`)."""
-        return Song.is_channel_enabled(self, channel)
-
-    def _channel_plays_effects(self, channel: int) -> bool:
-        return True
-
-    def set_default_channel_panning(self, channel: int, panning: int | None) -> None:
-        raise NotImplementedError("669 files store no channel panning (even channels play left, odd ones right).")
 
     def get_default_channel_panning(self, channel: int) -> int:
         """A channel's starting panning as OpenMPT plays it: 0x30 (even channels) or 0xD0 (odd)."""
@@ -294,7 +276,7 @@ class Composer669Song(S3MSong):
         self._get_sequence_pattern(sequence_idx)
 
     # The raw order list and tables are kept for saving; the patterns' own values are compared instead.
-    _DIFF_SKIP = S3MSong._DIFF_SKIP | {'order_list_raw', 'channel_settings', 'raw_channel_slots'}
+    _DIFF_SKIP = _ScreamTrackerSong._DIFF_SKIP | {'order_list_raw'}
 
     def _diff_fields(self) -> dict:
         out = super()._diff_fields()
@@ -396,8 +378,7 @@ class Composer669Song(S3MSong):
 
     @initial_speed.setter
     def initial_speed(self, value: int) -> None:
-        if self.__dict__.get('_c669_ready'):
-            self.set_default_speed(value)
+        self.set_default_speed(value)
 
     @property
     def initial_tempo(self) -> int:
@@ -406,8 +387,7 @@ class Composer669Song(S3MSong):
 
     @initial_tempo.setter
     def initial_tempo(self, value) -> None:
-        if self.__dict__.get('_c669_ready'):
-            self.set_default_tempo(value)
+        self.set_default_tempo(value)
 
     def set_default_speed(self, speed: int) -> None:
         raise NotImplementedError("669 files have no song speed: each pattern starts at its own; "

@@ -37,13 +37,19 @@ def _flip_sign(raw: bytes, is_16bit: bool) -> bytes:
 
 _UNPARSED = object()  # cache-miss marker
 
-class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
-    """Scream Tracker 3 song format with a MOD-like sample-oriented API.
+class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
+    """Scream Tracker cells, effects and samples: what S3M, STM, STX and 669 share (internal).
 
-    PCM samples and Adlib (OPL2 FM) instruments load and save (Adlib
-    instruments as stored; see :class:`S3MSample`). Packed and stereo samples
-    are detected and rejected explicitly.
+    Not a format: S3MSong adds S3M's channel table, header and file layout; STMSong,
+    STXSong and Composer669Song their own.
     """
+
+    _FORMAT_NAME = 'S3M'   # in error messages
+
+    def __init__(self):
+        super().__init__()
+        self.samples: list[S3MSample] = [S3MSample() for _ in range(self.MAX_SAMPLES)]
+        self.n_actual_samples = 0
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_SPECIALS = ('off',)
@@ -59,21 +65,6 @@ class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     MAX_CHANNELS = 32
     MAX_SAMPLES = 99
     GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'V'})  # see Song.GLOBAL_EFFECTS
-
-    @staticmethod
-    def get_bpm(note_or_effect) -> int | None:
-        """Return the tempo set by a ``Txx`` effect (``xx`` >= 0x20), or ``None``.
-
-        ``T0x`` / ``T1x`` are tempo slides, not tempo settings, so they return ``None``.
-        """
-        command, value = Song._letter_effect(note_or_effect)
-        return value if command == 'T' and value is not None and value >= 0x20 else None
-
-    @staticmethod
-    def get_ticks_per_row(note_or_effect) -> int | None:
-        """Return the speed (ticks per row) set by an ``Axx`` effect, or ``None`` (``A00`` does nothing)."""
-        command, value = Song._letter_effect(note_or_effect)
-        return value if command == 'A' and value else None
 
     @property
     def default_speed(self) -> int:
@@ -92,6 +83,718 @@ class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     @default_tempo.setter
     def default_tempo(self, value: int) -> None:
         self.initial_tempo = value
+
+    def _new_pattern(self) -> Pattern:
+        """Create a new empty S3M pattern using S3M note objects (its grid is built when first used)."""
+        return Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, {})
+
+    def _stored_pattern_count(self) -> int:
+        """Number of patterns to store: all but trailing placeholders still blank.
+
+        When the order list names patterns past the ones a file stores, the
+        loader adds blank placeholder patterns so they can be edited. Players
+        skip those orders, so a placeholder counts as unstored (skipped by
+        playback, not saved) until something is written into it, or until a
+        pattern is stored after it: the file then has to store it too, and
+        players play it as an empty 64-row pattern (as OpenMPT does).
+        """
+        count = len(self.patterns)
+        while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
+                cell.is_empty() for column in self.patterns[count - 1].data for cell in column):
+            count -= 1
+        return count
+
+    def get_effective_row_count(self, sequence_idx: int) -> int:
+        """Return the played row count for a sequence position, including row delays."""
+        pat = self._get_sequence_pattern(sequence_idx)
+        played_rows = 0
+        for row in range(pat.n_rows):
+            row_delay = 0
+            interrupt = False
+            for channel in range(pat.n_channels):
+                effect = self._effect_text(pat.data[channel][row].effect)
+                if effect == '':
+                    continue
+                if effect.startswith('SE') and len(effect) == 3:
+                    row_delay = max(row_delay, int(effect[2], 16))
+                if effect.startswith('B') and len(effect) == 3:
+                    interrupt = True
+                if effect.startswith('C') and len(effect) == 3:
+                    hi = int(effect[1], 16)
+                    lo = int(effect[2], 16)
+                    if hi * 10 + lo < pat.n_rows:
+                        interrupt = True
+            played_rows += 1 + row_delay
+            if interrupt:
+                break
+        return played_rows
+
+    def get_used_samples(
+        self,
+        *,
+        scope: str = "sequence",
+        order: str = "sorted",
+        resolved: bool = True,
+    ) -> list[int]:
+        """Return sample (instrument) indices used under sequence or reachable scope.
+
+        With ``resolved=True`` (default), note cells without an instrument count
+        the instrument recalled from channel memory (see
+        ``nodmod.instrument_memory``). ``resolved=False`` only counts instrument
+        numbers stored in cells.
+        """
+        self._validate_used_resource_args(scope, order)
+        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
+
+    def add_pattern(self, n_rows: int = ROWS) -> int:
+        """Append a new 64-row pattern and add it to the order list."""
+        if n_rows != self.ROWS:
+            raise ValueError(f"{self._FORMAT_NAME} patterns have fixed 64 rows (got {n_rows}).")
+        if len(self.pattern_seq) + 1 > 256:
+            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to 256 orders.")
+        self.patterns.append(self._new_pattern())
+        pat_idx = len(self.patterns) - 1
+        self.pattern_seq.append(pat_idx)
+        self._sequence_changed()
+        self._on_mutation()
+        return pat_idx
+
+    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
+        """Insert a pattern index into the order list, enforcing the S3M 256-order limit."""
+        if len(self.pattern_seq) + 1 > 256:
+            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to 256 orders.")
+        super().add_to_sequence(pattern_idx, sequence_position)
+
+    def set_sequence(self, seq: list[int]) -> None:
+        """Replace the order list, enforcing the S3M 256-order limit."""
+        if len(seq) > 256:
+            raise ValueError(f"Pattern sequence too long ({len(seq)}). {self._FORMAT_NAME} supports up to 256 orders.")
+        super().set_sequence(seq)
+
+    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
+        """Validate pattern size requests for S3M's fixed 64-row patterns."""
+        if n_rows != self.ROWS:
+            raise ValueError(f"{self._FORMAT_NAME} patterns have fixed 64 rows (got {n_rows}).")
+        self._get_sequence_pattern(sequence_idx)
+
+    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> S3MNote:
+        """Return the stored note at a given sequence position, row, and compact channel.
+
+        The instrument is exactly what the cell stores (``0`` = no instrument in
+        this cell). ``get_note()`` (default ``resolved=True``) instead reports
+        the instrument recalled from channel memory for note cells without one.
+        """
+        pat = self._get_sequence_pattern(sequence_idx)
+        if row < 0 or row >= pat.n_rows:
+            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
+        if channel < 0 or channel >= pat.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
+        return pat.data[channel][row]
+
+    def set_note(
+        self,
+        sequence_idx: int,
+        channel: int,
+        row: int,
+        instrument_idx: int,
+        period: str,
+        effect: str | None = None,
+        volume: int | None = None,
+    ) -> None:
+        """Write a note into a pattern slot.
+
+        Without ``effect`` the cell keeps its current effect.
+        If ``volume`` is ``None``, the existing S3M volume-column value is kept.
+
+        :param sequence_idx: The 0-based sequence index to modify.
+        :param channel: The 0-based compact channel index to modify.
+        :param row: The 0-based row index to modify.
+        :param instrument_idx: The 1-based sample index to write, or 0 for none.
+        :param period: Note text such as ``C-5`` or ``off``.
+        :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
+        :param volume: S3M volume-column value in ``0..64``, or ``None`` to preserve it.
+        :raises ValueError: S3M cannot store the note, effect, sample number or volume.
+        """
+        period = self._canonical_note(period)
+        self._check_cell_instrument(instrument_idx)
+        if effect is not None:
+            effect = self._canonical_effect(effect)
+        if volume is not None and not -1 <= volume <= 64:
+            raise ValueError(f"Invalid {self._FORMAT_NAME} volume {volume} (expected 0-64, or -1 for none).")
+        pat = self._get_sequence_pattern(sequence_idx)
+        if row < 0 or row >= pat.n_rows:
+            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
+        if channel < 0 or channel >= pat.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
+        cur_note = pat.data[channel][row]
+        if effect is None:
+            effect = cur_note.effect  # not given: the cell keeps its effect
+        elif effect == '':
+            effect = self._preserved_effect(cur_note.effect)  # keep only global effects
+        new_note = S3MNote(
+            instrument_idx=instrument_idx,
+            period=period,
+            effect=effect,
+            volume=cur_note.volume if volume is None else volume,
+        )
+        pat.data[channel][row] = new_note
+        self._on_mutation()
+
+    def set_note_rc(
+        self,
+        sequence_idx: int,
+        row: int,
+        channel: int,
+        instrument_idx: int,
+        period: str,
+        effect: str | None = None,
+        volume: int | None = None,
+    ) -> None:
+        """Write an S3M note using canonical coordinate order (sequence, row, channel)."""
+        self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
+
+    @_effect_helper
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
+        """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
+        self._check_range("volume", volume, 0, 64)
+        self.get_note_raw(sequence_idx, row, channel).volume = volume
+        self._on_mutation()
+
+    # Sample editing. S3M has 99 fixed sample slots (1-99); a note plays the
+    # sample whose number it carries. A sample's rate (``c2spd``) is the rate
+    # the note C-4 plays it at (S3M note names, see the README).
+
+    def _free_slot(self, sample_idx: int | None) -> int:
+        """Return ``sample_idx`` after checking it, or the first empty slot."""
+        if sample_idx is not None:
+            self.get_sample(sample_idx)
+            return sample_idx
+        for idx, sample in enumerate(self.samples, start=1):
+            if self._slot_is_free(sample):
+                return idx
+        raise ValueError(f"All {self.MAX_SAMPLES} sample slots are used.")
+
+    def _slot_is_free(self, sample: S3MSample) -> bool:
+        """An empty slot that is not an Adlib instrument (which has no waveform)."""
+        return len(sample.waveform) == 0 and sample.instrument_type in (0, 1)
+
+    _SAMPLE_CLASS = S3MSample
+    _NOTE_CLASS = S3MNote
+
+    @property
+    def _bank_size(self) -> int:
+        return self.MAX_SAMPLES
+
+    def _check_pcm_slot(self, target: S3MSample, sample_idx: int) -> None:
+        if target.instrument_type not in (0, 1):
+            raise ValueError(f"Sample {sample_idx} is an Adlib instrument, not a PCM sample.")
+
+    def _pcm_set(self, target: S3MSample) -> None:
+        if target.instrument_type == 0:     # an empty slot becomes a sample
+            target.instrument_type = 1
+            target.volume = target.volume or 64
+            target.c2spd = target.c2spd or 8363
+
+    def _sample_replaced(self, target: S3MSample) -> None:
+        target.instrument_type = 1
+
+    @staticmethod
+    def _sample_from_wav(path: str) -> S3MSample:
+        scratch = S3MSong()
+        return scratch.get_sample(scratch.load_sample(path, 1))
+
+    def _sample_changed(self, sample) -> None:
+        # The loop, stereo and 16-bit bits of ``flags`` follow the sample, as save() writes them.
+        if getattr(sample, 'instrument_type', 1) == 1:
+            sample.flags = (sample.flags & ~0x07) | (0x01 if sample.repeat_len > 0 else 0) \
+                | (0x02 if sample.is_stereo else 0) | (0x04 if sample.is_16bit else 0)
+
+    def _store_sample(self, sample: S3MSample, sample_idx: int | None) -> int:
+        self._check_sample_frames(len(sample.waveform), sample.is_16bit)
+        idx = self._free_slot(sample_idx)
+        self.samples[idx - 1] = sample
+        self._update_n_actual_samples()
+        self._on_mutation()
+        return idx
+
+    def load_sample(self, fname: str, sample_idx: int | None = None, name: str | None = None) -> int:
+        """Load a PCM WAV file (8/16/24/32-bit) into a sample slot and return its 1-based index.
+
+        The WAV's sample rate becomes the sample's ``c2spd``, so the note ``C-4``
+        plays it at its original pitch. Stereo files are mixed down to mono
+        (nodmod writes mono S3M samples), and 24- and 32-bit audio is reduced to 16 bits.
+
+        :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
+        :param name: Sample name (at most 28 characters); defaults to the file name.
+        """
+        try:
+            with wave.open(fname, 'rb') as wav:
+                n_channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
+                frames = wav.readframes(wav.getnframes())
+        except wave.Error as exc:
+            raise ValueError(f"Cannot read {fname!r} as a PCM WAV file: {exc}.") from exc
+        if n_channels not in (1, 2):
+            raise ValueError(f"{fname!r} has {n_channels} channels; expected mono or stereo.")
+        if width == 1:
+            pcm = array.array('b', bytes(b ^ 0x80 for b in frames))  # unsigned -> signed
+        else:
+            if width > 2:  # keep the two most significant bytes of each little-endian value
+                frames = b''.join(frames[i + width - 2:i + width] for i in range(0, len(frames), width))
+            pcm = array.array('h')
+            pcm.frombytes(frames)
+            if sys.byteorder == 'big':
+                pcm.byteswap()
+        if n_channels == 2:
+            pcm = array.array(pcm.typecode, ((a + b) // 2 for a, b in zip(pcm[0::2], pcm[1::2])))
+        sample = S3MSample()
+        sample.instrument_type = 1
+        sample.name = os.path.splitext(os.path.basename(fname))[0][:28] if name is None else name
+        sample.filename = os.path.basename(fname)[:12] if self._STORES_SAMPLE_FILENAME else ''
+        sample.is_16bit = width > 1
+        sample.c2spd = rate
+        sample.volume = 64
+        sample.waveform = pcm
+        return self._store_sample(sample, sample_idx)
+
+    def load_sample_from_raw(
+        self,
+        raw: bytes | bytearray | list[float] | tuple[float, ...],
+        sample_width: int,
+        c2spd: int = 8363,
+        name: str = "",
+        sample_idx: int | None = None,
+    ) -> int:
+        """Create a sample from raw mono PCM and return its 1-based index.
+
+        :param raw: Signed little-endian PCM bytes, or floats in ``[-1.0, 1.0]``.
+        :param sample_width: 1 (8-bit) or 2 (16-bit).
+        :param c2spd: Rate in Hz the note ``C-4`` plays the sample at.
+        :param name: Sample name (at most 28 characters).
+        :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
+        """
+        if sample_width not in (1, 2):
+            raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
+        self._check_range("c2spd", c2spd, 1, 0xFFFFFFFF)
+        typecode, peak = ('b', 127) if sample_width == 1 else ('h', 32767)
+        if isinstance(raw, (list, tuple)):
+            pcm = array.array(typecode, (int(max(-1.0, min(1.0, v)) * peak) for v in raw))
+        else:
+            pcm = array.array(typecode)
+            pcm.frombytes(bytes(raw))
+            if sample_width == 2 and sys.byteorder == 'big':
+                pcm.byteswap()
+        sample = S3MSample()
+        sample.instrument_type = 1
+        sample.name = name
+        sample.is_16bit = sample_width == 2
+        sample.c2spd = c2spd
+        sample.volume = 64
+        sample.waveform = pcm
+        return self._store_sample(sample, sample_idx)
+
+    def save_sample(self, sample_idx: int, fname: str) -> None:
+        """Write a sample to a mono WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz)."""
+        smp = self.get_sample(sample_idx)
+        if len(smp.waveform) == 0:
+            raise ValueError(f"Sample {sample_idx} has no waveform data.")
+        if smp.is_16bit:
+            pcm = array.array('h', smp.waveform)
+            if sys.byteorder == 'big':
+                pcm.byteswap()
+            data = pcm.tobytes()
+        else:
+            data = bytes(b ^ 0x80 for b in array.array('b', smp.waveform).tobytes())  # signed -> unsigned
+        with wave.open(fname, 'wb') as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2 if smp.is_16bit else 1)
+            wav.setframerate(smp.c2spd if smp.c2spd > 0 else 8363)   # a rate of 0 plays at 8363 Hz
+            wav.writeframes(data)
+
+    _SAMPLE_TUNING_FIELDS = ('c2spd',)
+
+    def set_sample_name(self, sample_idx: int, name: str) -> None:
+        """Rename a sample (at most 28 characters)."""
+        if len(name) > 28:
+            raise ValueError(f"Sample name {name!r} is longer than 28 characters.")
+        self.get_sample(sample_idx).name = name
+
+    def set_sample_volume(self, sample_idx: int, volume: int) -> None:
+        """Set the volume notes start with when they use this sample, 0-64."""
+        self._check_range("sample volume", volume, 0, 64)
+        self.get_sample(sample_idx).volume = volume
+
+    def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
+        """Loop the sample from ``start`` for ``length`` samples (forward; S3M has no other loop). ``length`` 0 turns it off."""
+        smp = self.get_sample(sample_idx)
+        if start < 0 or length < 0 or start + length > len(smp.waveform):
+            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
+        smp.repeat_point, smp.repeat_len = (start, length) if length else (0, 0)
+        self._sample_changed(smp)
+
+    def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
+        """Set the rate in Hz the note ``C-4`` plays the sample at (S3M's "C2 speed"); it tunes the sample."""
+        self._check_range("c2spd", c2spd, 1, 0xFFFFFFFF)
+        self.get_sample(sample_idx).c2spd = c2spd
+        self._on_mutation()
+
+    def get_sample_rate(self, sample_idx: int) -> int:
+        """Return the rate in Hz the note ``C-4`` plays the sample at (its c2spd)."""
+        return self.get_sample(sample_idx).c2spd
+
+    _RATE_NOTE = 'C-4'   # the note get_sample_rate() refers to (STM/STX: C-2, 669: C-5)
+
+    def _played_rate(self, smp: S3MSample, sample_idx: int) -> int:
+        """The rate the reference note plays a sample at, as OpenMPT plays S3M (and STX):
+        a rate of 0 as 8363 Hz, and rates under 1024 Hz at 1024 Hz."""
+        rate = self._stored_rate(smp, sample_idx)
+        return 8363 if rate == 0 else max(rate, 1024)
+
+    @staticmethod
+    def _stored_rate(smp: S3MSample, sample_idx: int) -> int:
+        if smp.c2spd < 0:
+            raise ValueError(f"Sample {sample_idx} has a negative rate ({smp.c2spd}).")
+        return smp.c2spd
+
+    def get_sample_duration(self, sample_idx: int, period: str | None = None) -> float:
+        """Return how long a sample plays, in seconds, at the note ``period``.
+
+        The default is the note :meth:`get_sample_rate` refers to (``C-4`` in S3M,
+        ``C-2`` in STM and STX, ``C-5`` in 669), which plays the sample at that
+        rate as OpenMPT plays it: a rate of 0 as 8363 Hz, and in S3M and STX rates
+        under 1024 Hz at 1024 Hz (669 always plays at 8363 Hz). Other notes are
+        scaled by equal temperament. Loops are not counted. Players cap very high
+        pitches, so extreme notes play longer than this.
+
+        :raises ValueError: The sample has no data (Adlib instruments have none), its
+            rate is negative, or ``period`` is not a note of the format.
+        """
+        smp = self.get_sample(sample_idx)
+        return self._sample_seconds(smp, f"Sample {sample_idx}", self._played_rate(smp, sample_idx),
+                                    period, self._RATE_NOTE)
+
+    # Loops: a loop is on when its length is above 0. S3M and STX players (OpenMPT) do not play
+    # a loop that ends before frame 2, and play one starting past the end of the sample on its
+    # last frame; STM and 669 play the first, and save the second as no loop.
+    _S3M_LOOP_RULES = True
+
+    def validate_sample_loop(self, sample_idx: int) -> None:
+        """Raise ValueError if a sample's loop is on (length > 0) and does not fit inside the sample.
+
+        In S3M and STX a loop that ends before frame 2 is refused too: players do not
+        play it. A loop that is off (length 0) is valid whatever its start, which
+        files keep. Adlib instruments have no loop.
+        """
+        smp = self.get_sample(sample_idx)
+        if smp.is_adlib:
+            return
+        start, length = smp.repeat_point, smp.repeat_len
+        if start < 0 or length < 0:
+            raise ValueError(f"Loop {start}+{length} cannot be negative.")
+        if length == 0:
+            return
+        frames = smp._frame_count()
+        if start + length > frames:
+            raise ValueError(f"Loop end {start + length} exceeds sample length {frames}.")
+        if self._S3M_LOOP_RULES and start + length < 2:
+            raise ValueError(f"Loop {start}+{length} ends before frame 2, so it does not play.")
+
+    def validate_samples(self) -> None:
+        """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
+        for idx in range(1, len(self.samples) + 1):
+            try:
+                self.validate_sample_loop(idx)
+            except ValueError as exc:
+                raise ValueError(f"Sample {idx}: {exc}") from exc
+
+    def sanitize_samples(self, *, mode: str = "coerce") -> None:
+        """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
+
+        Negative values become 0 and a loop running past the end is shortened to end
+        there. A loop starting past the end plays its last frame in S3M and STX, so
+        it becomes that 1-frame loop (STM and 669: it is turned off, as they save it);
+        in S3M and STX a loop ending before frame 2 is turned off, as it does not play.
+        """
+        if mode != "coerce":
+            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
+        changed = False
+        for smp in self.samples:
+            if smp.is_adlib:
+                continue
+            frames = smp._frame_count()
+            start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
+            if length > 0:
+                if start >= frames:
+                    start, length = (frames - 1, 1) if self._S3M_LOOP_RULES and frames else (0, 0)
+                else:
+                    length = min(length, frames - start)
+                if self._S3M_LOOP_RULES and start + length < 2:
+                    start, length = 0, 0
+            if (start, length) != (smp.repeat_point, smp.repeat_len):
+                smp.repeat_point, smp.repeat_len = start, length
+                self._sample_changed(smp)
+                changed = True
+        if changed:
+            self._on_mutation()
+
+    @staticmethod
+    def _normalized_order_list(order_list: list[int]) -> list[int]:
+        """Strip skip and end markers from a raw S3M order list."""
+        normalized: list[int] = []
+        for order in order_list:
+            if order == 0xFF:
+                break
+            if order == 0xFE:
+                continue
+            normalized.append(order)
+        return normalized
+
+    @staticmethod
+    def _encode_text(text: str, length: int) -> bytes:
+        """Encode fixed-width S3M text fields using latin-1 with NUL padding."""
+        return _encode_name(text, length)
+
+    def _encode_note_value(self, period: str) -> int:
+        """Return the S3M note byte of a cell's note: octave in the high nibble, semitone in the low one; 254 off, 255 none."""
+        text = self._canonical_note(period)
+        if text == '':
+            return 255
+        if text == 'off':
+            return 254
+        return (int(text[2]) << 4) | Song.PERIOD_SEQ.index(text[:2])
+
+    @staticmethod
+    def _decode_note_value(note_value: int) -> str:
+        """Convert an S3M note byte into a note string or an empty slot marker."""
+        if note_value == 255:
+            return ''
+        if note_value == 254:
+            return 'off'
+        if note_value >= 0xF0:
+            return ''  # other values from 0xF0 up mean no note (OpenMPT)
+        # Octave in the high nibble, semitone in the low one. Semitones 12-15 carry
+        # into the next octave, as OpenMPT reads them; the top is B-9.
+        index = min((note_value >> 4) * 12 + (note_value & 0x0F), 119)
+        return f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"
+
+    @staticmethod
+    def _decode_text(raw: bytes) -> str:
+        """Decode an S3M fixed-width text field."""
+        return raw.split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
+
+
+class _S3MSampleHeaders:
+    """S3M's 80-byte sample headers and sample data, which S3M and STX files share (internal).
+
+    Reads ``sample_type`` (1: signed data, 2: unsigned) and ``instrument_offsets``.
+    """
+
+    def _load_pcm_instruments(self, data: bytes, fname: str) -> None:
+        """Load PCM instrument headers and sample bodies from an S3M file image."""
+        self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]
+
+        for inst_idx, inst_offset in enumerate(self.instrument_offsets, start=1):
+            if inst_offset + 80 > len(data):
+                raise NotImplementedError(
+                    f"Invalid S3M instrument pointer for instrument {inst_idx} in {os.path.basename(fname)}."
+                )
+
+            inst = data[inst_offset:inst_offset + 80]
+            inst_type = inst[0]
+            sample = S3MSample()
+            sample.instrument_type = inst_type
+            sample.filename = self._decode_text(inst[1:13])
+            sample.name = self._decode_text(inst[48:76])
+            sample._signature = inst[76:80].decode('latin-1', errors='replace')
+
+            if inst_type == 0:
+                self.samples[inst_idx - 1] = sample
+                continue
+
+            if 2 <= inst_type <= 7:
+                sample.opl_registers = bytes(inst[16:28])
+                sample.volume = inst[28]
+                sample.c2spd = struct.unpack_from('<I', inst, 32)[0]
+                sample._adlib_header = bytes(inst)  # the bytes nodmod does not model, kept for saving
+                self.samples[inst_idx - 1] = sample
+                continue
+
+            if inst_type != 1:
+                raise NotImplementedError(
+                    f"Unsupported S3M instrument type {inst_type} at instrument {inst_idx}."
+                )
+
+            para = (inst[13] << 16) | struct.unpack_from('<H', inst, 14)[0]
+            sample.sample_offset = para << 4
+            length_units = struct.unpack_from('<I', inst, 16)[0]
+            loop_start = struct.unpack_from('<I', inst, 20)[0]
+            loop_end = struct.unpack_from('<I', inst, 24)[0]
+            sample.volume = inst[28]
+            sample.dsk = inst[29]  # Preserve instrument-header byte 29 ("dsk") for exact round-trip.
+            sample.pack = inst[30]
+            sample.flags = inst[31]
+            sample.is_stereo = bool(sample.flags & 0x02)
+            sample.is_16bit = bool(sample.flags & 0x04)
+            sample.c2spd = struct.unpack_from('<I', inst, 32)[0]
+            sample._internal = bytes(inst[36:48])
+
+            if sample.pack != 0:
+                raise NotImplementedError(
+                    f"Packed S3M samples are not supported yet (instrument {inst_idx} in {os.path.basename(fname)})."
+                )
+            if sample.is_stereo:
+                raise NotImplementedError(
+                    f"Stereo S3M samples are not supported yet (instrument {inst_idx} in {os.path.basename(fname)})."
+                )
+
+            byte_length = length_units * (2 if sample.is_16bit else 1)
+            sample.waveform = self._decode_sample_waveform(data, sample.sample_offset, byte_length, sample.is_16bit)
+
+            sample.repeat_point = loop_start
+            if sample.flags & 0x01 and loop_end > loop_start:
+                sample.repeat_len = loop_end - loop_start
+            else:
+                sample.repeat_len = 0
+
+            self.samples[inst_idx - 1] = sample
+
+        self._update_n_actual_samples()
+
+    def _decode_sample_waveform(self, data: bytes, offset: int, byte_length: int, is_16bit: bool):
+        """Decode signed or unsigned S3M PCM sample data into an array object."""
+        if offset == 0 or byte_length == 0:
+            return array.array('h' if is_16bit else 'b')
+        if offset + byte_length > len(data):
+            raise NotImplementedError("Invalid S3M sample data pointer (truncated sample data).")
+        raw = data[offset:offset + byte_length]
+        if is_16bit and byte_length % 2 != 0:
+            raise NotImplementedError("Invalid S3M 16-bit sample length.")
+        if self.sample_type != 1:
+            raw = _flip_sign(raw, is_16bit)  # unsigned -> signed
+        waveform = array.array('h' if is_16bit else 'b')
+        waveform.frombytes(raw)
+        if is_16bit and sys.byteorder != 'little':
+            waveform.byteswap()
+        return waveform
+
+    def _sample_slot_used(self, sample: S3MSample) -> bool:
+        """Return True if a sample slot contains any serializable S3M content."""
+        return (
+            sample.instrument_type != 0
+            or len(sample.waveform) > 0
+            or sample.name != ''
+            or sample.filename != ''
+        )
+
+    def _validate_sample_for_save(self, sample: S3MSample, sample_idx: int) -> None:
+        """Reject unsupported S3M sample features before serialization."""
+        if sample.is_adlib and len(sample.opl_registers) != 12:
+            raise ValueError(f"Sample {sample_idx} is an Adlib instrument: opl_registers must be 12 bytes "
+                             f"(got {len(sample.opl_registers)}).")
+        if sample.pack != 0:
+            raise NotImplementedError(f"Packed S3M samples are not supported yet (sample {sample_idx}).")
+        if sample.is_stereo:
+            raise NotImplementedError(f"Stereo S3M samples are not supported yet (sample {sample_idx}).")
+
+    def _build_instrument_header(self, sample: S3MSample, sample_paragraph: int) -> bytes:
+        """Assemble the 80-byte S3M instrument header for one sample slot."""
+        header = bytearray(80)
+        instrument_type = 1 if self._sample_slot_used(sample) and (sample.instrument_type == 1 or len(sample.waveform) > 0) else 0
+        if sample.instrument_type in {2, 3, 4, 5, 6, 7}:
+            instrument_type = sample.instrument_type
+        if sample.is_adlib:
+            header[:] = getattr(sample, '_adlib_header', b'').ljust(80, b'\x00')[:80]
+            if not getattr(sample, '_adlib_header', b''):
+                header[76:80] = b'SCRI'
+        header[0] = instrument_type
+        header[1:13] = self._encode_text(sample.filename, 12)
+        if sample.is_adlib:
+            header[16:28] = bytes(sample.opl_registers)
+            header[28] = max(0, min(64, sample.volume))
+            struct.pack_into('<I', header, 32, sample.c2spd)
+        elif instrument_type == 1:
+            header[13] = (sample_paragraph >> 16) & 0xFF
+            struct.pack_into('<H', header, 14, sample_paragraph & 0xFFFF)
+            struct.pack_into('<I', header, 16, len(sample.waveform))
+            loop_start = sample.repeat_point
+            loop_end = sample.repeat_point + sample.repeat_len
+            struct.pack_into('<I', header, 20, loop_start)
+            struct.pack_into('<I', header, 24, loop_end)
+            header[28] = max(0, min(64, sample.volume))
+            header[29] = int(getattr(sample, 'dsk', 0)) & 0xFF  # Persist S3M instrument-header byte 29 ("dsk").
+            header[30] = sample.pack
+            flags = sample.flags & ~0x07
+            if sample.repeat_len > 0:
+                flags |= 0x01
+            if sample.is_stereo:
+                flags |= 0x02
+            if sample.is_16bit:
+                flags |= 0x04
+            header[31] = flags
+            struct.pack_into('<I', header, 32, sample.c2spd or 8363)
+            header[36:48] = getattr(sample, '_internal', b'\x00' * 12)[:12].ljust(12, b'\x00')
+            header[76:80] = getattr(sample, '_signature', 'SCRS').encode('latin-1', errors='replace')[:4].ljust(4, b'\x00')
+        else:
+            header[76:80] = getattr(sample, '_signature', 'SCRS').encode('latin-1', errors='replace')[:4].ljust(4, b'\x00')
+        header[48:76] = self._encode_text(sample.name, 28)
+        return bytes(header)
+
+    def _sample_byte_length(self, sample: S3MSample) -> int:
+        """Return the serialized sample-data length in bytes."""
+        unit_size = 2 if sample.is_16bit else 1
+        return len(sample.waveform) * unit_size
+
+    def _encode_sample_data(self, sample: S3MSample) -> bytes:
+        """Encode an in-memory waveform into S3M PCM bytes."""
+        if len(sample.waveform) == 0:
+            return b''
+        typecode = 'h' if sample.is_16bit else 'b'
+        if isinstance(sample.waveform, array.array) and sample.waveform.typecode == typecode:
+            # Fast path: the data is already signed 8/16-bit (any other sequence is clipped below).
+            waveform = array.array(typecode, sample.waveform)
+            if sample.is_16bit and sys.byteorder != 'little':
+                waveform.byteswap()
+            raw = waveform.tobytes()
+            return raw if self.sample_type == 1 else _flip_sign(raw, sample.is_16bit)
+        if sample.is_16bit:
+            if self.sample_type == 1:
+                waveform = array.array('h', (int(value) for value in sample.waveform))
+                if sys.byteorder != 'little':
+                    waveform.byteswap()
+                return waveform.tobytes()
+            unsigned_waveform = array.array('H', (max(0, min(65535, int(value) + 32768)) for value in sample.waveform))
+            if sys.byteorder != 'little':
+                unsigned_waveform.byteswap()
+            return unsigned_waveform.tobytes()
+
+        if self.sample_type == 1:
+            waveform = array.array('b', (max(-128, min(127, int(value))) for value in sample.waveform))
+            return waveform.tobytes()
+        unsigned_waveform = array.array('B', (max(0, min(255, int(value) + 128)) for value in sample.waveform))
+        return unsigned_waveform.tobytes()
+
+
+class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
+    """Scream Tracker 3 song format with a MOD-like sample-oriented API.
+
+    PCM samples and Adlib (OPL2 FM) instruments load and save (Adlib
+    instruments as stored; see :class:`S3MSample`). Packed and stereo samples
+    are detected and rejected explicitly.
+    """
+
+    @staticmethod
+    def get_bpm(note_or_effect) -> int | None:
+        """Return the tempo set by a ``Txx`` effect (``xx`` >= 0x20), or ``None``.
+
+        ``T0x`` / ``T1x`` are tempo slides, not tempo settings, so they return ``None``.
+        """
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'T' and value is not None and value >= 0x20 else None
+
+    @staticmethod
+    def get_ticks_per_row(note_or_effect) -> int | None:
+        """Return the speed (ticks per row) set by an ``Axx`` effect, or ``None`` (``A00`` does nothing)."""
+        command, value = Song._letter_effect(note_or_effect)
+        return value if command == 'A' and value else None
 
     # Tracker IDs in the high nibble of the "created with" field (as OpenMPT reads them).
     _TRACKERS = {1: "Scream Tracker", 2: "Imago Orpheus", 3: "Impulse Tracker", 4: "Schism Tracker",
@@ -155,9 +858,6 @@ class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         self.instrument_offsets: list[int] = []
         self.pattern_offsets: list[int] = []
 
-        self.samples: list[S3MSample] = [S3MSample() for _ in range(self.MAX_SAMPLES)]
-        self.n_actual_samples = 0
-
         self._n_channels = 0
         self.channel_settings: list[int] = []
         self.raw_channel_slots: list[int] = []
@@ -185,10 +885,6 @@ class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         self.compact_to_raw_channel = list(self.raw_channel_slots)
         self.raw_to_compact_channel = {raw: compact for compact, raw in enumerate(self.compact_to_raw_channel)}
         self._n_channels = len(self.compact_to_raw_channel)
-
-    def _new_pattern(self) -> Pattern:
-        """Create a new empty S3M pattern using S3M note objects (its grid is built when first used)."""
-        return Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, {})
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         raw1, raw2 = self.compact_to_raw_channel[ch1], self.compact_to_raw_channel[ch2]
@@ -553,178 +1249,6 @@ class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
         )
 
-    def _stored_pattern_count(self) -> int:
-        """Number of patterns to store: all but trailing placeholders still blank.
-
-        When the order list names patterns past the ones a file stores, the
-        loader adds blank placeholder patterns so they can be edited. Players
-        skip those orders, so a placeholder counts as unstored (skipped by
-        playback, not saved) until something is written into it, or until a
-        pattern is stored after it: the file then has to store it too, and
-        players play it as an empty 64-row pattern (as OpenMPT does).
-        """
-        count = len(self.patterns)
-        while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
-                cell.is_empty() for column in self.patterns[count - 1].data for cell in column):
-            count -= 1
-        return count
-
-    def get_effective_row_count(self, sequence_idx: int) -> int:
-        """Return the played row count for a sequence position, including row delays."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        played_rows = 0
-        for row in range(pat.n_rows):
-            row_delay = 0
-            interrupt = False
-            for channel in range(pat.n_channels):
-                effect = self._effect_text(pat.data[channel][row].effect)
-                if effect == '':
-                    continue
-                if effect.startswith('SE') and len(effect) == 3:
-                    row_delay = max(row_delay, int(effect[2], 16))
-                if effect.startswith('B') and len(effect) == 3:
-                    interrupt = True
-                if effect.startswith('C') and len(effect) == 3:
-                    hi = int(effect[1], 16)
-                    lo = int(effect[2], 16)
-                    if hi * 10 + lo < pat.n_rows:
-                        interrupt = True
-            played_rows += 1 + row_delay
-            if interrupt:
-                break
-        return played_rows
-
-    def get_used_samples(
-        self,
-        *,
-        scope: str = "sequence",
-        order: str = "sorted",
-        resolved: bool = True,
-    ) -> list[int]:
-        """Return sample (instrument) indices used under sequence or reachable scope.
-
-        With ``resolved=True`` (default), note cells without an instrument count
-        the instrument recalled from channel memory (see
-        ``nodmod.instrument_memory``). ``resolved=False`` only counts instrument
-        numbers stored in cells.
-        """
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
-
-    def add_pattern(self, n_rows: int = ROWS) -> int:
-        """Append a new 64-row pattern and add it to the order list."""
-        if n_rows != self.ROWS:
-            raise ValueError(f"S3M patterns have fixed 64 rows (got {n_rows}).")
-        if len(self.pattern_seq) + 1 > 256:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). S3M supports up to 256 orders.")
-        self.patterns.append(self._new_pattern())
-        pat_idx = len(self.patterns) - 1
-        self.pattern_seq.append(pat_idx)
-        self._sequence_changed()
-        self._on_mutation()
-        return pat_idx
-
-    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        """Insert a pattern index into the order list, enforcing the S3M 256-order limit."""
-        if len(self.pattern_seq) + 1 > 256:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). S3M supports up to 256 orders.")
-        super().add_to_sequence(pattern_idx, sequence_position)
-
-    def set_sequence(self, seq: list[int]) -> None:
-        """Replace the order list, enforcing the S3M 256-order limit."""
-        if len(seq) > 256:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}). S3M supports up to 256 orders.")
-        super().set_sequence(seq)
-
-    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
-        """Validate pattern size requests for S3M's fixed 64-row patterns."""
-        if n_rows != self.ROWS:
-            raise ValueError(f"S3M patterns have fixed 64 rows (got {n_rows}).")
-        self._get_sequence_pattern(sequence_idx)
-
-    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> S3MNote:
-        """Return the stored note at a given sequence position, row, and compact channel.
-
-        The instrument is exactly what the cell stores (``0`` = no instrument in
-        this cell). ``get_note()`` (default ``resolved=True``) instead reports
-        the instrument recalled from channel memory for note cells without one.
-        """
-        pat = self._get_sequence_pattern(sequence_idx)
-        if row < 0 or row >= pat.n_rows:
-            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
-        if channel < 0 or channel >= pat.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
-        return pat.data[channel][row]
-
-    def set_note(
-        self,
-        sequence_idx: int,
-        channel: int,
-        row: int,
-        instrument_idx: int,
-        period: str,
-        effect: str | None = None,
-        volume: int | None = None,
-    ) -> None:
-        """Write a note into a pattern slot.
-
-        Without ``effect`` the cell keeps its current effect.
-        If ``volume`` is ``None``, the existing S3M volume-column value is kept.
-
-        :param sequence_idx: The 0-based sequence index to modify.
-        :param channel: The 0-based compact channel index to modify.
-        :param row: The 0-based row index to modify.
-        :param instrument_idx: The 1-based sample index to write, or 0 for none.
-        :param period: Note text such as ``C-5`` or ``off``.
-        :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
-        :param volume: S3M volume-column value in ``0..64``, or ``None`` to preserve it.
-        :raises ValueError: S3M cannot store the note, effect, sample number or volume.
-        """
-        period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
-        if effect is not None:
-            effect = self._canonical_effect(effect)
-        if volume is not None and not -1 <= volume <= 64:
-            raise ValueError(f"Invalid S3M volume {volume} (expected 0-64, or -1 for none).")
-        pat = self._get_sequence_pattern(sequence_idx)
-        if row < 0 or row >= pat.n_rows:
-            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
-        if channel < 0 or channel >= pat.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
-        cur_note = pat.data[channel][row]
-        if effect is None:
-            effect = cur_note.effect  # not given: the cell keeps its effect
-        elif effect == '':
-            effect = self._preserved_effect(cur_note.effect)  # keep only global effects
-        new_note = S3MNote(
-            instrument_idx=instrument_idx,
-            period=period,
-            effect=effect,
-            volume=cur_note.volume if volume is None else volume,
-        )
-        pat.data[channel][row] = new_note
-        self._on_mutation()
-
-    def set_note_rc(
-        self,
-        sequence_idx: int,
-        row: int,
-        channel: int,
-        instrument_idx: int,
-        period: str,
-        effect: str | None = None,
-        volume: int | None = None,
-    ) -> None:
-        """Write an S3M note using canonical coordinate order (sequence, row, channel)."""
-        self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
-
-    @_effect_helper
-    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
-        """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
-        self._check_range("volume", volume, 0, 64)
-        self.get_note_raw(sequence_idx, row, channel).volume = volume
-        self._on_mutation()
-
     def add_channel(self, count: int = 1) -> None:
         """Append one or more channels, allocating real S3M raw channel slots.
 
@@ -832,370 +1356,6 @@ class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         """
         self.n_channels = n
 
-    # Sample editing. S3M has 99 fixed sample slots (1-99); a note plays the
-    # sample whose number it carries. A sample's rate (``c2spd``) is the rate
-    # the note C-4 plays it at (S3M note names, see the README).
-
-    def _free_slot(self, sample_idx: int | None) -> int:
-        """Return ``sample_idx`` after checking it, or the first empty slot."""
-        if sample_idx is not None:
-            self.get_sample(sample_idx)
-            return sample_idx
-        for idx, sample in enumerate(self.samples, start=1):
-            if self._slot_is_free(sample):
-                return idx
-        raise ValueError(f"All {self.MAX_SAMPLES} sample slots are used.")
-
-    def _slot_is_free(self, sample: S3MSample) -> bool:
-        """An empty slot that is not an Adlib instrument (which has no waveform)."""
-        return len(sample.waveform) == 0 and sample.instrument_type in (0, 1)
-
-    _SAMPLE_CLASS = S3MSample
-    _NOTE_CLASS = S3MNote
-
-    @property
-    def _bank_size(self) -> int:
-        return self.MAX_SAMPLES
-
-    def _check_pcm_slot(self, target: S3MSample, sample_idx: int) -> None:
-        if target.instrument_type not in (0, 1):
-            raise ValueError(f"Sample {sample_idx} is an Adlib instrument, not a PCM sample.")
-
-    def _pcm_set(self, target: S3MSample) -> None:
-        if target.instrument_type == 0:     # an empty slot becomes a sample
-            target.instrument_type = 1
-            target.volume = target.volume or 64
-            target.c2spd = target.c2spd or 8363
-
-    def _sample_replaced(self, target: S3MSample) -> None:
-        target.instrument_type = 1
-
-    @staticmethod
-    def _sample_from_wav(path: str) -> S3MSample:
-        scratch = S3MSong()
-        return scratch.get_sample(scratch.load_sample(path, 1))
-
-    def _sample_changed(self, sample) -> None:
-        # The loop, stereo and 16-bit bits of ``flags`` follow the sample, as save() writes them.
-        if getattr(sample, 'instrument_type', 1) == 1:
-            sample.flags = (sample.flags & ~0x07) | (0x01 if sample.repeat_len > 0 else 0) \
-                | (0x02 if sample.is_stereo else 0) | (0x04 if sample.is_16bit else 0)
-
-    def _store_sample(self, sample: S3MSample, sample_idx: int | None) -> int:
-        self._check_sample_frames(len(sample.waveform), sample.is_16bit)
-        idx = self._free_slot(sample_idx)
-        self.samples[idx - 1] = sample
-        self._update_n_actual_samples()
-        self._on_mutation()
-        return idx
-
-    def load_sample(self, fname: str, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a PCM WAV file (8/16/24/32-bit) into a sample slot and return its 1-based index.
-
-        The WAV's sample rate becomes the sample's ``c2spd``, so the note ``C-4``
-        plays it at its original pitch. Stereo files are mixed down to mono
-        (nodmod writes mono S3M samples), and 24- and 32-bit audio is reduced to 16 bits.
-
-        :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
-        :param name: Sample name (at most 28 characters); defaults to the file name.
-        """
-        try:
-            with wave.open(fname, 'rb') as wav:
-                n_channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
-                frames = wav.readframes(wav.getnframes())
-        except wave.Error as exc:
-            raise ValueError(f"Cannot read {fname!r} as a PCM WAV file: {exc}.") from exc
-        if n_channels not in (1, 2):
-            raise ValueError(f"{fname!r} has {n_channels} channels; expected mono or stereo.")
-        if width == 1:
-            pcm = array.array('b', bytes(b ^ 0x80 for b in frames))  # unsigned -> signed
-        else:
-            if width > 2:  # keep the two most significant bytes of each little-endian value
-                frames = b''.join(frames[i + width - 2:i + width] for i in range(0, len(frames), width))
-            pcm = array.array('h')
-            pcm.frombytes(frames)
-            if sys.byteorder == 'big':
-                pcm.byteswap()
-        if n_channels == 2:
-            pcm = array.array(pcm.typecode, ((a + b) // 2 for a, b in zip(pcm[0::2], pcm[1::2])))
-        sample = S3MSample()
-        sample.instrument_type = 1
-        sample.name = os.path.splitext(os.path.basename(fname))[0][:28] if name is None else name
-        sample.filename = os.path.basename(fname)[:12] if self._STORES_SAMPLE_FILENAME else ''
-        sample.is_16bit = width > 1
-        sample.c2spd = rate
-        sample.volume = 64
-        sample.waveform = pcm
-        return self._store_sample(sample, sample_idx)
-
-    def load_sample_from_raw(
-        self,
-        raw: bytes | bytearray | list[float] | tuple[float, ...],
-        sample_width: int,
-        c2spd: int = 8363,
-        name: str = "",
-        sample_idx: int | None = None,
-    ) -> int:
-        """Create a sample from raw mono PCM and return its 1-based index.
-
-        :param raw: Signed little-endian PCM bytes, or floats in ``[-1.0, 1.0]``.
-        :param sample_width: 1 (8-bit) or 2 (16-bit).
-        :param c2spd: Rate in Hz the note ``C-4`` plays the sample at.
-        :param name: Sample name (at most 28 characters).
-        :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
-        """
-        if sample_width not in (1, 2):
-            raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
-        self._check_range("c2spd", c2spd, 1, 0xFFFFFFFF)
-        typecode, peak = ('b', 127) if sample_width == 1 else ('h', 32767)
-        if isinstance(raw, (list, tuple)):
-            pcm = array.array(typecode, (int(max(-1.0, min(1.0, v)) * peak) for v in raw))
-        else:
-            pcm = array.array(typecode)
-            pcm.frombytes(bytes(raw))
-            if sample_width == 2 and sys.byteorder == 'big':
-                pcm.byteswap()
-        sample = S3MSample()
-        sample.instrument_type = 1
-        sample.name = name
-        sample.is_16bit = sample_width == 2
-        sample.c2spd = c2spd
-        sample.volume = 64
-        sample.waveform = pcm
-        return self._store_sample(sample, sample_idx)
-
-    def save_sample(self, sample_idx: int, fname: str) -> None:
-        """Write a sample to a mono WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz)."""
-        smp = self.get_sample(sample_idx)
-        if len(smp.waveform) == 0:
-            raise ValueError(f"Sample {sample_idx} has no waveform data.")
-        if smp.is_16bit:
-            pcm = array.array('h', smp.waveform)
-            if sys.byteorder == 'big':
-                pcm.byteswap()
-            data = pcm.tobytes()
-        else:
-            data = bytes(b ^ 0x80 for b in array.array('b', smp.waveform).tobytes())  # signed -> unsigned
-        with wave.open(fname, 'wb') as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2 if smp.is_16bit else 1)
-            wav.setframerate(smp.c2spd if smp.c2spd > 0 else 8363)   # a rate of 0 plays at 8363 Hz
-            wav.writeframes(data)
-
-    _SAMPLE_TUNING_FIELDS = ('c2spd',)
-
-    def set_sample_name(self, sample_idx: int, name: str) -> None:
-        """Rename a sample (at most 28 characters)."""
-        if len(name) > 28:
-            raise ValueError(f"Sample name {name!r} is longer than 28 characters.")
-        self.get_sample(sample_idx).name = name
-
-    def set_sample_volume(self, sample_idx: int, volume: int) -> None:
-        """Set the volume notes start with when they use this sample, 0-64."""
-        self._check_range("sample volume", volume, 0, 64)
-        self.get_sample(sample_idx).volume = volume
-
-    def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
-        """Loop the sample from ``start`` for ``length`` samples (forward; S3M has no other loop). ``length`` 0 turns it off."""
-        smp = self.get_sample(sample_idx)
-        if start < 0 or length < 0 or start + length > len(smp.waveform):
-            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
-        smp.repeat_point, smp.repeat_len = (start, length) if length else (0, 0)
-        self._sample_changed(smp)
-
-    def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
-        """Set the rate in Hz the note ``C-4`` plays the sample at (S3M's "C2 speed"); it tunes the sample."""
-        self._check_range("c2spd", c2spd, 1, 0xFFFFFFFF)
-        self.get_sample(sample_idx).c2spd = c2spd
-        self._on_mutation()
-
-    def get_sample_rate(self, sample_idx: int) -> int:
-        """Return the rate in Hz the note ``C-4`` plays the sample at (its c2spd)."""
-        return self.get_sample(sample_idx).c2spd
-
-    _RATE_NOTE = 'C-4'   # the note get_sample_rate() refers to (STM/STX: C-2, 669: C-5)
-
-    def _played_rate(self, smp: S3MSample, sample_idx: int) -> int:
-        """The rate the reference note plays a sample at, as OpenMPT plays S3M (and STX):
-        a rate of 0 as 8363 Hz, and rates under 1024 Hz at 1024 Hz."""
-        rate = self._stored_rate(smp, sample_idx)
-        return 8363 if rate == 0 else max(rate, 1024)
-
-    @staticmethod
-    def _stored_rate(smp: S3MSample, sample_idx: int) -> int:
-        if smp.c2spd < 0:
-            raise ValueError(f"Sample {sample_idx} has a negative rate ({smp.c2spd}).")
-        return smp.c2spd
-
-    def get_sample_duration(self, sample_idx: int, period: str | None = None) -> float:
-        """Return how long a sample plays, in seconds, at the note ``period``.
-
-        The default is the note :meth:`get_sample_rate` refers to (``C-4`` in S3M,
-        ``C-2`` in STM and STX, ``C-5`` in 669), which plays the sample at that
-        rate as OpenMPT plays it: a rate of 0 as 8363 Hz, and in S3M and STX rates
-        under 1024 Hz at 1024 Hz (669 always plays at 8363 Hz). Other notes are
-        scaled by equal temperament. Loops are not counted. Players cap very high
-        pitches, so extreme notes play longer than this.
-
-        :raises ValueError: The sample has no data (Adlib instruments have none), its
-            rate is negative, or ``period`` is not a note of the format.
-        """
-        smp = self.get_sample(sample_idx)
-        return self._sample_seconds(smp, f"Sample {sample_idx}", self._played_rate(smp, sample_idx),
-                                    period, self._RATE_NOTE)
-
-    # Loops: a loop is on when its length is above 0. S3M and STX players (OpenMPT) do not play
-    # a loop that ends before frame 2, and play one starting past the end of the sample on its
-    # last frame; STM and 669 play the first, and save the second as no loop.
-    _S3M_LOOP_RULES = True
-
-    def validate_sample_loop(self, sample_idx: int) -> None:
-        """Raise ValueError if a sample's loop is on (length > 0) and does not fit inside the sample.
-
-        In S3M and STX a loop that ends before frame 2 is refused too: players do not
-        play it. A loop that is off (length 0) is valid whatever its start, which
-        files keep. Adlib instruments have no loop.
-        """
-        smp = self.get_sample(sample_idx)
-        if smp.is_adlib:
-            return
-        start, length = smp.repeat_point, smp.repeat_len
-        if start < 0 or length < 0:
-            raise ValueError(f"Loop {start}+{length} cannot be negative.")
-        if length == 0:
-            return
-        frames = smp._frame_count()
-        if start + length > frames:
-            raise ValueError(f"Loop end {start + length} exceeds sample length {frames}.")
-        if self._S3M_LOOP_RULES and start + length < 2:
-            raise ValueError(f"Loop {start}+{length} ends before frame 2, so it does not play.")
-
-    def validate_samples(self) -> None:
-        """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
-        for idx in range(1, len(self.samples) + 1):
-            try:
-                self.validate_sample_loop(idx)
-            except ValueError as exc:
-                raise ValueError(f"Sample {idx}: {exc}") from exc
-
-    def sanitize_samples(self, *, mode: str = "coerce") -> None:
-        """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
-
-        Negative values become 0 and a loop running past the end is shortened to end
-        there. A loop starting past the end plays its last frame in S3M and STX, so
-        it becomes that 1-frame loop (STM and 669: it is turned off, as they save it);
-        in S3M and STX a loop ending before frame 2 is turned off, as it does not play.
-        """
-        if mode != "coerce":
-            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
-        changed = False
-        for smp in self.samples:
-            if smp.is_adlib:
-                continue
-            frames = smp._frame_count()
-            start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
-            if length > 0:
-                if start >= frames:
-                    start, length = (frames - 1, 1) if self._S3M_LOOP_RULES and frames else (0, 0)
-                else:
-                    length = min(length, frames - start)
-                if self._S3M_LOOP_RULES and start + length < 2:
-                    start, length = 0, 0
-            if (start, length) != (smp.repeat_point, smp.repeat_len):
-                smp.repeat_point, smp.repeat_len = start, length
-                self._sample_changed(smp)
-                changed = True
-        if changed:
-            self._on_mutation()
-
-    def _load_pcm_instruments(self, data: bytes, fname: str) -> None:
-        """Load PCM instrument headers and sample bodies from an S3M file image."""
-        self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]
-
-        for inst_idx, inst_offset in enumerate(self.instrument_offsets, start=1):
-            if inst_offset + 80 > len(data):
-                raise NotImplementedError(
-                    f"Invalid S3M instrument pointer for instrument {inst_idx} in {os.path.basename(fname)}."
-                )
-
-            inst = data[inst_offset:inst_offset + 80]
-            inst_type = inst[0]
-            sample = S3MSample()
-            sample.instrument_type = inst_type
-            sample.filename = self._decode_text(inst[1:13])
-            sample.name = self._decode_text(inst[48:76])
-            sample._signature = inst[76:80].decode('latin-1', errors='replace')
-
-            if inst_type == 0:
-                self.samples[inst_idx - 1] = sample
-                continue
-
-            if 2 <= inst_type <= 7:
-                sample.opl_registers = bytes(inst[16:28])
-                sample.volume = inst[28]
-                sample.c2spd = struct.unpack_from('<I', inst, 32)[0]
-                sample._adlib_header = bytes(inst)  # the bytes nodmod does not model, kept for saving
-                self.samples[inst_idx - 1] = sample
-                continue
-
-            if inst_type != 1:
-                raise NotImplementedError(
-                    f"Unsupported S3M instrument type {inst_type} at instrument {inst_idx}."
-                )
-
-            para = (inst[13] << 16) | struct.unpack_from('<H', inst, 14)[0]
-            sample.sample_offset = para << 4
-            length_units = struct.unpack_from('<I', inst, 16)[0]
-            loop_start = struct.unpack_from('<I', inst, 20)[0]
-            loop_end = struct.unpack_from('<I', inst, 24)[0]
-            sample.volume = inst[28]
-            sample.dsk = inst[29]  # Preserve instrument-header byte 29 ("dsk") for exact round-trip.
-            sample.pack = inst[30]
-            sample.flags = inst[31]
-            sample.is_stereo = bool(sample.flags & 0x02)
-            sample.is_16bit = bool(sample.flags & 0x04)
-            sample.c2spd = struct.unpack_from('<I', inst, 32)[0]
-            sample._internal = bytes(inst[36:48])
-
-            if sample.pack != 0:
-                raise NotImplementedError(
-                    f"Packed S3M samples are not supported yet (instrument {inst_idx} in {os.path.basename(fname)})."
-                )
-            if sample.is_stereo:
-                raise NotImplementedError(
-                    f"Stereo S3M samples are not supported yet (instrument {inst_idx} in {os.path.basename(fname)})."
-                )
-
-            byte_length = length_units * (2 if sample.is_16bit else 1)
-            sample.waveform = self._decode_sample_waveform(data, sample.sample_offset, byte_length, sample.is_16bit)
-
-            sample.repeat_point = loop_start
-            if sample.flags & 0x01 and loop_end > loop_start:
-                sample.repeat_len = loop_end - loop_start
-            else:
-                sample.repeat_len = 0
-
-            self.samples[inst_idx - 1] = sample
-
-        self._update_n_actual_samples()
-
-    def _decode_sample_waveform(self, data: bytes, offset: int, byte_length: int, is_16bit: bool):
-        """Decode signed or unsigned S3M PCM sample data into an array object."""
-        if offset == 0 or byte_length == 0:
-            return array.array('h' if is_16bit else 'b')
-        if offset + byte_length > len(data):
-            raise NotImplementedError("Invalid S3M sample data pointer (truncated sample data).")
-        raw = data[offset:offset + byte_length]
-        if is_16bit and byte_length % 2 != 0:
-            raise NotImplementedError("Invalid S3M 16-bit sample length.")
-        if self.sample_type != 1:
-            raw = _flip_sign(raw, is_16bit)  # unsigned -> signed
-        waveform = array.array('h' if is_16bit else 'b')
-        waveform.frombytes(raw)
-        if is_16bit and sys.byteorder != 'little':
-            waveform.byteswap()
-        return waveform
-
     def _load_patterns(self, data: bytes, fname: str) -> None:
         """Load all packed S3M patterns from the file image into in-memory patterns."""
         self.patterns = []
@@ -1289,119 +1449,6 @@ class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
                 highest_non_empty = idx
         return max(self.instrument_count, highest_non_empty)
 
-    @staticmethod
-    def _normalized_order_list(order_list: list[int]) -> list[int]:
-        """Strip skip and end markers from a raw S3M order list."""
-        normalized: list[int] = []
-        for order in order_list:
-            if order == 0xFF:
-                break
-            if order == 0xFE:
-                continue
-            normalized.append(order)
-        return normalized
-
-    @staticmethod
-    def _encode_text(text: str, length: int) -> bytes:
-        """Encode fixed-width S3M text fields using latin-1 with NUL padding."""
-        return _encode_name(text, length)
-
-    def _sample_slot_used(self, sample: S3MSample) -> bool:
-        """Return True if a sample slot contains any serializable S3M content."""
-        return (
-            sample.instrument_type != 0
-            or len(sample.waveform) > 0
-            or sample.name != ''
-            or sample.filename != ''
-        )
-
-    def _validate_sample_for_save(self, sample: S3MSample, sample_idx: int) -> None:
-        """Reject unsupported S3M sample features before serialization."""
-        if sample.is_adlib and len(sample.opl_registers) != 12:
-            raise ValueError(f"Sample {sample_idx} is an Adlib instrument: opl_registers must be 12 bytes "
-                             f"(got {len(sample.opl_registers)}).")
-        if sample.pack != 0:
-            raise NotImplementedError(f"Packed S3M samples are not supported yet (sample {sample_idx}).")
-        if sample.is_stereo:
-            raise NotImplementedError(f"Stereo S3M samples are not supported yet (sample {sample_idx}).")
-
-    def _build_instrument_header(self, sample: S3MSample, sample_paragraph: int) -> bytes:
-        """Assemble the 80-byte S3M instrument header for one sample slot."""
-        header = bytearray(80)
-        instrument_type = 1 if self._sample_slot_used(sample) and (sample.instrument_type == 1 or len(sample.waveform) > 0) else 0
-        if sample.instrument_type in {2, 3, 4, 5, 6, 7}:
-            instrument_type = sample.instrument_type
-        if sample.is_adlib:
-            header[:] = getattr(sample, '_adlib_header', b'').ljust(80, b'\x00')[:80]
-            if not getattr(sample, '_adlib_header', b''):
-                header[76:80] = b'SCRI'
-        header[0] = instrument_type
-        header[1:13] = self._encode_text(sample.filename, 12)
-        if sample.is_adlib:
-            header[16:28] = bytes(sample.opl_registers)
-            header[28] = max(0, min(64, sample.volume))
-            struct.pack_into('<I', header, 32, sample.c2spd)
-        elif instrument_type == 1:
-            header[13] = (sample_paragraph >> 16) & 0xFF
-            struct.pack_into('<H', header, 14, sample_paragraph & 0xFFFF)
-            struct.pack_into('<I', header, 16, len(sample.waveform))
-            loop_start = sample.repeat_point
-            loop_end = sample.repeat_point + sample.repeat_len
-            struct.pack_into('<I', header, 20, loop_start)
-            struct.pack_into('<I', header, 24, loop_end)
-            header[28] = max(0, min(64, sample.volume))
-            header[29] = int(getattr(sample, 'dsk', 0)) & 0xFF  # Persist S3M instrument-header byte 29 ("dsk").
-            header[30] = sample.pack
-            flags = sample.flags & ~0x07
-            if sample.repeat_len > 0:
-                flags |= 0x01
-            if sample.is_stereo:
-                flags |= 0x02
-            if sample.is_16bit:
-                flags |= 0x04
-            header[31] = flags
-            struct.pack_into('<I', header, 32, sample.c2spd or 8363)
-            header[36:48] = getattr(sample, '_internal', b'\x00' * 12)[:12].ljust(12, b'\x00')
-            header[76:80] = getattr(sample, '_signature', 'SCRS').encode('latin-1', errors='replace')[:4].ljust(4, b'\x00')
-        else:
-            header[76:80] = getattr(sample, '_signature', 'SCRS').encode('latin-1', errors='replace')[:4].ljust(4, b'\x00')
-        header[48:76] = self._encode_text(sample.name, 28)
-        return bytes(header)
-
-    def _sample_byte_length(self, sample: S3MSample) -> int:
-        """Return the serialized sample-data length in bytes."""
-        unit_size = 2 if sample.is_16bit else 1
-        return len(sample.waveform) * unit_size
-
-    def _encode_sample_data(self, sample: S3MSample) -> bytes:
-        """Encode an in-memory waveform into S3M PCM bytes."""
-        if len(sample.waveform) == 0:
-            return b''
-        typecode = 'h' if sample.is_16bit else 'b'
-        if isinstance(sample.waveform, array.array) and sample.waveform.typecode == typecode:
-            # Fast path: the data is already signed 8/16-bit (any other sequence is clipped below).
-            waveform = array.array(typecode, sample.waveform)
-            if sample.is_16bit and sys.byteorder != 'little':
-                waveform.byteswap()
-            raw = waveform.tobytes()
-            return raw if self.sample_type == 1 else _flip_sign(raw, sample.is_16bit)
-        if sample.is_16bit:
-            if self.sample_type == 1:
-                waveform = array.array('h', (int(value) for value in sample.waveform))
-                if sys.byteorder != 'little':
-                    waveform.byteswap()
-                return waveform.tobytes()
-            unsigned_waveform = array.array('H', (max(0, min(65535, int(value) + 32768)) for value in sample.waveform))
-            if sys.byteorder != 'little':
-                unsigned_waveform.byteswap()
-            return unsigned_waveform.tobytes()
-
-        if self.sample_type == 1:
-            waveform = array.array('b', (max(-128, min(127, int(value))) for value in sample.waveform))
-            return waveform.tobytes()
-        unsigned_waveform = array.array('B', (max(0, min(255, int(value) + 128)) for value in sample.waveform))
-        return unsigned_waveform.tobytes()
-
     def _encode_pattern_block(self, pat: Pattern) -> bytes:
         """Encode a pattern into one packed S3M pattern block."""
         packed_data = bytearray()
@@ -1440,15 +1487,6 @@ class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             packed_data.append(0)
         return struct.pack('<H', len(packed_data) + 2) + packed_data
 
-    def _encode_note_value(self, period: str) -> int:
-        """Return the S3M note byte of a cell's note: octave in the high nibble, semitone in the low one; 254 off, 255 none."""
-        text = self._canonical_note(period)
-        if text == '':
-            return 255
-        if text == 'off':
-            return 254
-        return (int(text[2]) << 4) | Song.PERIOD_SEQ.index(text[:2])
-
     def _encode_effect(self, effect: str) -> tuple[int, int]:
         """Return the S3M ``(command, info)`` bytes of a cell's effect (A = 1, ..., Z = 26)."""
         text = self._canonical_effect(effect)
@@ -1458,23 +1496,3 @@ class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         if command is None:
             command = ord(text[0]) - ord('A') + 1
         return command, int(text[1:], 16)
-
-    @staticmethod
-    def _decode_note_value(note_value: int) -> str:
-        """Convert an S3M note byte into a note string or an empty slot marker."""
-        if note_value == 255:
-            return ''
-        if note_value == 254:
-            return 'off'
-        if note_value >= 0xF0:
-            return ''  # other values from 0xF0 up mean no note (OpenMPT)
-        # Octave in the high nibble, semitone in the low one. Semitones 12-15 carry
-        # into the next octave, as OpenMPT reads them; the top is B-9.
-        index = min((note_value >> 4) * 12 + (note_value & 0x0F), 119)
-        return f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"
-
-    @staticmethod
-    def _decode_text(raw: bytes) -> str:
-        """Decode an S3M fixed-width text field."""
-        return raw.split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
-
