@@ -10,6 +10,9 @@ All notable changes to this project will be documented in this file.
 - `XMSong.iter_samples()` no longer decodes every sample to report its length (#94): like the other formats, it reads the stored length, so a scan that only lists samples stays as fast as loading.
 - `transpose_note` and `note_in_range` take notes from `C-0` to `B-9` in every format (#95): they stopped at octaves 1-8, so S3M and STX notes in octaves 0 and 9 raised `ValueError`. Integer bounds of `note_in_range` keep their meaning (`note_to_index` values), and `note_to_index` / `index_to_note` keep their 0-95 range.
 - `load_song()` reads the file once (#92): format detection, the support check and the loader share the bytes, where it opened and read the whole file three times. Each format's own `load()` still reads the file itself.
+- `S3MSample.dsk` holds the sample header's byte 29 as loaded (#134); it was always 0, while the byte itself was kept in a private attribute (it is saved as before, and `_reserved_byte` still reads and writes it).
+- `XMSong.copy()` and `remove_instrument()` keep `n_instruments` equal to the number of instruments (#134).
+- S3M tests that read files from a hard-coded Windows path use the repository's `music/` folder, so they run everywhere; the MOD sample API checks run under pytest (#134).
 
 ### Changed
 
