@@ -373,7 +373,6 @@ class Sample:
         self.waveform = array.array('b')
 
         # Tells which sample pitch corresponds to true G (Sol).
-        # Can be estimated, e.g., with MODSong.tune_sample().
         self.tune = ''
     
     @property
