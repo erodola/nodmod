@@ -190,7 +190,7 @@ class OKTSong(_ProTrackerSong):
         command, value = Song._letter_effect(note_or_effect)
         return value if command == 'S' and value and value < 0x20 else None
 
-    # Channels (Oktalyzer files store no restart position: the song restarts at order 0) ------------------------------------------------------------------------
+    # Channels (Oktalyzer files store no restart position: the song restarts at order 0) ---
 
     def add_channel(self, count: int = 1) -> None:
         raise NotImplementedError("Oktalyzer channels come from splitting its 4 hardware channels: "
@@ -258,14 +258,6 @@ class OKTSong(_ProTrackerSong):
             for c in range(pat.n_channels):
                 pat.data[c].extend(Note() for _ in range(n_rows - pat.n_rows))
         pat.n_rows = n_rows
-        self._on_mutation()
-
-    def clear_pattern(self, sequence_idx: int):
-        """Clear every cell of the pattern at this order-list position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        for column in pat.data:
-            for r in range(pat.n_rows):
-                column[r] = Note()
         self._on_mutation()
 
     def add_pattern(self) -> int:

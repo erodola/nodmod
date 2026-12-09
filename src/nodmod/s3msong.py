@@ -45,6 +45,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     """
 
     _FORMAT_NAME = 'S3M'   # in error messages
+    _MAX_ORDERS = 256       # order-list entries the format stores
+    _DIFF_SKIP = Song._DIFF_SKIP | {'n_actual_samples'}   # derived from the samples
 
     def __init__(self):
         super().__init__()
@@ -150,8 +152,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         """Append a new 64-row pattern and add it to the order list."""
         if n_rows != self.ROWS:
             raise ValueError(f"{self._FORMAT_NAME} patterns have fixed 64 rows (got {n_rows}).")
-        if len(self.pattern_seq) + 1 > 256:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to 256 orders.")
+        if len(self.pattern_seq) + 1 > self._MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to {self._MAX_ORDERS} orders.")
         self.patterns.append(self._new_pattern())
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)
@@ -160,15 +162,15 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return pat_idx
 
     def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        """Insert a pattern index into the order list, enforcing the S3M 256-order limit."""
-        if len(self.pattern_seq) + 1 > 256:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to 256 orders.")
+        """Insert a pattern index into the order list, enforcing the format's order limit."""
+        if len(self.pattern_seq) + 1 > self._MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to {self._MAX_ORDERS} orders.")
         super().add_to_sequence(pattern_idx, sequence_position)
 
     def set_sequence(self, seq: list[int]) -> None:
-        """Replace the order list, enforcing the S3M 256-order limit."""
-        if len(seq) > 256:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}). {self._FORMAT_NAME} supports up to 256 orders.")
+        """Replace the order list, enforcing the format's order limit."""
+        if len(seq) > self._MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long ({len(seq)}). {self._FORMAT_NAME} supports up to {self._MAX_ORDERS} orders.")
         super().set_sequence(seq)
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
@@ -294,13 +296,13 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             target.instrument_type = 1
             target.volume = target.volume or 64
             target.c2spd = target.c2spd or 8363
+            self._sample_changed(target)    # its loop / 16-bit flags, now that it is a sample
 
     def _sample_replaced(self, target: S3MSample) -> None:
         target.instrument_type = 1
 
-    @staticmethod
-    def _sample_from_wav(path: str) -> S3MSample:
-        scratch = S3MSong()
+    def _sample_from_wav(self, path: str) -> S3MSample:
+        scratch = type(self)()   # the format's own load_sample (STM, STX and 669 reduce audio to 8 bits)
         return scratch.get_sample(scratch.load_sample(path, 1))
 
     def _sample_changed(self, sample) -> None:

@@ -338,7 +338,7 @@ class Composer669Song(_ScreamTrackerSong):
         A 669 note always has a sample (1-64) and a volume (0-15): without
         ``volume``, the cell keeps its volume, and a cell without one gets 15.
         ``period=''`` with ``instrument_idx=0`` writes a cell without a note,
-        which can still hold a volume. See :meth:`S3MSong.set_note`.
+        which can still hold a volume. See :meth:`S3MSong.set_note`, whose cells 669 shares.
         """
         period = self._canonical_note(period)
         if volume is not None and not -1 <= volume <= 15:

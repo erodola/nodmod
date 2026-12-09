@@ -239,8 +239,9 @@ class Song(_EffectHelpersMixin, ABC):
         """
         if type(other) is not type(self):
             raise TypeError(f"Cannot diff {type(self).__name__} with {type(other).__name__}.")
-        if max_differences is not None and max_differences < 1:
-            raise ValueError(f"Invalid max_differences {max_differences!r} (expected >= 1 or None).")
+        if max_differences is not None and (isinstance(max_differences, bool) or not isinstance(max_differences, int)
+                                            or max_differences < 1):
+            raise ValueError(f"Invalid max_differences {max_differences!r} (expected an integer >= 1, or None).")
         return _diff.diff_songs(self, other, waveforms=waveforms, max_differences=max_differences)
 
     def _diff_fields(self) -> dict[str, Any]:

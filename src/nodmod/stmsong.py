@@ -74,6 +74,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     """What STM and STX share (internal): Scream Tracker 2's 4 channels, speed byte and timing."""
 
     _FORMAT_NAME = 'STM'   # in error messages
+    _MAX_ORDERS = 128       # STM 2.10-2.21 and STX (STM 2.00 files hold 64: checked on save)
 
     ROWS = 64
     MAX_CHANNELS = 4
@@ -113,27 +114,27 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     @n_channels.setter
     def n_channels(self, n: int) -> None:
         if n != 4:
-            raise NotImplementedError("STM files have 4 channels.")
+            raise NotImplementedError(f"{self._FORMAT_NAME} files have 4 channels.")
 
     def set_n_channels(self, n: int) -> None:
         self.n_channels = n
 
     def add_channel(self, count: int = 1) -> None:
-        raise NotImplementedError("STM files have 4 channels.")
+        raise NotImplementedError(f"{self._FORMAT_NAME} files have 4 channels.")
 
     def remove_channel(self, channel: int) -> None:
-        raise NotImplementedError("STM files have 4 channels.")
+        raise NotImplementedError(f"{self._FORMAT_NAME} files have 4 channels.")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
         if n_rows != self.ROWS:
-            raise ValueError("STM patterns have 64 rows.")
+            raise ValueError(f"{self._FORMAT_NAME} patterns have 64 rows.")
         if len(self.patterns) >= self.MAX_PATTERNS:
-            raise ValueError(f"STM files hold at most {self.MAX_PATTERNS} patterns.")
+            raise ValueError(f"{self._FORMAT_NAME} files hold at most {self.MAX_PATTERNS} patterns.")
         return super().add_pattern(n_rows)
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         if n_rows != self.ROWS:
-            raise ValueError("STM patterns have 64 rows.")
+            raise ValueError(f"{self._FORMAT_NAME} patterns have 64 rows.")
 
     # The raw order list is padding around pattern_seq.
     _DIFF_SKIP = _ScreamTrackerSong._DIFF_SKIP | {'order_list_raw'}
@@ -175,7 +176,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
         self.tempo_byte = self._stored_speed_byte(speed << 4 | (self._initial_speed_byte() & 0x0F))
 
     def set_default_tempo(self, bpm) -> None:
-        raise NotImplementedError("STM files have no tempo setting: tempo_byte (xy) sets the speed (x) and "
+        raise NotImplementedError(f"{self._FORMAT_NAME} files have no tempo setting: tempo_byte (xy) sets the speed (x) and "
                                   "a tick length worked out from x and y; set tempo_byte or use set_default_speed.")
 
     @_effect_helper
@@ -188,14 +189,14 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     @_effect_helper
     def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
         """STM has no tempo command (``Axy`` sets the speed and the tick length): refused."""
-        raise NotImplementedError("STM files have no tempo command: Axy sets the speed (x) and a tick length "
+        raise NotImplementedError(f"{self._FORMAT_NAME} files have no tempo command: Axy sets the speed (x) and a tick length "
                                   "worked out from x and y; write it with set_effect(..., 'Axy').")
 
     set_bpm = set_tempo
     set_ticks_per_row = set_speed
 
     def scale_tempo(self, factor: float) -> list[str]:
-        raise NotImplementedError("STM tempos come from each Axy's speed and tick-length digits; "
+        raise NotImplementedError(f"{self._FORMAT_NAME} tempos come from each Axy's speed and tick-length digits; "
                                   "they cannot be multiplied by a factor.")
 
     @staticmethod
@@ -216,7 +217,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
         """Replace a sample's data (8-bit: STM stores no 16-bit samples). See :meth:`S3MSong.set_sample_pcm`."""
         from .pcm import _integer_width
         if sample_width == 2 or _integer_width(pcm) == 2:
-            raise ValueError("STM samples are 8-bit; give 8-bit data (sample_width=1).")
+            raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit; give 8-bit data (sample_width=1).")
         super().set_sample_pcm(sample_idx, pcm, sample_width=1 if sample_width is None and
                                _integer_width(pcm) is None else sample_width)
 

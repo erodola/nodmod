@@ -185,8 +185,6 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     '''
 
 
-    # Alias for backwards compatibility
-    
     '''
     -------------------------------------
     SONG
@@ -204,8 +202,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         Loads a sample from a WAV file, and stores it at the given sample index.
 
         Stereo audio is mixed to mono and reduced to 8 bits, and the audio is
-        resampled to the rate ``C-5`` plays samples at (``NTSC_SR``, 8287 Hz; MTM
-        8363 Hz), so the note ``C-5`` plays it at its original pitch.
+        resampled to the rate ``C-5`` plays samples at (8287 Hz in MOD, DIGI
+        and OKT; 8363 Hz in MTM), so the note ``C-5`` plays it at its original pitch.
 
         :param fname: The complete file path to the .wav file.
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
@@ -252,8 +250,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         Loads a sample from a raw list of samples, and stores it at the given sample index.
         The raw samples should be a mono list of normalized float values in the range [-1.0, 1.0].
 
-        If the sample rate is different from the rate ``C-5`` plays samples at (``NTSC_SR``,
-        8287 Hz; MTM 8363 Hz), the samples are resampled to it.
+        If the sample rate is different from the rate ``C-5`` plays samples at (8287 Hz in
+        MOD, DIGI and OKT; 8363 Hz in MTM), the samples are resampled to it.
 
         :param raw_samples: Mono normalized PCM samples in the range [-1.0, 1.0].
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
@@ -526,9 +524,6 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return n
         
 
-    # Tags whose trackers had VBlank timing only (OpenMPT plays every Fxx as a speed).
-
-
     def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
         """
         Returns the effective number of rows that get played in a sequence pattern.
@@ -647,13 +642,6 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
 
         return pat.data[channel][row]
-
-    
-    '''
-    -------------------------------------
-    EFFECTS
-    -------------------------------------
-    '''
 
 
 class MODSong(_ProTrackerSong):
@@ -1370,6 +1358,7 @@ class MODSong(_ProTrackerSong):
         return TimingSetup(family='mod', orders=list(self.pattern_seq), patterns=self.patterns,
                            commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=tempo, restart=restart, vblank=vblank)
 
+    # Tags whose trackers had VBlank timing only (OpenMPT plays every Fxx as a speed).
     _NOISETRACKER_TAGS = frozenset({'N.T.', 'M&K!', 'FEST'})
 
     _STARTREKKER_TAGS = frozenset({'FLT4', 'FLT8', 'EXO4', 'EXO8'})

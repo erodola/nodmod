@@ -10,6 +10,11 @@ not free slots and take no PCM data).
 from __future__ import annotations
 
 import copy
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .song import Song
+    from .types import Sample
 
 __all__: list[str] = []
 
@@ -50,23 +55,37 @@ class _SampleBankMixin:
 
     # -- slots ------------------------------------------------------------
 
-    def get_sample(self, sample_idx: int):
-        """Return the sample in a slot (1-based; empty slots included)."""
+    def get_sample(self, sample_idx: int) -> Sample:
+        """Return the sample in a slot (1-based; empty slots included).
+
+        :param sample_idx: The 1-based sample index (1 to the format's slot count, e.g. 31 in MOD, 99 in S3M).
+        :return: The sample object (an :class:`S3MSample` in S3M, STM, STX and 669).
+        """
         self._check_sample_idx(sample_idx)
         return self.samples[sample_idx - 1]
 
-    def list_samples(self) -> list:
-        """Return the sample bank: every slot, in order, empty ones included."""
+    def list_samples(self) -> list[Sample]:
+        """Return the sample bank: every slot, in order, empty ones included.
+
+        :return: The ordered list of sample slots.
+        """
         return self.samples
 
-    def set_sample(self, sample_idx: int, sample) -> None:
-        """Put ``sample`` in a slot (1-based), replacing what was there."""
+    def set_sample(self, sample_idx: int, sample: Sample) -> None:
+        """Put ``sample`` in a slot (1-based), replacing what was there.
+
+        :param sample_idx: The 1-based sample index to replace.
+        :param sample: The sample object to store.
+        """
         self._check_sample_idx(sample_idx)
         self.samples[sample_idx - 1] = sample
         self._update_n_actual_samples()
 
     def remove_sample(self, sample_idx: int) -> None:
-        """Empty a sample slot. Other slots keep their numbers; notes naming this one stay, and play nothing."""
+        """Empty a sample slot. Other slots keep their numbers; notes naming this one stay, and play nothing.
+
+        :param sample_idx: The 1-based sample index to remove.
+        """
         self._check_sample_idx(sample_idx)
         self.samples[sample_idx - 1] = self._SAMPLE_CLASS()
         self._update_n_actual_samples()
@@ -76,6 +95,8 @@ class _SampleBankMixin:
         """Empty every sample slot but ``sample_idx`` (which keeps its number).
 
         Notes naming the emptied slots stay, and play nothing.
+
+        :param sample_idx: The 1-based sample index to keep.
         """
         self._check_sample_idx(sample_idx)
         for idx in range(1, len(self.samples) + 1):
@@ -104,7 +125,7 @@ class _SampleBankMixin:
 
     # -- copying between songs --------------------------------------------
 
-    def copy_sample_from(self, src, src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
+    def copy_sample_from(self, src: Song, src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
         """Copy a sample from another song of the same format.
 
         :param src: The source song.
@@ -126,7 +147,7 @@ class _SampleBankMixin:
         self._on_mutation()
         return dst_sample_idx
 
-    def copy_samples_from(self, src, src_sample_indices: list[int]) -> list[int]:
+    def copy_samples_from(self, src: Song, src_sample_indices: list[int]) -> list[int]:
         """Copy several samples from another song of the same format into the first free slots.
 
         Nothing is copied unless every source sample holds something and there
@@ -136,6 +157,7 @@ class _SampleBankMixin:
         """
         self._check_same_format(src, 'copy_samples_from')
         for idx in src_sample_indices:
+            src._check_sample_idx(idx, 'source ')
             if src._slot_is_free(src.get_sample(idx)):
                 raise ValueError(f"Source sample {idx} is empty: nothing to copy.")
         free = [idx for idx, smp in enumerate(self.samples, start=1) if self._slot_is_free(smp)]
@@ -193,7 +215,10 @@ class _SampleBankMixin:
     # -- patterns and channels --------------------------------------------
 
     def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear every cell of the pattern at this order-list position (it stays in the order list)."""
+        """Clear every cell of the pattern at this order-list position (it stays in the order list).
+
+        :param sequence_idx: The 0-based sequence index to clear.
+        """
         pat = self._get_sequence_pattern(sequence_idx)
         for column in pat.data:
             for row in range(pat.n_rows):

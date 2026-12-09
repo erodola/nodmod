@@ -149,6 +149,30 @@ def compare_xm_songs(a: XMSong, b: XMSong) -> None:
             assert_true(sa.waveform == sb.waveform, "XM sample waveform mismatch")
 
 
+def compare_scream_tracker_songs(a, b) -> None:
+    """STM, STX and 669 (S3M's cells and samples without S3M's header): sequence, cells, samples."""
+    name = type(a).__name__
+    assert_true(type(a) is type(b), f"{name} class mismatch")
+    assert_true(a.pattern_seq == b.pattern_seq, f"{name} pattern_seq mismatch")
+    assert_true(a.n_channels == b.n_channels, f"{name} channel count mismatch")
+    assert_true(a.initial_speed == b.initial_speed and a.initial_tempo == b.initial_tempo, f"{name} speed/tempo mismatch")
+    assert_true(len(a.patterns) == len(b.patterns), f"{name} pattern count mismatch")
+    for p, (pa, pb) in enumerate(zip(a.patterns, b.patterns)):
+        assert_true((pa.n_rows, pa.n_channels) == (pb.n_rows, pb.n_channels), f"{name} pattern {p} size mismatch")
+        for c in range(pa.n_channels):
+            for r in range(pa.n_rows):
+                na, nb = pa.data[c][r], pb.data[c][r]
+                assert_true((na.instrument_idx, na.period, na.effect, na.volume)
+                            == (nb.instrument_idx, nb.period, nb.effect, nb.volume),
+                            f"{name} pattern {p} row {r} channel {c} mismatch")
+    assert_true(len(a.samples) == len(b.samples), f"{name} sample count mismatch")
+    for i, (sa, sb) in enumerate(zip(a.samples, b.samples), start=1):
+        assert_true((sa.name, sa.volume, sa.c2spd, sa.is_16bit, sa.repeat_point, sa.repeat_len)
+                    == (sb.name, sb.volume, sb.c2spd, sb.is_16bit, sb.repeat_point, sb.repeat_len),
+                    f"{name} sample {i} header mismatch")
+        assert_true(list(sa.waveform) == list(sb.waveform), f"{name} sample {i} waveform mismatch")
+
+
 def compare_s3m_songs(a: S3MSong, b: S3MSong) -> None:
     assert_true(a.pattern_seq == b.pattern_seq, "S3M pattern_seq mismatch")
     assert_true(a.n_channels == b.n_channels, "S3M channel count mismatch")

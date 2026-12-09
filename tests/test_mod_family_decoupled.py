@@ -42,3 +42,15 @@ def test_mtm_16bit_pcm_without_a_patched_flag() -> None:
     assert smp.waveform.typecode == 'h' and list(smp.waveform) == [16384, -16384]
     with pytest.raises(ValueError, match="8-bit"):
         DIGISong().set_sample_pcm(1, array.array('h', [1, 2]))
+
+
+@pytest.mark.parametrize("cls", [MODSong, MTMSong, DIGISong, OKTSong])
+def test_copy_samples_from_names_the_bad_source_index(cls) -> None:
+    with pytest.raises(IndexError, match="source"):
+        cls().copy_samples_from(cls(), [200])
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 2.5, '3'])
+def test_diff_refuses_a_limit_that_is_not_a_positive_integer(bad) -> None:
+    with pytest.raises(ValueError, match="max_differences"):
+        MODSong().diff(MODSong(), max_differences=bad)

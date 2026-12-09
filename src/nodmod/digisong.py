@@ -107,7 +107,7 @@ class DIGISong(_ProTrackerSong):
     # Patterns the file stores ----------------------------------------------------
 
     def _stored_patterns(self) -> list[Pattern]:
-        """The patterns to store: all but trailing placeholders still blank (see S3MSong._stored_pattern_count)."""
+        """The patterns to store: all but trailing placeholders still blank (see _ScreamTrackerSong._stored_pattern_count)."""
         count = len(self.patterns)
         while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
                 cell.is_empty() for column in self.patterns[count - 1].data for cell in column):
