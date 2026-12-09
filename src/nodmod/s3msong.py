@@ -14,6 +14,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effec
 from ._effect_helpers import _effect_helper
 from .song import ORDER_END_MARKER, Song, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
+from ._sample_bank import _SampleBankMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 
 __all__ = ['S3MSong']
@@ -36,7 +37,7 @@ def _flip_sign(raw: bytes, is_16bit: bool) -> bytes:
 
 _UNPARSED = object()  # cache-miss marker
 
-class S3MSong(InstrumentMemoryMixin, Song):
+class S3MSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
     PCM samples and Adlib (OPL2 FM) instruments load and save (Adlib
@@ -196,19 +197,6 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if len(self.default_panning) == 32:
             pans = self.default_panning
             pans[raw1], pans[raw2] = pans[raw2], pans[raw1]
-
-    def _resize_pattern_channels(self, pat: Pattern, n_channels: int) -> None:
-        """Resize a pattern to the requested channel count using blank S3M notes."""
-        if pat.n_channels < n_channels:
-            for _ in range(n_channels - pat.n_channels):
-                pat.data.append([S3MNote() for _ in range(pat.n_rows)])
-        elif pat.n_channels > n_channels:
-            pat.data = pat.data[:n_channels]
-        pat.n_channels = n_channels
-
-    def _update_n_actual_samples(self) -> None:
-        """Refresh the cached count of non-empty PCM sample slots."""
-        self.n_actual_samples = sum(1 for sample in self.samples if len(sample.waveform) > 0)
 
     # Counts, pointers and offsets are worked out again on save; the channel maps follow raw_channel_slots.
     _DIFF_SKIP = Song._DIFF_SKIP | {
@@ -648,14 +636,6 @@ class S3MSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Pattern sequence too long ({len(seq)}). S3M supports up to 256 orders.")
         super().set_sequence(seq)
 
-    def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear all notes in the pattern referenced by the given sequence position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        for channel in range(pat.n_channels):
-            for row in range(pat.n_rows):
-                pat.data[channel][row] = S3MNote()
-        self._on_mutation()
-
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """Validate pattern size requests for S3M's fixed 64-row patterns."""
         if n_rows != self.ROWS:
@@ -786,18 +766,6 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self._rebuild_channel_mappings()
         self._on_mutation()
 
-    def clear_channel(self, channel: int) -> None:
-        """Clear a channel across every pattern in the song.
-
-        :param channel: 0-based compact channel index to clear.
-        """
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
-        for pat in self.patterns:
-            for row in range(pat.n_rows):
-                pat.data[channel][row] = S3MNote()
-        self._on_mutation()
-
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
         """Enable or disable (mute) a channel at playback, keeping its notes.
 
@@ -854,47 +822,6 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.initial_tempo = bpm
         self._on_mutation()
 
-    def clear_channel_notes(self, channel: int) -> None:
-        """Remove a channel's notes, instruments and channel effects in every pattern.
-
-        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
-        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
-        unchanged. This edits the patterns; it is not a reversible mute. To silence a channel without editing
-        patterns, use :meth:`set_channel_enabled`.
-
-        :param channel: 0-based channel index.
-        """
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
-        for pat in self.patterns:
-            pat.data[channel] = [S3MNote(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
-        self._on_mutation()
-
-    def copy_sample_from(self, src: 'S3MSong', src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
-        """Copy a sample slot from another S3M song.
-
-        If ``dst_sample_idx`` is omitted, the first empty destination slot is used.
-
-        :param src: Source S3M song.
-        :param src_sample_idx: 1-based source sample index.
-        :param dst_sample_idx: Optional 1-based destination sample index.
-        :return: The 1-based destination sample index.
-        """
-        self._check_same_format(src, 'copy_sample_from')
-        if src_sample_idx <= 0 or src_sample_idx > src.MAX_SAMPLES:
-            raise IndexError(f"Invalid source sample index {src_sample_idx} (expected 1-{src.MAX_SAMPLES}).")
-        if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > self.MAX_SAMPLES):
-            raise IndexError(f"Invalid destination sample index {dst_sample_idx} (expected 1-{self.MAX_SAMPLES}).")
-        if dst_sample_idx is None:
-            dst_sample_idx = next((idx for idx, sample in enumerate(self.samples, start=1)
-                                   if self._slot_is_free(sample)), None)
-            if dst_sample_idx is None:
-                raise ValueError("Couldn't find an empty slot for the new sample.")
-        self.samples[dst_sample_idx - 1] = copy.deepcopy(src.get_sample(src_sample_idx))
-        self._update_n_actual_samples()
-        self._on_mutation()
-        return dst_sample_idx
-
     def set_n_channels(self, n: int) -> None:
         """Convenience wrapper around the channel-count property setter.
 
@@ -904,36 +831,6 @@ class S3MSong(InstrumentMemoryMixin, Song):
         :param n: New compact channel count in ``1..32``.
         """
         self.n_channels = n
-
-    def get_sample(self, sample_idx: int) -> S3MSample:
-        """Return one S3M sample slot.
-
-        :param sample_idx: 1-based sample index.
-        :return: The ``S3MSample`` object stored in that slot.
-        """
-        if sample_idx <= 0 or sample_idx > self.MAX_SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.MAX_SAMPLES}).")
-        return self.samples[sample_idx - 1]
-
-    def list_samples(self) -> list[S3MSample]:
-        """Return the fixed-size S3M sample bank.
-
-        Empty sample slots are included in the returned list.
-
-        :return: The ordered list of S3M sample slots.
-        """
-        return self.samples
-
-    def set_sample(self, sample_idx: int, sample: S3MSample) -> None:
-        """Replace one S3M sample slot.
-
-        :param sample_idx: 1-based sample index.
-        :param sample: Replacement sample object.
-        """
-        if sample_idx <= 0 or sample_idx > self.MAX_SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.MAX_SAMPLES}).")
-        self.samples[sample_idx - 1] = sample
-        self._update_n_actual_samples()
 
     # Sample editing. S3M has 99 fixed sample slots (1-99); a note plays the
     # sample whose number it carries. A sample's rate (``c2spd``) is the rate
@@ -949,10 +846,34 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 return idx
         raise ValueError(f"All {self.MAX_SAMPLES} sample slots are used.")
 
-    @staticmethod
-    def _slot_is_free(sample: S3MSample) -> bool:
+    def _slot_is_free(self, sample: S3MSample) -> bool:
         """An empty slot that is not an Adlib instrument (which has no waveform)."""
         return len(sample.waveform) == 0 and sample.instrument_type in (0, 1)
+
+    _SAMPLE_CLASS = S3MSample
+    _NOTE_CLASS = S3MNote
+
+    @property
+    def _bank_size(self) -> int:
+        return self.MAX_SAMPLES
+
+    def _check_pcm_slot(self, target: S3MSample, sample_idx: int) -> None:
+        if target.instrument_type not in (0, 1):
+            raise ValueError(f"Sample {sample_idx} is an Adlib instrument, not a PCM sample.")
+
+    def _pcm_set(self, target: S3MSample) -> None:
+        if target.instrument_type == 0:     # an empty slot becomes a sample
+            target.instrument_type = 1
+            target.volume = target.volume or 64
+            target.c2spd = target.c2spd or 8363
+
+    def _sample_replaced(self, target: S3MSample) -> None:
+        target.instrument_type = 1
+
+    @staticmethod
+    def _sample_from_wav(path: str) -> S3MSample:
+        scratch = S3MSong()
+        return scratch.get_sample(scratch.load_sample(path, 1))
 
     def _sample_changed(self, sample) -> None:
         # The loop, stereo and 16-bit bits of ``flags`` follow the sample, as save() writes them.
@@ -1063,77 +984,6 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     _SAMPLE_TUNING_FIELDS = ('c2spd',)
 
-    def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False):
-        """Return a sample's data (8- or 16-bit).
-
-        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
-        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
-        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
-        """
-        return self._get_pcm(self.get_sample(sample_idx), normalized)
-
-    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
-        """Replace a sample's data; an empty slot becomes a sample (at 8363 Hz).
-
-        ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
-        or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
-        see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
-        and of the stored result for floats; it defaults to the sample's own.
-        Name, volume, tuning and everything that uses the sample stay; the loop
-        stays too, cut to the new length.
-        """
-        target = self.get_sample(sample_idx)
-        if target.instrument_type not in (0, 1):
-            raise ValueError(f"Sample {sample_idx} is an Adlib instrument, not a PCM sample.")
-        self._set_pcm(target, pcm, sample_width)
-        if target.instrument_type == 0:
-            target.instrument_type = 1
-            target.volume = target.volume or 64
-            target.c2spd = target.c2spd or 8363
-        self._update_n_actual_samples()
-
-    def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
-        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
-
-        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
-        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
-            new sample's (none, for a WAV).
-        :param keep_tuning: Keep the tuning (``c2spd``); ``False`` (default) tunes it to the
-            WAV's rate, so the new audio plays at its own pitch.
-        """
-        target = self.get_sample(sample_idx)
-        if target.instrument_type not in (0, 1):
-            raise ValueError(f"Sample {sample_idx} is an Adlib instrument, not a PCM sample.")
-
-        def load(path: str) -> S3MSample:
-            scratch = S3MSong()
-            return scratch.get_sample(scratch.load_sample(path, 1))
-
-        self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
-        target.instrument_type = 1
-        self._update_n_actual_samples()
-
-    def remove_unused_samples(self) -> dict[int, int]:
-        """Empty the samples no note names and move the rest to the front; return ``{old: new}``.
-
-        Notes are renumbered to match. A sample counts as used when a note in any
-        stored pattern names it (call ``remove_unused_patterns()`` first to count
-        only the patterns the song plays).
-        """
-        used = self._note_numbers_used(self.MAX_SAMPLES)
-        self.samples, mapping = self._compact_note_slots(self.samples, used, S3MSample)
-        self._renumber_notes(mapping)
-        self._update_n_actual_samples()
-        self._on_mutation()
-        return mapping
-
-    def remove_sample(self, sample_idx: int) -> None:
-        """Empty a sample slot. Other slots keep their numbers, so notes still play the same samples."""
-        self.get_sample(sample_idx)
-        self.samples[sample_idx - 1] = S3MSample()
-        self._update_n_actual_samples()
-        self._on_mutation()
-
     def set_sample_name(self, sample_idx: int, name: str) -> None:
         """Rename a sample (at most 28 characters)."""
         if len(name) > 28:
@@ -1193,39 +1043,6 @@ class S3MSong(InstrumentMemoryMixin, Song):
         smp = self.get_sample(sample_idx)
         return self._sample_seconds(smp, f"Sample {sample_idx}", self._played_rate(smp, sample_idx),
                                     period, self._RATE_NOTE)
-
-    def copy_samples_from(self, src: 'S3MSong', src_sample_indices: list[int]) -> list[int]:
-        """Copy several samples from another song of the same format into the first free slots.
-
-        Free slots are empty and not Adlib instruments. Nothing is copied unless every
-        source sample has data (or is an Adlib instrument) and there are enough free slots.
-
-        :return: The destination 1-based sample indices, in copy order.
-        """
-        self._check_same_format(src, 'copy_samples_from')
-        for idx in src_sample_indices:
-            smp = src.get_sample(idx)
-            if smp._frame_count() == 0 and not smp.is_adlib:
-                raise ValueError(f"Source sample {idx} is empty: nothing to copy.")
-        free = [idx for idx, smp in enumerate(self.samples, start=1) if self._slot_is_free(smp)]
-        if len(free) < len(src_sample_indices):
-            raise ValueError(f"{len(src_sample_indices)} samples to copy, but only {len(free)} free slots.")
-        targets = free[:len(src_sample_indices)]
-        for idx, target in zip(src_sample_indices, targets):
-            self.copy_sample_from(src, idx, target)
-        return targets
-
-    def keep_sample(self, sample_idx: int) -> None:
-        """Empty every sample slot but ``sample_idx`` (which keeps its number).
-
-        Notes naming the emptied slots stay, and play nothing.
-        """
-        self.get_sample(sample_idx)
-        for idx in range(1, len(self.samples) + 1):
-            if idx != sample_idx:
-                self.samples[idx - 1] = S3MSample()
-        self._update_n_actual_samples()
-        self._on_mutation()
 
     # Loops: a loop is on when its length is above 0. S3M and STX players (OpenMPT) do not play
     # a loop that ends before frame 2, and play one starting past the end of the sample on its

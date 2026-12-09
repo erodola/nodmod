@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - `Song.diff()`'s comparison engine lives in `nodmod/_diff.py` (#138); `diff()` and its results are unchanged.
 - The named effect helpers (`set_vibrato`, `set_volume`, ... and the code that writes them) live in `nodmod/_effect_helpers.py`, mixed into `Song` (#139); every helper keeps its signature, documentation and behaviour. `song.py` is down from about 2,650 to 1,930 lines.
+- MOD and S3M (and the formats built on them) share their sample-bank and pattern/channel helpers through `nodmod/_sample_bank.py` (#140): `get_sample`, `set_sample`, `list_samples`, `remove_sample`, `keep_sample`, `remove_unused_samples`, `copy_sample_from`, `copy_samples_from`, `get_sample_pcm`, `set_sample_pcm`, `replace_sample`, `clear_pattern`, `clear_channel` and `clear_channel_notes`. In the MOD family this brings S3M's behaviour: `copy_sample_from` copies the whole sample (Oktalyzer's `sample_type` and the header details MTM and DIGI files keep were lost before), and `copy_samples_from` copies nothing unless every source sample has data and there are enough free slots (before, an empty source made it return the same slot twice).
 
 ## [1.1.6] - 2026-12-09
 

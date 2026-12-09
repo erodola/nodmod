@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from .instrument_memory import InstrumentMemoryMixin
+from ._sample_bank import _SampleBankMixin
 from .song import Song, _InvalidNote, _encode_name, _user_stacklevel
 from .types import Sample, Pattern, Note
 import array
@@ -21,7 +22,7 @@ __all__ = ['MODSong']
 
 _UNPARSED = object()  # cache-miss marker
 
-class MODSong(InstrumentMemoryMixin, Song):
+class MODSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (2, 8)
@@ -100,10 +101,6 @@ class MODSong(InstrumentMemoryMixin, Song):
         # Problems found while loading a damaged file (parts that are missing or cut short).
         self.load_warnings: list[str] = []
 
-
-    def _update_n_actual_samples(self) -> None:
-        """Refresh the cached count of non-empty sample slots."""
-        self.n_actual_samples = sum(1 for sample in self.samples if len(sample.waveform) > 0)
 
     @staticmethod
     def period_to_note(period_value: int) -> str:
@@ -889,42 +886,12 @@ class MODSong(InstrumentMemoryMixin, Song):
         return effective_sample_rate
     
     _SAMPLE_TUNING_FIELDS = ('finetune',)
+    _SAMPLE_CLASS = Sample
+    _NOTE_CLASS = Note
 
-    def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
-        """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
-
-        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
-        :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
-            new sample's (none, for a WAV).
-        :param keep_tuning: Keep the tuning (``finetune``; a WAV is resampled to the ``C-5`` rate); ``False`` (default) tunes it to the
-            WAV's rate, so the new audio plays at its own pitch.
-        """
-        target = self.get_sample(sample_idx)
-        self._replace_sample_data(target, source, keep_loop, keep_tuning,
-                                  self._sample_from_wav)
-        self._update_n_actual_samples()
-
-    def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False):
-        """Return a sample's data (MOD samples are 8-bit).
-
-        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
-        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
-        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
-        """
-        return self._get_pcm(self.get_sample(sample_idx), normalized)
-
-    def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
-        """Replace a sample's data (MOD samples are 8-bit: ``sample_width`` 1).
-
-        ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
-        or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
-        see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
-        and of the stored result for floats; it defaults to the sample's own.
-        Name, volume, tuning and everything that uses the sample stay; the loop
-        stays too, cut to the new length.
-        """
-        self._set_pcm(self.get_sample(sample_idx), pcm, sample_width)
-        self._update_n_actual_samples()
+    @property
+    def _bank_size(self) -> int:
+        return self.SAMPLES
 
     def set_sample_name(self, sample_idx: int, name: str) -> None:
         """Set the name of one MOD sample slot."""
@@ -1090,133 +1057,6 @@ class MODSong(InstrumentMemoryMixin, Song):
             audio = _wav.resample(audio, force_sample_rate)
         _wav.write_wav(fname, audio)
 
-    def get_sample(self, sample_idx: int) -> Sample:
-        """
-        Returns the sample object at the given index.
-        
-        :param sample_idx: The sample index to retrieve, 1 to 31.
-        :return: The sample object.
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-
-        return self.samples[sample_idx - 1]
-
-    def list_samples(self) -> list[Sample]:
-        """
-        Return the fixed 31-slot MOD sample bank.
-
-        Empty sample slots are included in the returned list.
-
-        :return: The ordered list of MOD sample slots.
-        """
-        return self.samples
-
-    def set_sample(self, sample_idx: int, sample: Sample) -> None:
-        """
-        Replaces the sample at the given index.
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-        self.samples[sample_idx - 1] = sample
-        self._update_n_actual_samples()
-
-    def copy_sample_from(self, src: 'MODSong', src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
-        """
-        Copies a single sample from another MODSong into this song.
-
-        :param src: The source MOD song.
-        :param src_sample_idx: The 1-based sample index to copy from the source.
-        :param dst_sample_idx: The destination 1-based sample index, or None to use the next empty slot.
-        :return: The destination 1-based sample index.
-        """
-        self._check_same_format(src, 'copy_sample_from')
-        if src_sample_idx <= 0 or src_sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid source sample index {src_sample_idx} (expected 1-{self.SAMPLES}).")
-        if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > self.SAMPLES):
-            raise IndexError(f"Invalid destination sample index {dst_sample_idx} (expected 1-{self.SAMPLES}).")
-
-        src_smp = src.samples[src_sample_idx - 1]
-        new_smp = Sample()
-        new_smp.name = src_smp.name
-        new_smp.finetune = src_smp.finetune
-        new_smp.volume = src_smp.volume
-        new_smp.repeat_point = src_smp.repeat_point
-        new_smp.repeat_len = src_smp.repeat_len
-        new_smp.waveform = src_smp.waveform.__class__(src_smp.waveform.typecode, src_smp.waveform)
-        new_smp.tune = src_smp.tune
-
-        if dst_sample_idx is None:
-            for i in range(self.SAMPLES):
-                if len(self.samples[i].waveform) == 0:
-                    dst_sample_idx = i + 1
-                    break
-            if dst_sample_idx is None:
-                raise ValueError("Couldn't find an empty slot for the new sample.")
-
-        self.samples[dst_sample_idx - 1] = new_smp
-        self._update_n_actual_samples()
-        return dst_sample_idx
-
-    def copy_samples_from(self, src: 'MODSong', src_sample_indices: list[int]) -> list[int]:
-        """
-        Copy multiple samples from another MOD song.
-
-        Samples are inserted one by one into the next available empty slots.
-
-        :param src: The source MOD song.
-        :param src_sample_indices: 1-based source sample indices to copy.
-        :return: The destination 1-based sample indices in copy order.
-        """
-        new_indices: list[int] = []
-        for idx in src_sample_indices:
-            new_indices.append(self.copy_sample_from(src, idx, None))
-        return new_indices
-
-    def remove_sample(self, sample_idx: int):
-        """
-        Deletes the sample from the sample bank.
-        WARNING: This does not remove the sample notes from the song. The notes will stay, but will play mute.
-
-        :param sample_idx: The sample index to remove, 1 to 31.
-        :return: None.
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-
-        self.samples[sample_idx - 1] = Sample()
-        self._update_n_actual_samples()
-
-    def keep_sample(self, sample_idx: int):
-        """
-        Deletes all samples in the sample bank, except for the one specified by the given index.
-        WARNING: This does not remove the sample notes from the song. The notes will stay, but will play mute.
-
-        :param sample_idx: The sample index to be kept, 1 to 31.
-        :return: None.
-        """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-
-        for s in range(self.SAMPLES):
-            if s + 1 != sample_idx:
-                self.samples[s] = Sample()
-        self._update_n_actual_samples()
-
-    def remove_unused_samples(self) -> dict[int, int]:
-        """Empty the samples no note names and move the rest to the front; return ``{old: new}``.
-
-        Notes are renumbered to match. A sample counts as used when a note in any
-        stored pattern names it (call ``remove_unused_patterns()`` first to count
-        only the patterns the song plays).
-        """
-        used = self._note_numbers_used(self.SAMPLES)
-        self.samples, mapping = self._compact_note_slots(self.samples, used, Sample)
-        self._renumber_notes(mapping)
-        self._update_n_actual_samples()
-        self._on_mutation()
-        return mapping
-
     def get_used_samples(
         self,
         *,
@@ -1269,23 +1109,6 @@ class MODSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Pattern sequence too long ({len(seq)}). MOD supports up to 128.")
         super().set_sequence(seq)
 
-
-    def clear_pattern(self, sequence_idx: int):
-        """
-        Clears completely a specified sequence pattern.
-        The pattern is not removed from the song sequence, but all the notes are set to empty.
-
-        :param sequence_idx: The 0-based sequence index to clear.
-        :return: None.
-        """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        p = self.pattern_seq[sequence_idx]
-        for r in range(self.patterns[p].n_rows):
-            for c in range(self.n_channels):
-                self.patterns[p].data[c][r] = Note()
-        self._on_mutation()
 
     def add_pattern(self) -> int:
         """
@@ -1542,38 +1365,6 @@ class MODSong(InstrumentMemoryMixin, Song):
         if self.n_channels == 4:
             return 'M.K.'
         return f"{self.n_channels}CHN" if self.n_channels < 10 else f"{self.n_channels}CH"
-
-    def clear_channel(self, channel: int):
-        """
-        Clears completely a specified channel in the entire song.
-        WARNING: Don't use this as a way to mute channels, as it also removes global effects.
-
-        :param channel: The 0-based channel index to clear.
-        :return: None.
-        """
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-
-        for p in range(len(self.patterns)):
-            for r in range(self.patterns[p].n_rows):
-                self.patterns[p].data[channel][r] = Note()
-        self._on_mutation()
-
-    def clear_channel_notes(self, channel: int) -> None:
-        """Remove a channel's notes, instruments and channel effects in every pattern.
-
-        Global effects (speed, tempo, jumps, breaks, pattern loops and delays,
-        global volume; see ``GLOBAL_EFFECTS``) stay, so the song's timing is
-        unchanged. This edits the patterns; it is not a reversible mute. MOD has no channel mute flag, so this
-        is the way to silence a channel in a saved file.
-
-        :param channel: 0-based channel index.
-        """
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-        for pat in self.patterns:
-            pat.data[channel] = [Note(effect=self._preserved_effect(note.effect)) for note in pat.data[channel]]
-        self._on_mutation()
 
     '''
     -------------------------------------
