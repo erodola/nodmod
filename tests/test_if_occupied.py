@@ -91,3 +91,47 @@ def test_pcm_accepts_numpy_numbers() -> None:
     np = pytest.importorskip("numpy")
     from nodmod import as_pcm
     assert_true(list(as_pcm(np.array([0.5, -1.0], dtype=np.float32), 1)) == [64, -128], "float32")
+
+
+def test_helpers_pass_the_policy_explicitly() -> None:
+    """The policy is an argument of each helper, not state left on the song (#106)."""
+    import inspect
+    import threading
+    song = XMSong()
+    song.set_tempo(0, 0, 0, 140)
+    before = set(vars(song))
+    assert_true(song.set_tempo(0, 0, 0, 150, if_occupied='free_channel') == 0, "same kind: replaced in place")
+    assert_true(song.set_speed(0, 0, 0, 3, if_occupied='free_channel') == 1, "another kind: next free channel")
+    assert_true(song.set_volume_slide(0, 0, 1, 2, if_occupied='volume_column') == 0, "free cell: written as an effect")
+    song.set_effect(0, 0, 2, "A0F")
+    assert_true(song.set_volume_slide(0, 0, 2, 2, if_occupied='volume_column') is None, "volume column: None")
+    assert_true(set(vars(song)) == before, "no attributes left on the song")
+    params = inspect.signature(XMSong.set_tempo).parameters
+    assert_true(params['if_occupied'].kind is inspect.Parameter.KEYWORD_ONLY, "visible in the signature")
+    assert_true(params['if_occupied'].default == 'replace', "default replace")
+
+    # Two threads writing with different policies on different songs do not see each other's.
+    songs = [XMSong(), XMSong()]
+    for s in songs:
+        s.set_effect(0, 0, 0, "A0F")
+    errors = []
+
+    def work(s, policy):
+        try:
+            for _ in range(300):
+                if policy == 'raise':
+                    with pytest.raises(ValueError):
+                        s.set_vibrato(0, 0, 0, 0, 1, if_occupied='raise')
+                else:
+                    assert s.set_vibrato(0, 0, 0, 0, 1, if_occupied='volume_column') is None
+                    s.set_volume_column(0, 0, 0, None)
+        except BaseException as exc:          # surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work, args=(songs[0], 'raise')),
+               threading.Thread(target=work, args=(songs[1], 'volume_column'))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert_true(not errors, f"{errors[:1]}")

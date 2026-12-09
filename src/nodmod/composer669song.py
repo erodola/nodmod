@@ -365,19 +365,20 @@ class Composer669Song(S3MSong):
         super().set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
 
     @_effect_helper
-    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the volume, 0-15, of the cell (with its note, or alone)."""
         self._check_range("volume", volume, 0, 15)
         self.get_note_raw(sequence_idx, row, channel).volume = volume
         self._on_mutation()
 
     @_effect_helper
-    def set_vibrato(self, sequence_idx: int, channel: int, row: int, speed: int, depth: int):
+    def set_vibrato(self, sequence_idx: int, channel: int, row: int, speed: int, depth: int,
+                    *, if_occupied: str = 'replace'):
         """Vibrato (``Ex``). A 669 vibrato has one digit, played as both speed and depth, so give them equal (0-15)."""
         self._check_range("vibrato depth", depth, 0, 15)
         if speed != depth:
             raise ValueError(f"A 669 vibrato plays at the same speed as its depth: give speed={depth} (got {speed}).")
-        self._write_named_effect(sequence_idx, channel, row, 'vibrato', depth)
+        return self._write_named_effect(sequence_idx, channel, row, 'vibrato', depth, if_occupied=if_occupied)
 
     # Speed and tempo -----------------------------------------------------------
 
@@ -409,18 +410,19 @@ class Composer669Song(S3MSong):
         raise NotImplementedError("669 files play at a fixed tempo (78 BPM in OpenMPT's terms).")
 
     @_effect_helper
-    def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int):
+    def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Set the speed in ticks per row (1-15) with ``F0x``."""
         self._check_range("ticks per row", ticks, 1, 15)
-        self._write_named_effect(sequence_idx, channel, row, 'speed', ticks)
+        return self._write_named_effect(sequence_idx, channel, row, 'speed', ticks, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int):
+    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
         """669 has no tempo command: refused."""
         raise NotImplementedError("669 files play at a fixed tempo; F0x sets the speed (set_speed).")
 
     @_effect_helper
-    def set_pattern_break(self, sequence_idx: int, channel: int, row: int, row_target: int):
+    def set_pattern_break(self, sequence_idx: int, channel: int, row: int, row_target: int,
+                          *, if_occupied: str = 'replace'):
         """669 has no pattern-break command: refused (see :meth:`set_break_row`)."""
         raise NotImplementedError("669 files have no pattern-break command: each pattern ends after its "
                                   "break row (set_break_row).")

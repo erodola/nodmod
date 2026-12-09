@@ -1465,7 +1465,7 @@ class XMSong(InstrumentMemoryMixin, Song):
     '''
 
     @_effect_helper
-    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (leaving the effect column free).
 
         To write the ``Cxx`` effect instead, use ``set_effect(..., 'C20')``.
@@ -1476,16 +1476,17 @@ class XMSong(InstrumentMemoryMixin, Song):
         self._on_mutation()
 
     @_effect_helper
-    def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int):
+    def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Release the note (like a key-off note) after ``ticks`` ticks (XM ``Kxx``)."""
         self._check_range("key-off tick", ticks, 0, 255)
-        self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks)
+        return self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_envelope_position(self, sequence_idx: int, channel: int, row: int, pos: int):
+    def set_envelope_position(self, sequence_idx: int, channel: int, row: int, pos: int,
+                              *, if_occupied: str = 'replace'):
         """Jump the instrument's envelopes to tick ``pos`` (XM ``Lxx``)."""
         self._check_range("envelope position", pos, 0, 255)
-        self._write_named_effect(sequence_idx, channel, row, 'envelope_position', pos)
+        return self._write_named_effect(sequence_idx, channel, row, 'envelope_position', pos, if_occupied=if_occupied)
 
     '''
     -------------------------------------

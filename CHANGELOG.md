@@ -11,6 +11,10 @@ All notable changes to this project will be documented in this file.
 - `transpose_note` and `note_in_range` take notes from `C-0` to `B-9` in every format (#95): they stopped at octaves 1-8, so S3M and STX notes in octaves 0 and 9 raised `ValueError`. Integer bounds of `note_in_range` keep their meaning (`note_to_index` values), and `note_to_index` / `index_to_note` keep their 0-95 range.
 - `load_song()` reads the file once (#92): format detection, the support check and the loader share the bytes, where it opened and read the whole file three times. Each format's own `load()` still reads the file itself.
 
+### Changed
+
+- The effect helpers take `if_occupied` as a keyword-only argument of their own and return the channel the writer reports (#106). Before, the decorator stored the policy and the written channel on the song while a helper ran. Calls and results are unchanged; `if_occupied` now shows in each helper's signature (`help()`, IDEs), and helpers leave no state on the song.
+
 ## [1.1.4] - 2026-12-09
 
 ### Fixed

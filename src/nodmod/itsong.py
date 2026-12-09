@@ -481,7 +481,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, vol_cmd, vol_val)
 
     @_effect_helper
-    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (IT has no set-volume effect)."""
         self._check_range("volume", volume, 0, 64)
         note = self.get_note_raw(sequence_idx, row, channel)

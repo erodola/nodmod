@@ -740,7 +740,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
 
     @_effect_helper
-    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int):
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
         self._check_range("volume", volume, 0, 64)
         self.get_note_raw(sequence_idx, row, channel).volume = volume
