@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-09
+
 ### Fixed
 
 - `render()` no longer overwrites and deletes a module next to the WAV with the same name (#91): `song.render("music/song.wav")` saved its temporary module as `music/song.mod`, the most likely name of the song's own file, and deleted it afterwards. It now renders in a private temporary folder. `render(cleanup=False)` still keeps the module next to the WAV, and raises `FileExistsError` rather than overwrite a file there; an existing WAV is replaced only once the render succeeds.
