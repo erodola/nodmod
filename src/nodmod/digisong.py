@@ -2,8 +2,8 @@
 
 DigiBooster (Amiga, 1995) writes ProTracker-style modules with 1-8 channels, 31
 8-bit samples of up to 4 GB and up to 256 patterns of 64 rows, optionally packed.
-``DIGISong`` is a :class:`MODSong` with that layout, so cells, samples and the
-editing API work the same way. What differs:
+``DIGISong`` shares MOD's cells, samples and editing API (not ``MODSong`` itself:
+MOD's format tag, Soundtracker support and restart position are MOD's own). What differs:
 
 - ``E3x`` plays the sample backwards (``E30`` stops at its start), ``E40`` stops
   the sample, ``E8x`` sets the high byte of the next ``9xx`` sample offset, and
@@ -20,7 +20,7 @@ import array
 import copy
 import struct
 
-from .modsong import MODSong, _encode_name
+from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from .song import Song, _cut_sample_text, _frames_to_load
 from .playback import TimingSetup
 from .types import Note, Pattern, Sample
@@ -52,19 +52,19 @@ def _cell_key(note: Note) -> tuple:
     return note.period, note.instrument_idx, note.effect
 
 
-class DIGISong(MODSong):
+class DIGISong(_ProTrackerSong):
     """A DigiBooster 1.x module (``.digi``). See the module docstring for how it differs from MOD."""
+
+    _FORMAT_NAME = 'DigiBooster'   # in error messages
 
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
     MAX_SAMPLE_BYTES = 0xFFFFFFFF
-    _SAVES_FORMAT_TAG = False   # no MOD format tag in the file
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E6', 'EE'})
 
     def __init__(self):
         """Create an empty DigiBooster 1.7 module: 4 channels, one pattern, packed patterns."""
         super().__init__()
-        self._magic = 'DIGI'
         self.version_text = 'V1.7'
         self.version = 0x17
         self.pack_patterns = True
@@ -81,34 +81,13 @@ class DIGISong(MODSong):
     def _tracker_text(self) -> str:
         return f"Digi Booster {self.version >> 4}.{self.version & 0x0F}"
 
-    _DIFF_SKIP = MODSong._DIFF_SKIP | {'pack_patterns'}   # file layout
+    _DIFF_SKIP = _ProTrackerSong._DIFF_SKIP | {'pack_patterns'}   # file layout
 
     def copy(self) -> 'DIGISong':
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 
-    # MOD features DigiBooster does not have ------------------------------------
-
-    def _uses_vblank_timing(self) -> bool:
-        return False
-
-    def _is_noisetracker(self) -> bool:
-        return False
-
-    def _played_restart(self) -> int:
-        return 0
-
-    def get_restart_position(self, raw: bool = False) -> int | None:
-        """DigiBooster files store no restart position: always None."""
-        return None
-
-    @property
-    def restart_position(self) -> int | None:
-        """DigiBooster files store no restart position: always None."""
-        return None
-
-    def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
-        raise NotImplementedError("DigiBooster files store no restart position; the song restarts at order 0.")
+    # Channels and patterns (DigiBooster files store no restart position: the song restarts at order 0) ---
 
     def add_channel(self, count: int = 1) -> None:
         if self.n_channels + count > self.MAX_CHANNELS:

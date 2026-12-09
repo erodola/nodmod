@@ -1522,13 +1522,22 @@ class Song(_EffectHelpersMixin, ABC):
             raise ValueError(f"The sample has {n_frames} frames; {self.file_extension.upper()} samples "
                              f"hold at most {limit}.")
 
+    @staticmethod
+    def _sample_can_be_16bit(sample: Sample) -> bool:
+        """Whether this format's samples can hold 16-bit data (those that can have ``is_16bit``)."""
+        return hasattr(sample, 'is_16bit')
+
+    @staticmethod
+    def _sample_is_16bit(sample: Sample) -> bool:
+        return getattr(sample, 'is_16bit', False)
+
     def _set_pcm(self, target: Sample, pcm, sample_width: int | None) -> None:
         """Put new sample data into ``target``, keeping its name, volume, tuning and loop (cut to the new length)."""
         fmt = self.file_extension.upper()
         if sample_width is None and _integer_width(pcm) is None:
-            sample_width = 2 if getattr(target, 'is_16bit', False) else 1  # the sample's own width
+            sample_width = 2 if self._sample_is_16bit(target) else 1  # the sample's own width
         data = as_pcm(pcm, sample_width)
-        if data.typecode == 'h' and not hasattr(target, 'is_16bit'):
+        if data.typecode == 'h' and not self._sample_can_be_16bit(target):
             raise ValueError(f"{fmt} samples are 8-bit; give 8-bit data (sample_width=1).")
         if not len(data):
             raise ValueError("No sample data (a sample needs at least one value).")

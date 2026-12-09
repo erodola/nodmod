@@ -57,10 +57,8 @@ def test_limits() -> None:
     with pytest.raises(ValueError):
         song.add_channel()
     with pytest.raises(NotImplementedError):
-        song.set_restart_position(1)
-    with pytest.raises(NotImplementedError):
         song.set_panning(0, 0, 0, 128)               # 8xx is DigiBooster's robot effect
-    assert_true(song.restart_position is None, "no restart position")
+    assert_true(song.view().restart_position is None, "no restart position")
 
 
 def test_stored_bytes_kept(tmp_dir: str) -> None:

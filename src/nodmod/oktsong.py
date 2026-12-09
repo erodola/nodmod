@@ -2,9 +2,9 @@
 
 Oktalyzer (Amiga, 1990) plays 4 hardware channels, each of which can be split
 into two mixed channels (4-8 channels in all), with 36 8-bit samples, patterns
-of 1-128 rows and a fixed tempo (125 BPM; ``S`` sets the speed). ``OKTSong`` is
-a :class:`MODSong` with that layout, so cells, samples and the editing API work
-the same way. What differs:
+of 1-128 rows and a fixed tempo (125 BPM; ``S`` sets the speed). ``OKTSong``
+shares MOD's cells, samples and editing API (not ``MODSong`` itself: MOD's format
+tag, Soundtracker support and restart position are MOD's own). What differs:
 
 - Notes run from ``C-4`` to ``B-6`` (Oktalyzer's 1-36), with a sample (1-36);
   there are no notes without a sample.
@@ -27,7 +27,7 @@ import array
 import copy
 import struct
 
-from .modsong import MODSong, _encode_name
+from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, TimingSetup
 from ._effect_helpers import _effect_helper
 from .song import Song
@@ -84,14 +84,15 @@ def _decode_cell(raw: bytes | bytearray) -> tuple[str, int, str]:
     return period, sample, effect
 
 
-class OKTSong(MODSong):
+class OKTSong(_ProTrackerSong):
     """An Oktalyzer module (``.okt``). See the module docstring for how it differs from MOD."""
+
+    _FORMAT_NAME = 'Oktalyzer'   # in error messages
 
     _NOTE_OCTAVES = (4, 6)
     _EFFECT_LETTERS = _COMMANDS
     _EFFECT_EXAMPLE = 'S06'
     _CELL_INSTRUMENT_MAX = 36
-    _SAVES_FORMAT_TAG = False   # no MOD format tag in the file
     SAMPLES = 36
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
@@ -104,7 +105,6 @@ class OKTSong(MODSong):
         self.samples = [self._new_sample() for _ in range(self.SAMPLES)]
         self.channel_split = [0, 0, 0, 0]
         self.initial_speed = _DEFAULT_SPEED
-        self._magic = 'OKTA'
         self._order_raw = bytes(128)
         self._n_orders_raw = None
         self._n_patterns_raw = None
@@ -190,30 +190,7 @@ class OKTSong(MODSong):
         command, value = Song._letter_effect(note_or_effect)
         return value if command == 'S' and value and value < 0x20 else None
 
-    # MOD features Oktalyzer does not have ------------------------------------------
-
-    def _uses_vblank_timing(self) -> bool:
-        return False
-
-    def _is_noisetracker(self) -> bool:
-        return False
-
-    def _played_restart(self) -> int:
-        return 0
-
-    def get_restart_position(self, raw: bool = False) -> int | None:
-        """Oktalyzer files store no restart position: always None."""
-        return None
-
-    @property
-    def restart_position(self) -> int | None:
-        """Oktalyzer files store no restart position: always None."""
-        return None
-
-    def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
-        raise NotImplementedError("Oktalyzer files store no restart position; the song restarts at order 0.")
-
-    # Channels ------------------------------------------------------------------------
+    # Channels (Oktalyzer files store no restart position: the song restarts at order 0) ------------------------------------------------------------------------
 
     def add_channel(self, count: int = 1) -> None:
         raise NotImplementedError("Oktalyzer channels come from splitting its 4 hardware channels: "

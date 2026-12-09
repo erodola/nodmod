@@ -22,7 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from nodmod import ITSong, MODSong, S3MSong, Song, XMSong, load_song
+from nodmod import ITSong, S3MSong, Song, XMSong, load_song
+from nodmod.modsong import _ProTrackerSong   # MOD, MTM, DIGI and OKT
 from .test_helpers import assert_true, compare_it_songs, compare_mod_songs, compare_s3m_songs, compare_xm_songs
 
 CORPUS_DIR = os.environ.get("NODMOD_CORPUS_DIR", "")
@@ -134,7 +135,7 @@ def test_corpus_save_reload_preserves_music(path: Path, tmp_path: Path) -> None:
     out = tmp_path / f"roundtrip{path.suffix.lower()}"
     song.save(str(out), verbose=False)
     reloaded = load_song(str(out), verbose=False)
-    if isinstance(song, MODSong):
+    if isinstance(song, _ProTrackerSong):
         compare_mod_songs(song, reloaded)
     elif isinstance(song, XMSong):
         compare_xm_songs(song, reloaded)

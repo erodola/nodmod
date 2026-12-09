@@ -179,10 +179,10 @@ At a high level, the library exposes a small set of central objects:
 - `ITSong` for IT modules
 - `STMSong` for Scream Tracker 2 modules (an `S3MSong` with STM's limits)
 - `STXSong` for Scream Tracker Music Interface Kit modules (an `STMSong` in S3M's file layout)
-- `MTMSong` for MultiTracker modules (a `MODSong` with MTM's layout)
+- `MTMSong` for MultiTracker modules (MOD's cells and samples, MTM's layout)
 - `Composer669Song` for Composer 669 and UNIS 669 modules (an `S3MSong` with 669's limits)
-- `DIGISong` for DigiBooster 1.x modules (a `MODSong` with DigiBooster's layout)
-- `OKTSong` for Oktalyzer modules (a `MODSong` with Oktalyzer's layout)
+- `DIGISong` for DigiBooster 1.x modules (MOD's cells and samples, DigiBooster's layout)
+- `OKTSong` for Oktalyzer modules (MOD's cells and samples, Oktalyzer's layout)
 - `Pattern` for pattern data
 - `Note`, `XMNote`, `S3MNote`, and `ITNote` for note cells
 - `Sample`, `XMSample`, `S3MSample`, and `ITSample` for waveform data
@@ -245,7 +245,7 @@ Current STX scope (Scream Tracker Music Interface Kit):
 
 Current MTM scope (MultiTracker):
 
-- `MTMSong` is a `MODSong` with MTM's file layout: 1-32 channels, 63 samples (8- or 16-bit), up to 256 patterns of 1-64 rows, notes `C#3`-`D#8` (OpenMPT's octave numbers, as in MOD), ProTracker's effects. Cells, samples and the editing API are MOD's; each channel also has a starting panning (`channel_panning`, 0-15; `set_default_channel_panning(ch, 0-255)`), and the song message is `message`. There is no restart position.
+- `MTMSong` has MOD's cells and samples with MTM's file layout: 1-32 channels, 63 samples (8- or 16-bit), up to 256 patterns of 1-64 rows, notes `C#3`-`D#8` (OpenMPT's octave numbers, as in MOD), ProTracker's effects. Cells, samples and the editing API are MOD's; each channel also has a starting panning (`channel_panning`, 0-15; `set_default_channel_panning(ch, 0-255)`), and the song message is `message`. There is no restart position. It is not a `MODSong` (since 1.1.7): MOD's own calls (format tag, Soundtracker conversion, restart position, period tables, 8-bit byte helpers) are not there.
 - MultiTracker does not play `8xx` (`set_panning` writes `E8x`), `E0x`, `E3x`, `E4x`, `E6x` pattern loops, `E7x` or `EFx`: they load and save, and the timing ignores them, as OpenMPT does. ProTracker's break-on-delayed-row and `Bxx`-after-`Dxx` quirks do not apply.
 - In MultiTracker, speed commands reset the tempo to 125 and tempo commands the speed to 6. OpenMPT plays a file that way when it has both kinds of command but never on the same row, and so does nodmod. `scale_tempo` first writes those implied commands out as `Fxx` (which plays the same), so they scale too.
 - Patterns are stored as tracks that patterns share; saving stores each distinct track once, so saved files are often smaller. Every pattern has the same number of rows: `rows_per_pattern` (64 in files MultiTracker writes) and `set_rows_per_pattern(n)`, which resizes them all (`resize_pattern` is refused). Samples of 2 bytes or less are saved empty, as players read no data for them.
@@ -261,13 +261,13 @@ Current 669 scope (Composer 669 and UNIS 669):
 
 Current DigiBooster scope (DigiBooster 1.x, `.digi`):
 
-- `DIGISong` is a `MODSong` with DigiBooster's layout: 1-8 channels, 31 8-bit samples of up to 4 GB, up to 256 patterns of 64 rows, ProTracker's notes and effects. Cells, samples and the editing API are MOD's; there is no restart position. Patterns are packed when `pack_patterns` is True (the loaded file's choice is kept).
+- `DIGISong` has MOD's cells and samples with DigiBooster's layout: 1-8 channels, 31 8-bit samples of up to 4 GB, up to 256 patterns of 64 rows, ProTracker's notes and effects. Cells, samples and the editing API are MOD's (it is not a `MODSong`, see MTM); there is no restart position. Patterns are packed when `pack_patterns` is True (the loaded file's choice is kept).
 - DigiBooster's own commands load and save: `E3x` plays the sample backwards, `E40` stops it (`decode_effect` names it `stop_sample`, and `set_vibrato_waveform` refuses waveform 0), `E8x` is the high byte of the next `9xx` sample offset; `8xx` (its "robot" effect) does nothing in OpenMPT, so `set_panning` is refused.
 - Timing follows ProTracker without its MOD-only quirks (break on a delayed row, `Bxx` after `Dxx`), and a pattern loop does not start while another channel's loop is running, as OpenMPT plays DigiBooster files. DigiBooster Pro (`.dbm`) files are refused with a message saying so.
 
 Current Oktalyzer scope (`.okt`, `.okta`):
 
-- `OKTSong` is a `MODSong` with Oktalyzer's layout: 4 hardware channels, each of which can be split in two (4-8 channels; `set_channel_split(hardware_channel, split)`, `channel_split`), 36 8-bit samples with a `sample_type` (0 split channels, 1 unsplit, 2 both; `set_sample_type`), patterns of 1-128 rows, notes `C-4` to `B-6` with a sample. There is no song title, restart position or tempo command.
+- `OKTSong` has MOD's cells and samples with Oktalyzer's layout (it is not a `MODSong`, see MTM): 4 hardware channels, each of which can be split in two (4-8 channels; `set_channel_split(hardware_channel, split)`, `channel_split`), 36 8-bit samples with a `sample_type` (0 split channels, 1 unsplit, 2 both; `set_sample_type`), patterns of 1-128 rows, notes `C-4` to `B-6` with a sample. There is no song title, restart position or tempo command.
 - Effects are Oktalyzer's command numbers written in base 32 (`0`-`V`) with a byte: `1`/`2` portamento, `A`/`B`/`C` arpeggios, `D`/`U`/`L`/`H` note slides, `F` filter, `P` position jump, `R` release, `S01`-`S1F` speed and `V00`-`V40` volume (`V4x`-`V7x` slides). `set_speed`, `set_volume`, `set_position_jump` and `scale_volume` write them; the tempo is fixed at 125 BPM.
 - Timing: `Sxx` and `Pxx`, as OpenMPT plays them; orders past the patterns the file stores are skipped. Samples keep their stored data and header length while unchanged (OpenMPT reads odd lengths that Oktalyzer writes); a new or changed sample of odd length gets a zero byte at its end, since Oktalyzer stores whole words.
 
