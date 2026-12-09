@@ -17,6 +17,7 @@ from nodmod import Instrument
 from nodmod import EnvelopePoint
 from nodmod import Pattern
 from nodmod import XMNote
+from nodmod.types import normalize_loop_type
 from .instrument_memory import InstrumentMemoryMixin
 from . import _wav
 from .playback import TimingSetup
@@ -1652,15 +1653,14 @@ class XMSong(InstrumentMemoryMixin, Song):
         sample_idx: int,
         start: int,
         length: int,
-        loop_type: int,
+        loop_type: int | str = Sample.LOOP_FORWARD,
     ) -> None:
         """Set a sample's loop.
 
         :param start: First looped sample frame.
         :param length: Number of looped frames (negative values become 0).
-        :param loop_type: 0 no loop, 1 forward, 2 ping-pong."""
-        if loop_type not in (0, 1, 2):
-            raise ValueError(f"Invalid loop_type {loop_type}. Expected 0, 1, or 2.")
+        :param loop_type: 0 no loop, 1 forward, 2 ping-pong, or a name like 'forward'/'pingpong'/'bidi'/'none'."""
+        loop_type = normalize_loop_type(loop_type)
         smp = self.get_sample(inst_idx, sample_idx)
         smp.repeat_point = max(0, start)
         smp.repeat_len = max(0, length)
