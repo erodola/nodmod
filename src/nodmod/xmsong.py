@@ -2379,13 +2379,23 @@ class XMSong(InstrumentMemoryMixin, Song):
         return max([len(unrolled_data[c]) for c in range(n_channels)]) if n_channels > 0 else 0
 
     def get_pattern_duration(self, pattern: int) -> float:
-        """
-        Returns the duration of a pattern in seconds.
+        """Deprecated, never implemented: always raises ``NotImplementedError``.
 
-        :param pattern: The pattern index (within the song sequence).
-        :return: The pattern duration in seconds.
+        Will be removed in 2.0. The time an order position plays is::
+
+            sum(r.end_sec - r.start_sec for r in song.iter_playback_rows() if r.sequence_idx == i)
+
+        and :meth:`timestamp` / :meth:`get_song_duration` give the song's timing.
         """
-        raise NotImplementedError("XMSong.get_pattern_duration() is not implemented.")
+        warnings.warn(
+            "XMSong.get_pattern_duration() was never implemented and is deprecated (removal in 2.0); "
+            "use iter_playback_rows(): sum(r.end_sec - r.start_sec for r in song.iter_playback_rows() "
+            "if r.sequence_idx == i).",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        raise NotImplementedError("XMSong.get_pattern_duration() is not implemented; use iter_playback_rows() "
+                                  "(see its DeprecationWarning).")
 
 
 def _decode_xm_sample(raw: bytes, length: int, is_16bit: bool) -> list[array.array]:

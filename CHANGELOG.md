@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Deprecated
+
+- `XMSong.get_pattern_duration()`, which was never implemented and only raised `NotImplementedError`, now also issues a `DeprecationWarning` and will be removed in 2.0 (#108). The time an order position plays comes from `iter_playback_rows()`: `sum(r.end_sec - r.start_sec for r in song.iter_playback_rows() if r.sequence_idx == i)`.
+
 ## [1.1.5] - 2026-12-09
 
 ### Fixed

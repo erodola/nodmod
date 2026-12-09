@@ -1,6 +1,9 @@
 import array
 import os
 import random
+
+import pytest
+
 from nodmod import MODSong, XMSong
 from nodmod.types import Instrument, XMNote, XMSample
 from .test_helpers import assert_true, assert_raises, assert_raises_msg
@@ -135,7 +138,8 @@ def test_xm_misc(tmp_dir: str) -> None:
 
 
 def test_xm_pattern_duration_not_implemented() -> None:
-    assert_raises(NotImplementedError, XMSong().get_pattern_duration, 0)
+    with pytest.warns(DeprecationWarning, match="iter_playback_rows"):
+        assert_raises(NotImplementedError, XMSong().get_pattern_duration, 0)   # deprecated stub (#108)
 
 
 def test_xm_save_uses_live_instrument_count(tmp_dir: str) -> None:
