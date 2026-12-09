@@ -175,11 +175,27 @@ class XMSong(InstrumentMemoryMixin, Song):
     def restart_position(self, value: int) -> None:
         self.set_restart_position(value)
 
-    def set_restart_position(self, position: int) -> None:
+    def get_restart_position(self, raw: bool = False) -> int:
+        """Return the order position the song restarts from (as in the other formats).
+
+        XM stores the position itself, so ``raw`` changes nothing; it is accepted
+        for the same call as ``MODSong.get_restart_position``.
+        """
+        return self.song_restart
+
+    def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set the XM restart position used when the order list loops.
 
-        :param position: 0-based sequence position used as the restart point.
+        :param position: 0-based sequence position used as the restart point;
+            ``None`` restarts at order 0 (an XM always stores a position).
+        :param raw: Accepted for the same call as ``MODSong.set_restart_position``;
+            XM stores the position itself.
+        :raises IndexError: The position is outside the order list.
         """
+        if position is None:
+            position = 0
+        if not isinstance(position, int):
+            raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position >= len(self.pattern_seq):
             raise IndexError(
                 f"Invalid song restart position {position} (expected 0-{len(self.pattern_seq)-1})."

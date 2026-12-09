@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `XMSong.set_sample_loop()` takes the loop type as a name (`'none'`, `'forward'`, `'pingpong'` or `'bidi'`, any case) as well as `Sample.LOOP_*`, and defaults to a forward loop, like `ITSong` (#110). Contributed in #122 by @dinsesh-builds.
+- `XMSong.restart_position`, `get_restart_position()` and `set_restart_position()`, the same calls as in the other formats (#109; `set_song_restart` still works). `None` restarts at order 0, and an order position outside the list raises `IndexError` as before. Contributed in #123 by @dinsesh-builds.
+- XM sample views from `iter_samples()` carry `instrument_idx` and `instrument_sample_idx`, the pair `get_sample()` takes; `sample_idx` is still the flattened index (#105). Other formats leave them `None`. Contributed in #127 by @dinsesh-builds.
+
 ### Deprecated
 
 - `XMSong.get_pattern_duration()`, which was never implemented and only raised `NotImplementedError`, now also issues a `DeprecationWarning` and will be removed in 2.0 (#108). The time an order position plays comes from `iter_playback_rows()`: `sum(r.end_sec - r.start_sec for r in song.iter_playback_rows() if r.sequence_idx == i)`.

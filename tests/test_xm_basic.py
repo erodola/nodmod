@@ -257,6 +257,15 @@ def test_xm_restart_position_alias() -> None:
     song.set_song_restart(1)
     assert_true(song.restart_position == 1, "set_song_restart should remain compatible")
 
+    # Same calls as MOD's restart API (#109).
+    assert_true(song.get_restart_position() == 1 and song.get_restart_position(raw=True) == 1, "getter")
+    song.set_restart_position(None)
+    assert_true(song.restart_position == 0, "None restarts at order 0")
+    song.set_restart_position(1, raw=True)
+    assert_true(song.restart_position == 1, "raw keyword accepted")
+    assert_raises(IndexError, song.set_restart_position, 2)
+    assert_raises(TypeError, song.set_restart_position, "1")
+
 
 if __name__ == "__main__":
     tmp_dir = os.path.join(os.getcwd(), "dev")
