@@ -1158,6 +1158,91 @@ class S3MSong(InstrumentMemoryMixin, Song):
         """Return the rate in Hz the note ``C-4`` plays the sample at (its c2spd)."""
         return self.get_sample(sample_idx).c2spd
 
+    _RATE_NOTE = 'C-4'   # the note get_sample_rate() refers to (STM/STX: C-2, 669: C-5)
+
+    def get_sample_duration(self, sample_idx: int, period: str | None = None) -> float:
+        """Return how long a sample plays, in seconds, at the note ``period``.
+
+        The default is the note :meth:`get_sample_rate` refers to (``C-4`` in S3M,
+        ``C-2`` in STM and STX, ``C-5`` in 669), which plays the sample at that
+        rate (a rate of 0 counts as 8363 Hz, as it is saved); other notes are
+        scaled by equal temperament. Loops are not counted.
+
+        :raises ValueError: The sample has no data (Adlib instruments have none).
+        """
+        smp = self.get_sample(sample_idx)
+        reference = self._RATE_NOTE
+        return self._sample_seconds(smp, f"Sample {sample_idx}", smp.c2spd or 8363,
+                                    reference if period is None else period, reference)
+
+    def copy_samples_from(self, src: 'S3MSong', src_sample_indices: list[int]) -> list[int]:
+        """Copy several samples from another song of the same format into the first empty slots.
+
+        :return: The destination 1-based sample indices, in copy order.
+        """
+        return [self.copy_sample_from(src, idx, None) for idx in src_sample_indices]
+
+    def keep_sample(self, sample_idx: int) -> None:
+        """Empty every sample slot but ``sample_idx`` (which keeps its number).
+
+        Notes naming the emptied slots stay, and play nothing.
+        """
+        self.get_sample(sample_idx)
+        for idx in range(1, len(self.samples) + 1):
+            if idx != sample_idx:
+                self.samples[idx - 1] = S3MSample()
+        self._update_n_actual_samples()
+        self._on_mutation()
+
+    def validate_sample_loop(self, sample_idx: int) -> None:
+        """Raise ValueError if a sample's loop is on (length > 0) and does not fit inside the sample.
+
+        A loop that is off (length 0) is valid whatever its start, which files keep.
+        Adlib instruments have no loop.
+        """
+        smp = self.get_sample(sample_idx)
+        if smp.is_adlib:
+            return
+        if smp.repeat_point < 0 or smp.repeat_len < 0:
+            raise ValueError(f"Loop {smp.repeat_point}+{smp.repeat_len} cannot be negative.")
+        if smp.repeat_len > 0 and smp.repeat_point + smp.repeat_len > smp._frame_count():
+            raise ValueError(f"Loop end {smp.repeat_point + smp.repeat_len} exceeds sample length "
+                             f"{smp._frame_count()}.")
+
+    def validate_samples(self) -> None:
+        """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
+        for idx in range(1, len(self.samples) + 1):
+            try:
+                self.validate_sample_loop(idx)
+            except ValueError as exc:
+                raise ValueError(f"Sample {idx}: {exc}") from exc
+
+    def sanitize_samples(self, *, mode: str = "coerce") -> None:
+        """Make every sample's loop fit inside the sample (S3M's rules, see :meth:`validate_sample_loop`).
+
+        Negative values become 0, a loop starting past the end is turned off, and
+        one running past the end is shortened to end there.
+        """
+        if mode != "coerce":
+            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
+        changed = False
+        for smp in self.samples:
+            if smp.is_adlib:
+                continue
+            frames = smp._frame_count()
+            start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
+            if length > 0:
+                if start >= frames:
+                    start, length = 0, 0
+                else:
+                    length = min(length, frames - start)
+            if (start, length) != (smp.repeat_point, smp.repeat_len):
+                smp.repeat_point, smp.repeat_len = start, length
+                self._sample_changed(smp)
+                changed = True
+        if changed:
+            self._on_mutation()
+
     def _load_pcm_instruments(self, data: bytes, fname: str) -> None:
         """Load PCM instrument headers and sample bodies from an S3M file image."""
         self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]

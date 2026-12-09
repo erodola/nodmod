@@ -9,6 +9,8 @@ All notable changes to this project will be documented in this file.
 - `XMSong.set_sample_loop()` takes the loop type as a name (`'none'`, `'forward'`, `'pingpong'` or `'bidi'`, any case) as well as `Sample.LOOP_*`, and defaults to a forward loop, like `ITSong` (#110). Contributed in #122 by @dinsesh-builds.
 - `XMSong.restart_position`, `get_restart_position()` and `set_restart_position()`, the same calls as in the other formats (#109; `set_song_restart` still works). `None` restarts at order 0, and an order position outside the list raises `IndexError` as before. Contributed in #123 by @dinsesh-builds.
 - XM sample views from `iter_samples()` carry `instrument_idx` and `instrument_sample_idx`, the pair `get_sample()` takes; `sample_idx` is still the flattened index (#105). Other formats leave them `None`. Contributed in #127 by @dinsesh-builds.
+- `get_sample_duration()` in XM, S3M (and STM, STX, 669) and IT, as in MOD (#135): how long a sample plays, in seconds, at a note, by default the note `get_sample_rate()` refers to (`C-5`; S3M `C-4`, STM and STX `C-2`). Other notes are scaled by equal temperament, loops are not counted, pending sample data is not decoded, and a stored rate of 0 counts as 8363 Hz. XM: `get_sample_duration(inst_idx, sample_idx, period='C-5')`.
+- S3M (and STM, STX, 669) sample-bank helpers, as in MOD (#135): `copy_samples_from`, `keep_sample`, `validate_sample_loop`, `validate_samples` and `sanitize_samples`. They follow S3M's loop rules rather than MOD's: a loop is on when its length is above 0 (a 1-frame loop is valid), the start an off loop keeps from the file is left alone, and Adlib instruments are skipped.
 
 ### Changed
 

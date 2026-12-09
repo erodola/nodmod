@@ -136,6 +136,7 @@ class Composer669Song(S3MSong):
     MAX_SAMPLES = 64
     MAX_PATTERNS = 128
     MAX_ORDERS = 128
+    _RATE_NOTE = 'C-5'    # 669 plays C-5 at the sample's 8363 Hz
     _NOTE_OCTAVES = (3, 8)
     _NOTE_SPECIALS = ()
     _EFFECT_LETTERS = _EFFECT_LETTERS

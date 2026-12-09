@@ -976,6 +976,17 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Return the playback rate in Hz of the note ``C-5`` for a sample (its C5 speed)."""
         return self.get_sample(sample_idx).c5speed
 
+    def get_sample_duration(self, sample_idx: int, period: str = "C-5") -> float:
+        """Return how long a sample plays, in seconds, at the note ``period``.
+
+        ``C-5`` plays it at its C5 speed (:meth:`get_sample_rate`; a speed of 0 counts
+        as 8363 Hz); other notes are scaled by equal temperament. Loops are not counted.
+
+        :raises ValueError: The sample has no data.
+        """
+        smp = self.get_sample(sample_idx)
+        return self._sample_seconds(smp, f"Sample {sample_idx}", smp.c5speed or 8363, period, "C-5")
+
     @staticmethod
     def _loop_type(loop_type: int | str) -> int:
         """Accept ``Sample.LOOP_*`` constants or loop type names."""

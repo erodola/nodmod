@@ -1854,6 +1854,19 @@ class XMSong(InstrumentMemoryMixin, Song):
         smp = self.get_sample(inst_idx, sample_idx)
         return self._rate_for_tuning(smp.relative_note, smp.finetune)
 
+    def get_sample_duration(self, inst_idx: int, sample_idx: int, period: str = "C-5") -> float:
+        """Return how long an instrument's sample plays, in seconds, at the note ``period``.
+
+        ``C-5`` plays it at the rate its relative note and finetune give (what
+        :meth:`get_sample_rate` reports, there rounded to whole Hz); other notes
+        are scaled by equal temperament. Loops are not counted.
+
+        :raises ValueError: The sample has no data.
+        """
+        smp = self.get_sample(inst_idx, sample_idx)
+        rate = self.BASE_RATE * 2 ** ((smp.relative_note + smp.finetune / 128) / 12)
+        return self._sample_seconds(smp, f"Instrument {inst_idx} sample {sample_idx}", rate, period, "C-5")
+
     _SAMPLE_TUNING_FIELDS = ('relative_note', 'finetune')
 
     def get_sample_pcm(self, inst_idx: int, sample_idx: int, *, normalized: bool = False):

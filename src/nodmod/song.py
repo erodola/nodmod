@@ -1967,6 +1967,16 @@ class Song(ABC):
         return f"{Song.PERIOD_SEQ[new_number % 12]}{new_number // 12}"
 
     @staticmethod
+    def _sample_seconds(sample, what: str, rate: float, period: str, reference: str) -> float:
+        """Seconds a sample plays at ``period``, given the ``rate`` the ``reference`` note plays it at
+        (other notes scaled by equal temperament). Counts frames without decoding pending data."""
+        frames = sample._frame_count()
+        if frames == 0:
+            raise ValueError(f"{what} has no waveform data")
+        semitones = Song._note_number(period) - Song._note_number(reference)
+        return frames / (rate * 2 ** (semitones / 12))
+
+    @staticmethod
     def _note_number(note: str) -> int:
         """``octave * 12 + semitone`` of a note from ``C-0`` (0) to ``B-9`` (119)."""
         text = note.strip().upper() if isinstance(note, str) else ''
