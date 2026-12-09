@@ -81,7 +81,12 @@ class EffectView:
 
 @dataclass(frozen=True)
 class SampleView:
-    """Read-only snapshot of one sample slot."""
+    """Read-only snapshot of one sample slot.
+
+    For formats with instruments (XM), ``instrument_idx`` and ``instrument_sample_idx``
+    are the 1-based instrument/sample pair used by ``get_sample()``. ``sample_idx``
+    remains the flattened 1-based index across instruments for backward compatibility.
+    """
 
     sample_idx: int
     name: str
@@ -90,6 +95,8 @@ class SampleView:
     volume: int
     loop_start: int
     loop_length: int
+    instrument_idx: int | None = None
+    instrument_sample_idx: int | None = None
 
 
 @dataclass(frozen=True)
