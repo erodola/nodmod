@@ -66,6 +66,9 @@ def test_xm_sample_views() -> None:
     assert_true(len(all_samples) == 2, "XM sample iteration should flatten instrument samples")
     assert_true(len(used_samples) == 1, "XM include_empty=False should skip empty waveforms")
     assert_true(all_samples[0].sample_idx == 1 and all_samples[1].sample_idx == 2, "XM flattened sample indices mismatch")
+    assert_true(all_samples[0].instrument_idx == 1 and all_samples[0].instrument_sample_idx == 1, "XM instrument/sample index mismatch")
+    assert_true(all_samples[1].instrument_idx == 2 and all_samples[1].instrument_sample_idx == 1, "XM second instrument/sample index mismatch")
+    assert_true(song.get_sample(all_samples[0].instrument_idx, all_samples[0].instrument_sample_idx).name == "Lead A", "XM SampleView should round-trip to get_sample()")
 
 
 def test_s3m_sample_views() -> None:

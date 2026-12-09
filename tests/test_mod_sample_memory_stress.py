@@ -177,6 +177,11 @@ def _random_mutation(rng: random.Random, song: MODSong) -> None:
     song.clear_channel_notes(rng.randrange(MODSong.CHANNELS))
 
 
+def _warm(cache, song) -> bool:
+    """Whether an instrument-memory cache (MOD shares the other formats' since #97) is current."""
+    return cache is not None and cache[0] == song._memory_version
+
+
 def test_mod_randomized_mutation_and_resolution_stress() -> None:
     rng = random.Random(934_771)
     song = MODSong()
@@ -186,29 +191,17 @@ def test_mod_randomized_mutation_and_resolution_stress() -> None:
 
     for step in range(220):
         _ = song.get_note(0, 0, 0)
-        assert_true(
-            song._resolved_sequence_cache_version == song._resolution_version,
-            "sequence cache should be warm after read",
-        )
-        seq_cache_obj = song._resolved_sequence_cells
+        assert_true(_warm(song._memory_sequence_cache, song), "sequence cache should be warm after read")
+        seq_cache_obj = song._memory_sequence_cache
 
-        _ = song.get_used_samples(scope="reachable", order="first_use")
-        assert_true(
-            song._resolved_reachable_cache_version == song._resolution_version,
-            "reachable cache should be warm after read",
-        )
-        reach_cache_obj = song._resolved_reachable_cells
+        _ = list(song.iter_rows(reachable_only=True))
+        assert_true(_warm(song._memory_reachable_cache, song), "reachable cache should be warm after read")
+        reach_cache_obj = song._memory_reachable_cache
 
         _random_mutation(rng, song)
 
-        assert_true(
-            song._resolved_sequence_cache_version != song._resolution_version,
-            "sequence cache should be invalidated by mutation",
-        )
-        assert_true(
-            song._resolved_reachable_cache_version != song._resolution_version,
-            "reachable cache should be invalidated by mutation",
-        )
+        assert_true(not _warm(song._memory_sequence_cache, song), "sequence cache should be invalidated by mutation")
+        assert_true(not _warm(song._memory_reachable_cache, song), "reachable cache should be invalidated by mutation")
 
         seq_oracle, seq_first_use = _oracle_sequence(song)
         assert_true(
@@ -218,15 +211,6 @@ def test_mod_randomized_mutation_and_resolution_stress() -> None:
         assert_true(
             song.get_used_samples(scope="sequence", order="sorted") == sorted(seq_first_use),
             f"sequence sorted mismatch at step {step}",
-        )
-
-        assert_true(
-            song._resolved_sequence_cache_version == song._resolution_version,
-            f"sequence cache should rebuild lazily at step {step}",
-        )
-        assert_true(
-            song._resolved_sequence_cells is not seq_cache_obj,
-            "sequence cache object should refresh after invalidation/rebuild",
         )
 
         for _ in range(12):
@@ -242,6 +226,9 @@ def test_mod_randomized_mutation_and_resolution_stress() -> None:
                 raw.instrument_idx == song.patterns[song.pattern_seq[seq_idx]].data[channel][row].instrument_idx,
                 "raw getter mismatch",
             )
+        assert_true(_warm(song._memory_sequence_cache, song), f"sequence cache should rebuild lazily at step {step}")
+        assert_true(song._memory_sequence_cache is not seq_cache_obj,
+                    "sequence cache object should refresh after invalidation/rebuild")
 
         cells_resolved = list(song.iter_cells(sequence_only=True))
         cells_raw = list(song.iter_cells(sequence_only=True, resolved=False))
@@ -267,18 +254,14 @@ def test_mod_randomized_mutation_and_resolution_stress() -> None:
 
             rows = list(song.iter_rows(reachable_only=True))
             for i, row_view in enumerate(rows[: min(80, len(rows))]):
-                played = song._resolved_reachable_rows[i]
+                played = song._memory_reachable_cache[1][i]
                 for channel, cell in enumerate(row_view.cells):
                     expected = reach_oracle.get((played.visit_idx, channel), 0)
                     assert_true(cell.instrument_idx == expected, f"reachable row mismatch at step {step}")
-            assert_true(
-                song._resolved_reachable_cache_version == song._resolution_version,
-                f"reachable cache should be warm after reads at step {step}",
-            )
-            assert_true(
-                song._resolved_reachable_cells is not reach_cache_obj,
-                "reachable cache object should refresh after invalidation/rebuild",
-            )
+            assert_true(_warm(song._memory_reachable_cache, song),
+                        f"reachable cache should be warm after reads at step {step}")
+            assert_true(song._memory_reachable_cache is not reach_cache_obj,
+                        "reachable cache object should refresh after invalidation/rebuild")
 
 
 def test_mod_reachable_rows_random_control_flow_consistency() -> None:
@@ -303,10 +286,11 @@ def test_mod_reachable_rows_random_control_flow_consistency() -> None:
 
     assert_true(api_used_first == reach_first_use, "reachable first_use mismatch for random control flow")
     assert_true(api_used_sorted == sorted(reach_first_use), "reachable sorted mismatch for random control flow")
-    assert_true(len(api_rows) == len(song._resolved_reachable_rows), "reachable row count mismatch")
+    played_rows = song._memory_reachable_cache[1]
+    assert_true(len(api_rows) == len(played_rows), "reachable row count mismatch")
 
     for i, row_view in enumerate(api_rows[: min(120, len(api_rows))]):
-        played = song._resolved_reachable_rows[i]
+        played = played_rows[i]
         assert_true(row_view.sequence_idx == played.sequence_idx, "reachable row sequence mismatch")
         assert_true(row_view.row == played.row, "reachable row index mismatch")
         for channel, cell in enumerate(row_view.cells):

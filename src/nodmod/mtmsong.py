@@ -123,6 +123,11 @@ def _encode_pcm(waveform: array.array) -> bytes:
 class MTMSong(MODSong):
     """A MultiTracker module (``.mtm``). See the module docstring for how it differs from MOD."""
 
+    # OpenMPT plays MTM notes from MOD's period table with the NTSC clock: C-5 at 8363 Hz,
+    # not MOD's 8287 (sample rates, WAV import/export and durations use these).
+    _PERIOD_CLOCK = 7159090.5
+    _C5_RATE = 8363
+
     _NOTE_OCTAVES = (3, 8)
     _CELL_INSTRUMENT_MAX = 63
     _SAVES_FORMAT_TAG = False   # no MOD format tag in the file

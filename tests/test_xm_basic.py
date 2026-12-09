@@ -1,6 +1,9 @@
 import array
 import os
 import random
+
+import pytest
+
 from nodmod import MODSong, XMSong
 from nodmod.types import Instrument, XMNote, XMSample
 from .test_helpers import assert_true, assert_raises, assert_raises_msg
@@ -135,7 +138,9 @@ def test_xm_misc(tmp_dir: str) -> None:
 
 
 def test_xm_pattern_duration_not_implemented() -> None:
-    assert_raises(NotImplementedError, XMSong().get_pattern_duration, 0)
+    with pytest.warns(DeprecationWarning, match="iter_playback_rows"):
+        with pytest.raises(NotImplementedError, match="sequence_idx == i"):   # the hint, even with warnings hidden
+            XMSong().get_pattern_duration(0)                                  # deprecated stub (#108)
 
 
 def test_xm_save_uses_live_instrument_count(tmp_dir: str) -> None:
@@ -252,6 +257,22 @@ def test_xm_restart_position_alias() -> None:
 
     song.set_song_restart(1)
     assert_true(song.restart_position == 1, "set_song_restart should remain compatible")
+
+    # Same calls as MOD's restart API (#109).
+    assert_true(song.get_restart_position() == 1 and song.get_restart_position(raw=True) == 1, "getter")
+    song.set_restart_position(None)
+    assert_true(song.restart_position == 0, "None restarts at order 0")
+    song.set_restart_position(1, raw=True)
+    assert_true(song.restart_position == 1, "raw keyword accepted")
+    assert_raises(IndexError, song.set_restart_position, 2)
+    assert_raises(TypeError, song.set_restart_position, "1")
+
+    # A stored position past the order list (orders removed later) plays from order 0.
+    song.set_sequence([0])
+    assert_true(song.song_restart == 1 and song.get_restart_position(raw=True) == 1, "stored value kept")
+    assert_true(song.get_restart_position() == 0 and song.restart_position == 0, "played restart")
+    assert_true(song.get_song_info()["restart_position"] == 0, "song info reports the played restart")
+    song.restart_position = song.restart_position                        # what the getter returns is settable
 
 
 if __name__ == "__main__":

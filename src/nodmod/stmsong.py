@@ -77,6 +77,12 @@ class STMSong(S3MSong):
     MAX_SAMPLES = 31
     MAX_PATTERNS = 64
     _NOTE_OCTAVES = (0, 5)
+    _RATE_NOTE = 'C-2'    # c2spd is the rate of C-2 (S3M's C-4)
+    _S3M_LOOP_RULES = False   # see S3MSong.validate_sample_loop
+
+    def _played_rate(self, smp, sample_idx: int) -> int:
+        """OpenMPT plays an STM rate as stored (0 as 8363 Hz), without S3M's 1024 Hz floor."""
+        return self._stored_rate(smp, sample_idx) or 8363
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNO'   # K-O can be entered in Scream Tracker 2 but do nothing
     _UNNAMED_EFFECTS = False
     _CELL_INSTRUMENT_MAX = 31

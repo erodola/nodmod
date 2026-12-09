@@ -108,24 +108,23 @@ def test_mod_sample_only_cross_pattern_latch() -> None:
 
 
 def test_mod_resolution_cache_lifecycle() -> None:
+    # MOD shares the instrument-memory caches of the other formats (#97).
     song = MODSong()
-    assert_true(song._resolved_sequence_cache_version == -1, "sequence cache should start cold")
+    assert_true(song._memory_sequence_cache is None, "sequence cache should start cold")
 
     _ = song.get_note(0, 0, 0)
-    cold_version = song._resolved_sequence_cache_version
-    cache_id = id(song._resolved_sequence_cells)
-    assert_true(cold_version == song._resolution_version, "sequence cache should warm on first query")
+    cache = song._memory_sequence_cache
+    assert_true(cache[0] == song._memory_version, "sequence cache should warm on first query")
 
     _ = song.get_note(0, 0, 0)
     _ = list(song.iter_cells(sequence_only=True))
-    assert_true(song._resolved_sequence_cache_version == cold_version, "cache version should stay warm on reads")
-    assert_true(id(song._resolved_sequence_cells) == cache_id, "cache object should be reused while clean")
+    assert_true(song._memory_sequence_cache is cache, "cache should be reused while clean")
 
     song.set_note(0, 0, 1, 5, "D-4", "")
-    assert_true(song._resolved_sequence_cache_version != song._resolution_version, "mutation should invalidate cache")
+    assert_true(song._memory_sequence_cache[0] != song._memory_version, "mutation should invalidate cache")
 
     _ = song.get_note(0, 1, 0)
-    assert_true(song._resolved_sequence_cache_version == song._resolution_version, "cache should rebuild lazily after mutation")
+    assert_true(song._memory_sequence_cache[0] == song._memory_version, "cache should rebuild lazily after mutation")
 
 
 if __name__ == "__main__":

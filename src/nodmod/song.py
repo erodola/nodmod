@@ -140,6 +140,14 @@ def _cut_sample_text(what: str, frames: int, kept: int) -> str:
             "only those are loaded, as OpenMPT does.")
 
 
+class _InvalidNote(ValueError, KeyError):
+    """A note a sample-rate or duration query cannot use.
+
+    A ``ValueError``, and a ``KeyError`` too, as MOD's period lookup raised before.
+    """
+    __str__ = Exception.__str__
+
+
 def _user_stacklevel() -> int:
     """Return the ``warnings.warn`` stacklevel of the first caller outside nodmod (for the caller of this function's caller)."""
     package_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1965,6 +1973,26 @@ class Song(ABC):
         if not 0 <= new_number < 120:
             raise IndexError(f"Transposing {note_str} by {semitones} semitones leaves the note range C-0 to B-9.")
         return f"{Song.PERIOD_SEQ[new_number % 12]}{new_number // 12}"
+
+    def _sample_seconds(self, sample, what: str, rate: float, period: str | None, reference: str) -> float:
+        """Seconds a sample plays at ``period`` (None: ``reference``), given the ``rate`` the
+        ``reference`` note plays it at (other notes scaled by equal temperament).
+
+        ``period`` must be a note of the format (``_canonical_note``). Counts frames
+        without decoding pending data.
+        """
+        if period is None:
+            period = reference
+        try:
+            note = self._canonical_note(period)
+            semitones = Song._note_number(note) - Song._note_number(reference)
+        except (ValueError, TypeError):
+            raise _InvalidNote(f"Invalid note {period!r} for a {type(self).__name__} sample "
+                               f"(expected a note of the format, e.g. {reference!r}).") from None
+        frames = sample._frame_count()
+        if frames == 0:
+            raise ValueError(f"{what} has no waveform data")
+        return frames / (rate * 2 ** (semitones / 12))
 
     @staticmethod
     def _note_number(note: str) -> int:

@@ -540,6 +540,7 @@ def test_compressed_samples_are_decoded_when_first_read(tmp_path) -> None:
     smp = song.get_sample(1)
     assert_true('_pending' in vars(smp), "not decoded by load")
     assert_true(smp.length == 400 and smp.has_data and song.view().n_samples == 1, "length known without decoding")
+    assert_true(song.get_sample_duration(1) == 400 / song.get_sample_rate(1), "duration known without decoding")
     assert_true('_pending' in vars(smp), "still not decoded")
     # Copies, pickles and diffs see the same data.
     for other in (copy.deepcopy(song), song.copy(), pickle.loads(pickle.dumps(song))):

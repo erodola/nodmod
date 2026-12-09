@@ -136,6 +136,12 @@ class Composer669Song(S3MSong):
     MAX_SAMPLES = 64
     MAX_PATTERNS = 128
     MAX_ORDERS = 128
+    _RATE_NOTE = 'C-5'    # 669 plays C-5 at the sample's 8363 Hz
+    _S3M_LOOP_RULES = False   # see S3MSong.validate_sample_loop
+
+    def _played_rate(self, smp, sample_idx: int) -> int:
+        """669 files store no sample rate: every sample plays C-5 at 8363 Hz."""
+        return 8363
     _NOTE_OCTAVES = (3, 8)
     _NOTE_SPECIALS = ()
     _EFFECT_LETTERS = _EFFECT_LETTERS

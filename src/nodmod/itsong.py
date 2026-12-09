@@ -10,13 +10,7 @@ import sys
 import warnings
 import wave
 
-from nodmod import ITEnvelope
-from nodmod import ITInstrument
-from nodmod import ITNote
-from nodmod import ITSample
-from nodmod import Pattern
-from nodmod import Sample
-from .types import normalize_loop_type
+from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _effect_helper, _encode_name, _frames_to_load,
@@ -890,7 +884,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         with wave.open(fname, 'wb') as wav:
             wav.setnchannels(len(channels))
             wav.setsampwidth(2 if smp.is_16bit else 1)
-            wav.setframerate(max(1, min(smp.c5speed, 0xFFFFFFFF)))
+            wav.setframerate(min(smp.c5speed, 0xFFFFFFFF) if smp.c5speed > 0 else 8363)   # 0 plays at 8363 Hz
             wav.writeframes(data)
 
     def remove_sample(self, sample_idx: int) -> None:
@@ -981,6 +975,24 @@ class ITSong(InstrumentMemoryMixin, Song):
     def get_sample_rate(self, sample_idx: int) -> int:
         """Return the playback rate in Hz of the note ``C-5`` for a sample (its C5 speed)."""
         return self.get_sample(sample_idx).c5speed
+
+    def get_sample_duration(self, sample_idx: int, period: str | None = "C-5") -> float:
+        """Return how long a sample plays, in seconds, at the note ``period``.
+
+        ``C-5`` (also ``None``) plays it at its C5 speed (:meth:`get_sample_rate`), as
+        OpenMPT plays it: a speed of 0 as 8363 Hz, and speeds under 256 Hz at 256 Hz.
+        Other notes are scaled by equal temperament. Loops are not counted.
+        Players cap very high pitches, so extreme notes play longer than this.
+
+        :raises ValueError: The sample has no data, its C5 speed is negative, or
+            ``period`` is not an IT note.
+        """
+        smp = self.get_sample(sample_idx)
+        rate = smp.c5speed
+        if rate < 0:
+            raise ValueError(f"Sample {sample_idx} has a negative C5 speed ({rate}).")
+        rate = 8363 if rate == 0 else max(rate, 256)
+        return self._sample_seconds(smp, f"Sample {sample_idx}", rate, period, "C-5")
 
     @staticmethod
     def _loop_type(loop_type: int | str) -> int:
