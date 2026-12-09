@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-09
+
 ### Added
 
 - `XMSong.set_sample_loop()` takes the loop type as a name (`'none'`, `'forward'`, `'pingpong'` or `'bidi'`, any case) as well as `Sample.LOOP_*`, and defaults to a forward loop, like `ITSong` (#110). Contributed in #122 by @dinsesh-builds.
