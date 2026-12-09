@@ -1944,20 +1944,37 @@ class Song(ABC):
         :param hi: Upper inclusive bound.
         :return: True if ``note_str`` is within ``[lo, hi]``.
         """
-        note_idx = Song.note_to_index(note_str)
-        lo_idx = Song.note_to_index(lo)
-        hi_idx = Song.note_to_index(hi)
-        return lo_idx <= note_idx <= hi_idx
+        def number(note: str | int) -> int:
+            # Integers are note_to_index() values (C-1 = 0); notes may be C-0 to B-9.
+            return note + 12 if isinstance(note, int) else Song._note_number(note)
+
+        return number(lo) <= number(note_str) <= number(hi)
 
     @staticmethod
     def transpose_note(note_str: str, semitones: int) -> str:
         """
-        Transposes a note string by the given number of semitones.
+        Transposes a note string by the given number of semitones, within ``C-0`` to ``B-9``.
+
+        Empty cells and ``off`` / ``cut`` / ``fade`` are returned unchanged.
+        Whether a format's cells hold the result is checked when it is written
+        (``set_note``); :meth:`transpose` keeps notes in the format's range.
+
+        :raises IndexError: The result is outside ``C-0`` to ``B-9``.
         """
         if note_str in ('', 'off', 'cut', 'fade'):
             return note_str  # empty cells and note off / cut / fade have no pitch
-        new_index = Song.note_to_index(note_str) + semitones
-        return Song.index_to_note(new_index)
+        new_number = Song._note_number(note_str) + semitones
+        if not 0 <= new_number < 120:
+            raise IndexError(f"Transposing {note_str} by {semitones} semitones leaves the note range C-0 to B-9.")
+        return f"{Song.PERIOD_SEQ[new_number % 12]}{new_number // 12}"
+
+    @staticmethod
+    def _note_number(note: str) -> int:
+        """``octave * 12 + semitone`` of a note from ``C-0`` (0) to ``B-9`` (119)."""
+        text = note.strip().upper() if isinstance(note, str) else ''
+        if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ or not text[2].isdigit():
+            raise ValueError(f"Invalid note {note!r} (expected C-0 to B-9, e.g. 'C-4' or 'F#3').")
+        return Song.PERIOD_SEQ.index(text[:2]) + 12 * int(text[2])
 
     # Effect helpers
     #
