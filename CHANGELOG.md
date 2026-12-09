@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `Song.diff()`'s comparison engine lives in `nodmod/_diff.py` (#138); `diff()` and its results are unchanged.
+
 ## [1.1.6] - 2026-12-09
 
 ### Added
