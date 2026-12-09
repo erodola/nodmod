@@ -1,7 +1,7 @@
 """Support for loading, editing, and saving MOD modules: ProTracker's 4 channels, and 1-32 channel variants."""
 
 from __future__ import annotations
-from .song import Song, _encode_name, _user_stacklevel
+from .song import Song, _InvalidNote, _encode_name, _user_stacklevel
 from .types import Sample, Pattern, Note
 import array
 import contextlib
@@ -39,6 +39,10 @@ class MODSong(Song):
     MAX_SAMPLE_BYTES = 2 * 65535  # sample lengths are stored in 16-bit words
     PAL_CLOCK = 7093789.2  # Hz, classic Amiga PAL clock used by ProTracker-style MOD timing and period math.
     NTSC_SR = 8287  # Hz, reference C-5 playback rate from the standard MOD period table.
+    # Sample rates come from the period table and this clock: C-5 (period 428) plays at
+    # _PERIOD_CLOCK / 856 Hz. WAVs are resampled to _C5_RATE. MTM uses the NTSC clock (8363 Hz).
+    _PERIOD_CLOCK = PAL_CLOCK
+    _C5_RATE = NTSC_SR
 
     # OpenMPT period table for Tuning 0, Normal
     PERIOD_TABLE = {
@@ -859,8 +863,8 @@ class MODSong(Song):
         Loads a sample from a WAV file, and stores it at the given sample index.
 
         Stereo audio is mixed to mono and reduced to 8 bits, and the audio is
-        resampled to MOD's C-5 rate (``NTSC_SR``, 8287 Hz) so the note ``C-5``
-        plays it at its original pitch.
+        resampled to the rate ``C-5`` plays samples at (``NTSC_SR``, 8287 Hz; MTM
+        8363 Hz), so the note ``C-5`` plays it at its original pitch.
 
         :param fname: The complete file path to the .wav file.
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
@@ -879,33 +883,40 @@ class MODSong(Song):
             if sample_idx is None:
                 raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
 
-        audio = _wav.resample(_wav.to_mono(_wav.read_wav(fname)), self.NTSC_SR)
-        waveform = _wav.to_array(_wav.to_width(audio, 1))
-        if len(waveform) > self.MAX_SAMPLE_BYTES:
-            raise ValueError(
-                f"{fname!r} is {len(waveform) / self.NTSC_SR:.1f} s long at {self.NTSC_SR} Hz; "
-                f"MOD samples hold at most {self.MAX_SAMPLE_BYTES} bytes "
-                f"({self.MAX_SAMPLE_BYTES / self.NTSC_SR:.1f} s).")
-
-        self.samples[sample_idx - 1] = Sample()  # reset all attributes
-        self.samples[sample_idx - 1].waveform = waveform
+        self.samples[sample_idx - 1] = self._sample_from_wav(fname)  # all other attributes reset
         self._update_n_actual_samples()
 
         return sample_idx, self.samples[sample_idx - 1]
 
+    def _sample_from_wav(self, fname) -> Sample:
+        """A new sample holding a WAV's audio, mono, 8-bit, at the rate ``C-5`` plays samples at."""
+        rate = self._C5_RATE
+        audio = _wav.resample(_wav.to_mono(_wav.read_wav(fname)), rate)
+        waveform = _wav.to_array(_wav.to_width(audio, 1))
+        if len(waveform) > self.MAX_SAMPLE_BYTES:
+            raise ValueError(
+                f"{fname!r} is {len(waveform) / rate:.1f} s long at {rate} Hz; "
+                f"{type(self).__name__.removesuffix('Song')} samples hold at most {self.MAX_SAMPLE_BYTES} bytes "
+                f"({self.MAX_SAMPLE_BYTES / rate:.1f} s).")
+        smp = Sample()
+        smp.waveform = waveform
+        return smp
+
     def _sample_frame_limit(self, is_16bit: bool) -> int | None:
         return self.MAX_SAMPLE_BYTES // (2 if is_16bit else 1)
 
-    def load_sample_from_raw(self, raw_samples: list[float], sample_idx: int | None = None, input_sr: int = NTSC_SR) -> tuple[int, Sample]:
+    def load_sample_from_raw(self, raw_samples: list[float], sample_idx: int | None = None,
+                             input_sr: int | None = None) -> tuple[int, Sample]:
         """
         Loads a sample from a raw list of samples, and stores it at the given sample index.
         The raw samples should be a mono list of normalized float values in the range [-1.0, 1.0].
 
-        If the sample rate is different from NTSC_SR, the samples will be resampled to NTSC_SR.
+        If the sample rate is different from the rate ``C-5`` plays samples at (``NTSC_SR``,
+        8287 Hz; MTM 8363 Hz), the samples are resampled to it.
 
         :param raw_samples: Mono normalized PCM samples in the range [-1.0, 1.0].
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
-        :param input_sr: The sample rate of the input raw samples (default NTSC_SR).
+        :param input_sr: The sample rate of the input raw samples (default: the ``C-5`` rate above).
         :return: A tuple (int, Sample) containing:
                  - the index of the added sample, from 1 to 31
                  - the corresponding sample object
@@ -933,8 +944,10 @@ class MODSong(Song):
             # scale to signed int8 (-128..127)
             pcm_bytes.append(struct.pack('b', int(s * 127))[0])
 
+        if input_sr is None:
+            input_sr = self._C5_RATE
         audio = _wav.WavAudio(list(array.array('b', bytes(pcm_bytes))), 1, 1, input_sr)
-        waveform = _wav.to_array(_wav.resample(audio, self.NTSC_SR))
+        waveform = _wav.to_array(_wav.resample(audio, self._C5_RATE))
         self._check_sample_frames(len(waveform))
 
         self.samples[sample_idx - 1] = Sample()  # reset all attributes
@@ -953,12 +966,20 @@ class MODSong(Song):
         the sample at that pitch.
 
         :param smp: The sample object.
-        :param period: Note text used as the playback reference pitch.
+        :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :return: The effective sample rate in Hz.
+        :raises ValueError: (also a ``KeyError``) ``period`` is not a note of the format.
         """
-        # calculate the base frequency for the reference period.
-        # frequency = PAL_CLOCK / (period * 2)
-        base_freq = MODSong.PAL_CLOCK / (MODSong.INV_PERIOD_TABLE[period] * 2)
+        if period is None:
+            period = "C-5"
+        try:
+            note = self._canonical_note(period)
+            table_period = MODSong.INV_PERIOD_TABLE[note]
+        except (ValueError, TypeError, KeyError):
+            raise _InvalidNote(f"Invalid note {period!r} for a {type(self).__name__} sample "
+                               "(expected a note of the format, e.g. 'C-5').") from None
+        # frequency = clock / (period * 2): PAL for MOD, NTSC for MTM
+        base_freq = self._PERIOD_CLOCK / (table_period * 2)
         
         # account for finetune (-8 to +7, stored as 0-15).
         # finetune shifts the pitch by 1/8 of a semitone per unit
@@ -983,12 +1004,12 @@ class MODSong(Song):
         :param source: A WAV file path, or a sample object of this format (e.g. from another song).
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
-        :param keep_tuning: Keep the tuning (``finetune``; a WAV is resampled to ``NTSC_SR``); ``False`` (default) tunes it to the
+        :param keep_tuning: Keep the tuning (``finetune``; a WAV is resampled to the ``C-5`` rate); ``False`` (default) tunes it to the
             WAV's rate, so the new audio plays at its own pitch.
         """
         target = self.get_sample(sample_idx)
         self._replace_sample_data(target, source, keep_loop, keep_tuning,
-                                  lambda path: MODSong().load_sample(path, 1)[1])
+                                  self._sample_from_wav)
         self._update_n_actual_samples()
 
     def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False):
@@ -1123,7 +1144,7 @@ class MODSong(Song):
         smp.validate_loop()
 
 
-    def get_sample_duration(self, sample_idx: int, period: str = "C-5") -> float:
+    def get_sample_duration(self, sample_idx: int, period: str | None = "C-5") -> float:
         """
         Return the playback duration of a MOD sample in seconds.
 
@@ -1131,8 +1152,10 @@ class MODSong(Song):
         produce a different result for a different reference note or finetune.
 
         :param sample_idx: The sample index to query, 1 to 31.
-        :param period: Note text used as the playback reference pitch.
+        :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :return: The sample duration in seconds.
+        :raises ValueError: The sample is empty, or ``period`` is not a note of the
+            format (that error is also a ``KeyError``, as before).
         """
         if sample_idx <= 0 or sample_idx > self.SAMPLES:
             raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
@@ -1147,7 +1170,7 @@ class MODSong(Song):
 
         return duration
 
-    def save_sample(self, sample_idx: int, fname: str, period: str = "C-5", force_sample_rate: int = None):
+    def save_sample(self, sample_idx: int, fname: str, period: str | None = "C-5", force_sample_rate: int = None):
         """
         Save one MOD sample as a WAV file.
 
@@ -1157,7 +1180,7 @@ class MODSong(Song):
 
         :param sample_idx: The sample index to save, 1 to 31.
         :param fname: The complete file path to the output .wav file.
-        :param period: Note text used as the playback reference pitch.
+        :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :param force_sample_rate: Optional output WAV rate to resample to.
         :return: None.
         """

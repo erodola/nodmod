@@ -139,7 +139,8 @@ def test_xm_misc(tmp_dir: str) -> None:
 
 def test_xm_pattern_duration_not_implemented() -> None:
     with pytest.warns(DeprecationWarning, match="iter_playback_rows"):
-        assert_raises(NotImplementedError, XMSong().get_pattern_duration, 0)   # deprecated stub (#108)
+        with pytest.raises(NotImplementedError, match="sequence_idx == i"):   # the hint, even with warnings hidden
+            XMSong().get_pattern_duration(0)                                  # deprecated stub (#108)
 
 
 def test_xm_save_uses_live_instrument_count(tmp_dir: str) -> None:
@@ -265,6 +266,13 @@ def test_xm_restart_position_alias() -> None:
     assert_true(song.restart_position == 1, "raw keyword accepted")
     assert_raises(IndexError, song.set_restart_position, 2)
     assert_raises(TypeError, song.set_restart_position, "1")
+
+    # A stored position past the order list (orders removed later) plays from order 0.
+    song.set_sequence([0])
+    assert_true(song.song_restart == 1 and song.get_restart_position(raw=True) == 1, "stored value kept")
+    assert_true(song.get_restart_position() == 0 and song.restart_position == 0, "played restart")
+    assert_true(song.get_song_info()["restart_position"] == 0, "song info reports the played restart")
+    song.restart_position = song.restart_position                        # what the getter returns is settable
 
 
 if __name__ == "__main__":

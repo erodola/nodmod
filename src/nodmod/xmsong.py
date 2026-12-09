@@ -115,7 +115,11 @@ class XMSong(InstrumentMemoryMixin, Song):
         return [smp for inst in self.instruments for smp in inst.samples]
 
     def _view_restart_position(self) -> int | None:
-        return self.song_restart
+        return self._played_restart()
+
+    def _played_restart(self) -> int:
+        """The order playback restarts at: ``song_restart``, or 0 when that is past the order list."""
+        return self.song_restart if 0 <= self.song_restart < len(self.pattern_seq) else 0
 
     def _tracker_text(self) -> str:
         return self.tracker_name.rstrip(' \x00')
@@ -162,20 +166,22 @@ class XMSong(InstrumentMemoryMixin, Song):
 
     @property
     def restart_position(self) -> int:
-        """Order position the song restarts from when it loops."""
-        return self.song_restart
+        """Order position the song restarts from when it loops (0 when the stored one is past the order list)."""
+        return self._played_restart()
 
     @restart_position.setter
-    def restart_position(self, value: int) -> None:
+    def restart_position(self, value: int | None) -> None:
         self.set_restart_position(value)
 
     def get_restart_position(self, raw: bool = False) -> int:
-        """Return the order position the song restarts from (as in the other formats).
+        """Return the order position the song restarts from when it loops.
 
-        XM stores the position itself, so ``raw`` changes nothing; it is accepted
-        for the same call as ``MODSong.get_restart_position``.
+        A stored position past the end of the order list (after orders were
+        removed, or as a file stores it) restarts at 0, which this returns;
+        ``raw=True`` returns the stored ``song_restart`` instead, as
+        ``MODSong.get_restart_position(raw=True)`` returns the stored byte.
         """
-        return self.song_restart
+        return self.song_restart if raw else self._played_restart()
 
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set the XM restart position used when the order list loops.
@@ -184,6 +190,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             ``None`` restarts at order 0 (an XM always stores a position).
         :param raw: Accepted for the same call as ``MODSong.set_restart_position``;
             XM stores the position itself.
+        :raises TypeError: The position is not an int (or None).
         :raises IndexError: The position is outside the order list.
         """
         if position is None:
@@ -196,8 +203,8 @@ class XMSong(InstrumentMemoryMixin, Song):
             )
         self.song_restart = position
 
-    def set_song_restart(self, song_restart_position: int) -> None:
-        """Set the XM restart position used when the order list loops.
+    def set_song_restart(self, song_restart_position: int | None) -> None:
+        """Set the XM restart position used when the order list loops (as :meth:`set_restart_position`).
 
         :param song_restart_position: 0-based sequence position used as the restart point.
         """
@@ -1854,14 +1861,15 @@ class XMSong(InstrumentMemoryMixin, Song):
         smp = self.get_sample(inst_idx, sample_idx)
         return self._rate_for_tuning(smp.relative_note, smp.finetune)
 
-    def get_sample_duration(self, inst_idx: int, sample_idx: int, period: str = "C-5") -> float:
+    def get_sample_duration(self, inst_idx: int, sample_idx: int, period: str | None = "C-5") -> float:
         """Return how long an instrument's sample plays, in seconds, at the note ``period``.
 
-        ``C-5`` plays it at the rate its relative note and finetune give (what
-        :meth:`get_sample_rate` reports, there rounded to whole Hz); other notes
-        are scaled by equal temperament. Loops are not counted.
+        ``C-5`` (also ``None``) plays it at the rate its relative note and finetune
+        give (what :meth:`get_sample_rate` reports, there rounded to whole Hz);
+        other notes are scaled by equal temperament. Loops are not counted.
+        Players cap very high pitches, so extreme notes play longer than this.
 
-        :raises ValueError: The sample has no data.
+        :raises ValueError: The sample has no data, or ``period`` is not an XM note (``C-1`` to ``B-8``).
         """
         smp = self.get_sample(inst_idx, sample_idx)
         rate = self.BASE_RATE * 2 ** ((smp.relative_note + smp.finetune / 128) / 12)
@@ -2432,15 +2440,11 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         and :meth:`timestamp` / :meth:`get_song_duration` give the song's timing.
         """
-        warnings.warn(
-            "XMSong.get_pattern_duration() was never implemented and is deprecated (removal in 2.0); "
-            "use iter_playback_rows(): sum(r.end_sec - r.start_sec for r in song.iter_playback_rows() "
-            "if r.sequence_idx == i).",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        raise NotImplementedError("XMSong.get_pattern_duration() is not implemented; use iter_playback_rows() "
-                                  "(see its DeprecationWarning).")
+        hint = ("use iter_playback_rows(): sum(r.end_sec - r.start_sec for r in song.iter_playback_rows() "
+                "if r.sequence_idx == i).")
+        warnings.warn("XMSong.get_pattern_duration() was never implemented and is deprecated (removal in 2.0); "
+                      + hint, DeprecationWarning, stacklevel=2)
+        raise NotImplementedError("XMSong.get_pattern_duration() is not implemented; " + hint)
 
 
 def _decode_xm_sample(raw: bytes, length: int, is_16bit: bool) -> list[array.array]:

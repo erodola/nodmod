@@ -65,6 +65,9 @@ def _read_u16(data: bytes, pos: int) -> int:
 class STXSong(STMSong):
     """A Scream Tracker Music Interface Kit module (``.stx``). See the module docstring."""
 
+    _played_rate = S3MSong._played_rate    # OpenMPT plays STX rates as S3M ones (1024 Hz floor)
+    _S3M_LOOP_RULES = True                 # and STX loops as S3M ones
+
     MAX_SAMPLES = 96
     _CELL_INSTRUMENT_MAX = 255
     _STORES_SAMPLE_FILENAME = True   # S3M's sample headers

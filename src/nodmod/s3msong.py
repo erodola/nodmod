@@ -885,14 +885,13 @@ class S3MSong(InstrumentMemoryMixin, Song):
         if dst_sample_idx is not None and (dst_sample_idx <= 0 or dst_sample_idx > self.MAX_SAMPLES):
             raise IndexError(f"Invalid destination sample index {dst_sample_idx} (expected 1-{self.MAX_SAMPLES}).")
         if dst_sample_idx is None:
-            for idx, sample in enumerate(self.samples, start=1):
-                if len(sample.waveform) == 0:
-                    dst_sample_idx = idx
-                    break
+            dst_sample_idx = next((idx for idx, sample in enumerate(self.samples, start=1)
+                                   if self._slot_is_free(sample)), None)
             if dst_sample_idx is None:
                 raise ValueError("Couldn't find an empty slot for the new sample.")
         self.samples[dst_sample_idx - 1] = copy.deepcopy(src.get_sample(src_sample_idx))
         self._update_n_actual_samples()
+        self._on_mutation()
         return dst_sample_idx
 
     def set_n_channels(self, n: int) -> None:
@@ -945,9 +944,14 @@ class S3MSong(InstrumentMemoryMixin, Song):
             self.get_sample(sample_idx)
             return sample_idx
         for idx, sample in enumerate(self.samples, start=1):
-            if len(sample.waveform) == 0 and sample.instrument_type in (0, 1):
+            if self._slot_is_free(sample):
                 return idx
         raise ValueError(f"All {self.MAX_SAMPLES} sample slots are used.")
+
+    @staticmethod
+    def _slot_is_free(sample: S3MSample) -> bool:
+        """An empty slot that is not an Adlib instrument (which has no waveform)."""
+        return len(sample.waveform) == 0 and sample.instrument_type in (0, 1)
 
     def _sample_changed(self, sample) -> None:
         # The loop, stereo and 16-bit bits of ``flags`` follow the sample, as save() writes them.
@@ -1039,7 +1043,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         return self._store_sample(sample, sample_idx)
 
     def save_sample(self, sample_idx: int, fname: str) -> None:
-        """Write a sample to a mono WAV file at its ``c2spd`` (the rate of the note C-4)."""
+        """Write a sample to a mono WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz)."""
         smp = self.get_sample(sample_idx)
         if len(smp.waveform) == 0:
             raise ValueError(f"Sample {sample_idx} has no waveform data.")
@@ -1053,7 +1057,7 @@ class S3MSong(InstrumentMemoryMixin, Song):
         with wave.open(fname, 'wb') as wav:
             wav.setnchannels(1)
             wav.setsampwidth(2 if smp.is_16bit else 1)
-            wav.setframerate(max(1, smp.c2spd))
+            wav.setframerate(smp.c2spd if smp.c2spd > 0 else 8363)   # a rate of 0 plays at 8363 Hz
             wav.writeframes(data)
 
     _SAMPLE_TUNING_FIELDS = ('c2spd',)
@@ -1160,27 +1164,55 @@ class S3MSong(InstrumentMemoryMixin, Song):
 
     _RATE_NOTE = 'C-4'   # the note get_sample_rate() refers to (STM/STX: C-2, 669: C-5)
 
+    def _played_rate(self, smp: S3MSample, sample_idx: int) -> int:
+        """The rate the reference note plays a sample at, as OpenMPT plays S3M (and STX):
+        a rate of 0 as 8363 Hz, and rates under 1024 Hz at 1024 Hz."""
+        rate = self._stored_rate(smp, sample_idx)
+        return 8363 if rate == 0 else max(rate, 1024)
+
+    @staticmethod
+    def _stored_rate(smp: S3MSample, sample_idx: int) -> int:
+        if smp.c2spd < 0:
+            raise ValueError(f"Sample {sample_idx} has a negative rate ({smp.c2spd}).")
+        return smp.c2spd
+
     def get_sample_duration(self, sample_idx: int, period: str | None = None) -> float:
         """Return how long a sample plays, in seconds, at the note ``period``.
 
         The default is the note :meth:`get_sample_rate` refers to (``C-4`` in S3M,
         ``C-2`` in STM and STX, ``C-5`` in 669), which plays the sample at that
-        rate (a rate of 0 counts as 8363 Hz, as it is saved); other notes are
-        scaled by equal temperament. Loops are not counted.
+        rate as OpenMPT plays it: a rate of 0 as 8363 Hz, and in S3M and STX rates
+        under 1024 Hz at 1024 Hz (669 always plays at 8363 Hz). Other notes are
+        scaled by equal temperament. Loops are not counted. Players cap very high
+        pitches, so extreme notes play longer than this.
 
-        :raises ValueError: The sample has no data (Adlib instruments have none).
+        :raises ValueError: The sample has no data (Adlib instruments have none), its
+            rate is negative, or ``period`` is not a note of the format.
         """
         smp = self.get_sample(sample_idx)
-        reference = self._RATE_NOTE
-        return self._sample_seconds(smp, f"Sample {sample_idx}", smp.c2spd or 8363,
-                                    reference if period is None else period, reference)
+        return self._sample_seconds(smp, f"Sample {sample_idx}", self._played_rate(smp, sample_idx),
+                                    period, self._RATE_NOTE)
 
     def copy_samples_from(self, src: 'S3MSong', src_sample_indices: list[int]) -> list[int]:
-        """Copy several samples from another song of the same format into the first empty slots.
+        """Copy several samples from another song of the same format into the first free slots.
+
+        Free slots are empty and not Adlib instruments. Nothing is copied unless every
+        source sample has data (or is an Adlib instrument) and there are enough free slots.
 
         :return: The destination 1-based sample indices, in copy order.
         """
-        return [self.copy_sample_from(src, idx, None) for idx in src_sample_indices]
+        self._check_same_format(src, 'copy_samples_from')
+        for idx in src_sample_indices:
+            smp = src.get_sample(idx)
+            if smp._frame_count() == 0 and not smp.is_adlib:
+                raise ValueError(f"Source sample {idx} is empty: nothing to copy.")
+        free = [idx for idx, smp in enumerate(self.samples, start=1) if self._slot_is_free(smp)]
+        if len(free) < len(src_sample_indices):
+            raise ValueError(f"{len(src_sample_indices)} samples to copy, but only {len(free)} free slots.")
+        targets = free[:len(src_sample_indices)]
+        for idx, target in zip(src_sample_indices, targets):
+            self.copy_sample_from(src, idx, target)
+        return targets
 
     def keep_sample(self, sample_idx: int) -> None:
         """Empty every sample slot but ``sample_idx`` (which keeps its number).
@@ -1194,20 +1226,31 @@ class S3MSong(InstrumentMemoryMixin, Song):
         self._update_n_actual_samples()
         self._on_mutation()
 
+    # Loops: a loop is on when its length is above 0. S3M and STX players (OpenMPT) do not play
+    # a loop that ends before frame 2, and play one starting past the end of the sample on its
+    # last frame; STM and 669 play the first, and save the second as no loop.
+    _S3M_LOOP_RULES = True
+
     def validate_sample_loop(self, sample_idx: int) -> None:
         """Raise ValueError if a sample's loop is on (length > 0) and does not fit inside the sample.
 
-        A loop that is off (length 0) is valid whatever its start, which files keep.
-        Adlib instruments have no loop.
+        In S3M and STX a loop that ends before frame 2 is refused too: players do not
+        play it. A loop that is off (length 0) is valid whatever its start, which
+        files keep. Adlib instruments have no loop.
         """
         smp = self.get_sample(sample_idx)
         if smp.is_adlib:
             return
-        if smp.repeat_point < 0 or smp.repeat_len < 0:
-            raise ValueError(f"Loop {smp.repeat_point}+{smp.repeat_len} cannot be negative.")
-        if smp.repeat_len > 0 and smp.repeat_point + smp.repeat_len > smp._frame_count():
-            raise ValueError(f"Loop end {smp.repeat_point + smp.repeat_len} exceeds sample length "
-                             f"{smp._frame_count()}.")
+        start, length = smp.repeat_point, smp.repeat_len
+        if start < 0 or length < 0:
+            raise ValueError(f"Loop {start}+{length} cannot be negative.")
+        if length == 0:
+            return
+        frames = smp._frame_count()
+        if start + length > frames:
+            raise ValueError(f"Loop end {start + length} exceeds sample length {frames}.")
+        if self._S3M_LOOP_RULES and start + length < 2:
+            raise ValueError(f"Loop {start}+{length} ends before frame 2, so it does not play.")
 
     def validate_samples(self) -> None:
         """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
@@ -1218,10 +1261,12 @@ class S3MSong(InstrumentMemoryMixin, Song):
                 raise ValueError(f"Sample {idx}: {exc}") from exc
 
     def sanitize_samples(self, *, mode: str = "coerce") -> None:
-        """Make every sample's loop fit inside the sample (S3M's rules, see :meth:`validate_sample_loop`).
+        """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
 
-        Negative values become 0, a loop starting past the end is turned off, and
-        one running past the end is shortened to end there.
+        Negative values become 0 and a loop running past the end is shortened to end
+        there. A loop starting past the end plays its last frame in S3M and STX, so
+        it becomes that 1-frame loop (STM and 669: it is turned off, as they save it);
+        in S3M and STX a loop ending before frame 2 is turned off, as it does not play.
         """
         if mode != "coerce":
             raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
@@ -1233,9 +1278,11 @@ class S3MSong(InstrumentMemoryMixin, Song):
             start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
             if length > 0:
                 if start >= frames:
-                    start, length = 0, 0
+                    start, length = (frames - 1, 1) if self._S3M_LOOP_RULES and frames else (0, 0)
                 else:
                     length = min(length, frames - start)
+                if self._S3M_LOOP_RULES and start + length < 2:
+                    start, length = 0, 0
             if (start, length) != (smp.repeat_point, smp.repeat_len):
                 smp.repeat_point, smp.repeat_len = start, length
                 self._sample_changed(smp)

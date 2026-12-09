@@ -7,10 +7,17 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - `XMSong.set_sample_loop()` takes the loop type as a name (`'none'`, `'forward'`, `'pingpong'` or `'bidi'`, any case) as well as `Sample.LOOP_*`, and defaults to a forward loop, like `ITSong` (#110). Contributed in #122 by @dinsesh-builds.
-- `XMSong.restart_position`, `get_restart_position()` and `set_restart_position()`, the same calls as in the other formats (#109; `set_song_restart` still works). `None` restarts at order 0, and an order position outside the list raises `IndexError` as before. Contributed in #123 by @dinsesh-builds.
+- `XMSong.restart_position`, `get_restart_position()` and `set_restart_position()`, the calls `MODSong` (and MTM, 669, DIGI, OKT) has (#109; `set_song_restart` still works). `None` restarts at order 0; an order position outside the list raises `IndexError` as before (MOD raises `ValueError`), and a position that is not an int raises `TypeError` (in `set_song_restart` too). A stored position past the end of the order list (after orders were removed) restarts at 0, as playback does: the getters and `view()` report 0, and `get_restart_position(raw=True)` the stored value. XM's `get_song_info()` gains a `restart_position` key. Contributed in #123 by @dinsesh-builds.
 - XM sample views from `iter_samples()` carry `instrument_idx` and `instrument_sample_idx`, the pair `get_sample()` takes; `sample_idx` is still the flattened index (#105). Other formats leave them `None`. Contributed in #127 by @dinsesh-builds.
-- `get_sample_duration()` in XM, S3M (and STM, STX, 669) and IT, as in MOD (#135): how long a sample plays, in seconds, at a note, by default the note `get_sample_rate()` refers to (`C-5`; S3M `C-4`, STM and STX `C-2`). Other notes are scaled by equal temperament, loops are not counted, pending sample data is not decoded, and a stored rate of 0 counts as 8363 Hz. XM: `get_sample_duration(inst_idx, sample_idx, period='C-5')`.
-- S3M (and STM, STX, 669) sample-bank helpers, as in MOD (#135): `copy_samples_from`, `keep_sample`, `validate_sample_loop`, `validate_samples` and `sanitize_samples`. They follow S3M's loop rules rather than MOD's: a loop is on when its length is above 0 (a 1-frame loop is valid), the start an off loop keeps from the file is left alone, and Adlib instruments are skipped.
+- `get_sample_duration()` in XM, S3M (and STM, STX, 669) and IT, as in MOD (#135): how long a sample plays, in seconds, at a note, by default the note `get_sample_rate()` refers to (`C-5`; S3M `C-4`, STM and STX `C-2`). Rates are taken as OpenMPT plays them: a stored rate of 0 as 8363 Hz, and S3M and STX rates under 1024 Hz at 1024 Hz, IT rates under 256 Hz at 256 Hz; a negative rate raises `ValueError`. Other notes are scaled by equal temperament (OpenMPT's periods are within 0.3%; durations match openmpt123's renders), loops are not counted, and pending sample data is not decoded. `period=None` means the default note in every format, and a note outside the format's range raises `ValueError`. Players cap very high pitches, so extreme notes play longer than this. XM: `get_sample_duration(inst_idx, sample_idx, period='C-5')`. The issue's `sample_rate=` override is not included: `frames / rate` gives that.
+- S3M (and STM, STX, 669) sample-bank helpers, as in MOD (#135): `copy_samples_from`, `keep_sample`, `validate_sample_loop`, `validate_samples` and `sanitize_samples`. They follow these formats' loop rules rather than MOD's: a loop is on when its length is above 0, the start an off loop keeps from the file is left alone, and Adlib instruments are skipped (and never taken as free slots). In S3M and STX, as OpenMPT plays them, a loop ending before frame 2 does not play, so validation refuses it and sanitizing turns it off, and a loop starting past the end plays the last frame, which sanitizing keeps as a 1-frame loop there; STM and 669 play the first and save the second as no loop. Sanitizing leaves how every sample plays unchanged. `copy_samples_from` copies nothing unless every source sample has data and there are enough free slots.
+
+### Fixed
+
+- MTM samples play `C-5` at 8363 Hz, as OpenMPT (and MultiTracker) plays them, not MOD's 8287 Hz: `get_sample_duration()` was 0.9% long, `load_sample()` and `replace_sample()` resampled WAVs to 8287 Hz (so they played 0.9% sharp), and `save_sample()` wrote WAVs at MOD's rate. `MTMSong.load_sample_from_raw()` now defaults to 8363 Hz too.
+- MOD (and MTM, DIGI, OKT) `get_sample_duration()` and `save_sample()` accept `period=None` (`C-5`) and lower case, and refuse a note outside the format with a `ValueError` that is still a `KeyError`, as before.
+- `S3MSong.copy_sample_from()` no longer overwrites an Adlib instrument when it looks for an empty slot.
+- `S3MSong`, `STMSong` and `ITSong.save_sample()` write a sample whose stored rate is 0 at 8363 Hz, the rate it plays at, not 1 Hz.
 
 ### Changed
 
@@ -18,7 +25,7 @@ All notable changes to this project will be documented in this file.
 
 ### Deprecated
 
-- `XMSong.get_pattern_duration()`, which was never implemented and only raised `NotImplementedError`, now also issues a `DeprecationWarning` and will be removed in 2.0 (#108). The time an order position plays comes from `iter_playback_rows()`: `sum(r.end_sec - r.start_sec for r in song.iter_playback_rows() if r.sequence_idx == i)`.
+- `XMSong.get_pattern_duration()`, which was never implemented and only raised `NotImplementedError`, now also issues a `DeprecationWarning` and will be removed in 2.0 (#108). The time an order position plays comes from `iter_playback_rows()`: `sum(r.end_sec - r.start_sec for r in song.iter_playback_rows() if r.sequence_idx == i)`, which the error message gives too (the warning is hidden by Python's default filters outside `__main__` and test runs).
 
 ## [1.1.5] - 2026-12-09
 
