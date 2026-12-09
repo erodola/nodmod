@@ -41,6 +41,7 @@ class MODSong(Song):
     _EFFECT_LETTERS = '0123456789ABCDEF'
     _EFFECT_EXAMPLE = 'F06'
     _CELL_INSTRUMENT_MAX = 31
+    _SAVES_FORMAT_TAG = True   # format_tag follows the channel count, as save() writes it
     _CELL_INSTRUMENT_KIND = 'sample'
 
 
@@ -574,6 +575,12 @@ class MODSong(Song):
 
                 self.patterns.append(pat)
 
+            region = data[1084:1084 + n_unique_patterns * pattern_bytes]
+            if any(b & 0xE0 for b in region[0::4]):
+                self.load_warnings.append(
+                    "Some cells set the unused top bits of the sample number (damaged data?); "
+                    "they are ignored, as OpenMPT does, and not saved.")
+
         if metadata_from_filename:
             self.artist, self.songname = Song.artist_songname_from_filename(fname)
 
@@ -903,6 +910,9 @@ class MODSong(Song):
 
         return sample_idx, self.samples[sample_idx - 1]
 
+    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
+        return self.MAX_SAMPLE_BYTES // (2 if is_16bit else 1)
+
     def load_sample_from_raw(self, raw_samples: list[float], sample_idx: int | None = None, input_sr: int = NTSC_SR) -> tuple[int, Sample]:
         """
         Loads a sample from a raw list of samples, and stores it at the given sample index.
@@ -928,8 +938,6 @@ class MODSong(Song):
             if sample_idx is None:
                 raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
 
-        self.samples[sample_idx - 1] = Sample()  # reset all attributes
-
         # convert floats to signed 8-bit PCM bytes
         pcm_bytes = bytearray()
         for s in raw_samples:
@@ -951,8 +959,11 @@ class MODSong(Song):
             channels=1
         )
         audio = audio.set_frame_rate(self.NTSC_SR)
+        waveform = audio.get_array_of_samples()
+        self._check_sample_frames(len(waveform))
 
-        self.samples[sample_idx - 1].waveform = audio.get_array_of_samples()
+        self.samples[sample_idx - 1] = Sample()  # reset all attributes
+        self.samples[sample_idx - 1].waveform = waveform
         self._update_n_actual_samples()
 
         return sample_idx, self.samples[sample_idx - 1]
@@ -1743,6 +1754,8 @@ class MODSong(Song):
                 pat.data.append([Note() for _ in range(pat.n_rows)])
             pat.n_channels += count
         self._n_channels += count
+        if self._SAVES_FORMAT_TAG:
+            self._magic = self._tag_for_save()
         self._on_mutation()
 
     def remove_channel(self, channel: int) -> None:
@@ -1757,6 +1770,8 @@ class MODSong(Song):
             pat.n_channels -= 1
         self._n_channels -= 1
         self._channel_removed(channel)
+        if self._SAVES_FORMAT_TAG:
+            self._magic = self._tag_for_save()
         self._on_mutation()
 
     def set_n_channels(self, n: int) -> None:
@@ -1822,9 +1837,9 @@ class MODSong(Song):
         :param note: A 4-byte note.
         :return: The sample number.
         """
-        u4 = note[0] & 0xF0  # upper 4 bits of sample number
-        l4 = note[2] & 0xF0  # lower 4 bits
-        return u4 | (l4 >> 4)
+        # Bit 4 of the first byte and the high nibble of the third (0-31). The first byte's
+        # top 3 bits are read by no tracker (OpenMPT ignores them too); only damaged files set them.
+        return (note[0] & 0x10) | (note[2] >> 4)
 
     @staticmethod
     def get_effect_from_note(note: bytearray) -> tuple[int, int]:

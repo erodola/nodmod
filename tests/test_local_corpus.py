@@ -2,15 +2,15 @@
 
 The repository only ships a few fixture modules, which is not enough to catch
 problems such as playback-simulation hangs that only real songs trigger. Point
-``NODMOD_CORPUS_DIR`` at a folder (searched recursively) of ``.mod``, ``.xm``,
-``.s3m`` and ``.it`` files to run these checks on every module there:
+``NODMOD_CORPUS_DIR`` at a folder (searched recursively, following links) of
+modules in any format nodmod reads to run these checks on every module there:
 
     NODMOD_CORPUS_DIR=~/modules pytest tests/test_local_corpus.py
 
 Without the variable every test is skipped, so CI is unaffected. Modules the
-library rejects as unsupported (``NotImplementedError``, e.g. Adlib S3M or
-packed samples) are skipped with the loader's reason. When ``openmpt123``
-(libopenmpt) is installed, IT song lengths are also checked against it.
+library rejects as unsupported (``NotImplementedError``, e.g. IT ADPCM samples)
+are skipped with the loader's reason. When ``openmpt123`` (libopenmpt) is
+installed, every song's length is also checked against it.
 """
 from __future__ import annotations
 
@@ -22,11 +22,11 @@ from pathlib import Path
 
 import pytest
 
-from nodmod import ITSong, MODSong, S3MSong, XMSong, load_song
+from nodmod import ITSong, MODSong, S3MSong, Song, XMSong, load_song
 from .test_helpers import assert_true, compare_it_songs, compare_mod_songs, compare_s3m_songs, compare_xm_songs
 
 CORPUS_DIR = os.environ.get("NODMOD_CORPUS_DIR", "")
-EXTENSIONS = {".mod", ".xm", ".s3m", ".it"}
+EXTENSIONS = {".mod", ".xm", ".s3m", ".it", ".stm", ".stx", ".mtm", ".669", ".digi", ".okt", ".okta"}
 TIMEOUT_S = float(os.environ.get("NODMOD_CORPUS_TIMEOUT", "30"))
 
 
@@ -34,7 +34,8 @@ def _corpus_files() -> list[Path]:
     if not CORPUS_DIR:
         return []
     root = Path(CORPUS_DIR).expanduser()
-    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in EXTENSIONS)
+    return sorted(Path(folder) / name for folder, _, names in os.walk(root, followlinks=True)
+                  for name in names if Path(name).suffix.lower() in EXTENSIONS)
 
 
 FILES = _corpus_files()
@@ -106,12 +107,14 @@ def test_corpus_playback_terminates_and_duration_matches(path: Path) -> None:
     assert_true(abs(info["duration_seconds"] - duration) < 1e-6, "get_song_info duration mismatch")
 
 
-IT_FILES = [p for p in FILES if p.suffix.lower() == ".it"]
+def _openmpt_tick(bpm: float) -> float:
+    """A tick as OpenMPT plays it: whole samples at 48 kHz (tempos have 1/10000 BPM steps, for STM's)."""
+    return (48000 * 50000 // (round(bpm * 10000) * 2)) / 48000
 
 
-@pytest.mark.parametrize("path", IT_FILES, ids=[str(p.name) for p in IT_FILES])
-def test_corpus_it_duration_matches_openmpt(path: Path, monkeypatch) -> None:
-    """IT song length matches ``openmpt123 --info`` (skipped when openmpt123 is not installed).
+@pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
+def test_corpus_duration_matches_openmpt(path: Path, monkeypatch) -> None:
+    """The song length matches ``openmpt123 --info`` (skipped when openmpt123 is not installed).
 
     OpenMPT reports the length with whole-sample ticks at 48 kHz and times
     tempo-slide rows at their final tempo, so both are mimicked here.
@@ -119,8 +122,8 @@ def test_corpus_it_duration_matches_openmpt(path: Path, monkeypatch) -> None:
     reference = _openmpt_duration(path)
     if reference is None:
         pytest.skip("openmpt123 is not installed")
-    monkeypatch.setattr(ITSong, "get_tick_duration", staticmethod(lambda bpm: (120000 // bpm) / 48000))
-    monkeypatch.setattr(ITSong, "_SLIDE_TEMPO_PER_TICK", False)
+    monkeypatch.setattr(Song, "get_tick_duration", staticmethod(_openmpt_tick))
+    monkeypatch.setattr(Song, "_SLIDE_TEMPO_PER_TICK", False)
     duration = _with_timeout(_load(path).get_song_duration, "get_song_duration()")
     assert_true(abs(duration - reference) < 0.0015, f"duration {duration:.3f} s, openmpt123 reports {reference:.3f} s")
 
@@ -139,6 +142,8 @@ def test_corpus_save_reload_preserves_music(path: Path, tmp_path: Path) -> None:
         compare_s3m_songs(song, reloaded)
     elif isinstance(song, ITSong):
         compare_it_songs(song, reloaded)
+    differences = reloaded.diff(song)
+    assert_true(differences == [], f"save and reload changed: {differences[:3]}")
     # nodmod writes one canonical layout, so re-saving its own output must not change a byte.
     again = tmp_path / f"roundtrip-again{path.suffix.lower()}"
     reloaded.save(str(again), verbose=False)

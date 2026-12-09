@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- IT and XM files saved by OpenMPT keep the data it stores after the samples (#112): its instrument and song properties (`XTPM` / `STPM`, which hold the playback-compatibility settings), and in XM also the song message, MIDI configuration, pattern and channel names and plugin settings. nodmod used to drop them, so a re-saved file could play differently in OpenMPT (one IT file went from 30:03 to 19:09). The data is saved back as stored; if the instrument count changes, the per-instrument properties are dropped with a warning, and OpenMPT's channel count follows added or removed channels. Other data after an IT file's samples is reported in `load_warnings`. All 528 IT files of the test corpus keep their OpenMPT length and subsong count when re-saved. So do all 336 XM files.
+- MTM, DIGI, OKT and STX files whose bytes 1080-1083 happen to read like a MOD tag (in a sample name, say) load as what they are (#114). The MOD tag used to be checked first, so such a file loaded as a `MODSong` full of garbage.
+- XM, IT, MTM and DIGI samples whose stored length runs far past the end of a damaged file load only the data the file holds, as OpenMPT does (#113): a sample over 0x40000 frames is cut to the frames present (an IT-compressed one to 8 frames a byte), with a `load_warnings` entry. A 4-byte corruption could make nodmod allocate gigabytes, take minutes to load, and save a 4 GB file. Shorter samples still keep their length, the missing part silent, as in OpenMPT. No file of the test corpus is affected.
+- Limits and derived fields are handled at the edit, not at `save()` (#115): STM samples over 65,535 frames and MOD samples over 131,070 bytes are refused by `set_sample_pcm`, `replace_sample` and `load_sample_from_raw` (the slot is left as it was); an S3M/STX sample's `flags` follow its loop when `set_sample_pcm`, `replace_sample` or `set_sample_loop` changes it; `load_sample` leaves `filename` empty in STM and 669, which cannot store it; a MOD's `format_tag` follows `add_channel` / `remove_channel`. So `diff` finds nothing after a save and reload.
+- MOD cell sample numbers are read as OpenMPT reads them (#115): the first byte's top 3 bits, which only damaged files set, are ignored (with a `load_warnings` entry). Such files loaded sample numbers up to 255 and could not be saved.
+- NumPy (#115): `set_sample_pcm` takes a list of NumPy `int8` scalars (it raised `OverflowError`); `to_numpy(dtype=...)` returns the float type asked for, and refuses an integer type with `normalized=True` (it ignored the dtype).
+- `EnvelopePoint` has a `repr`, so diffs of envelopes are readable (#115).
+- STM, STX and 669 channels can be muted (#116): `set_channel_enabled` keeps the mute in memory, as in MOD and MTM (the formats store none), and `render()` honours it. They raised `NotImplementedError`. OKT's `set_volume_slide` writes `V5x` / `V4x` (it raised `NotImplementedError`).
+- MTM, DIGI and OKT take MOD's `save(validate_samples=...)` and `load(metadata_from_filename=...)` (#117). `save` silently ignored any keyword, `validate_samples` included, and now refuses unknown ones as the other formats do; `load` raised `TypeError`. OKT stores no title, so the file name gives only its artist.
+- XM timing with an empty order list follows OpenMPT (#120): pattern 0 plays, as in FastTracker 2, unless the header shows a tracker that allows an empty song (OpenMPT, an FT2 clone, a newer ModPlug), when nothing plays. It always played pattern 0. The song and tracker name fields are saved as loaded while their text is unchanged, since OpenMPT reads their exact bytes to tell which tracker made a file.
+- IT songs without instruments keep their `compatible_with` value when saved (#119); it was raised to 0x200 (needed only for instruments, which are written in the IT 2.x layout), so 8 such files of the test corpus showed a `diff` after a reload.
+
+### Changed
+
+- The opt-in corpus test (`NODMOD_CORPUS_DIR`) covers every format nodmod reads (#118): for each file, save and reload must leave `diff` empty, re-saving nodmod's output must give the same bytes, and with `openmpt123` installed the song length must match OpenMPT's (it compared IT lengths only). It passes on all 2,379 files of the test corpus (2 refused as unsupported are skipped).
+- README (#119): note ranges and the note that plays a sample at its base rate for every format (STM and STX number octaves as Scream Tracker 2 stores them, so their `C-2` is OpenMPT's `C-5`); muting in every format; what the corpus checks cover.
+
 ## [1.1.3] - 2026-12-08
 
 ### Added

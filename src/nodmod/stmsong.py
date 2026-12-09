@@ -80,6 +80,7 @@ class STMSong(S3MSong):
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNO'   # K-O can be entered in Scream Tracker 2 but do nothing
     _UNNAMED_EFFECTS = False
     _CELL_INSTRUMENT_MAX = 31
+    _STORES_SAMPLE_FILENAME = False
     _EFFECT_EXAMPLE = 'A60'
     GLOBAL_EFFECTS = frozenset({'A', 'B', 'C'})
     _INITIAL_TEMPO_MIN = 0
@@ -130,12 +131,17 @@ class STMSong(S3MSong):
         raise NotImplementedError("STM files have 4 channels.")
 
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
-        raise NotImplementedError("STM files cannot disable a channel.")
+        """Mute (``False``) or unmute a channel, keeping its notes, in memory: STM files store no mute.
+
+        As in MOD (see :meth:`Song.set_channel_enabled`): :meth:`render` leaves the
+        channel's notes out and keeps its speed and jump effects; saving, the
+        timing and the analysis calls still see every note.
+        """
+        Song.set_channel_enabled(self, channel, enabled)
 
     def is_channel_enabled(self, channel: int) -> bool:
-        if not 0 <= channel < 4:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-3).")
-        return True
+        """Return False if the channel is muted (see :meth:`set_channel_enabled`)."""
+        return Song.is_channel_enabled(self, channel)
 
     def _channel_plays_effects(self, channel: int) -> bool:
         return True
@@ -245,6 +251,9 @@ class STMSong(S3MSong):
         return max(value >> 4, 1) if command == 'A' and value else None
 
     # Samples -------------------------------------------------------------------
+
+    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
+        return 0xFFFF
 
     def set_sample_pcm(self, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
         """Replace a sample's data (8-bit: STM stores no 16-bit samples). See :meth:`S3MSong.set_sample_pcm`."""

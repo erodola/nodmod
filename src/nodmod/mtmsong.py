@@ -33,7 +33,7 @@ import sys
 
 from .modsong import MODSong
 from .playback import TimingSetup
-from .song import Song, _encode_name
+from .song import Song, _cut_sample_text, _encode_name, _frames_to_load
 from .types import Note, Pattern, Sample
 
 __all__ = ['MTMSong']
@@ -125,6 +125,7 @@ class MTMSong(MODSong):
 
     _NOTE_OCTAVES = (3, 8)
     _CELL_INSTRUMENT_MAX = 63
+    _SAVES_FORMAT_TAG = False   # no MOD format tag in the file
     SAMPLES = 63
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'EE'})
     MAX_SAMPLE_BYTES = 0xFFFFFFFF
@@ -388,7 +389,7 @@ class MTMSong(MODSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
+    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
         """Load a MultiTracker module."""
         if verbose:
             print(f'Loading {fname}... ', end='', flush=True)
@@ -467,8 +468,13 @@ class MTMSong(MODSong):
         self._extra_samples = []
         for idx, (length, wide) in enumerate(lengths):
             # OpenMPT reads the samples one after another, and none of a sample of 2 bytes or less.
-            raw = bytes(data[pos:pos + length])
+            width = 2 if wide else 1
+            kept = _frames_to_load(length // width, len(data) - pos, width)
+            if kept < length // width:
+                self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept))
+            raw = bytes(data[pos:pos + min(length, kept * width)])
             pos += length
+            length = min(length, kept * width)
             if len(raw) < length:
                 self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; the missing part is silent.")
                 raw += (b'\x00\x80' if wide else b'\x80') * ((length - len(raw)) // (2 if wide else 1))
@@ -476,6 +482,8 @@ class MTMSong(MODSong):
                 self._extra_samples.append((extra_headers[idx - self.SAMPLES], raw))
             elif length:
                 self.samples[idx].waveform = _decode_pcm(raw, wide)
+        if metadata_from_filename:
+            self.artist, self.songname = Song.artist_songname_from_filename(fname)
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -596,7 +604,7 @@ class MTMSong(MODSong):
         return (_encode_name(smp.name, 22)
                 + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, max(0, min(64, smp.volume)), attribute))
 
-    def save(self, fname: str, verbose: bool = False, **_ignored):
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a MultiTracker module.
 
         Each distinct track is stored once. Samples of 2 bytes or less are saved
@@ -604,6 +612,8 @@ class MTMSong(MODSong):
         """
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
         n_channels = self.n_channels
         if not 1 <= n_channels <= 32:
             raise ValueError(f"MTM files have 1-32 channels ({n_channels}).")

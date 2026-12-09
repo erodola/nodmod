@@ -1,4 +1,4 @@
-"""MOD and XM channels can be muted in memory (#77): render leaves them out, save keeps every note."""
+"""Channels of formats with no mute flag are muted in memory (#77, #116): render leaves them out, save keeps every note."""
 from __future__ import annotations
 
 import os
@@ -54,3 +54,29 @@ def test_swap_channels_moves_the_mute(cls) -> None:
     song.set_channel_enabled(0, False)
     song.swap_channels(0, 1)
     assert_true(song.is_channel_enabled(0) and not song.is_channel_enabled(1), "mute follows its channel")
+
+
+@pytest.mark.parametrize("cls", ['STMSong', 'STXSong', 'Composer669Song'])
+def test_fixed_channel_formats_mute_in_memory(cls, tmp_dir: str) -> None:
+    """STM, STX and 669 store no mute either (#116)."""
+    import nodmod
+    song = getattr(nodmod, cls)()
+    song.load_sample_from_raw([0.5, -0.5] * 50, 1)
+    if not song.patterns:
+        song.add_pattern()
+    effect = 'A03' if cls != 'Composer669Song' else ''
+    song.set_note(0, 1, 0, 1, 'C-5', effect)
+    song.set_channel_enabled(1, False)
+    assert_true(not song.is_channel_enabled(1) and song.is_channel_enabled(0), "muted")
+    assert_true(song.get_note(0, 0, 1).period == 'C-5', "notes kept")
+    played = song._render_source()
+    assert_true(played.get_note(0, 0, 1).period == '' and played.get_note(0, 0, 1).effect == effect,
+                "render leaves the notes out, keeps the effects")
+    assert_true(list(song.iter_playback_rows()) == list(played.iter_playback_rows()), "timing unchanged")
+    assert_true(not song.copy().is_channel_enabled(1), "copies keep the mute")
+    song.swap_channels(1, 2)
+    assert_true(song.is_channel_enabled(1) and not song.is_channel_enabled(2), "follows its channel")
+    path = os.path.join(tmp_dir, f"m.{song.file_extension}")
+    song.save(path)
+    assert_true(load_song(path).is_channel_enabled(2), "not stored")
+    assert_raises(IndexError, song.set_channel_enabled, song.n_channels, False)

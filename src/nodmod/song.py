@@ -119,6 +119,27 @@ def _rebuild_order_list(raw: list[int], seq: list[int]) -> list[int]:
     return out + tail
 
 
+_OPENMPT_UNCUT_FRAMES = 0x40000
+
+
+def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int) -> int:
+    """How many of a sample's ``frames`` OpenMPT loads when ``bytes_left`` bytes of the file follow its start.
+
+    Samples of up to 0x40000 frames keep their length, and a part past the end
+    of the file is silent (ProTracker modules rely on this). Longer ones keep
+    only the frames the file holds, so that a damaged length cannot claim
+    gigabytes (OpenMPT's ``SampleIO::ReadSample``).
+    """
+    if frames <= _OPENMPT_UNCUT_FRAMES:
+        return frames
+    return min(frames, -(-max(bytes_left, 0) // bytes_per_frame))
+
+
+def _cut_sample_text(what: str, frames: int, kept: int) -> str:
+    return (f"{what} claims {frames} frames, but the file ends after {kept}; "
+            "only those are loaded, as OpenMPT does.")
+
+
 def _user_stacklevel() -> int:
     """Return the ``warnings.warn`` stacklevel of the first caller outside nodmod (for the caller of this function's caller)."""
     package_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1629,6 +1650,7 @@ class Song(ABC):
         n = len(new.waveform)
         if n == 0:
             raise ValueError("The new sample has no waveform data.")
+        self._check_sample_frames(n, getattr(new, 'is_16bit', False))
         for field in ('waveform', 'waveform_right', 'is_16bit', 'is_stereo'):
             if hasattr(new, field):
                 setattr(target, field, copy.copy(getattr(new, field)))
@@ -1655,7 +1677,11 @@ class Song(ABC):
                 for field in (start_field, len_field, type_field):
                     if hasattr(target, field):
                         setattr(target, field, getattr(new, field, 0))
+        self._sample_changed(target)
         self._on_mutation()
+
+    def _sample_changed(self, sample: Sample) -> None:
+        """Hook: ``sample``'s data or loop was changed (formats with derived sample fields update them)."""
 
     def _get_pcm(self, sample: Sample, normalized: bool, right: bool = False):
         """A copy of a sample's data: ``array('b')`` / ``array('h')``, or floats (see :mod:`nodmod.pcm`)."""
@@ -1665,6 +1691,17 @@ class Song(ABC):
                 raise ValueError("This sample is mono; it has no right channel.")
             data = sample.waveform_right
         return pcm_to_floats(data) if normalized else array.array(data.typecode, data)
+
+    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
+        """The most frames a sample of this format can store, or None when the limit is out of reach."""
+        return None
+
+    def _check_sample_frames(self, n_frames: int, is_16bit: bool = False) -> None:
+        """Refuse sample data the format cannot store, when it is given rather than when saving."""
+        limit = self._sample_frame_limit(is_16bit)
+        if limit is not None and n_frames > limit:
+            raise ValueError(f"The sample has {n_frames} frames; {self.file_extension.upper()} samples "
+                             f"hold at most {limit}.")
 
     def _set_pcm(self, target: Sample, pcm, sample_width: int | None) -> None:
         """Put new sample data into ``target``, keeping its name, volume, tuning and loop (cut to the new length)."""
@@ -2442,14 +2479,14 @@ class Song(ABC):
             raise TypeError(f"{method} needs a {type(self).__name__} source, got {type(src).__name__}: "
                             "samples, instruments and patterns differ between formats.")
 
-    # MOD and XM: channels muted in memory, as the formats have no mute flag (IT and S3M store one).
+    # Channels muted in memory, for formats with no mute flag (IT and S3M store one).
     _muted_channels: frozenset[int] = frozenset()
 
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
         """Mute (``False``) or unmute a channel, keeping its notes.
 
-        MOD and XM files have nowhere to store a mute, so here it lives in
-        memory only: :meth:`render` leaves the channel's notes out (keeping its
+        MOD, XM, MTM, DIGI, OKT, STM, STX and 669 files have nowhere to store
+        a mute, so there it lives in memory only: :meth:`render` leaves the channel's notes out (keeping its
         speed, tempo and jump effects, as a tracker's mute does), while
         :meth:`save`, the timing and the analysis calls still see every note.
         Copies keep the mute. IT and S3M store the mute in the file.

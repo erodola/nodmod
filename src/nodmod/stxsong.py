@@ -67,6 +67,7 @@ class STXSong(STMSong):
 
     MAX_SAMPLES = 96
     _CELL_INSTRUMENT_MAX = 255
+    _STORES_SAMPLE_FILENAME = True   # S3M's sample headers
     _NOTE_OCTAVES = (0, 9)
     _STM_HEADER_FIELDS = ('dos_eof', 'file_type', 'version_major', 'version_minor', '_header_reserved')
 
@@ -98,6 +99,9 @@ class STXSong(STMSong):
         return copy.deepcopy(self)
 
     _DIFF_SKIP = STMSong._DIFF_SKIP | {'sample_type'}
+
+    def _sample_frame_limit(self, is_16bit: bool) -> int | None:
+        return None   # 32-bit lengths, as in S3M
 
     # Axy is always hex ------------------------------------------------------------------
 

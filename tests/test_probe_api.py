@@ -2,6 +2,8 @@ import array
 import os
 import struct
 
+import pytest
+
 from nodmod import MODSong, S3MSong, XMSong, detect_format, probe_file
 from .test_helpers import assert_true
 
@@ -100,3 +102,27 @@ if __name__ == "__main__":
     test_probe_unsupported_mod_magic(tmp_dir)
     test_probe_s3m_adlib(tmp_dir)
     print("OK: test_probe_api.py")
+
+
+@pytest.mark.parametrize('cls', ['MTMSong', 'DIGISong', 'OKTSong', 'STXSong'])
+def test_mod_tag_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
+    """A MOD tag at byte 1080 (in a sample name or sample data) does not hide a signature at the start (#114)."""
+    import nodmod
+    song_cls = getattr(nodmod, cls)
+    song = song_cls()
+    if cls == 'MTMSong':
+        song.load_sample_from_raw([0.5, -0.5] * 600, sample_idx=28)
+        song.set_sample_name(28, 'x' * 15 + 'M.K.')      # sample 28's name covers bytes 1065-1086
+    elif cls == 'STXSong':
+        song.load_sample_from_raw([0.5, -0.5] * 600, 1)
+        song.add_pattern()
+    else:
+        song.load_sample_from_raw([0.5, -0.5] * 600)
+    path = os.path.join(tmp_dir, f"tagged.{song.file_extension}")
+    song.save(path)
+    data = bytearray(open(path, 'rb').read())
+    data[1080:1084] = b'M.K.'
+    with open(path, 'wb') as f:
+        f.write(bytes(data))
+    assert probe_file(path).detected_format == song.file_extension
+    assert type(nodmod.load_song(path)) is song_cls
