@@ -16,6 +16,7 @@ from nodmod import ITNote
 from nodmod import ITSample
 from nodmod import Pattern
 from nodmod import Sample
+from .types import normalize_loop_type
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _effect_helper, _encode_name, _frames_to_load,
@@ -983,15 +984,8 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     @staticmethod
     def _loop_type(loop_type: int | str) -> int:
-        """Accept ``Sample.LOOP_*`` constants or ``'none'`` / ``'forward'`` / ``'pingpong'``."""
-        names = {'none': Sample.LOOP_NONE, 'forward': Sample.LOOP_FORWARD, 'pingpong': Sample.LOOP_PINGPONG}
-        if isinstance(loop_type, str):
-            if loop_type not in names:
-                raise ValueError(f"Invalid loop type {loop_type!r} (expected one of {list(names)}).")
-            return names[loop_type]
-        if loop_type not in names.values():
-            raise ValueError(f"Invalid loop type {loop_type!r} (expected 0, 1 or 2).")
-        return loop_type
+        """Accept ``Sample.LOOP_*`` constants or loop type names."""
+        return normalize_loop_type(loop_type)
 
     def _check_loop(self, sample_idx: int, start: int, length: int) -> ITSample:
         """Return the sample after checking that a loop fits inside it."""

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import array
 import wave
 import tempfile
 from pathlib import Path
@@ -38,8 +39,30 @@ def test_load_and_save_sample():
         assert wav_out.is_file()
 
 
+def test_set_sample_loop_default_and_string_types():
+    song = XMSong()
+    inst_idx = song.new_instrument("Loop")
+    smp = XMSample()
+    smp.waveform = array.array('b', [1, 2, 3, 4])
+    song.add_sample(inst_idx, smp)
+
+    song.set_sample_loop(inst_idx, 1, start=1, length=2)
+    got = song.get_sample(inst_idx, 1)
+    assert (got.repeat_point, got.repeat_len, got.loop_type) == (1, 2, XMSample.LOOP_FORWARD)
+
+    song.set_sample_loop(inst_idx, 1, start=0, length=4, loop_type='pingpong')
+    assert song.get_sample(inst_idx, 1).loop_type == XMSample.LOOP_PINGPONG
+    song.set_sample_loop(inst_idx, 1, start=0, length=4, loop_type='bidi')
+    assert song.get_sample(inst_idx, 1).loop_type == XMSample.LOOP_PINGPONG
+    song.set_sample_loop(inst_idx, 1, start=0, length=4, loop_type='none')
+    assert song.get_sample(inst_idx, 1).loop_type == XMSample.LOOP_NONE
+    song.set_sample_loop(inst_idx, 1, start=0, length=4, loop_type='forward')
+    assert song.get_sample(inst_idx, 1).loop_type == XMSample.LOOP_FORWARD
+
+
 def main() -> int:
     test_load_and_save_sample()
+    test_set_sample_loop_default_and_string_types()
     print("OK: XM sample IO tests passed")
     return 0
 

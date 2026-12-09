@@ -17,6 +17,7 @@ from nodmod import Instrument
 from nodmod import EnvelopePoint
 from nodmod import Pattern
 from nodmod import XMNote
+from nodmod.types import normalize_loop_type
 from .instrument_memory import InstrumentMemoryMixin
 from . import _wav
 from .playback import TimingSetup
@@ -165,16 +166,32 @@ class XMSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid default tempo {bpm} (expected 32-255).")
         self.default_tempo = bpm
 
+    @property
+    def restart_position(self) -> int:
+        """Order position the song restarts from when it loops."""
+        return self.song_restart
+
+    @restart_position.setter
+    def restart_position(self, value: int) -> None:
+        self.set_restart_position(value)
+
+    def set_restart_position(self, position: int) -> None:
+        """Set the XM restart position used when the order list loops.
+
+        :param position: 0-based sequence position used as the restart point.
+        """
+        if position < 0 or position >= len(self.pattern_seq):
+            raise IndexError(
+                f"Invalid song restart position {position} (expected 0-{len(self.pattern_seq)-1})."
+            )
+        self.song_restart = position
+
     def set_song_restart(self, song_restart_position: int) -> None:
         """Set the XM restart position used when the order list loops.
 
         :param song_restart_position: 0-based sequence position used as the restart point.
         """
-        if song_restart_position < 0 or song_restart_position >= len(self.pattern_seq):
-            raise IndexError(
-                f"Invalid song restart position {song_restart_position} (expected 0-{len(self.pattern_seq)-1})."
-            )
-        self.song_restart = song_restart_position
+        self.set_restart_position(song_restart_position)
 
     def set_linear_frequency(self, on: bool) -> None:
         """Enable or disable XM linear-frequency mode.
@@ -1652,15 +1669,14 @@ class XMSong(InstrumentMemoryMixin, Song):
         sample_idx: int,
         start: int,
         length: int,
-        loop_type: int,
+        loop_type: int | str = Sample.LOOP_FORWARD,
     ) -> None:
         """Set a sample's loop.
 
         :param start: First looped sample frame.
         :param length: Number of looped frames (negative values become 0).
-        :param loop_type: 0 no loop, 1 forward, 2 ping-pong."""
-        if loop_type not in (0, 1, 2):
-            raise ValueError(f"Invalid loop_type {loop_type}. Expected 0, 1, or 2.")
+        :param loop_type: 0 no loop, 1 forward, 2 ping-pong, or a name like 'forward'/'pingpong'/'bidi'/'none'."""
+        loop_type = normalize_loop_type(loop_type)
         smp = self.get_sample(inst_idx, sample_idx)
         smp.repeat_point = max(0, start)
         smp.repeat_len = max(0, length)
