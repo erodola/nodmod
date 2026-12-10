@@ -431,7 +431,9 @@ class _EffectHelpersMixin:
         if slide == 0:
             raise ValueError("Invalid fine volume slide 0 (expected -15..-1 or 1..15).")
         if slide == -15 and self._effect_format in _FINE_SLIDES_IN_COMMAND:
-            raise ValueError("S3M/IT fine volume slides go down by at most 14 (DFF means a fine slide up by 15).")
+            letter = 'A' if self._effect_format == 'ptm' else 'D'
+            raise ValueError(f"{self._format_label()} fine volume slides go down by at most 14 "
+                             f"({letter}FF means a fine slide up by 15).")
         return self._write_up_down(sequence_idx, channel, row, slide, 'fine_volume_slide_up', 'fine_volume_slide_down',
                                    "fine volume slide", 15, if_occupied=if_occupied)
 

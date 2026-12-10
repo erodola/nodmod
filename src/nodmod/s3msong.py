@@ -192,6 +192,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         self._check_cell_instrument(instrument_idx)
         if effect is not None:
             effect = self._canonical_effect(effect)
+        if isinstance(volume, bool):
+            raise TypeError(f"Invalid {self._FORMAT_NAME} volume {volume!r} (expected an int, not a bool).")
         if volume is not None and not -1 <= volume <= 64:
             raise ValueError(f"Invalid {self._FORMAT_NAME} volume {volume} (expected 0-64, or -1 for none).")
         pat = self._get_sequence_pattern(sequence_idx)

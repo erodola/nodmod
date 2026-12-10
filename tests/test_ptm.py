@@ -241,3 +241,70 @@ def test_detection_and_probe(tmp_path) -> None:
     with pytest.raises(NotImplementedError, match="Not a PTM module"):
         PTMSong().load(bad_path)
 
+
+
+# v1.1.8 audit (#168) ---------------------------------------------------------------
+
+
+def test_a_jump_past_the_end_marker_plays_the_orders_there(tmp_path) -> None:
+    """OpenMPT ends the song at an order 255, but a jump can still reach the orders after it (7.8 s, as openmpt123)."""
+    jump = _pattern({0: _row(bytes([0x40, 0x0B, 0x02]))})                 # B02 on channel 0
+    data = _build(orders=(0, 0xFF, 1), patterns=(jump, b'\x00' * 64))
+    song = load_song(_write(tmp_path, data))
+    assert song.get_song_duration() == pytest.approx(7.8, abs=0.01)
+
+
+def test_damaged_sample_lengths_load_only_what_the_file_holds(tmp_path) -> None:
+    header = bytearray(_sample_header(_SMP_PCM, b'big', length=100))
+    data = bytearray(_build(samples=[(bytes(header), _delta(bytes(range(100))))]))
+    struct.pack_into('<I', data, 608 + 22, 0x7FFFFFF0)                   # a length of 2 GiB
+    song = load_song(_write(tmp_path, bytes(data)))
+    assert len(song.get_sample(1).waveform) <= 100 and 'claims' in song.load_warnings[0]
+    path = _write(tmp_path, b'', 'resaved.ptm')
+    song.save(path)
+    back = load_song(path)
+    assert back.diff(song) == [] and back.load_warnings == []
+
+
+def test_channel_edits(tmp_path) -> None:
+    song = PTMSong()
+    song.set_channel_enabled(2, False)
+    song.remove_channel(0)
+    assert sorted(song._muted_channels) == [1]                            # the mute stays on its channel
+
+    # an entry for channel 3 in a 2-channel file is ignored; adding channels must not bring it back
+    entry = bytes([0x20 | 3, 49, 1])
+    song = load_song(_write(tmp_path, _build(channels=2, patterns=(_pattern({0: _row(entry)}),))))
+    assert song.get_note(0, 0, 1).is_empty()
+    song.add_channel(2)
+    path = _write(tmp_path, b'', 'wider.ptm')
+    song.save(path)
+    assert load_song(path).diff(song) == []
+
+    for bad in (lambda s: s.add_channel(True), lambda s: s.remove_channel(False),
+                lambda s: s.set_restart_position(False), lambda s: s.set_sample_loop(1, False, 4),
+                lambda s: s.set_note(0, 0, 0, 1, 'C-4', '', volume=True)):
+        target = PTMSong()
+        target.load_sample_from_raw([0.5] * 40, 1)
+        with pytest.raises(TypeError):
+            bad(target)
+
+
+def test_an_empty_order_list_plays_nothing() -> None:
+    song = PTMSong()
+    song.set_sequence([])
+    assert (song.get_song_duration(), song.timestamp(), list(song.iter_playback_rows())) == (0.0, [], [])
+
+
+def test_names_warn_once_and_messages_name_ptm(tmp_path) -> None:
+    import warnings
+    song = PTMSong()
+    song.songname = 'caf€'
+    song.load_sample_from_raw([0.5] * 40, 1)
+    song.set_sample_name(1, 'x€')
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        song.save(_write(tmp_path, b''))
+    assert len(caught) == 2
+    with pytest.raises(ValueError, match="PTM fine volume slides go down by at most 14 \\(AFF"):
+        song.set_fine_volume_slide(0, 0, 0, -15)

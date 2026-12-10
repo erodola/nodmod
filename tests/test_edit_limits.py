@@ -119,7 +119,7 @@ def test_envelope_point_repr() -> None:
 from nodmod import DIGISong, MTMSong, OKTSong, SFXSong, STPSong, XMSong  # noqa: E402
 
 _ORDER_LIMITS = [(MODSong, 128), (MTMSong, 128), (DIGISong, 128), (OKTSong, 128), (SFXSong, 128), (STPSong, 128), (STMSong, 128),
-                 (STXSong, 128), (Composer669Song, 128), (S3MSong, 256), (PTMSong, 256), (FARSong, 256), (XMSong, 256)]
+                 (STXSong, 128), (Composer669Song, 128), (S3MSong, 256), (PTMSong, 256), (FARSong, 255), (XMSong, 256)]
 _ADDERS = {
     'add_pattern': lambda song, cls: song.add_pattern(),
     'add_to_sequence': lambda song, cls: song.add_to_sequence(0),
@@ -144,7 +144,7 @@ def test_no_call_adds_an_order_past_the_limit(cls, limit, op) -> None:
 
 
 @pytest.mark.parametrize("cls, limit", [(STMSong, 64), (MODSong, 128), (Composer669Song, 128), (PTMSong, 128),
-                                         (FARSong, 256)],
+                                         (FARSong, 254)],
                          ids=lambda v: getattr(v, '__name__', str(v)))
 def test_no_call_adds_a_pattern_past_the_limit(cls, limit) -> None:
     song = cls()

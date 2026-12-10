@@ -127,3 +127,20 @@ def test_mod_tag_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
         f.write(bytes(data))
     assert probe_file(path).detected_format == song.file_extension
     assert type(nodmod.load_song(path)) is song_cls
+
+
+@pytest.mark.parametrize('cls', ['STPSong', 'MODSong', 'STMSong', 'Composer669Song'])
+def test_ptmf_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
+    """PTMF at byte 44 (an STP order list, a 669 message, a MOD or STM name) does not hide the real format (#168)."""
+    import nodmod
+    song = getattr(nodmod, cls)()
+    if not song.patterns:
+        song.add_pattern()
+    path = os.path.join(tmp_dir, f"ptmf.{song.file_extension}")
+    song.save(path)
+    data = bytearray(open(path, 'rb').read())
+    data[44:48] = b'PTMF'
+    with open(path, 'wb') as f:
+        f.write(bytes(data))
+    assert probe_file(path).detected_format == song.file_extension
+    assert type(nodmod.load_song(path)) is getattr(nodmod, cls)

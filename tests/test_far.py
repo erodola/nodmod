@@ -186,3 +186,78 @@ def test_detection_and_probe(tmp_path) -> None:
     assert far_header_problem(bytes(bad)) == "bytes 44-46 are not CR LF EOF"
     with pytest.raises(NotImplementedError, match="Not a FAR module"):
         FARSong().load(_write(tmp_path, bytes(bad), 'bad.far'))
+
+
+# v1.1.8 audit (#168) ---------------------------------------------------------------
+
+
+def test_scale_volume_keeps_sample_volumes_in_steps_of_4(tmp_path) -> None:
+    song = FARSong()
+    song.load_sample_from_raw([0.5] * 40, 1)
+    song.set_note(0, 0, 0, 1, 'C-4')
+    song.set_note(0, 1, 0, 1, 'C-4', '703')
+    song.scale_volume(0.5, sample=1)
+    assert song.get_sample(1).volume == 32 and song.get_note(0, 0, 1).effect == '702'
+    song.scale_volume(0.3, sample=1)                       # 9.6: stored as 8
+    assert song.get_sample(1).volume == 8
+    path = _write(tmp_path, b'')
+    song.save(path)
+    assert load_song(path).diff(song) == []
+
+    shared = FARSong()
+    shared.load_sample_from_raw([0.5] * 40, 1)
+    shared.set_note(0, 0, 0, 1, 'C-4')
+    shared.set_note(0, 1, 0, 1, 'C-4')                     # the sample plays on two channels
+    shared.scale_volume(0.5, channel=0)
+    assert shared.get_sample(1).volume == 64 and shared.get_note(0, 0, 0).volume == 8   # 32 of 64 is cell 7.5
+
+
+def test_order_and_pattern_limits(tmp_path) -> None:
+    song = FARSong()
+    while len(song.patterns) < 254:
+        song.add_pattern()
+        song.set_sequence([0])
+    with pytest.raises(ValueError, match="at most 254 patterns"):
+        song.add_pattern()
+    song.set_sequence([253] * 255)
+    with pytest.raises(ValueError):
+        song.set_sequence([0] * 256)
+    path = _write(tmp_path, b'')
+    song.save(path)
+    back = load_song(path)
+    assert back.pattern_seq == [253] * 255 and back.diff(song) == []
+
+
+def test_loads_and_saves_agree(tmp_path) -> None:
+    long_name = b'n' * 32                                  # OpenMPT reads 31 characters and a NUL
+    data = _build(samples={0: _sample(long_name, bytes(16))})
+    song = load_song(_write(tmp_path, data))
+    assert song.get_sample(1).name == 'n' * 31
+    song.set_sample_volume(1, 32)
+    path = _write(tmp_path, b'', 'edited.far')
+    song.save(path)
+    assert load_song(path).diff(song) == []
+
+    song = load_song(_write(tmp_path, _build(patterns={0: _pattern(64), 1: _pattern(64)}, orders=(0, 1)), 'two.far'))
+    song.add_pattern()
+    song.save(path)
+    stored = open(path, 'rb').read()
+    at = 98 + 256
+    assert stored[at] == 3                                # the stored pattern count follows the edit
+
+    song = FARSong()
+    song.patterns[0].data[0][0].period, song.patterns[0].data[0][0].instrument_idx = 'C-4', 100
+    with pytest.raises(ValueError, match="sample number 1-64"):
+        song.save(path)
+
+
+def test_damaged_sample_lengths_load_only_what_the_file_holds(tmp_path) -> None:
+    data = bytearray(_build(samples={0: _sample(b'big', bytes(range(100)))}))
+    at = len(data) - 100 - 48 + 32
+    struct.pack_into('<I', data, at, 0x7FFFFFF0)
+    song = load_song(_write(tmp_path, bytes(data)))
+    assert len(song.get_sample(1).waveform) <= 100 and 'claims' in song.load_warnings[0]
+    path = _write(tmp_path, b'', 'resaved.far')
+    song.save(path)
+    back = load_song(path)
+    assert back.diff(song) == [] and back.load_warnings == []

@@ -74,12 +74,15 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'digi'
     if data[:8] == b'OKTASONG':
         return 'okt'
-    if len(data) >= 48 and data[44:48] == b'PTMF':
-        return 'ptm'
     if data[:4] == b'FAR\xfe':
         return 'far'
     if data[:4] == b'STP3':
         return 'stp'
+    # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
+    # a whole header first; a damaged one only if no other format claims the file.
+    ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
+    if ptm_signature and _ptm_header_problem(data) is None:
+        return 'ptm'
     if _sfx_signature(data) and _stm_header_problem(data) is not None:
         return 'sfx'  # SoundFX: a signature at byte 60 or 124 (OpenMPT tries Scream Tracker 2 first)
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
@@ -93,6 +96,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
     if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
         return '669'  # Composer 669: a weak signature, so the whole header is checked
+    if ptm_signature:
+        return 'ptm'  # a damaged one: probe_file and load say why
     lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
@@ -404,6 +409,11 @@ def _probe_stx(path: str, data: bytes) -> ProbeResult:
         'n_channels': 4,
     }
     return ProbeResult(path, 'stx', True, 'STXSong', (), (), metadata)
+
+
+def _ptm_header_problem(data: bytes) -> str | None:
+    from .ptmsong import ptm_header_problem
+    return ptm_header_problem(data)
 
 
 def _stx_header_problem(data: bytes) -> str | None:

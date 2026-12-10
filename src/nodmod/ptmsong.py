@@ -32,10 +32,10 @@ import sys
 
 from . import scaling as _scaling
 from .modsong import _ProTrackerSong
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _encode_latin1
+from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import Pattern, S3MNote, S3MSample, Sample, normalize_loop_type
 
 __all__ = ['PTMSong']
@@ -263,6 +263,8 @@ class PTMSong(_ScreamTrackerSong):
 
     def add_channel(self, count: int = 1) -> None:
         """Append empty channels to every pattern (up to 32)."""
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
         if self.n_channels + count > self.MAX_CHANNELS:
@@ -276,6 +278,8 @@ class PTMSong(_ScreamTrackerSong):
 
     def remove_channel(self, channel: int) -> None:
         """Remove a channel from every pattern (its panning goes with it)."""
+        if isinstance(channel, bool) or not isinstance(channel, int):
+            raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
         if channel < 0 or channel >= self.n_channels:
@@ -286,6 +290,7 @@ class PTMSong(_ScreamTrackerSong):
         self._n_channels -= 1
         del self.channel_panning[channel]
         self.channel_panning.append(0x03 if len(self.channel_panning) & 1 == 0 else 0x0C)
+        self._channel_removed(channel)
         self._on_mutation()
 
     def set_n_channels(self, n: int) -> None:
@@ -376,6 +381,8 @@ class PTMSong(_ScreamTrackerSong):
 
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """PTM files store no restart position: only 0 (or None) is accepted."""
+        if isinstance(position, bool):
+            raise TypeError(f"Invalid restart position {position!r} (expected an order-list position, not a bool).")
         if position not in (None, 0):
             raise NotImplementedError("PTM files store no restart position: the song restarts at its first order.")
 
@@ -395,6 +402,8 @@ class PTMSong(_ScreamTrackerSong):
         """
         kind = normalize_loop_type(loop_type)
         smp = self.get_sample(sample_idx)
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in (start, length)):
+            raise TypeError(f"Invalid loop ({start!r}, {length!r}): start and length are ints.")
         if start < 0 or length < 0 or start + length > len(smp.waveform):
             raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
         if kind == Sample.LOOP_NONE or length == 0:
@@ -431,8 +440,8 @@ class PTMSong(_ScreamTrackerSong):
 
         OpenMPT's generic rules (as for MTM and DigiBooster): ``Bxx``, ``Dxx``
         (a decimal row), ``E6x`` loops, ``EEx`` delays, and ``Fxx`` speed / tempo.
-        The order list ends at its first 255; 254 entries and orders naming a
-        pattern the file does not store are skipped.
+        The song ends at the order list's first 255 (a jump can go past it); 254
+        entries and orders naming a pattern the file does not store are skipped.
         """
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
@@ -446,12 +455,10 @@ class PTMSong(_ScreamTrackerSong):
 
         n_stored = self._stored_pattern_count()
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
-        n_orders, stored = self._orders_for_save()
+        n_orders, stored = self._orders_for_save() if self.pattern_seq else (0, [])
         orders = []
-        for order in stored[:n_orders]:
-            if order == _ORDER_END:
-                break
-            orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
+        for order in stored[:n_orders]:     # 255 ends the song; a jump can still go past it
+            orders.append(ORDER_END if order == _ORDER_END else ORDER_SKIP if order == _ORDER_SKIP else order)
         return TimingSetup(family='mtm', orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 
@@ -488,6 +495,7 @@ class PTMSong(_ScreamTrackerSong):
                 for (row, ch), (period, instrument, volume, effect) in cells.items():
                     pat.data[ch][row] = S3MNote(instrument, period, effect, volume)
                 pat._ptm_raw = bytes(data[pos:end])
+                pat._ptm_channels = n_channels
                 pat._ptm_cells = cells
                 pat._ptm_entries = entries
             elif offsets[p_idx]:
@@ -517,6 +525,12 @@ class PTMSong(_ScreamTrackerSong):
             if flags & 0x03 == _SMP_PCM and length:
                 smp.instrument_type = 1
                 smp.is_16bit = bool(flags & _SMP_16BIT)
+                width = 2 if smp.is_16bit else 1
+                kept = _frames_to_load(length // width, len(data) - offset, width) * width
+                cut = kept < length - length % width          # a damaged length: only what the file holds
+                if cut:
+                    self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept // width))
+                    length = min(kept, max(0, len(data) - offset))
                 body = bytes(data[offset:offset + length])
                 if len(body) < length:
                     self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; "
@@ -524,7 +538,7 @@ class PTMSong(_ScreamTrackerSong):
                     body += bytes(length - len(body))
                 smp.waveform = _decode_pcm(body, smp.is_16bit)
                 smp._ptm_body = body
-                smp._ptm_wave = smp.waveform.tobytes()
+                smp._ptm_wave = None if cut else smp.waveform.tobytes()   # a cut sample is saved anew
                 loop = _played_loop(flags, length, loop_start, loop_end)
                 smp.repeat_point, smp.repeat_len, smp.loop_type = loop
                 smp._ptm_loop = loop
@@ -590,7 +604,8 @@ class PTMSong(_ScreamTrackerSong):
         stored = getattr(pat, '_ptm_cells', None)
         current = {(row, ch): key for ch in range(n_channels) for row in range(64)
                    if (key := self._cell_key(pat.data[ch][row])) != _EMPTY_CELL}
-        if stored is not None and {k: v for k, v in stored.items() if v != _EMPTY_CELL} == current:
+        if stored is not None and getattr(pat, '_ptm_channels', None) == n_channels and \
+                {k: v for k, v in stored.items() if v != _EMPTY_CELL} == current:
             return pat._ptm_raw    # unchanged: the stored bytes, entry order and ignored values included
         entries = getattr(pat, '_ptm_entries', {})
         out = bytearray()
@@ -649,9 +664,10 @@ class PTMSong(_ScreamTrackerSong):
         struct.pack_into('<H', header, 14, smp.c2spd)
         struct.pack_into('<4I', header, 18, offset, len(body), loop_start, loop_end)
         if self._decode_text(header[48:76]) != smp.name:
-            if len(_encode_latin1(smp.name, 'Sample name')) > 28:
+            name = _encode_latin1(smp.name, 'Sample name')
+            if len(name) > 28:
                 raise ValueError(f"Sample {idx} name {smp.name!r} is longer than 28 characters.")
-            header[48:76] = self._encode_text(smp.name, 28)
+            header[48:76] = name.ljust(28, b'\x00')
         return bytes(header), body
 
     def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
@@ -681,9 +697,10 @@ class PTMSong(_ScreamTrackerSong):
         if not self._header_raw:
             header[28], header[44:48] = 26, b'PTMF'
         if self._decode_text(self._name_raw) != self.songname or not self._name_raw:
-            if len(_encode_latin1(self.songname, 'Song name')) > 28:
+            name = _encode_latin1(self.songname, 'Song name')
+            if len(name) > 28:
                 raise ValueError(f"Song name {self.songname!r} is longer than 28 characters.")
-            header[:28] = self._encode_text(self.songname, 28)
+            header[:28] = name.ljust(28, b'\x00')
         else:
             header[:28] = self._name_raw
         header[29], header[30] = self.version & 0xFF, self.version >> 8

@@ -148,6 +148,15 @@ class _Volumes:
 
     MAX = 64                 # the loudest set-volume value
     SAMPLE_DEFAULTS = True   # samples have a default volume to scale
+    DEFAULT_MAX = 64         # the loudest sample default volume
+
+    def stored_default(self, value: float) -> int:
+        """A scaled sample default volume (not yet rounded, at most ``DEFAULT_MAX``) as the format stores it."""
+        return scaled(value, 1)
+
+    def default_as_cell(self, value: int) -> int:
+        """The set-volume value that plays as a sample default volume of ``value``."""
+        return value
 
     def __init__(self, song):
         self.song = song
@@ -298,12 +307,12 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
     no_room: list[tuple[int, int, int]] = []
     edits: list[Callable[[], None]] = []
 
-    def scale_value(value: int) -> int:
+    def scale_value(value: int, top: int = vol.MAX) -> int:
         nonlocal capped
         new = scaled(value, factor)
-        if new > vol.MAX:
+        if new > top:
             capped += 1
-            new = vol.MAX
+            new = top
         return new
 
     exclusive: set = set()
@@ -317,7 +326,12 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
         exclusive = {key for key, chans in channels_of.items() if chans == {channel}}
     for key in sorted(targets if targets is not None and vol.SAMPLE_DEFAULTS else exclusive):
         smp = vol.sample_of(key)
-        new = scale_value(smp.volume)
+        if targets is None and not len(smp.waveform):
+            continue          # a channel's notes naming an empty slot: nothing plays, and some formats do not store it
+        exact = smp.volume * factor
+        if exact > vol.DEFAULT_MAX + 0.5:
+            capped += 1
+        new = vol.stored_default(min(exact, vol.DEFAULT_MAX))
         edits.append(lambda smp=smp, new=new: setattr(smp, 'volume', new))
 
     for p_idx, pat in enumerate(song.patterns):
@@ -348,9 +362,10 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
                             ambiguous.append((p_idx, row, ch))
                         continue
                     default = defaults.pop()
-                    new = scale_value(default)
+                    new = scale_value(default, vol.DEFAULT_MAX)
                     if new == default:
                         continue
+                    new = vol.default_as_cell(new)
                     place = vol.free_place(note)
                     if place is None:
                         no_room.append((p_idx, row, ch))

@@ -29,10 +29,10 @@ import sys
 
 from . import _wav
 from . import scaling as _scaling
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _encode_latin1
+from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import Pattern, S3MNote, S3MSample
 
 __all__ = ['FARSong']
@@ -95,9 +95,22 @@ def _played_loop(length: int, loop_start: int, loop_end: int, on: bool) -> tuple
 
 
 class _FARVolumes(_scaling._S3MVolumes):
-    """``scale_volume`` for FAR: cell volumes are 0-15; samples have a volume of their own."""
+    """``scale_volume`` for FAR: cell volumes are 0-15 (OpenMPT plays ``v * 64 / 15``); sample volumes 0-64,
+    stored in steps of 4. ``70y`` / ``80y`` slide the volume by ``y``."""
 
     MAX = 15
+
+    def stored_default(self, value):
+        return min(64, _scaling.scaled(value / 4, 1) * 4)     # stored in steps of 4
+
+    def default_as_cell(self, value):
+        return min(15, _scaling.scaled(value * 15 / 64, 1))
+
+    def slides(self, note, factor):
+        if note.effect[:1] not in ('7', '8') or len(note.effect) != 3:
+            return []
+        new = f"{note.effect[:2]}{_scaling.scale_rate(int(note.effect[2], 16), factor):X}"
+        return [lambda: setattr(note, 'effect', new)] if new != note.effect else [lambda: None]
 
 
 class FARSong(_ScreamTrackerSong):
@@ -108,8 +121,8 @@ class FARSong(_ScreamTrackerSong):
     ROWS = 64
     MAX_CHANNELS = 16
     MAX_SAMPLES = _MAX_SAMPLES
-    MAX_PATTERNS = 256
-    MAX_ORDERS = 256
+    MAX_PATTERNS = 254       # orders name 0-253 (254 skips an order, 255 ends the list); a file has 256 slots
+    MAX_ORDERS = 255         # the order count is a byte
     _MAX_PATTERNS = MAX_PATTERNS
     _MAX_ORDERS = MAX_ORDERS
     _MAX_SPEED = 15
@@ -142,6 +155,7 @@ class FARSong(_ScreamTrackerSong):
         self._message_raw = b''
         self._order_raw = b''
         self._order_counts = (0, 0)
+        self._far_stored = 0
         self._sample_map_raw = b''
         self._tail = b''
         self._n_channels = 16
@@ -482,10 +496,8 @@ class FARSong(_ScreamTrackerSong):
 
         n_orders, stored_orders = self._orders_for_save()
         orders = []
-        for order in stored_orders[:n_orders]:
-            if order == _ORDER_END:
-                break
-            orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
+        for order in stored_orders[:n_orders]:     # 255 ends the song; a jump can still go past it
+            orders.append(ORDER_END if order == _ORDER_END else ORDER_SKIP if order == _ORDER_SKIP else order)
         return TimingSetup(family='s3m', orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.initial_speed,
                            tempo=_TEMPO, restart=self._played_restart())
@@ -539,6 +551,7 @@ class FARSong(_ScreamTrackerSong):
         n_patterns_byte, n_orders, self.restart_position = data[at + 256:at + 259]
         self._order_counts = (n_patterns_byte, n_orders)
         sizes = struct.unpack_from('<256H', data, at + 259)
+        self._far_stored = sum(1 for size in sizes if size)
         self._header_extra = bytes(data[at + _ORDER_HEADER_SIZE:header_length])
 
         pos = header_length
@@ -590,16 +603,21 @@ class FARSong(_ScreamTrackerSong):
                 break
             pos += _SAMPLE_HEADER_SIZE
             length, _, volume, loop_start, loop_end, kind, loop = struct.unpack_from('<IBBIIBB', header, 32)
-            body = bytes(data[pos:pos + length])
+            width = 2 if kind & 0x01 else 1
+            kept = _frames_to_load(length // width, len(data) - pos, width) * width
+            body = bytes(data[pos:pos + min(length, kept)])
             pos += length
-            if len(body) < length:
+            cut = kept < length - length % width        # a damaged length: only what the file holds
+            if cut:
+                self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept // width))
+            elif len(body) < length:
                 self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; "
                                           "the missing part is silent.")
                 body += bytes(length - len(body))
             smp = self.samples[idx]
             smp._far_header = header
             smp._far_body = body
-            smp.name = header[:32].split(b'\x00', 1)[0].decode('latin-1')
+            smp.name = header[:31].split(b'\x00', 1)[0].decode('latin-1')    # OpenMPT: 31 characters and a NUL
             smp.filename = ''
             smp.is_16bit = bool(kind & 0x01)
             width = 2 if smp.is_16bit else 1
@@ -615,7 +633,7 @@ class FARSong(_ScreamTrackerSong):
             smp.c2spd = 8363
             smp.repeat_point, smp.repeat_len = _played_loop(
                 len(pcm), loop_start // width, loop_end // width, bool(loop & 0x08))
-            smp._far_fields = self._sample_fields(smp)
+            smp._far_fields = None if cut else self._sample_fields(smp)   # a cut sample is saved anew
         self._tail = bytes(data[pos:])
         self._update_n_actual_samples()
         self._on_mutation()
@@ -634,7 +652,7 @@ class FARSong(_ScreamTrackerSong):
         if len(seq) > self.MAX_ORDERS:
             raise ValueError(f"A FAR order list holds at most {self.MAX_ORDERS} orders (got {len(seq)}).")
         if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
-            raise ValueError("FAR orders name patterns 0-255.")
+            raise ValueError(f"FAR orders name patterns 0-{self.MAX_PATTERNS - 1}.")
         raw = list(self._order_raw)
         n = self._order_counts[1]
         if len(raw) == 256 and self._normalized_order_list(raw[:n]) == seq:
@@ -649,7 +667,7 @@ class FARSong(_ScreamTrackerSong):
             note = self._note_number(cell.period) - 35
             if not 1 <= note <= 72:
                 raise ValueError(f"{where}: note {cell.period} is outside the FAR range C-3 to B-8.")
-            if not 1 <= cell.instrument_idx <= 256:
+            if not 1 <= cell.instrument_idx <= self._CELL_INSTRUMENT_MAX:
                 raise ValueError(f"{where}: a FAR note needs a sample number 1-64 (got {cell.instrument_idx}).")
             instrument = cell.instrument_idx - 1
         elif cell.instrument_idx:
@@ -715,7 +733,7 @@ class FARSong(_ScreamTrackerSong):
         name = _encode_latin1(smp.name, 'Sample name')
         if len(name) > 31:
             raise ValueError(f"Sample {idx} name {smp.name!r} is longer than 31 characters.")
-        if raw is None or header[:32].split(b'\x00', 1)[0].decode('latin-1') != smp.name:
+        if raw is None or header[:31].split(b'\x00', 1)[0].decode('latin-1') != smp.name:
             header[:32] = name.ljust(32, b'\x00')
         self._check_range(f"Sample {idx} volume", smp.volume, 0, 64)
         volume = round(smp.volume / 4)
@@ -748,8 +766,8 @@ class FARSong(_ScreamTrackerSong):
         if not 0 <= self.restart_position <= 255:
             raise ValueError(f"Invalid restart position {self.restart_position} (FAR: 0-255).")
         n_patterns = self._stored_pattern_count()
-        if n_patterns > self.MAX_PATTERNS:
-            raise ValueError(f"FAR files hold at most {self.MAX_PATTERNS} patterns ({n_patterns} stored).")
+        if n_patterns > 256:          # 256 slots; orders reach the first 254 (MAX_PATTERNS)
+            raise ValueError(f"FAR files hold at most 256 patterns ({n_patterns} stored).")
         sizes = [0] * 256
         blocks = []
         for p_idx in range(n_patterns):
@@ -785,7 +803,9 @@ class FARSong(_ScreamTrackerSong):
         struct.pack_into('<H', header, 47, header_length)
         struct.pack_into('<H', header, 96, len(message))
 
-        n_patterns_byte = self._order_counts[0] if self._order_raw else sum(1 for s in sizes if s)
+        stored = sum(1 for s in sizes if s)
+        # The byte OpenMPT ignores: kept while the patterns stored are the loaded ones, else their count.
+        n_patterns_byte = self._order_counts[0] if self._order_raw and stored == self._far_stored else stored
         order_header = bytes(orders) + bytes([n_patterns_byte, n_orders, self.restart_position])
         order_header += struct.pack('<256H', *sizes)
 
