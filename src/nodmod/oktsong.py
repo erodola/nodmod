@@ -224,6 +224,7 @@ class OKTSong(_ProTrackerSong):
                 pat.data.insert(first + 1, [Note() for _ in range(pat.n_rows)])
                 pat.n_channels += 1
             self._n_channels += 1
+            self._channel_inserted(first + 1)
             self.channel_split[hardware_channel] = 1
         else:
             if any(not cell.is_empty() for pat in self.patterns for cell in pat.data[first + 1]):
@@ -231,6 +232,7 @@ class OKTSong(_ProTrackerSong):
             for pat in self.patterns:
                 pat.data.pop(first + 1)
                 pat.n_channels -= 1
+            self._channel_removed(first + 1)
             self._n_channels -= 1
             self.channel_split[hardware_channel] = 0
         self._on_mutation()

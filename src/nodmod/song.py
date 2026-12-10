@@ -1919,6 +1919,11 @@ class Song(_EffectHelpersMixin, ABC):
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
         return channel not in self._muted_channels
 
+    def _channel_inserted(self, channel: int) -> None:
+        """Keep in-memory mutes on the same channels after a channel is inserted at ``channel``."""
+        if self._muted_channels:
+            self._muted_channels = frozenset(c + (c >= channel) for c in self._muted_channels)
+
     def _channel_removed(self, channel: int) -> None:
         """Keep in-memory mutes on the same channels after ``channel`` is removed."""
         if self._muted_channels:

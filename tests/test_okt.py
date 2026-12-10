@@ -225,3 +225,20 @@ def test_volume_slides(tmp_dir: str) -> None:
     out = os.path.join(tmp_dir, "slides.okt")
     song.save(out)
     assert_true(load_song(out).diff(song) == [], "saved")
+
+
+# #160: splitting and joining a hardware channel keeps the mutes on the same channels.
+
+def test_split_and_join_keep_mutes_in_place() -> None:
+    song = OKTSong()
+    song.set_channel_split(1, True)                     # channels 0 | 1 2 | 3 | 4
+    for channel in (0, 3, 4):
+        song.set_channel_enabled(channel, False)
+    song.set_channel_split(0, True)                     # a channel at 1: 0 1 | 2 3 | 4 | 5
+    assert [c for c in range(song.n_channels) if not song.is_channel_enabled(c)] == [0, 4, 5]
+    song.set_channel_enabled(1, False)                  # the new channel, removed by the join
+    song.set_channel_split(0, False)
+    assert [c for c in range(song.n_channels) if not song.is_channel_enabled(c)] == [0, 3, 4]
+    assert song._muted_channels == frozenset({0, 3, 4})
+    song.set_channel_split(1, False)                    # channel 2 removed: 4 -> 3
+    assert song.n_channels == 4 and song._muted_channels == frozenset({0, 2, 3})
