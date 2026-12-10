@@ -3,6 +3,7 @@
 from __future__ import annotations
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
+from ._effect_helpers import _old_pattern_keyword
 from .song import Song, _InvalidNote, _encode_name, _user_stacklevel
 from .types import Sample, Pattern, Note
 import array
@@ -493,6 +494,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     -------------------------------------
     '''
 
+    @_old_pattern_keyword    # called ``pattern`` before 1.1.8
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """
         ProTracker patterns have a fixed length of 64 rows; resizing is not

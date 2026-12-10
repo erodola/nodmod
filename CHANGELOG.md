@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- Cross-format API (#164, #165 by @Beehtrix): `save()` in S3M, STM, STX and 669 takes `validate_samples=` (keyword only, default False) as MOD, MTM, DIGI and OKT do; `resize_pattern` in MOD, DIGI and MTM checks the order-list position, as in the other formats, and its first argument is now named `sequence_idx` like theirs (`pattern=` still works, with a `DeprecationWarning`); docstrings and README notes name every format that shares the code.
 
 - S3M, STM, STX, 669 and IT read and write WAV files through the same code as MOD and XM (#156). Their `load_sample` / `save_sample` now take a `pathlib.Path` or other `os.PathLike` (they raised `AttributeError`) and binary file objects such as `io.BytesIO`, and `load_sample` reads 32/64-bit float WAVs, WAVs with more than two channels (mixed to mono; IT keeps stereo as before), RF64 files and files whose `fmt` chunk comes after the audio, which it refused. 24- and 32-bit stereo WAVs loaded into S3M, STM, STX and 669 are mixed down before they are reduced to 16 bits, as in MOD and XM, so some values differ by 1 from before. Error messages for unreadable files are those of MOD and XM.
 - Text outside Latin-1 in MTM song names and messages, 669 messages and sample names, and IT messages is saved as `?` with a `UserWarning`, as names in the other formats are, instead of silently (#163).

@@ -73,3 +73,15 @@ def test_669_order_limit_is_the_shared_scream_tracker_limit() -> None:
         song.set_sequence([0] * 129)
     with pytest.raises(ValueError, match="128"):
         song.add_to_sequence(0)
+
+
+@pytest.mark.parametrize("cls", [MODSong, MTMSong])
+def test_resize_pattern_still_takes_the_old_keyword(cls) -> None:
+    song = cls()
+    if not song.pattern_seq:
+        song.add_pattern()
+    with pytest.warns(DeprecationWarning, match="resize_pattern\\(pattern=...\\) is deprecated") as record:
+        song.resize_pattern(pattern=0, n_rows=64)
+    assert record[0].filename == __file__
+    with pytest.raises(TypeError, match="both 'pattern' and 'sequence_idx'"):
+        song.resize_pattern(pattern=0, sequence_idx=0, n_rows=64)

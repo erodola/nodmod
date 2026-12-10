@@ -53,6 +53,29 @@ _IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel')
 _IT_VOLUME_TONE_PORTAMENTO = (0, 1, 4, 8, 16, 32, 64, 96, 128, 255)
 
 
+def _sequence_idx_keyword(name: str, kwargs: dict) -> None:
+    """Rename an old ``pattern=`` keyword to ``sequence_idx=`` in ``kwargs``, with a ``DeprecationWarning``."""
+    if 'pattern' in kwargs:
+        if 'sequence_idx' in kwargs:
+            raise TypeError(f"{name}() got both 'pattern' and 'sequence_idx'.")
+        warnings.warn(
+            f"{name}(pattern=...) is deprecated; use sequence_idx=... "
+            "(it is an order-list position, not a pattern index).",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        kwargs['sequence_idx'] = kwargs.pop('pattern')
+
+
+def _old_pattern_keyword(method):
+    """Accept the old ``pattern=`` keyword for a method whose first argument is now ``sequence_idx``."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        _sequence_idx_keyword(method.__name__, kwargs)
+        return method(self, *args, **kwargs)
+    return wrapper
+
+
 def _effect_helper(method):
     """Mark a public effect helper: document it, check ``if_occupied`` and accept the old ``pattern=`` keyword.
 
@@ -68,16 +91,7 @@ def _effect_helper(method):
     def wrapper(self, *args, if_occupied: str = 'replace', **kwargs):
         if if_occupied not in _IF_OCCUPIED:
             raise ValueError(f"Invalid if_occupied {if_occupied!r} (expected one of {', '.join(_IF_OCCUPIED)}).")
-        if 'pattern' in kwargs:
-            if 'sequence_idx' in kwargs:
-                raise TypeError(f"{method.__name__}() got both 'pattern' and 'sequence_idx'.")
-            warnings.warn(
-                f"{method.__name__}(pattern=...) is deprecated; use sequence_idx=... "
-                "(it is an order-list position, not a pattern index).",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            kwargs['sequence_idx'] = kwargs.pop('pattern')
+        _sequence_idx_keyword(method.__name__, kwargs)
         return method(self, *args, if_occupied=if_occupied, **kwargs)
     wrapper.__doc__ = (method.__doc__ or '').rstrip() + _EFFECT_HELPER_ARGS
     return wrapper

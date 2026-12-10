@@ -32,6 +32,7 @@ import functools
 import struct
 import sys
 
+from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong
 from .playback import TimingSetup
 from .song import Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
@@ -237,6 +238,7 @@ class MTMSong(_ProTrackerSong):
             raise ValueError(f"Source pattern {src_pattern_idx} has {pat.n_rows} rows; MTM patterns all have "
                              f"{self.rows_per_pattern} here (see set_rows_per_pattern).")
 
+    @_old_pattern_keyword    # called ``pattern`` before 1.1.8
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """MTM patterns all have the same length: refused unless ``n_rows`` is it (see :meth:`set_rows_per_pattern`).
 
