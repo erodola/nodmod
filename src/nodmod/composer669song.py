@@ -30,6 +30,7 @@ import array
 import copy
 import struct
 
+from . import _wav
 from . import scaling as _scaling
 from .playback import ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
@@ -142,6 +143,8 @@ class Composer669Song(_ScreamTrackerSong):
     _MAX_PATTERNS = MAX_PATTERNS
     _MAX_ORDERS = MAX_ORDERS
     _SAMPLE_WIDTHS = (1,)
+    _MAX_SAMPLE_NAME = 12
+    _FIXED_SAMPLE_RATE = 8363
     _RATE_NOTE = 'C-5'    # 669 plays C-5 at the sample's 8363 Hz
     _S3M_LOOP_RULES = False   # see _ScreamTrackerSong.validate_sample_loop
 
@@ -480,14 +483,29 @@ class Composer669Song(_ScreamTrackerSong):
         return idx
 
     def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot (16-bit and wider audio is reduced to 8 bits)."""
+        """Load a WAV file into a sample slot, resampled to 8363 Hz and reduced to 8 bits."""
         idx = super().load_sample(fname, sample_idx, name)
         self._fix_sample(self.get_sample(idx))
         return idx
 
+    def _check_replacement_sample(self, new: S3MSample, keep_tuning: bool) -> None:
+        super()._check_replacement_sample(new, keep_tuning)
+        if not keep_tuning and new.c2spd not in (0, 8363):     # resampled to 8363 Hz (_sample_replaced)
+            self._check_sample_frames(-(-len(new.waveform) * 8363 // new.c2spd), False)
+
     def _sample_replaced(self, target: S3MSample) -> None:
         super()._sample_replaced(target)
-        self._fix_sample(target)   # a sample from another song keeps 669's fixed volume and rate
+        rate = target.c2spd
+        if rate and rate != 8363:
+            # A sample from another song at another rate: resampled to 8363 Hz, so it keeps its pitch.
+            audio = _wav.resample(_wav.WavAudio(list(target.waveform), 1, 1, rate), 8363)
+            target.waveform = array.array('b', audio.samples)
+            n = len(target.waveform)
+            if target.repeat_len:
+                start = min(n, round(target.repeat_point * 8363 / rate))
+                length = min(n - start, round(target.repeat_len * 8363 / rate))
+                target.repeat_point, target.repeat_len = (start, length) if length else (0, 0)
+        self._fix_sample(target)   # 669's fixed volume and rate
 
     @staticmethod
     def _fix_sample(smp: S3MSample) -> None:

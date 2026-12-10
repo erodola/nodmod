@@ -54,6 +54,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     _SAMPLE_WIDTHS = (1, 2)
     _MAX_SAMPLE_NAME = 28
     _MAX_SAMPLE_RATE = 0xFFFFFFFF
+    _FIXED_SAMPLE_RATE: int | None = None   # 669: every sample plays at 8363 Hz (WAVs are resampled to it)
     _DIFF_SKIP = Song._DIFF_SKIP | {'n_actual_samples'}   # derived from the samples
 
     def __init__(self):
@@ -325,21 +326,23 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         becomes the sample's ``c2spd``, so the note ``C-4`` plays it at its original
         pitch. Audio with more than one channel is mixed down to mono (nodmod writes
         mono S3M samples), and 24-bit, 32-bit and floating-point audio is reduced to 16 bits
-        (in STM, STX and 669, whose samples are 8-bit, to 8 bits; STM resamples audio
-        above 65535 Hz to 65535 Hz).
+        (in STM, STX and 669, whose samples are 8-bit, to 8 bits). STM resamples audio
+        above 65535 Hz to 65535 Hz, and 669, whose samples all play at 8363 Hz, resamples
+        every WAV to 8363 Hz, so it keeps its pitch.
 
         :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
-        :param name: Sample name (at most 28 characters, STM 12); defaults to the file name.
+        :param name: Sample name (at most 28 characters, STM and 669 12); defaults to the file name.
         """
         if name is not None:
             self._check_sample_name(name)
         audio = _wav.to_mono(_wav.read_wav(fname))
         if audio.width > 2:
             audio = _wav.to_width(audio, 2)
+        rate = self._FIXED_SAMPLE_RATE or min(audio.rate, self._MAX_SAMPLE_RATE)
+        if audio.rate != rate:      # 669 plays every sample at 8363 Hz; STM stores rates up to 65535 Hz
+            audio = _wav.resample(audio, rate)
         if audio.width == 2 and 2 not in self._SAMPLE_WIDTHS:   # 8-bit formats: rounded to the nearest step
             audio = _wav.WavAudio([min(127, (v + 128) >> 8) for v in audio.samples], 1, 1, audio.rate)
-        if audio.rate > self._MAX_SAMPLE_RATE:      # STM stores rates up to 65535 Hz
-            audio = _wav.resample(audio, self._MAX_SAMPLE_RATE)
         file_name = _wav.source_name(fname)
         sample = S3MSample()
         sample.instrument_type = 1
@@ -412,7 +415,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             raise ValueError(f"Sample name {name!r} is longer than {self._MAX_SAMPLE_NAME} characters.")
 
     def set_sample_name(self, sample_idx: int, name: str) -> None:
-        """Rename a sample (at most 28 characters; STM 12)."""
+        """Rename a sample (at most 28 characters; STM and 669 12)."""
         self._check_sample_name(name)
         self.get_sample(sample_idx).name = name
 

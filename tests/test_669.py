@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nodmod import Composer669Song, load_song, probe_file
+from nodmod import Composer669Song, S3MSong, load_song, probe_file
 from .test_helpers import assert_true
 
 TICK = 2.5 / 78
@@ -191,3 +191,45 @@ def test_transpose_stays_in_the_669_range() -> None:
     with pytest.raises(ValueError, match="C-3 to D#8"):
         song.transpose(1)
     assert_true(song.transpose(1, out_of_range='skip') == 0 and song.get_note_raw(0, 0, 0).period == 'D#8', "skipped")
+
+
+# #158: WAVs keep their pitch (resampled to 8363 Hz); sample names are at most 12 characters.
+
+def _sine_wav(path, rate: int, frames: int) -> str:
+    import array
+    import math
+    import wave
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(array.array('h', [int(20000 * math.sin(2 * math.pi * 441 * i / rate))
+                                        for i in range(frames)]).tobytes())
+    return str(path)
+
+
+def test_wav_keeps_its_pitch_and_a_short_name(tmp_dir: str) -> None:
+    song = Composer669Song()
+    idx = song.load_sample(_sine_wav(os.path.join(tmp_dir, "a_long_sine_wave_name.wav"), 44100, 4410))
+    smp = song.get_sample(idx)
+    assert smp.c2spd == 8363 and abs(len(smp.waveform) - 836) <= 1     # 0.1 s at 8363 Hz
+    assert smp.name == 'a_long_sine_' and not smp.is_16bit
+    path = os.path.join(tmp_dir, "x.669")
+    song.save(path)
+    assert song.diff(load_song(path)) == []
+    with pytest.raises(ValueError, match="12 characters"):
+        song.set_sample_name(idx, 'x' * 13)
+    with pytest.raises(ValueError, match="12 characters"):
+        song.load_sample(_sine_wav(os.path.join(tmp_dir, "b.wav"), 8363, 100), name='x' * 13)
+
+
+def test_replacement_at_another_rate_keeps_its_pitch() -> None:
+    src = S3MSong()
+    i = src.load_sample_from_raw([0.5, -0.5] * 150, 1, c2spd=16726)
+    src.set_sample_loop(i, 100, 200)
+    song = Composer669Song()
+    j = song.load_sample_from_raw(bytes(4), 1)
+    song.replace_sample(j, src.get_sample(i), keep_loop=False)
+    smp = song.get_sample(j)
+    assert (smp.c2spd, len(smp.waveform), smp.repeat_point, smp.repeat_len) == (8363, 150, 50, 100)
+    assert len(src.get_sample(i).waveform) == 300 and src.get_sample(i).c2spd == 16726
