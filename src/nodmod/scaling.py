@@ -25,7 +25,7 @@ from .effects import _FINE_SLIDES_IN_COMMAND, decode_effect, format_named_effect
 
 __all__: list[str] = []
 
-_NON_TRIGGER = frozenset({'', 'off', 'cut', 'fade'})
+_NON_TRIGGER = frozenset({'', 'off', 'cut', 'fade', 'stp', 'brk'})   # SoundFX stp / brk play no sample
 _MAX_LISTED = 5
 
 

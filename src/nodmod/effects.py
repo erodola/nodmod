@@ -651,6 +651,7 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
         tens, ones = divmod(value, 10)
         value = (tens << 4) | ones
     top = _FIXED_VALUES.get(name, (1 << 4 * _template_digits(template)) - 1)
-    if not 0 <= value <= top:
-        raise ValueError(f"Invalid {name.replace('_', ' ')} value {value} (expected 0-{top} in {label}).")
+    bottom = 1 if key == 'sfx' and name in ('portamento_up', 'portamento_down') else 0   # '200' is no slide
+    if not bottom <= value <= top:
+        raise ValueError(f"Invalid {name.replace('_', ' ')} value {value} (expected {bottom}-{top} in {label}).")
     return template.format(value)

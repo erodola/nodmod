@@ -29,6 +29,7 @@ import struct
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from ._effect_helpers import _effect_helper
 from .playback import TimingSetup
+from . import scaling as _scaling
 from .song import Song, _cut_sample_text
 from .types import Note, Pattern, Sample
 
@@ -68,6 +69,10 @@ def sfx_header_problem(data: bytes) -> str | None:
         return "the file is shorter than the SoundFX header"
     n_samples = _variant(data)
     if n_samples is None:
+        for count, magic in _MAGICS.items():
+            at = _HEADER_AT[count]
+            if data[at:at + 4] == magic and len(data) < at + _HEADER_SIZE:
+                return "the file is shorter than the SoundFX header"
         if data[0x3C:0x40] == b'SONG' or data[0x7C:0x80] == b'SO31':
             return f"the timer value is below {_MIN_TIMER}"
         return "it has no 'SONG' (15 samples) or 'SO31' (31 samples) signature"
@@ -114,6 +119,23 @@ def _cell_key(note: Note) -> tuple[str, int, str]:
     return note.period, note.instrument_idx, note.effect
 
 
+class _SFXVolumes(_scaling._Volumes):
+    """``scale_volume`` for SoundFX: no effect sets the volume; ``5xx`` / ``6xx`` raise / lower it by ``xx``
+    from the sample's, so they are scaled with it."""
+
+    def explicit(self, note):
+        return []
+
+    def slides(self, note, factor):
+        if note.effect[:1] not in ('5', '6'):
+            return []
+        new = f"{note.effect[0]}{min(0xFF, _scaling.scaled(int(note.effect[1:], 16), factor)):02X}"
+        return [lambda: setattr(note, 'effect', new)] if new != note.effect else [lambda: None]
+
+    def free_place(self, note):
+        return None              # nowhere to write a volume: such notes are listed instead
+
+
 class SFXSong(_ProTrackerSong):
     """A SoundFX module (``.sfx``). See the module docstring for how it differs from MOD."""
 
@@ -124,8 +146,9 @@ class SFXSong(_ProTrackerSong):
     MAX_CHANNELS = 4
     MAX_PATTERNS = 256
     _MAX_PATTERNS = MAX_PATTERNS
-    MAX_SAMPLE_BYTES = _MAX_LENGTH
+    MAX_SAMPLE_BYTES = 2 * 0xFFFF    # what an unlooped sample stores (a looped one in a file can be 131072)
     GLOBAL_EFFECTS = frozenset()
+    _VOLUMES = _SFXVolumes
 
     def __init__(self, n_samples: int = 15):
         """Create an empty SoundFX module: 15 samples (SoundFX 1.x; 31 for SoundFX 2.0), one pattern, 122 BPM."""
@@ -141,6 +164,8 @@ class SFXSong(_ProTrackerSong):
         self._order_extra = bytes(4)
         self._tail = b''
         self._sfx_ready = True
+
+    _DIFF_PRIVATE = {**_ProTrackerSong._DIFF_PRIVATE, '_restart_raw': 'restart_position'}
 
     def _set_sample_slots(self, n_samples: int) -> None:
         self.SAMPLES = n_samples
@@ -215,19 +240,20 @@ class SFXSong(_ProTrackerSong):
         """Set the tempo (about 27-9982 BPM): the header's timer value becomes ``round(14565 * 122 / bpm)``."""
         if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0:
             raise ValueError(f"Invalid tempo {bpm!r} (expected a positive number of BPM).")
-        timer = round(_TEMPO_FACTOR / bpm)
+        ratio = _TEMPO_FACTOR / bpm if bpm != float('inf') else 0.0
+        timer = round(ratio) if ratio < 0x10000 else 0x10000     # a tiny tempo does not overflow round()
         if not _MIN_TIMER <= timer <= 0xFFFF:
             raise ValueError(f"Invalid tempo {bpm} (SoundFX plays {_TEMPO_FACTOR / 0xFFFF:.1f}-"
                              f"{_TEMPO_FACTOR / _MIN_TIMER:.1f} BPM).")
         self.timer = timer
+        self._on_mutation()
 
     def scale_tempo(self, factor: float) -> list[str]:
         """Play the song ``factor`` times as fast: the header's timer value is divided by ``factor``.
 
         :return: A note when the rounded timer value does not give the exact tempo (empty otherwise).
         """
-        if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not factor > 0:
-            raise ValueError(f"Invalid factor {factor!r} (expected a positive number).")
+        factor = _scaling.check_factor(factor, 'tempo', allow_zero=False)
         target = self.default_tempo * factor
         self.set_default_tempo(target)
         if abs(self.default_tempo - target) > 1e-6:
@@ -255,6 +281,8 @@ class SFXSong(_ProTrackerSong):
 
         ``if_occupied`` applies to the whole cell, which ``'brk'`` fills.
         """
+        if isinstance(row_target, bool) or not isinstance(row_target, int):
+            raise TypeError(f"Invalid pattern break row {row_target!r} (expected an int).")
         if row_target != 0:
             raise ValueError(f"Invalid pattern break row {row_target!r}: a SoundFX break always goes to row 0.")
         current = self.get_note_raw(sequence_idx, row, channel)
@@ -287,6 +315,7 @@ class SFXSong(_ProTrackerSong):
         """Set the stored restart order (0-255; one past the last order restarts at 0)."""
         self._check_range("restart position", position, 0, 255)
         self._restart_raw = position
+        self._on_mutation()
 
     def _played_restart(self) -> int:
         return self._restart_raw if self._restart_raw < len(self.pattern_seq) else 0
@@ -325,7 +354,56 @@ class SFXSong(_ProTrackerSong):
                 effect = ''
         super().set_note(sequence_idx, channel, row, sample_idx, period, effect)
 
+    def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = ""):
+        """Write an effect (see :meth:`Song.set_effect`); ``'stp'`` and ``'brk'`` cells hold none."""
+        cell = self.get_note_raw(sequence_idx, row, channel)
+        if cell.period in _SPECIAL_BYTES and self._canonical_effect(effect):
+            raise ValueError(f"A SoundFX {cell.period.upper()} cell holds no effect: write a note there first.")
+        super().set_effect(sequence_idx, channel, row, effect)
+
+    def clear_channel_notes(self, channel: int) -> None:
+        """Remove a channel's notes and effects in every pattern. Its ``'brk'`` cells stay (they end the
+        pattern), so the song's timing is unchanged. This edits the patterns; see :meth:`set_channel_enabled`
+        for a mute that keeps them."""
+        self._check_channel(channel)
+        for pat in self.patterns:
+            pat.data[channel] = [Note(0, 'brk', '') if note.period == 'brk' else Note() for note in pat.data[channel]]
+        self._on_mutation()
+
+    def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
+        for column in pat.data:
+            for note in column:
+                if note.instrument_idx > self.SAMPLES:
+                    raise ValueError(f"Source pattern {src_pattern_idx} names sample {note.instrument_idx}; this "
+                                     f"song has {self.SAMPLES} (convert_to_31_samples() first).")
+
+    # Samples -------------------------------------------------------------------------
+
+    def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
+        """Set a sample's loop (see :meth:`MODSong.set_sample_loop`): at least 4 bytes, a whole number of words,
+        starting at byte 0-65535; ``length`` 0 removes it."""
+        if length <= 0 and len(self.get_sample(sample_idx).waveform) > self.MAX_SAMPLE_BYTES:
+            raise ValueError(f"Sample {sample_idx} is {len(self.get_sample(sample_idx).waveform)} bytes long: "
+                             f"without a loop, SoundFX stores at most {self.MAX_SAMPLE_BYTES}.")
+        super().set_sample_loop(sample_idx, start, length)
+
+    def _pcm_set(self, target: Sample) -> None:
+        self._fit_loop(target)
+
+    def _sample_replaced(self, target: Sample) -> None:
+        self._fit_loop(target)
+
+    @staticmethod
+    def _fit_loop(smp: Sample) -> None:
+        """A loop cut by new data, made one SoundFX stores: whole words, at least 4 bytes (else none)."""
+        if smp.repeat_len % 2:
+            smp.repeat_len -= 1
+        if smp.repeat_len < 4:
+            smp.repeat_point, smp.repeat_len = 0, 0
+
     def _check_loop_points(self, start: int, length: int) -> None:
+        if 0 < length < 4:
+            raise ValueError(f"Loop ({start}, {length}) is too short: SoundFX loops are at least 4 bytes (2 words).")
         if length % 2:
             raise ValueError(f"Loop ({start}, {length}) is not a whole number of words: SoundFX loop lengths are even.")
         if start > 0xFFFF:

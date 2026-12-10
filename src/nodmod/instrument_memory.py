@@ -31,7 +31,7 @@ from .views import PlaybackRowView, RowView
 
 __all__: list[str] = []
 
-_NON_TRIGGER_PERIODS = frozenset({'', 'off', 'cut', 'fade'})
+_NON_TRIGGER_PERIODS = frozenset({'', 'off', 'cut', 'fade', 'stp', 'brk'})   # SoundFX stp / brk play no sample
 
 
 class InstrumentMemoryMixin:

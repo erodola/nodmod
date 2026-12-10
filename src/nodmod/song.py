@@ -1844,14 +1844,14 @@ class Song(_EffectHelpersMixin, ABC):
         """
         Transposes a note string by the given number of semitones, within ``C-0`` to ``B-9``.
 
-        Empty cells and ``off`` / ``cut`` / ``fade`` are returned unchanged.
+        Empty cells, ``off`` / ``cut`` / ``fade`` and SoundFX ``stp`` / ``brk`` are returned unchanged.
         Whether a format's cells hold the result is checked when it is written
         (``set_note``); :meth:`transpose` keeps notes in the format's range.
 
         :raises IndexError: The result is outside ``C-0`` to ``B-9``.
         """
-        if note_str in ('', 'off', 'cut', 'fade'):
-            return note_str  # empty cells and note off / cut / fade have no pitch
+        if note_str in ('', 'off', 'cut', 'fade', 'stp', 'brk'):
+            return note_str  # empty cells, note off / cut / fade and SoundFX stop / break have no pitch
         new_number = Song._note_number(note_str) + semitones
         if not 0 <= new_number < 120:
             raise IndexError(f"Transposing {note_str} by {semitones} semitones leaves the note range C-0 to B-9.")

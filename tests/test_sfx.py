@@ -222,8 +222,9 @@ def test_effect_names() -> None:
     assert decode_effect('200', 'sfx').name is None and decode_effect('257', 'sfx').name is None
     assert decode_effect('7A3', 'sfx2').name == 'note_slide_down' and decode_effect('620', 'sfx').name == 'volume_down'
     assert format_named_effect('sfx', 'portamento_down', 15) == '2F0'
-    with pytest.raises(ValueError, match="0-15"):
-        format_named_effect('sfx', 'portamento_up', 16)
+    for bad in (0, 16):                          # '200' would be no slide at all
+        with pytest.raises(ValueError, match="1-15"):
+            format_named_effect('sfx', 'portamento_up', bad)
 
 
 def test_refused_edits() -> None:
@@ -248,3 +249,108 @@ def test_unreferenced_patterns_are_not_lost_silently(tmp_path) -> None:
     song.patterns[1].data[0][0].period = 'C-5'
     with pytest.raises(ValueError, match="Pattern 1 is not in the order list"):
         song.save(str(tmp_path / 'b.sfx'))
+
+
+# v1.1.8 audit (#167) ---------------------------------------------------------------
+
+
+def _with_sample() -> SFXSong:
+    song = SFXSong()
+    song.load_sample_from_raw([0.5, -0.5] * 20, 1)
+    return song
+
+
+def test_stop_and_break_cells_recall_no_sample() -> None:
+    song = _with_sample()
+    song.set_note(0, 0, 0, 1, 'C-3')
+    song.set_note(0, 0, 1, 0, 'stp')
+    song.set_note(0, 0, 2, 0, 'brk')
+    assert [song.get_note(0, row, 0).instrument_idx for row in (1, 2)] == [0, 0]
+    played = [row.cells[0].instrument_idx for row in song.iter_playback_rows(include_cells=True) if row.row in (1, 2)]
+    assert played == [0, 0]
+    song.transpose(2)
+    assert [song.get_note(0, row, 0).period for row in range(3)] == ['D-3', 'stp', 'brk']
+
+
+def test_stop_and_break_cells_take_no_effect() -> None:
+    song = _with_sample()
+    for special in ('stp', 'brk'):
+        song.set_note(0, 0, 0, 0, special)
+        with pytest.raises(ValueError, match="holds no effect"):
+            song.set_effect(0, 0, 0, '137')
+        song.set_effect(0, 0, 0, '')                         # writing nothing is fine
+
+
+def test_clearing_or_muting_a_channel_keeps_its_breaks() -> None:
+    song = _with_sample()
+    song.set_note(0, 0, 15, 0, 'brk')
+    song.set_note(0, 0, 3, 1, 'C-3', '137')
+    song.set_channel_enabled(0, False)
+    assert song._render_source().get_effective_row_count(0) == 16
+    song.set_channel_enabled(0, True)
+    song.clear_channel_notes(0)
+    assert song.get_effective_row_count(0) == 16 and song.get_note(0, 3, 0).is_empty()
+
+
+def test_scale_volume_of_a_channel_lists_what_it_cannot_scale() -> None:
+    song = _with_sample()
+    song.set_note(0, 0, 0, 1, 'C-3', '520')
+    song.set_note(0, 1, 0, 1, 'C-3')                         # sample 1 also plays on channel 1
+    notes = song.scale_volume(0.5, channel=0)
+    assert notes and song.get_sample(1).volume == 64
+    assert song.get_note(0, 0, 0).effect == '510'            # 5xx raises the volume by xx: scaled with it
+    song.scale_volume(0.5, sample=1)
+    assert song.get_sample(1).volume == 32 and song.get_note(0, 0, 0).effect == '508'
+
+
+def test_diff_sees_the_restart_position() -> None:
+    a, b = _with_sample(), _with_sample()
+    b.set_restart_position(1)
+    assert [d.field for d in a.diff(b)] == ['restart_position']
+
+
+def test_sample_edits_check_what_the_file_stores(tmp_path) -> None:
+    song = _with_sample()
+    for n in (131072, 131071):                               # unlooped: at most 65535 words
+        with pytest.raises(ValueError):
+            song.set_sample_pcm(1, bytes(n))
+    song.set_sample_pcm(1, bytes(131070))
+    with pytest.raises(ValueError, match="at least 4 bytes"):
+        song.set_sample_loop(1, 0, 2)
+    song.set_sample_pcm(1, bytes(20))
+    song.set_sample_loop(1, 2, 6)
+    song.set_sample_pcm(1, bytes(7))                         # the cut loop would be (2, 5): odd
+    assert (song.get_sample(1).repeat_point, song.get_sample(1).repeat_len) == (2, 4)
+    song.set_sample_pcm(1, bytes(5))                         # (2, 3) is too short: no loop
+    assert (song.get_sample(1).repeat_point, song.get_sample(1).repeat_len) == (0, 0)
+    path = _write(tmp_path, b'')
+    song.save(path)
+    assert load_song(path).diff(song) == []
+
+    data = _build(samples={0: (_sample_header(b'long', 0, loop_start=0, loop_words=32768), bytes(131072))})
+    long = load_song(_write(tmp_path, data, 'long.sfx'))       # a looped file sample can be 131072 bytes
+    assert len(long.get_sample(1).waveform) == 131072 and long.get_sample(1).repeat_len == 65536
+    with pytest.raises(ValueError, match="without a loop"):
+        long.set_sample_loop(1, 0, 0)
+
+
+def test_other_refused_values() -> None:
+    song = _with_sample()
+    with pytest.raises(TypeError):
+        song.set_pattern_break(0, 0, 0, False)
+    with pytest.raises(ValueError, match="Invalid tempo"):
+        song.set_default_tempo(1e-320)
+    with pytest.raises(TypeError):
+        song.scale_tempo('bad')
+    src = SFXSong(31)
+    src.set_note(0, 0, 0, 20, 'C-3')
+    with pytest.raises(ValueError, match="convert_to_31_samples"):
+        SFXSong(15).copy_pattern_from(src, 0)
+
+
+def test_a_header_cut_before_the_timer_says_so() -> None:
+    data = _build(31)
+    for cut in range(128, 144):                              # the SO31 signature is there, the header is not
+        problem = sfx_header_problem(data[:cut])
+        assert problem and 'timer' not in problem
+    assert sfx_header_problem(data[:129]) == "the file is shorter than the SoundFX header"
