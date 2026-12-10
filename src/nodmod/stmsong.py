@@ -221,7 +221,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
         super().set_sample_pcm(sample_idx, pcm, sample_width=1 if sample_width is None and
                                _integer_width(pcm) is None else sample_width)
 
-    def load_sample(self, fname: str, sample_idx: int | None = None, name: str | None = None) -> int:
+    def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
         """Load a WAV file into a sample slot (16-bit and wider audio is reduced to 8 bits)."""
         idx = super().load_sample(fname, sample_idx, name)
         smp = self.get_sample(idx)

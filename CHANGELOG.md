@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- S3M, STM, STX, 669 and IT read and write WAV files through the same code as MOD and XM (#156). Their `load_sample` / `save_sample` now take a `pathlib.Path` or other `os.PathLike` (they raised `AttributeError`) and binary file objects such as `io.BytesIO`, and `load_sample` reads 32/64-bit float WAVs, WAVs with more than two channels (mixed to mono; IT keeps stereo as before), RF64 files and files whose `fmt` chunk comes after the audio, which it refused. 24- and 32-bit stereo WAVs loaded into S3M, STM, STX and 669 are mixed down before they are reduced to 16 bits, as in MOD and XM, so some values differ by 1 from before. Error messages for unreadable files are those of MOD and XM.
+- WAV reading: a truncated `fmt` chunk raises `ValueError` (it raised `struct.error`), and RF64 audio ends at the size its `ds64` chunk gives, so chunks after the audio are no longer read as audio (#156).
+
 ## [1.1.7] - 2026-12-09
 
 ### Changed (breaking)

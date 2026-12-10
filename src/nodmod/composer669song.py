@@ -484,7 +484,7 @@ class Composer669Song(_ScreamTrackerSong):
         self._fix_sample(self.get_sample(idx))
         return idx
 
-    def load_sample(self, fname: str, sample_idx: int | None = None, name: str | None = None) -> int:
+    def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
         """Load a WAV file into a sample slot (16-bit and wider audio is reduced to 8 bits)."""
         idx = super().load_sample(fname, sample_idx, name)
         smp = self.get_sample(idx)

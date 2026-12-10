@@ -7,8 +7,8 @@ import array
 import os
 import struct
 import sys
-import wave
 
+from . import _wav
 from .types import Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
@@ -319,43 +319,30 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         self._on_mutation()
         return idx
 
-    def load_sample(self, fname: str, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a PCM WAV file (8/16/24/32-bit) into a sample slot and return its 1-based index.
+    def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
+        """Load a WAV file into a sample slot and return its 1-based index.
 
-        The WAV's sample rate becomes the sample's ``c2spd``, so the note ``C-4``
-        plays it at its original pitch. Stereo files are mixed down to mono
-        (nodmod writes mono S3M samples), and 24- and 32-bit audio is reduced to 16 bits.
+        ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
+        8/16/24/32-bit PCM or 32/64-bit floating-point audio. The WAV's sample rate
+        becomes the sample's ``c2spd``, so the note ``C-4`` plays it at its original
+        pitch. Audio with more than one channel is mixed down to mono (nodmod writes
+        mono S3M samples), and 24-bit, 32-bit and floating-point audio is reduced to 16 bits.
 
         :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
         :param name: Sample name (at most 28 characters); defaults to the file name.
         """
-        try:
-            with wave.open(fname, 'rb') as wav:
-                n_channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
-                frames = wav.readframes(wav.getnframes())
-        except wave.Error as exc:
-            raise ValueError(f"Cannot read {fname!r} as a PCM WAV file: {exc}.") from exc
-        if n_channels not in (1, 2):
-            raise ValueError(f"{fname!r} has {n_channels} channels; expected mono or stereo.")
-        if width == 1:
-            pcm = array.array('b', bytes(b ^ 0x80 for b in frames))  # unsigned -> signed
-        else:
-            if width > 2:  # keep the two most significant bytes of each little-endian value
-                frames = b''.join(frames[i + width - 2:i + width] for i in range(0, len(frames), width))
-            pcm = array.array('h')
-            pcm.frombytes(frames)
-            if sys.byteorder == 'big':
-                pcm.byteswap()
-        if n_channels == 2:
-            pcm = array.array(pcm.typecode, ((a + b) // 2 for a, b in zip(pcm[0::2], pcm[1::2])))
+        audio = _wav.to_mono(_wav.read_wav(fname))
+        if audio.width > 2:
+            audio = _wav.to_width(audio, 2)
+        file_name = _wav.source_name(fname)
         sample = S3MSample()
         sample.instrument_type = 1
-        sample.name = os.path.splitext(os.path.basename(fname))[0][:28] if name is None else name
-        sample.filename = os.path.basename(fname)[:12] if self._STORES_SAMPLE_FILENAME else ''
-        sample.is_16bit = width > 1
-        sample.c2spd = rate
+        sample.name = os.path.splitext(file_name)[0][:28] if name is None else name
+        sample.filename = file_name[:12] if self._STORES_SAMPLE_FILENAME else ''
+        sample.is_16bit = audio.width == 2
+        sample.c2spd = audio.rate
         sample.volume = 64
-        sample.waveform = pcm
+        sample.waveform = _wav.to_array(audio)
         return self._store_sample(sample, sample_idx)
 
     def load_sample_from_raw(
@@ -394,23 +381,18 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         sample.waveform = pcm
         return self._store_sample(sample, sample_idx)
 
-    def save_sample(self, sample_idx: int, fname: str) -> None:
-        """Write a sample to a mono WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz)."""
+    def save_sample(self, sample_idx: int, fname) -> None:
+        """Write a sample to a mono WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz).
+
+        ``fname`` is a path, an ``os.PathLike`` or a binary file object.
+        """
         smp = self.get_sample(sample_idx)
         if len(smp.waveform) == 0:
             raise ValueError(f"Sample {sample_idx} has no waveform data.")
-        if smp.is_16bit:
-            pcm = array.array('h', smp.waveform)
-            if sys.byteorder == 'big':
-                pcm.byteswap()
-            data = pcm.tobytes()
-        else:
-            data = bytes(b ^ 0x80 for b in array.array('b', smp.waveform).tobytes())  # signed -> unsigned
-        with wave.open(fname, 'wb') as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2 if smp.is_16bit else 1)
-            wav.setframerate(smp.c2spd if smp.c2spd > 0 else 8363)   # a rate of 0 plays at 8363 Hz
-            wav.writeframes(data)
+        width = 2 if smp.is_16bit else 1
+        pcm = array.array('h' if smp.is_16bit else 'b', smp.waveform)   # refuses values out of range
+        rate = smp.c2spd if smp.c2spd > 0 else 8363   # a rate of 0 plays at 8363 Hz
+        _wav.write_wav(fname, _wav.WavAudio(list(pcm), width, 1, rate))
 
     _SAMPLE_TUNING_FIELDS = ('c2spd',)
 

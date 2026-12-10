@@ -8,8 +8,8 @@ import os
 import struct
 import sys
 import warnings
-import wave
 
+from . import _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
@@ -798,36 +798,28 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.name = name
         return self.add_sample(sample)
 
-    def load_sample(self, fname: str, name: str | None = None) -> int:
-        """Load a PCM WAV file (8/16/24/32-bit, mono or stereo) as a new sample.
+    def load_sample(self, fname, name: str | None = None) -> int:
+        """Load a WAV file as a new sample and return its 1-based index.
 
-        The WAV's sample rate becomes the sample's C-5 playback rate, so a note
-        ``C-5`` plays it at its original pitch. 24- and 32-bit audio is reduced
-        to 16 bits. Returns the new 1-based sample index.
+        ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
+        8/16/24/32-bit PCM or 32/64-bit floating-point audio. The WAV's sample rate
+        becomes the sample's C-5 playback rate, so a note ``C-5`` plays it at its
+        original pitch. Stereo audio stays stereo; more channels are mixed down to
+        mono. 24-bit, 32-bit and floating-point audio is reduced to 16 bits.
         """
-        try:
-            with wave.open(fname, 'rb') as wav:
-                n_channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
-                frames = wav.readframes(wav.getnframes())
-        except wave.Error as exc:
-            raise ValueError(f"Cannot read {fname!r} as a PCM WAV file: {exc}.") from exc
-        if n_channels not in (1, 2):
-            raise ValueError(f"{fname!r} has {n_channels} channels; IT samples are mono or stereo.")
-        if width == 1:
-            pcm = array.array('b', bytes(b ^ 0x80 for b in frames))   # unsigned -> signed
-        else:
-            # Keep the two most significant bytes of each little-endian frame value.
-            if width > 2:
-                frames = b''.join(frames[i + width - 2:i + width] for i in range(0, len(frames), width))
-            pcm = array.array('h')
-            pcm.frombytes(frames)
-            if sys.byteorder == 'big':
-                pcm.byteswap()
+        audio = _wav.read_wav(fname)
+        if audio.channels > 2:
+            audio = _wav.to_mono(audio)
+        if audio.width > 2:
+            audio = _wav.to_width(audio, 2)
+        pcm = _wav.to_array(audio)
+        n_channels = audio.channels
+        file_name = _wav.source_name(fname)
         sample = ITSample()
-        sample.name = os.path.splitext(os.path.basename(fname))[0][:25] if name is None else name
-        sample.filename = os.path.basename(fname)[:12]
-        sample.is_16bit = width > 1
-        sample.c5speed = rate
+        sample.name = os.path.splitext(file_name)[0][:25] if name is None else name
+        sample.filename = file_name[:12]
+        sample.is_16bit = audio.width == 2
+        sample.c5speed = audio.rate
         if n_channels == 2:
             sample.is_stereo = True
             sample.waveform, sample.waveform_right = pcm[0::2], pcm[1::2]
@@ -867,8 +859,11 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.c5speed = c5speed
         return self.add_sample(sample)
 
-    def save_sample(self, sample_idx: int, fname: str) -> None:
-        """Write a sample to a WAV file at its C-5 playback rate (stereo samples stay stereo)."""
+    def save_sample(self, sample_idx: int, fname) -> None:
+        """Write a sample to a WAV file at its C-5 playback rate (stereo samples stay stereo).
+
+        ``fname`` is a path, an ``os.PathLike`` or a binary file object.
+        """
         smp = self.get_sample(sample_idx)
         if not smp.has_data:
             raise ValueError(f"Sample {sample_idx} has no waveform data.")
@@ -876,17 +871,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         pcm = array.array(smp.waveform.typecode, [0] * (len(smp.waveform) * len(channels)))
         for offset, channel in enumerate(channels):
             pcm[offset::len(channels)] = channel
-        if smp.is_16bit:
-            if sys.byteorder == 'big':
-                pcm.byteswap()
-            data = pcm.tobytes()
-        else:
-            data = bytes(b ^ 0x80 for b in pcm.tobytes())   # signed -> unsigned
-        with wave.open(fname, 'wb') as wav:
-            wav.setnchannels(len(channels))
-            wav.setsampwidth(2 if smp.is_16bit else 1)
-            wav.setframerate(min(smp.c5speed, 0xFFFFFFFF) if smp.c5speed > 0 else 8363)   # 0 plays at 8363 Hz
-            wav.writeframes(data)
+        rate = min(smp.c5speed, 0xFFFFFFFF) if smp.c5speed > 0 else 8363   # 0 plays at 8363 Hz
+        _wav.write_wav(fname, _wav.WavAudio(list(pcm), 2 if smp.is_16bit else 1, len(channels), rate))
 
     def remove_sample(self, sample_idx: int) -> None:
         """Empty a sample slot. Indices are kept, so notes and instruments still refer to the same slots."""

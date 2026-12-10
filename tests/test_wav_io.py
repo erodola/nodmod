@@ -175,3 +175,83 @@ def test_compressed_wavs_and_bad_rates_are_refused_clearly(tmp_path: Path) -> No
     mod.load_sample_from_raw([0.5] * 10, 1)
     with pytest.raises(ValueError, match="sample rate"):
         mod.save_sample(1, str(tmp_path / "x.wav"), force_sample_rate=0)
+
+
+# #156: S3M, STM, STX, 669 and IT read and write WAVs through nodmod._wav, as MOD and XM do.
+
+from nodmod import Composer669Song, ITSong, S3MSong, STMSong, STXSong  # noqa: E402
+
+_SHARED_WAV_FORMATS = [S3MSong, STMSong, STXSong, Composer669Song, ITSong]
+
+
+def _wav_bytes(width=2, channels=1, rate=22050, tag=1, frames=64, layout="plain"):
+    return make_wav(width, channels, rate, tag=tag, layout=layout, frames=frames, seed=7)
+
+
+@pytest.mark.parametrize("cls", _SHARED_WAV_FORMATS)
+def test_s3m_family_and_it_take_paths_and_file_objects(tmp_path: Path, cls) -> None:
+    path = tmp_path / "kick.wav"
+    path.write_bytes(_wav_bytes())
+    song = cls()
+    by_path = song.get_sample(song.load_sample(path))                       # pathlib.Path
+    by_file = song.get_sample(song.load_sample(io.BytesIO(path.read_bytes())))
+    assert list(by_path.waveform) == list(by_file.waveform) and len(by_path.waveform) > 0
+    assert by_path.name == "kick" and by_file.name == ""
+    out = tmp_path / "out.wav"
+    song.save_sample(1, out)                                                 # pathlib.Path
+    buffer = io.BytesIO()
+    song.save_sample(1, buffer)
+    assert out.read_bytes() == buffer.getvalue() and out.read_bytes()[:4] == b"RIFF"
+
+
+@pytest.mark.parametrize("cls", [S3MSong, ITSong])
+def test_s3m_and_it_load_float_and_many_channel_wavs(tmp_path: Path, cls) -> None:
+    for name, content, channels in (("float", _wav_bytes(4, 1, tag=3), 1), ("six", _wav_bytes(2, 6), 1),
+                                    ("stereo_float", _wav_bytes(4, 2, tag=3), 2)):
+        path = tmp_path / f"{name}.wav"
+        path.write_bytes(content)
+        song = cls()
+        smp = song.get_sample(song.load_sample(str(path)))
+        assert smp.is_16bit and len(smp.waveform) == 64
+        assert getattr(smp, "is_stereo", False) == (cls is ITSong and channels == 2)
+
+
+def test_s3m_wav_loads_match_xm_and_it_keeps_stereo(tmp_path: Path) -> None:
+    path = tmp_path / "s.wav"
+    path.write_bytes(_wav_bytes(3, 2, 44100))
+    s3m = S3MSong()
+    xm = XMSong()
+    inst = xm.new_instrument("x")
+    assert list(s3m.get_sample(s3m.load_sample(str(path))).waveform) == \
+        list(xm.get_sample(inst, xm.load_sample(inst, str(path))).waveform)    # same mixdown and width
+    it = ITSong()
+    smp = it.get_sample(it.load_sample(str(path)))
+    assert smp.is_stereo and len(smp.waveform) == len(smp.waveform_right) == 64
+
+
+def test_truncated_fmt_chunk_raises_value_error(tmp_path: Path) -> None:
+    data_chunk = b'data' + struct.pack('<I', 4) + b'\x00\x01\x02\x03'
+    fmt_chunk = b'fmt ' + struct.pack('<I', 16) + struct.pack('<HHI', 1, 1, 8000)   # 8 of 16 bytes, then EOF
+    body = b'WAVE' + data_chunk + fmt_chunk
+    path = tmp_path / "short_fmt.wav"
+    path.write_bytes(b'RIFF' + struct.pack('<I', len(body)) + body)
+    for load in (lambda: MODSong().load_sample(str(path)), lambda: S3MSong().load_sample(str(path))):
+        with pytest.raises(ValueError, match="truncated fmt chunk"):
+            load()
+
+
+def test_rf64_audio_stops_at_its_ds64_size(tmp_path: Path) -> None:
+    clean = _wav_bytes(2, 1, layout="rf64")
+    trailing = b'LIST' + struct.pack('<I', 12) + b'INFOISFT\x02\x00ab'
+    (tmp_path / "clean.wav").write_bytes(clean)
+    (tmp_path / "trailing.wav").write_bytes(clean + trailing)
+    for cls in (S3MSong, ITSong):
+        a, b = cls(), cls()
+        clean_smp = a.get_sample(a.load_sample(str(tmp_path / "clean.wav")))
+        trailing_smp = b.get_sample(b.load_sample(str(tmp_path / "trailing.wav")))
+        assert list(clean_smp.waveform) == list(trailing_smp.waveform) and len(clean_smp.waveform) == 64
+    mod = MODSong()
+    mod.load_sample(str(tmp_path / "trailing.wav"))
+    ref = MODSong()
+    ref.load_sample(str(tmp_path / "clean.wav"))
+    assert list(mod.get_sample(1).waveform) == list(ref.get_sample(1).waveform)
