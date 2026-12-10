@@ -122,7 +122,10 @@ def test_cell_rules(tmp_dir: str) -> None:
     with pytest.raises(ValueError):
         song.set_volume(0, 0, 0, 16)
     song.load_sample_from_raw(bytes(10), 1, sample_idx=40)
-    song.set_note(0, 0, 0, 40, 'D#8')
+    with pytest.raises(ValueError, match="D#8 only with samples 1-32"):
+        song.set_note(0, 0, 0, 40, 'D#8')                  # refused on edit (#161)...
+    song.set_note(0, 0, 0, 32, 'D#8')
+    song.get_note_raw(0, 0, 0).instrument_idx = 40         # ...and on save, if set directly
     with pytest.raises(ValueError, match="D#8"):
         song.save(os.path.join(tmp_dir, "x.669"))
     with pytest.raises(NotImplementedError):

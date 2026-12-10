@@ -111,3 +111,134 @@ def test_mod_format_tag_follows_channels(tmp_path: Path) -> None:
 def test_envelope_point_repr() -> None:
     assert_true(repr(EnvelopePoint(3, 40)) == "EnvelopePoint(frame=3, value=40)", "readable in diffs")
 
+
+
+# #161: every call that adds an order or a pattern checks the format's limits; 8-bit
+# formats refuse 16-bit samples; per-format rules are checked on edit; bools are not ints.
+
+from nodmod import DIGISong, MTMSong, OKTSong, XMSong  # noqa: E402
+
+_ORDER_LIMITS = [(MODSong, 128), (MTMSong, 128), (DIGISong, 128), (OKTSong, 128), (STMSong, 128),
+                 (STXSong, 128), (Composer669Song, 128), (S3MSong, 256), (XMSong, 256)]
+_ADDERS = {
+    'add_pattern': lambda song, cls: song.add_pattern(),
+    'add_to_sequence': lambda song, cls: song.add_to_sequence(0),
+    'insert_pattern': lambda song, cls: song.insert_pattern(0),
+    'duplicate_pattern': lambda song, cls: song.duplicate_pattern(0),
+    'copy_pattern_from': lambda song, cls: song.copy_pattern_from(cls(), 0),
+}
+
+
+@pytest.mark.parametrize("op", sorted(_ADDERS))
+@pytest.mark.parametrize("cls, limit", _ORDER_LIMITS, ids=lambda v: getattr(v, '__name__', str(v)))
+def test_no_call_adds_an_order_past_the_limit(cls, limit, op) -> None:
+    song = cls()
+    if not song.pattern_seq:
+        song.add_pattern()
+    song.set_sequence([0] * limit)
+    with pytest.raises(ValueError, match=f"supports up to {limit} orders"):
+        _ADDERS[op](song, cls)
+    assert len(song.pattern_seq) == limit
+    with pytest.raises(ValueError, match=f"supports up to {limit} orders"):
+        song.set_sequence([0] * (limit + 1))
+
+
+@pytest.mark.parametrize("cls, limit", [(STMSong, 64), (MODSong, 128), (Composer669Song, 128)],
+                         ids=lambda v: getattr(v, '__name__', str(v)))
+def test_no_call_adds_a_pattern_past_the_limit(cls, limit) -> None:
+    song = cls()
+    while len(song.patterns) < limit:
+        song.add_pattern()
+        song.set_sequence([0])
+    for op in ('add_pattern', 'insert_pattern', 'duplicate_pattern', 'copy_pattern_from'):
+        with pytest.raises(ValueError, match=f"at most {limit} patterns"):
+            _ADDERS[op](song, cls)
+    assert len(song.patterns) == limit
+
+
+@pytest.mark.parametrize("cls", [STMSong, STXSong])
+def test_8bit_formats_refuse_16bit_raw(cls) -> None:
+    with pytest.raises(ValueError, match="8-bit"):
+        cls().load_sample_from_raw(bytes(20), 2)
+
+
+@pytest.mark.parametrize("cls", [STMSong, STXSong, Composer669Song])
+def test_8bit_formats_refuse_a_16bit_replacement(cls) -> None:
+    src = S3MSong()
+    i = src.load_sample_from_raw(bytes(20), 2)
+    song = cls()
+    j = song.load_sample_from_raw([0.5] * 10, 1)
+    with pytest.raises(ValueError, match="8-bit"):
+        song.replace_sample(j, src.get_sample(i))
+    assert not song.get_sample(j).is_16bit and len(song.get_sample(j).waveform) == 10
+
+
+def test_669_replacement_keeps_669_rate() -> None:
+    src = S3MSong()
+    i = src.load_sample_from_raw(bytes(20), 1, c2spd=22050)
+    song = Composer669Song()
+    j = song.load_sample_from_raw(bytes(4), 1)
+    song.replace_sample(j, src.get_sample(i))
+    assert song.get_sample(j).c2spd == 8363
+
+
+def _wav(path: Path, rate: int, n: int = 200) -> Path:
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(1)
+        w.setframerate(rate)
+        w.writeframes(bytes(128 + (i % 50) for i in range(n)))
+    return path
+
+
+def test_stm_rate_and_name_limits(tmp_path: Path) -> None:
+    song = STMSong()
+    i = song.load_sample_from_raw(bytes(20), 1)
+    with pytest.raises(ValueError, match="1-65535"):
+        song.set_sample_rate(i, 70000)
+    with pytest.raises(ValueError, match="1-65535"):
+        song.load_sample_from_raw(bytes(20), 1, c2spd=70000)
+    with pytest.raises(ValueError, match="12 characters"):
+        song.set_sample_name(i, 'x' * 13)
+    with pytest.raises(ValueError, match="12 characters"):
+        song.load_sample(_wav(tmp_path / "a.wav", 8000), name='x' * 13)
+    j = song.load_sample(_wav(tmp_path / "a_very_long_sample_name.wav", 96000))
+    smp = song.get_sample(j)
+    assert (smp.name, smp.c2spd) == ('a_very_long_', 65535)    # resampled to the highest rate STM stores
+    song.save(str(tmp_path / "x.stm"))
+    assert song.diff(load_song(str(tmp_path / "x.stm"))) == []
+
+
+def test_stx_keeps_s3m_sample_limits() -> None:
+    song = STXSong()
+    i = song.load_sample_from_raw(bytes(20), 1, c2spd=96000, name='x' * 28)
+    assert song.get_sample(i).c2spd == 96000
+
+
+def test_format_rules_checked_on_edit() -> None:
+    with pytest.raises(ValueError, match="D#8 only with samples 1-32"):
+        Composer669Song().set_note(0, 0, 0, 33, 'D#8')
+    Composer669Song().set_note(0, 0, 0, 32, 'D#8')
+    okt = OKTSong()
+    i, _ = okt.load_sample_from_raw(bytes(20), 1)
+    for start, length in ((1, 4), (2, 3)):
+        with pytest.raises(ValueError, match="whole words"):
+            okt.set_sample_loop(i, start, length)
+    okt.set_sample_loop(i, 2, 4)
+    short = MTMSong()
+    short.set_rows_per_pattern(32)
+    song = MTMSong()
+    with pytest.raises(ValueError, match="32 rows; MTM patterns all have 64"):
+        song.copy_pattern_from(short, 0)
+    song.set_rows_per_pattern(32)
+    assert song.copy_pattern_from(short, 0) == 1
+
+
+def test_bools_are_not_indices() -> None:
+    for song in (MODSong(), XMSong()):
+        with pytest.raises(TypeError, match="bool"):
+            song.set_restart_position(True)
+    mod = MODSong()
+    mod.load_sample_from_raw(bytes(20), 1)
+    with pytest.raises(TypeError, match="True"):
+        mod.get_sample(True)

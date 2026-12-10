@@ -59,6 +59,7 @@ class DIGISong(_ProTrackerSong):
 
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
+    _MAX_PATTERNS = MAX_PATTERNS
     MAX_SAMPLE_BYTES = 0xFFFFFFFF
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E6', 'EE'})
 
@@ -99,12 +100,10 @@ class DIGISong(_ProTrackerSong):
             raise ValueError(f"DigiBooster files have 1-{self.MAX_CHANNELS} channels (got {n}).")
         super().set_n_channels(n)
 
-    def add_pattern(self) -> int:
-        if len(self._stored_patterns()) >= self.MAX_PATTERNS:
-            raise ValueError(f"DigiBooster files hold at most {self.MAX_PATTERNS} patterns.")
-        return super().add_pattern()
-
     # Patterns the file stores ----------------------------------------------------
+
+    def _n_counted_patterns(self) -> int:
+        return len(self._stored_patterns())
 
     def _stored_patterns(self) -> list[Pattern]:
         """The patterns to store: all but trailing placeholders still blank (see _ScreamTrackerSong._stored_pattern_count)."""

@@ -80,6 +80,8 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     MAX_CHANNELS = 4
     MAX_SAMPLES = 31
     MAX_PATTERNS = 64
+    _MAX_PATTERNS = MAX_PATTERNS
+    _SAMPLE_WIDTHS = (1,)   # STM and STX samples are 8-bit
     _NOTE_OCTAVES = (0, 5)
     _RATE_NOTE = 'C-2'    # c2spd is the rate of C-2 (S3M's C-4)
     _S3M_LOOP_RULES = False   # see _ScreamTrackerSong.validate_sample_loop
@@ -128,8 +130,6 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     def add_pattern(self, n_rows: int = ROWS) -> int:
         if n_rows != self.ROWS:
             raise ValueError(f"{self._FORMAT_NAME} patterns have 64 rows.")
-        if len(self.patterns) >= self.MAX_PATTERNS:
-            raise ValueError(f"{self._FORMAT_NAME} files hold at most {self.MAX_PATTERNS} patterns.")
         return super().add_pattern(n_rows)
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
@@ -328,6 +328,9 @@ class STMSong(_ScreamTracker2Song):
         self.version_major = 2
         self.version_minor = 21
         self._header_reserved = bytes(13)
+
+    _MAX_SAMPLE_NAME = 12        # the sample header's name field
+    _MAX_SAMPLE_RATE = 0xFFFF    # a 16-bit rate field
 
     def copy(self) -> 'STMSong':
         """Create a deep copy of the song."""

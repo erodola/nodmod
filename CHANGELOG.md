@@ -7,6 +7,12 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - S3M, STM, STX, 669 and IT read and write WAV files through the same code as MOD and XM (#156). Their `load_sample` / `save_sample` now take a `pathlib.Path` or other `os.PathLike` (they raised `AttributeError`) and binary file objects such as `io.BytesIO`, and `load_sample` reads 32/64-bit float WAVs, WAVs with more than two channels (mixed to mono; IT keeps stereo as before), RF64 files and files whose `fmt` chunk comes after the audio, which it refused. 24- and 32-bit stereo WAVs loaded into S3M, STM, STX and 669 are mixed down before they are reduced to 16 bits, as in MOD and XM, so some values differ by 1 from before. Error messages for unreadable files are those of MOD and XM.
+- Limits are checked on the edit instead of failing at `save()` (#161):
+  - `insert_pattern`, `duplicate_pattern`, `copy_pattern_from` and `add_pattern` respect the format's order and pattern limits, as `add_to_sequence` and `set_sequence` did: a MOD, MTM, DIGI, OKT, STM, STX or 669 song no longer reaches 129 orders, an S3M or XM song 257.
+  - STM and STX refuse 16-bit samples in `load_sample_from_raw`; STM, STX and 669 refuse a 16-bit sample object in `replace_sample` (a 669 replacement also keeps 669's fixed rate and volume).
+  - STM sample rates are 1-65535 Hz and names at most 12 characters, in `set_sample_rate`, `set_sample_name`, `load_sample_from_raw` and `load_sample`; `load_sample` resamples a WAV above 65535 Hz and cuts its file name to 12 characters, so the song reloads unchanged.
+  - 669 `set_note` refuses `D#8` with samples 33-64; OKT `set_sample_loop` refuses odd loop points; MTM `copy_pattern_from` refuses a pattern whose row count differs from the song's.
+  - `set_restart_position(True)` (MOD, XM) and sample indices given as `True`/`False` raise `TypeError` instead of being read as 1 and 0.
 - `set_volume_column` works on STM, STX (volume 0-64) and 669 (0-15), whose cells hold a volume: `'volume'` was refused there (#159). Emptying a 669 note's volume (`command=None`) is refused, as a 669 note always has one (before, it was accepted and the song could not be saved). Formats without a volume column (MOD, MTM, DIGI, OKT) say so in their own name instead of "MOD has no volume column".
 - WAV reading: a truncated `fmt` chunk raises `ValueError` (it raised `struct.error`), and RF64 audio ends at the size its `ds64` chunk gives, so chunks after the audio are no longer read as audio (#156).
 

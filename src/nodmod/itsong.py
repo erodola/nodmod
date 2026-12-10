@@ -247,6 +247,8 @@ class ITSong(InstrumentMemoryMixin, Song):
     :mod:`nodmod.playback` and :meth:`_timing_setup`); song lengths match OpenMPT's.
     """
 
+    _MAX_PATTERNS = 0xFE   # order values 254 and 255 are +++ and ---
+
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_SPECIALS = ('off', 'cut', 'fade')
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -397,6 +399,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid IT pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
         if len(self.patterns) >= 0xFE:
             raise ValueError("IT songs can play patterns 0-253 (order values 254 and 255 are +++ and ---).")
+        self._check_new_pattern()
         self.patterns.append(self._new_pattern(n_rows))
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)

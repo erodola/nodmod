@@ -53,6 +53,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     """
 
     _FORMAT_NAME = 'MOD'   # in error messages
+    _MAX_ORDERS = 128
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (2, 8)
@@ -369,8 +370,12 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
         """Set the loop start and length for one MOD sample slot."""
         smp = self.get_sample(sample_idx)
+        self._check_loop_points(max(0, start), max(0, length))
         smp.repeat_point = max(0, start)
         smp.repeat_len = max(0, length)
+
+    def _check_loop_points(self, start: int, length: int) -> None:
+        """Hook: raise ValueError if the format cannot store this loop (byte units)."""
 
 
     def sanitize_samples(self, *, mode: str = "coerce") -> None:
@@ -496,26 +501,13 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             raise ValueError(f"{self._FORMAT_NAME} patterns have fixed 64 rows (got {n_rows}).")
 
 
-    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        """Insert a pattern into the MOD order list, enforcing the 128-order limit."""
-        if len(self.pattern_seq) + 1 > 128:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to 128.")
-        super().add_to_sequence(pattern_idx, sequence_position)
-
-
-    def set_sequence(self, seq: list[int]) -> None:
-        """Replace the MOD order list, enforcing the 128-order limit."""
-        if len(seq) > 128:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}). {self._FORMAT_NAME} supports up to 128.")
-        super().set_sequence(seq)
-
-
     def add_pattern(self) -> int:
         """
         Creates a brand new pattern, appends it to the pattern pool, and adds that pool index to the song sequence.
 
         :return: The new pattern pool index.
         """
+        self._check_new_pattern()
         self.patterns.append(Pattern(self.ROWS, self.n_channels))
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
@@ -647,6 +639,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 class MODSong(_ProTrackerSong):
     """A ProTracker MOD module (``.mod``): 4 channels, or 1-32 in multi-channel variants (``6CHN``, ``8CHN``, ...)."""
 
+    _MAX_PATTERNS = 128
     PAL_CLOCK = _PAL_CLOCK
     NTSC_SR = _NTSC_SR
     PERIOD_TABLE = _PERIOD_TABLE
@@ -809,7 +802,7 @@ class MODSong(_ProTrackerSong):
         if position is None:
             self._restart_position_raw = 127
             return
-        if not isinstance(position, int):
+        if not isinstance(position, int) or isinstance(position, bool):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position > 255:
             raise ValueError(f"Invalid restart position {position} (expected 0-255).")
@@ -1302,6 +1295,7 @@ class MODSong(_ProTrackerSong):
         if length_byte < 0:
             raise ValueError(f"Invalid loop length {length_byte} (expected >= 0).")
         smp = self.get_sample(sample_idx)
+        self._check_loop_points(start_byte, length_byte)
         smp.repeat_point = start_byte
         smp.repeat_len = length_byte
 

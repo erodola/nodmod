@@ -46,6 +46,11 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
     _FORMAT_NAME = 'S3M'   # in error messages
     _MAX_ORDERS = 256       # order-list entries the format stores
+    # What a sample header stores: S3M (and STX) samples are 8- or 16-bit, with 28-character
+    # names and 32-bit rates; STM and 669 narrow these.
+    _SAMPLE_WIDTHS = (1, 2)
+    _MAX_SAMPLE_NAME = 28
+    _MAX_SAMPLE_RATE = 0xFFFFFFFF
     _DIFF_SKIP = Song._DIFF_SKIP | {'n_actual_samples'}   # derived from the samples
 
     def __init__(self):
@@ -152,26 +157,13 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         """Append a new 64-row pattern and add it to the order list."""
         if n_rows != self.ROWS:
             raise ValueError(f"{self._FORMAT_NAME} patterns have fixed 64 rows (got {n_rows}).")
-        if len(self.pattern_seq) + 1 > self._MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to {self._MAX_ORDERS} orders.")
+        self._check_new_pattern()
         self.patterns.append(self._new_pattern())
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)
         self._sequence_changed()
         self._on_mutation()
         return pat_idx
-
-    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        """Insert a pattern index into the order list, enforcing the format's order limit."""
-        if len(self.pattern_seq) + 1 > self._MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to {self._MAX_ORDERS} orders.")
-        super().add_to_sequence(pattern_idx, sequence_position)
-
-    def set_sequence(self, seq: list[int]) -> None:
-        """Replace the order list, enforcing the format's order limit."""
-        if len(seq) > self._MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}). {self._FORMAT_NAME} supports up to {self._MAX_ORDERS} orders.")
-        super().set_sequence(seq)
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """Validate pattern size requests for S3M's fixed 64-row patterns."""
@@ -298,6 +290,14 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             target.c2spd = target.c2spd or 8363
             self._sample_changed(target)    # its loop / 16-bit flags, now that it is a sample
 
+    def _check_replacement_sample(self, new: S3MSample, keep_tuning: bool) -> None:
+        if new.is_16bit and 2 not in self._SAMPLE_WIDTHS:
+            raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit; convert the sample first "
+                             "(for example with set_sample_pcm(..., sample_width=1) in its own song).")
+        if not keep_tuning and new.c2spd > self._MAX_SAMPLE_RATE:
+            raise ValueError(f"The sample's rate {new.c2spd} Hz is above {self._FORMAT_NAME}'s "
+                             f"{self._MAX_SAMPLE_RATE} Hz (keep_tuning=True keeps this sample's rate).")
+
     def _sample_replaced(self, target: S3MSample) -> None:
         target.instrument_type = 1
 
@@ -331,13 +331,17 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
         :param name: Sample name (at most 28 characters); defaults to the file name.
         """
+        if name is not None:
+            self._check_sample_name(name)
         audio = _wav.to_mono(_wav.read_wav(fname))
         if audio.width > 2:
             audio = _wav.to_width(audio, 2)
+        if audio.rate > self._MAX_SAMPLE_RATE:      # STM stores rates up to 65535 Hz
+            audio = _wav.resample(audio, self._MAX_SAMPLE_RATE)
         file_name = _wav.source_name(fname)
         sample = S3MSample()
         sample.instrument_type = 1
-        sample.name = os.path.splitext(file_name)[0][:28] if name is None else name
+        sample.name = os.path.splitext(file_name)[0][:self._MAX_SAMPLE_NAME] if name is None else name
         sample.filename = file_name[:12] if self._STORES_SAMPLE_FILENAME else ''
         sample.is_16bit = audio.width == 2
         sample.c2spd = audio.rate
@@ -361,9 +365,12 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :param name: Sample name (at most 28 characters).
         :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
         """
-        if sample_width not in (1, 2):
+        if sample_width not in self._SAMPLE_WIDTHS:
+            if sample_width in (1, 2):
+                raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit (sample_width=1).")
             raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
-        self._check_range("c2spd", c2spd, 1, 0xFFFFFFFF)
+        self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
+        self._check_sample_name(name)
         typecode, peak = ('b', 127) if sample_width == 1 else ('h', 32767)
         if isinstance(raw, (list, tuple)):
             pcm = array.array(typecode, (int(max(-1.0, min(1.0, v)) * peak) for v in raw))
@@ -396,10 +403,15 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
     _SAMPLE_TUNING_FIELDS = ('c2spd',)
 
+    def _check_sample_name(self, name: str) -> None:
+        if not isinstance(name, str):
+            raise TypeError(f"A sample name must be a string (got {name!r}).")
+        if len(name) > self._MAX_SAMPLE_NAME:
+            raise ValueError(f"Sample name {name!r} is longer than {self._MAX_SAMPLE_NAME} characters.")
+
     def set_sample_name(self, sample_idx: int, name: str) -> None:
-        """Rename a sample (at most 28 characters)."""
-        if len(name) > 28:
-            raise ValueError(f"Sample name {name!r} is longer than 28 characters.")
+        """Rename a sample (at most 28 characters; STM 12)."""
+        self._check_sample_name(name)
         self.get_sample(sample_idx).name = name
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
@@ -417,7 +429,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
     def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
         """Set the rate in Hz the note ``C-4`` plays the sample at (S3M's "C2 speed"); it tunes the sample."""
-        self._check_range("c2spd", c2spd, 1, 0xFFFFFFFF)
+        self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
         self.get_sample(sample_idx).c2spd = c2spd
         self._on_mutation()
 

@@ -31,6 +31,8 @@ class _SampleBankMixin:
         raise NotImplementedError
 
     def _check_sample_idx(self, sample_idx: int, what: str = '') -> None:
+        if not isinstance(sample_idx, int) or isinstance(sample_idx, bool):
+            raise TypeError(f"Invalid {what}sample index {sample_idx!r} (expected an int).")
         if sample_idx <= 0 or sample_idx > self._bank_size:
             raise IndexError(f"Invalid {what}sample index {sample_idx} (expected 1-{self._bank_size}).")
 

@@ -96,6 +96,7 @@ class OKTSong(_ProTrackerSong):
     SAMPLES = 36
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
+    _MAX_PATTERNS = MAX_PATTERNS
     MAX_SAMPLE_BYTES = 0xFFFFFFFE
     GLOBAL_EFFECTS = frozenset({'P', 'S'})
 
@@ -260,10 +261,9 @@ class OKTSong(_ProTrackerSong):
         pat.n_rows = n_rows
         self._on_mutation()
 
-    def add_pattern(self) -> int:
-        if len(self._stored_patterns()) >= self.MAX_PATTERNS:
-            raise ValueError(f"Oktalyzer files hold at most {self.MAX_PATTERNS} patterns.")
-        return super().add_pattern()
+    def _check_loop_points(self, start: int, length: int) -> None:
+        if start % 2 or length % 2:
+            raise ValueError(f"Loop ({start}, {length}) is not in whole words: Oktalyzer loop points are even.")
 
     def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
         """Return the rows the pattern plays: up to its first ``Pxx`` jump, or all of them."""
@@ -272,6 +272,9 @@ class OKTSong(_ProTrackerSong):
             if any(pat.data[c][row].effect[:1] == 'P' for c in range(pat.n_channels)):
                 return row + 1
         return pat.n_rows
+
+    def _n_counted_patterns(self) -> int:
+        return len(self._stored_patterns())
 
     def _stored_patterns(self) -> list[Pattern]:
         count = len(self.patterns)

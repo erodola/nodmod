@@ -139,6 +139,9 @@ class Composer669Song(_ScreamTrackerSong):
     MAX_SAMPLES = 64
     MAX_PATTERNS = 128
     MAX_ORDERS = 128
+    _MAX_PATTERNS = MAX_PATTERNS
+    _MAX_ORDERS = MAX_ORDERS
+    _SAMPLE_WIDTHS = (1,)
     _RATE_NOTE = 'C-5'    # 669 plays C-5 at the sample's 8363 Hz
     _S3M_LOOP_RULES = False   # see _ScreamTrackerSong.validate_sample_loop
 
@@ -254,21 +257,7 @@ class Composer669Song(_ScreamTrackerSong):
         """Append a new 64-row pattern (speed 4, no break) and add it to the order list."""
         if n_rows != self.ROWS:
             raise ValueError("669 patterns have 64 rows.")
-        if len(self.patterns) >= self.MAX_PATTERNS:
-            raise ValueError(f"669 files hold at most {self.MAX_PATTERNS} patterns.")
-        if len(self.pattern_seq) >= self.MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long: 669 files hold {self.MAX_ORDERS} orders.")
         return super().add_pattern(n_rows)
-
-    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        if len(self.pattern_seq) >= self.MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long: 669 files hold {self.MAX_ORDERS} orders.")
-        Song.add_to_sequence(self, pattern_idx, sequence_position)
-
-    def set_sequence(self, seq: list[int]) -> None:
-        if len(seq) > self.MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}): 669 files hold {self.MAX_ORDERS} orders.")
-        Song.set_sequence(self, seq)
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         if n_rows != self.ROWS:
@@ -349,6 +338,8 @@ class Composer669Song(_ScreamTrackerSong):
             raise ValueError("A 669 cell holds a sample number only with a note.")
         if period and volume == -1:
             raise ValueError("A 669 note always has a volume (0-15).")
+        if period == 'D#8' and isinstance(instrument_idx, int) and instrument_idx > 32:
+            raise ValueError(f"669 stores the note D#8 only with samples 1-32 (got sample {instrument_idx}).")
         if period and volume is None and self.get_note_raw(sequence_idx, row, channel).volume < 0:
             volume = 15
         super().set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
@@ -497,6 +488,10 @@ class Composer669Song(_ScreamTrackerSong):
             smp.is_16bit = False
         self._fix_sample(smp)
         return idx
+
+    def _sample_replaced(self, target: S3MSample) -> None:
+        super()._sample_replaced(target)
+        self._fix_sample(target)   # a sample from another song keeps 669's fixed volume and rate
 
     @staticmethod
     def _fix_sample(smp: S3MSample) -> None:

@@ -41,6 +41,7 @@ class XMSong(InstrumentMemoryMixin, Song):
     # Channels: FastTracker 2 plays up to 32; OpenMPT writes and plays XM files with up to 127.
     MAX_CHANNELS = 127
     FT2_CHANNELS = 32
+    _MAX_ORDERS = 256
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (1, 8)
@@ -196,7 +197,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         """
         if position is None:
             position = 0
-        if not isinstance(position, int):
+        if not isinstance(position, int) or isinstance(position, bool):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position >= len(self.pattern_seq):
             raise IndexError(
@@ -2172,18 +2173,6 @@ class XMSong(InstrumentMemoryMixin, Song):
     -------------------------------------
     '''
 
-    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        if len(self.pattern_seq) + 1 > 256:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). XM supports up to 256.")
-        super().add_to_sequence(pattern_idx, sequence_position)
-
-
-    def set_sequence(self, seq: list[int]) -> None:
-        if len(seq) > 256:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}). XM supports up to 256.")
-        super().set_sequence(seq)
-
-
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """
         Resizes a sequence pattern to the given number of rows (1-256).
@@ -2234,7 +2223,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         """
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows}. XM supports 1-256 rows.")
-        
+        self._check_new_pattern()
+
         pat = self._empty_pattern(n_rows)
         
         self.patterns.append(pat)

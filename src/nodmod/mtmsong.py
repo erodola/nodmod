@@ -145,6 +145,7 @@ class MTMSong(_ProTrackerSong):
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'EE'})
     MAX_SAMPLE_BYTES = 0xFFFFFFFF
     MAX_PATTERNS = 256
+    _MAX_PATTERNS = MAX_PATTERNS
     _DEFAULT_PANNING = (0x04, 0x0C)
 
     def __init__(self):
@@ -206,8 +207,6 @@ class MTMSong(_ProTrackerSong):
         self.channel_panning.append(self._DEFAULT_PANNING[len(self.channel_panning) % 2])
 
     def add_pattern(self) -> int:
-        if len(self.patterns) >= self.MAX_PATTERNS:
-            raise ValueError(f"MTM files hold at most {self.MAX_PATTERNS} patterns.")
         rows = self.rows_per_pattern
         index = super().add_pattern()
         if rows != 64:
@@ -232,6 +231,11 @@ class MTMSong(_ProTrackerSong):
                 column.extend(Note() for _ in range(n_rows - len(column)))
             pat.n_rows = n_rows
         self._on_mutation()
+
+    def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
+        if self.patterns and pat.n_rows != self.rows_per_pattern:
+            raise ValueError(f"Source pattern {src_pattern_idx} has {pat.n_rows} rows; MTM patterns all have "
+                             f"{self.rows_per_pattern} here (see set_rows_per_pattern).")
 
     def resize_pattern(self, pattern: int, n_rows: int) -> None:
         """MTM patterns all have the same length: refused unless ``n_rows`` is it (see :meth:`set_rows_per_pattern`)."""

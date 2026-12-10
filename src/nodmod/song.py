@@ -956,6 +956,31 @@ class Song(_EffectHelpersMixin, ABC):
         pass
 
 
+    # Order-list entries and patterns a format's files hold (None: no limit nodmod checks on edit).
+    # Every call that adds an order or a pattern checks them, so a song never outgrows its file.
+    _MAX_ORDERS: int | None = None
+    _MAX_PATTERNS: int | None = None
+
+    def _format_label(self) -> str:
+        """The format's name in error messages."""
+        return getattr(self, '_FORMAT_NAME', None) or self.file_extension.upper()
+
+    def _check_order_count(self, n_orders: int) -> None:
+        """Raise ValueError if the order list would hold ``n_orders`` entries, more than the format stores."""
+        if self._MAX_ORDERS is not None and n_orders > self._MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long ({n_orders}). {self._format_label()} supports up to "
+                             f"{self._MAX_ORDERS} orders.")
+
+    def _check_new_pattern(self, new_orders: int = 1) -> None:
+        """Raise ValueError unless one more pattern, and ``new_orders`` more orders, fit the format."""
+        if self._MAX_PATTERNS is not None and self._n_counted_patterns() + 1 > self._MAX_PATTERNS:
+            raise ValueError(f"{self._format_label()} files hold at most {self._MAX_PATTERNS} patterns.")
+        self._check_order_count(len(self.pattern_seq) + new_orders)
+
+    def _n_counted_patterns(self) -> int:
+        """The patterns that count toward ``_MAX_PATTERNS`` (formats that drop blank placeholders count fewer)."""
+        return len(self.patterns)
+
     def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
         """
         Inserts an existing 0-based pattern pool index into the song sequence.
@@ -963,6 +988,7 @@ class Song(_EffectHelpersMixin, ABC):
         :param pattern_idx: The 0-based pattern pool index to insert.
         :param sequence_position: The 0-based insertion position in `pattern_seq`, or None to append.
         """
+        self._check_order_count(len(self.pattern_seq) + 1)
         if pattern_idx < 0 or pattern_idx >= len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns)-1}).")
         if sequence_position is None:
@@ -988,6 +1014,7 @@ class Song(_EffectHelpersMixin, ABC):
                 raise ValueError(f"Invalid pattern index {idx} (expected int).")
             if idx < 0 or idx >= len(self.patterns):
                 raise IndexError(f"Invalid pattern index {idx} (expected 0-{len(self.patterns)-1}).")
+        self._check_order_count(len(seq))
         self.pattern_seq = list(seq)
         self._sequence_changed()
         self._on_mutation()
@@ -1062,6 +1089,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+        self._check_new_pattern()
         self.patterns.append(copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]]))
         new_idx = len(self.patterns) - 1
         seq_pos = sequence_idx + 1 if after else sequence_idx
@@ -1079,7 +1107,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
+        self._check_new_pattern()
         self.patterns.append(copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]]))
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
@@ -1106,7 +1134,9 @@ class Song(_EffectHelpersMixin, ABC):
         self._check_same_format(src_song, 'copy_pattern_from')
         if src_pattern_idx < 0 or src_pattern_idx >= len(src_song.patterns):
             raise IndexError(f"Invalid source pattern index {src_pattern_idx} (expected 0-{len(src_song.patterns)-1}).")
+        self._check_new_pattern()
         pat = copy.deepcopy(src_song.patterns[src_pattern_idx])
+        self._check_copied_pattern(pat, src_pattern_idx)
         n_channels = self.n_channels
         if pat.n_channels > n_channels:
             if any(not note.is_empty() for column in pat.data[n_channels:] for note in column):
@@ -1123,6 +1153,9 @@ class Song(_EffectHelpersMixin, ABC):
         self._sequence_changed()
         self._on_mutation()
         return new_idx
+
+    def _check_copied_pattern(self, pat, src_pattern_idx: int) -> None:
+        """Raise ValueError if a pattern copied from another song of this format cannot be stored here."""
 
     def is_pattern_empty(self, pattern: int) -> bool:
         """
@@ -1462,6 +1495,7 @@ class Song(_EffectHelpersMixin, ABC):
         if isinstance(source, Sample):
             if type(source) is not type(target):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
+            self._check_replacement_sample(source, keep_tuning)
             new = source
         elif isinstance(source, (str, os.PathLike)):
             new = load_wav(os.fspath(source))
@@ -1502,6 +1536,9 @@ class Song(_EffectHelpersMixin, ABC):
 
     def _sample_changed(self, sample: Sample) -> None:
         """Hook: ``sample``'s data or loop was changed (formats with derived sample fields update them)."""
+
+    def _check_replacement_sample(self, new: Sample, keep_tuning: bool) -> None:
+        """Hook: raise ValueError if ``replace_sample`` cannot put sample object ``new`` into this format."""
 
     def _get_pcm(self, sample: Sample, normalized: bool, right: bool = False):
         """A copy of a sample's data: ``array('b')`` / ``array('h')``, or floats (see :mod:`nodmod.pcm`)."""
