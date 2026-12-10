@@ -38,4 +38,4 @@ __all__ = [
     'STPNote', 'STPSample', 'STPSong', 'STXSong', 'XMNote', 'XMSample', 'XMSong',
 ]
 
-__version__ = '1.1.7'
+__version__ = '1.1.8'

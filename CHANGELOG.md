@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.8] - 2026-12-10
+
 ### Added
 - Soundtracker Pro II modules (`.stp`, versions 0-2): `STPSong` loads, edits, saves and times them as OpenMPT plays them, and `load_song`, `probe_file` and `detect_format` recognize them (#151). Cells and samples are MOD's (`STPNote`, `STPSample`), with patterns of 1-4096 rows each and Soundtracker Pro II's four-digit effects (`decode_effect(..., 'stp')`, such as `'4F06'`); the header's speed has a fraction of quarter ticks (`set_default_speed(speed, fraction=...)`) and the tempo comes from a CIA timer value. No restart position is stored: there are no restart-position calls and `view().restart_position` is None, as in MTM. Files save back byte for byte while unchanged.
 - Farandole Composer modules (`.far`): `FARSong` loads, edits, saves and times them as OpenMPT plays them, and `load_song`, `probe_file` and `detect_format` recognize them (#145). Cells and samples are S3M's, with 16 channels, patterns of 2-256 rows and Farandole's one-digit effects (`decode_effect(..., 'far')`); songs play at a fixed tempo, and channels switched off in the header are muted, effects included. Files save back byte for byte while unchanged.
