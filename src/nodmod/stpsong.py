@@ -620,9 +620,12 @@ class STPSong(_ProTrackerSong):
         """See :meth:`MODSong.copy_sample_from` (version 0 and 1 files refuse a sample with a finetune)."""
         self._check_same_format(src, 'copy_sample_from')
         src._check_sample_idx(src_sample_idx, 'source ')
-        if self.version < 2 and src.get_sample(src_sample_idx).finetune:
-            raise ValueError(f"Source sample {src_sample_idx} has a finetune; version {self.version} files "
-                             "store none.")
+        if self.version < 2:
+            smp = src.get_sample(src_sample_idx)
+            if smp.finetune:
+                raise ValueError(f"Source sample {src_sample_idx} has a finetune; version {self.version} files "
+                                 "store none.")
+            self._check_sample_text(smp)                 # refuse now, not later in save()
         return super().copy_sample_from(src, src_sample_idx, dst_sample_idx)
 
     # Timing --------------------------------------------------------------------------
@@ -944,6 +947,20 @@ class STPSong(_ProTrackerSong):
         return (smp.name, smp.filename, smp.volume, smp.finetune, smp.repeat_point, smp.repeat_len,
                 bytes(array.array('b', smp.waveform)))
 
+    def _check_sample_text(self, smp: STPSample, idx: int | None = None) -> tuple[bytes, bytes]:
+        """The encoded ``(name, path)``, or a ``ValueError`` when the file's version cannot store them."""
+        where = '' if idx is None else f"Sample {idx}: "
+        name = _encode_latin1(smp.name, 'Sample name')
+        path = _encode_latin1(smp.filename, 'Sample path')
+        if self.version < 2:
+            if len(name) > 30 or len(path) > 31:
+                raise ValueError(f"{where}version {self.version} files store names of up to 30 "
+                                 "characters and paths of up to 31.")
+        # OpenMPT reads at most 31 and 257 bytes: the closing NUL must fall inside them
+        elif b'\x00' in name or b'\x00' in path or len(name) > 30 or len(path) > 256:
+            raise ValueError(f"{where}names have at most 30 characters and paths 256, without NULs.")
+        return name, path
+
     def _sample_entry(self, smp: STPSample, idx: int) -> tuple[bytes, bytes]:
         """``(stored header entry, data)`` of one sample: the loaded bytes while nothing changed."""
         raw = self._stored_entry(smp, idx)
@@ -972,12 +989,8 @@ class STPSong(_ProTrackerSong):
             struct.pack_into('>II', header, 6, smp.repeat_point if smp.repeat_len else 0, smp.repeat_len)
         if self.version == 2 and (not chunk or _finetune(header[18]) != smp.finetune):
             header[18] = smp.finetune & 0xFF
-        name = _encode_latin1(smp.name, 'Sample name')
-        path = _encode_latin1(smp.filename, 'Sample path')
+        name, path = self._check_sample_text(smp, idx)
         if self.version < 2:
-            if len(name) > 30 or len(path) > 31:
-                raise ValueError(f"Sample {idx}: version {self.version} files store names of up to 30 "
-                                 "characters and paths of up to 31.")
             flags = chunk[31:32] if len(chunk) > 31 else b'\x00'
             names_kept = chunk and old.name == smp.name and old.filename == smp.filename
             front = chunk[:62] if names_kept else path.ljust(31, b'\x00') + flags + name.ljust(30, b'\x00')
@@ -987,9 +1000,6 @@ class STPSong(_ProTrackerSong):
                 raise ValueError(f"Sample {idx}'s header does not fit the file's {size}-byte sample headers.")
             entry = struct.pack('>H', idx) + body_chunk
         else:
-            # OpenMPT reads at most 31 and 257 bytes: the closing NUL must fall inside them
-            if b'\x00' in name or b'\x00' in path or len(name) > 30 or len(path) > 256:
-                raise ValueError(f"Sample {idx}: names have at most 30 characters and paths 256, without NULs.")
             if chunk and old.name == smp.name and old.filename == smp.filename:
                 front = chunk[:at]
             else:
