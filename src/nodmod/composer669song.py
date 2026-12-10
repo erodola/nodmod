@@ -483,23 +483,38 @@ class Composer669Song(_ScreamTrackerSong):
         return idx
 
     def _check_replacement_sample(self, new: S3MSample, keep_tuning: bool) -> None:
+        if new.c2spd < 0:
+            raise ValueError(f"Invalid sample rate {new.c2spd} Hz (expected a positive number).")
         super()._check_replacement_sample(new, keep_tuning)
-        if not keep_tuning and new.c2spd not in (0, 8363):     # resampled to 8363 Hz (_sample_replaced)
+        if not keep_tuning and new.c2spd not in (0, 8363):     # resampled to 8363 Hz (_replace_sample_data)
             self._check_sample_frames(-(-len(new.waveform) * 8363 // new.c2spd), False)
+
+    def _replace_sample_data(self, target, source, keep_loop, keep_tuning, load_wav) -> None:
+        rate = getattr(source, 'c2spd', 0)
+        if isinstance(source, S3MSample) and not keep_tuning and rate not in (0, 8363) and len(source.waveform):
+            self._check_replacement_sample(source, keep_tuning)
+            # A sample from another song at another rate: resampled to 8363 Hz, so it keeps its pitch.
+            # Its own loop is moved with it; a kept loop (keep_loop) is already at 8363 Hz.
+            new = copy.deepcopy(source)
+            audio = _wav.resample(_wav.WavAudio(list(source.waveform), 1, 1, rate), 8363)
+            new.waveform = array.array('b', audio.samples)
+            n = len(new.waveform)
+            if new.repeat_len:
+                start = min(n, round(new.repeat_point * 8363 / rate))
+                length = min(n - start, round(new.repeat_len * 8363 / rate))
+                new.repeat_point, new.repeat_len = (start, length) if length else (0, 0)
+            new.c2spd = 8363
+            source = new
+        super()._replace_sample_data(target, source, keep_loop, keep_tuning, load_wav)
 
     def _sample_replaced(self, target: S3MSample) -> None:
         super()._sample_replaced(target)
-        rate = target.c2spd
-        if rate and rate != 8363:
-            # A sample from another song at another rate: resampled to 8363 Hz, so it keeps its pitch.
-            audio = _wav.resample(_wav.WavAudio(list(target.waveform), 1, 1, rate), 8363)
-            target.waveform = array.array('b', audio.samples)
-            n = len(target.waveform)
-            if target.repeat_len:
-                start = min(n, round(target.repeat_point * 8363 / rate))
-                length = min(n - start, round(target.repeat_len * 8363 / rate))
-                target.repeat_point, target.repeat_len = (start, length) if length else (0, 0)
         self._fix_sample(target)   # 669's fixed volume and rate
+
+    def _note_bounds_for(self, note, lowest: int, highest: int) -> tuple[int, int]:
+        if note.instrument_idx > 32:      # D#8 is stored only with samples 1-32
+            highest = min(highest, 8 * 12 + 2)
+        return lowest, highest
 
     @staticmethod
     def _fix_sample(smp: S3MSample) -> None:

@@ -1,6 +1,7 @@
 """Limits checked when a value is given, and fields that follow the edits saving depends on (#115)."""
 from __future__ import annotations
 
+import os
 import wave
 from pathlib import Path
 
@@ -297,3 +298,72 @@ def test_add_channel_invalidates_instrument_memory(cls) -> None:
     song.add_channel()
     assert song._memory_version > version
 
+
+
+# v1.1.8 audit (#169) ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cls, limit", [(SFXSong, 256), (OKTSong, 254), (S3MSong, 254), (XMSong, 256), (DIGISong, 256)],
+                         ids=lambda v: getattr(v, '__name__', str(v)))
+def test_new_patterns_get_numbers_orders_can_name(cls, limit) -> None:
+    """The new pattern's number counts, not how many patterns the file would store."""
+    song = cls()
+    while len(song.patterns) < limit:
+        song.add_pattern()
+        song.set_sequence([0])                 # SFX stores only the named patterns; they still count
+    with pytest.raises(ValueError, match=f"at most {limit} patterns"):
+        song.add_pattern()
+
+
+def test_placeholders_count_toward_the_limit() -> None:
+    song = DIGISong()
+    while len(song.patterns) < 256:
+        song.add_pattern()
+        song.set_sequence([0])
+    for pat in song.patterns[1:]:
+        pat._unstored = True                   # as a file whose orders name patterns it does not store
+    song.set_sequence([0])
+    with pytest.raises(ValueError, match="at most 256 patterns"):
+        song.add_pattern()
+
+
+@pytest.mark.parametrize("cls", [STMSong, STXSong])
+def test_resize_checks_the_position(cls) -> None:
+    for idx in (-1, 99):
+        with pytest.raises(IndexError):
+            cls().resize_pattern(idx, 64)
+
+
+def test_bools_are_not_it_or_xm_indices() -> None:
+    it = ITSong()
+    it.load_sample_from_raw(bytes(100), 1)
+    xm = XMSong()
+    xm.new_instrument()
+    mod = MODSong()
+    mod.add_pattern()
+    for call, error in ((lambda: it.get_sample(True), TypeError), (lambda: xm.get_instrument(True), TypeError),
+                        (lambda: mod.set_sequence([True]), ValueError)):
+        with pytest.raises(error):
+            call()
+
+
+def test_669_transpose_keeps_d_sharp_8_for_samples_1_to_32(tmp_dir: str) -> None:
+    song = Composer669Song()
+    song.load_sample_from_raw(bytes(100), 1, sample_idx=33)
+    song.set_note(0, 0, 0, 33, 'D-8')
+    with pytest.raises(ValueError, match="D-8"):
+        song.transpose(1)
+    song.transpose(1, out_of_range='clamp')
+    assert song.get_note(0, 0, 0).period == 'D-8'
+    song.save(os.path.join(tmp_dir, 'ok.669'))
+
+
+def test_it_load_sample_checks_the_name(tmp_dir: str) -> None:
+    path = os.path.join(tmp_dir, 'a.wav')
+    with wave.open(path, 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(1)
+        w.setframerate(8000)
+        w.writeframes(bytes(100))
+    with pytest.raises(ValueError, match="25 characters"):
+        ITSong().load_sample(path, name='x' * 26)

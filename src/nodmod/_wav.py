@@ -204,8 +204,8 @@ def to_width(audio: WavAudio, width: int) -> WavAudio:
 
 def resample(audio: WavAudio, rate: int) -> WavAudio:
     """``audioop.ratecv`` (linear interpolation, no filter), for mono audio."""
-    if rate <= 0:
-        raise ValueError(f"Invalid sample rate {rate} (expected a positive number of Hz).")
+    if rate <= 0 or audio.rate <= 0:
+        raise ValueError(f"Invalid sample rate {min(rate, audio.rate)} (expected a positive number of Hz).")
     if rate == audio.rate or not audio.samples:
         return WavAudio(audio.samples, audio.width, audio.channels, rate)
     if audio.channels != 1:

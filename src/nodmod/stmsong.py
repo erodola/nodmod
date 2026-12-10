@@ -133,6 +133,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
         return super().add_pattern(n_rows)
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
+        self._get_sequence_pattern(sequence_idx)    # raises IndexError for a bad position
         if n_rows != self.ROWS:
             raise ValueError(f"{self._FORMAT_NAME} patterns have 64 rows.")
 

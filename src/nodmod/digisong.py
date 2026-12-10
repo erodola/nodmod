@@ -102,9 +102,6 @@ class DIGISong(_ProTrackerSong):
 
     # Patterns the file stores ----------------------------------------------------
 
-    def _n_counted_patterns(self) -> int:
-        return len(self._stored_patterns())
-
     def _stored_patterns(self) -> list[Pattern]:
         """The patterns to store: all but trailing placeholders still blank (see _ScreamTrackerSong._stored_pattern_count)."""
         count = len(self.patterns)

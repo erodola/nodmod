@@ -88,3 +88,22 @@ def test_leaving_the_pattern_ends_a_running_loop(cls, ends: bool) -> None:
     rows = [(r.sequence_idx, r.row) for r in song.iter_playback_rows()]
     # a reset loop starts over at row 12 forever, so the song stops at the first repeat
     assert (rows[13:14] == [(0, 0)] and len(rows) == 14) == ends
+
+
+@pytest.mark.parametrize("cls, seconds", [(MODSong, 24.6), (XMSong, 17.04)], ids=lambda v: getattr(v, '__name__', str(v)))
+def test_a_delayed_loop_back_to_the_last_row_wraps_as_openmpt(cls, seconds, monkeypatch) -> None:
+    """A loop to row 63 (its start set in an earlier pattern) on a row with ``EE1``: FT2 / ProTracker skip the
+    loop's first row, which leaves the pattern; OpenMPT then plays the same pattern from row 0 (openmpt123)."""
+    from nodmod import Song
+    monkeypatch.setattr(Song, 'get_tick_duration', staticmethod(
+        lambda bpm: (48000 * 50000 // (round(bpm * 10000) * 2)) / 48000))
+    song = cls()
+    song.add_pattern()
+    song.add_pattern()
+    song.set_sequence([0, 1, 2])
+    song.set_effect(0, 0, 63, 'E60')
+    song.set_effect(1, 0, 10, 'E61')
+    song.set_effect(1, 1, 10, 'EE1')
+    rows = [(r.sequence_idx, r.row) for r in song.iter_playback_rows()]
+    assert rows[rows.index((1, 10)) + 1] == (1, 0)
+    assert song.get_song_duration() == pytest.approx(seconds, abs=0.002)

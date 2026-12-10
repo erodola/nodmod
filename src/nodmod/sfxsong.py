@@ -335,9 +335,6 @@ class SFXSong(_ProTrackerSong):
         if n != 4:
             raise NotImplementedError("SoundFX modules always have 4 channels.")
 
-    def _n_counted_patterns(self) -> int:
-        return len(self._stored_patterns())
-
     def _stored_patterns(self) -> list[Pattern]:
         """Patterns 0 up to the highest one the order list names: the ones a SoundFX file stores."""
         return self.patterns[:max(self.pattern_seq, default=-1) + 1]

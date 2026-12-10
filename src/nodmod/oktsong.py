@@ -98,7 +98,7 @@ class OKTSong(_ProTrackerSong):
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
     _VOLUMES = _scaling._OKTVolumes
-    _MAX_PATTERNS = MAX_PATTERNS
+    _MAX_PATTERNS = 0xFE    # patterns orders can name (0-253); a file can store more
     MAX_SAMPLE_BYTES = 0xFFFFFFFE
     GLOBAL_EFFECTS = frozenset({'P', 'S'})
 
@@ -265,12 +265,22 @@ class OKTSong(_ProTrackerSong):
         pat.n_rows = n_rows
         self._on_mutation()
 
+    def _pcm_set(self, target: Sample) -> None:
+        self._fit_loop(target)
+
+    def _sample_replaced(self, target: Sample) -> None:
+        self._fit_loop(target)
+
+    @staticmethod
+    def _fit_loop(smp: Sample) -> None:
+        """A loop cut by new data, made one Oktalyzer stores: whole words (else none)."""
+        smp.repeat_len -= smp.repeat_len % 2
+        if smp.repeat_len <= 0 or smp.repeat_point % 2:
+            smp.repeat_point, smp.repeat_len = 0, 0
+
     def _check_loop_points(self, start: int, length: int) -> None:
         if start % 2 or length % 2:
             raise ValueError(f"Loop ({start}, {length}) is not in whole words: Oktalyzer loop points are even.")
-
-    def _n_counted_patterns(self) -> int:
-        return len(self._stored_patterns())
 
     def _stored_patterns(self) -> list[Pattern]:
         count = len(self.patterns)

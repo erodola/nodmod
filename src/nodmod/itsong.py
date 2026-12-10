@@ -494,6 +494,8 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def get_instrument(self, instrument_idx: int) -> ITInstrument:
         """Return an instrument by 1-based index."""
+        if isinstance(instrument_idx, bool):
+            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
         if instrument_idx < 1 or instrument_idx > len(self.instruments):
             raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
         return self.instruments[instrument_idx - 1]
@@ -504,6 +506,8 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def get_sample(self, sample_idx: int) -> ITSample:
         """Return a sample by 1-based index."""
+        if isinstance(sample_idx, bool):
+            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
         if sample_idx < 1 or sample_idx > len(self.samples):
             raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(self.samples)}).")
         return self.samples[sample_idx - 1]
@@ -811,6 +815,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         original pitch. Stereo audio stays stereo; more channels are mixed down to
         mono. 24-bit, 32-bit and floating-point audio is reduced to 16 bits.
         """
+        if name is not None and len(name) > 25:
+            raise ValueError(f"Sample name {name!r} is longer than 25 characters.")
         audio = _wav.read_wav(fname)
         if audio.channels > 2:
             audio = _wav.to_mono(audio)

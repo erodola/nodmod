@@ -43,6 +43,7 @@ class XMSong(InstrumentMemoryMixin, Song):
     MAX_CHANNELS = 127
     FT2_CHANNELS = 32
     _MAX_ORDERS = 256
+    _MAX_PATTERNS = 256     # orders are bytes
     _VOLUMES = _scaling._XMVolumes
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
@@ -1543,6 +1544,8 @@ class XMSong(InstrumentMemoryMixin, Song):
 
     def get_instrument(self, inst_idx: int) -> Instrument:
         """Return the instrument at the given 1-based index."""
+        if isinstance(inst_idx, bool):
+            raise TypeError(f"Invalid instrument index {inst_idx!r} (expected an int).")
         if inst_idx <= 0 or inst_idx > len(self.instruments):
             raise IndexError(f"Invalid instrument index {inst_idx} (expected 1-{len(self.instruments)}).")
         return self.instruments[inst_idx - 1]

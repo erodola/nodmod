@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import array
+import copy
 import os
 import wave
+
+import pytest
 
 from nodmod import ITSong, MODSong, S3MSong, XMSong
 from .test_helpers import assert_raises_msg, assert_true
@@ -60,3 +63,47 @@ def test_replace_sample_mod_and_xm(tmp_dir: str) -> None:
     xm.set_sample_rate(inst, s, 44100)
     xm.replace_sample(inst, s, wav, keep_tuning=True)
     assert_true(abs(xm.get_sample_rate(inst, s) - 44100) < 50 and len(xm.get_sample(inst, s).waveform) == 400, "XM")
+
+
+# v1.1.8 audit (#169) ---------------------------------------------------------------
+
+
+def test_669_keeps_its_loop_when_the_new_sample_is_resampled() -> None:
+    from nodmod import Composer669Song
+    src = S3MSong()
+    src.load_sample_from_raw(bytes(16000), 1, 16726)
+    src.set_sample_loop(1, 1000, 2000)
+    song = Composer669Song()
+    song.load_sample_from_raw(bytes(8000), 1)
+    song.set_sample_loop(1, 100, 400)
+    song.replace_sample(1, src.get_sample(1), keep_loop=True)
+    smp = song.get_sample(1)
+    assert (len(smp.waveform), smp.repeat_point, smp.repeat_len, smp.c2spd) == (8000, 100, 400, 8363)
+    song.replace_sample(1, src.get_sample(1), keep_loop=False)
+    assert (smp.repeat_point, smp.repeat_len) == (500, 1000)          # its own loop, at 8363 Hz
+
+    bad = copy.deepcopy(src.get_sample(1))
+    bad.c2spd = -5
+    for target in (song, S3MSong()):
+        with pytest.raises(ValueError, match="rate"):
+            target.replace_sample(1, bad)
+
+
+def test_s3m_replacement_in_an_empty_slot_sets_its_flags() -> None:
+    src = S3MSong()
+    src.load_sample_from_raw(bytes(200), 2)
+    src.set_sample_loop(1, 0, 50)
+    song = S3MSong()
+    song.replace_sample(5, src.get_sample(1), keep_loop=False)
+    assert song.get_sample(5).flags & 0x05 == 0x05                     # looped, 16-bit
+
+
+def test_okt_keeps_loops_in_whole_words(tmp_dir: str) -> None:
+    from nodmod import OKTSong, load_song
+    song = OKTSong()
+    song.load_sample_from_raw(bytes(20), 1)
+    song.set_sample_loop(1, 2, 10)
+    song.set_sample_pcm(1, bytes(5))
+    path = os.path.join(tmp_dir, 'cut.okt')
+    song.save(path)
+    assert load_song(path).get_sample(1).repeat_len % 2 == 0

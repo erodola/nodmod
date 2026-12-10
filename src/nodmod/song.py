@@ -993,13 +993,10 @@ class Song(_EffectHelpersMixin, ABC):
 
     def _check_new_pattern(self, new_orders: int = 1) -> None:
         """Raise ValueError unless one more pattern, and ``new_orders`` more orders, fit the format."""
-        if self._MAX_PATTERNS is not None and self._n_counted_patterns() + 1 > self._MAX_PATTERNS:
+        # The new pattern is number len(self.patterns), whatever the file stores: it must be one orders can name.
+        if self._MAX_PATTERNS is not None and len(self.patterns) + 1 > self._MAX_PATTERNS:
             raise ValueError(f"{self._format_label()} files hold at most {self._MAX_PATTERNS} patterns.")
         self._check_order_count(len(self.pattern_seq) + new_orders)
-
-    def _n_counted_patterns(self) -> int:
-        """The patterns that count toward ``_MAX_PATTERNS`` (formats that drop blank placeholders count fewer)."""
-        return len(self.patterns)
 
     _VOLUMES = _scaling._Volumes   # how scale_volume reads and writes volumes (XM, S3M, OKT and 669 their own)
 
@@ -1032,8 +1029,8 @@ class Song(_EffectHelpersMixin, ABC):
         if not isinstance(seq, list):
             raise ValueError("Pattern sequence must be a list of integers.")
         for idx in seq:
-            if not isinstance(idx, int):
-                raise ValueError(f"Invalid pattern index {idx} (expected int).")
+            if not isinstance(idx, int) or isinstance(idx, bool):
+                raise ValueError(f"Invalid pattern index {idx!r} (expected int).")
             if idx < 0 or idx >= len(self.patterns):
                 raise IndexError(f"Invalid pattern index {idx} (expected 0-{len(self.patterns)-1}).")
         self._check_order_count(len(seq))
@@ -1434,15 +1431,17 @@ class Song(_EffectHelpersMixin, ABC):
                         if number not in wanted_instruments:
                             continue
                     index = int(text[2]) * 12 + Song.PERIOD_SEQ.index(text[:2]) + semitones
-                    if not lowest <= index <= highest:
+                    lo, hi = self._note_bounds_for(note, lowest, highest)
+                    if not lo <= index <= hi:
                         if out_of_range == 'skip':
                             continue
                         if out_of_range == 'raise':
+                            top = highest_text if hi == highest else f"{Song.PERIOD_SEQ[hi % 12]}{hi // 12}"
                             raise ValueError(
                                 f"Pattern {pattern_idx}, row {row}, channel {channel}: {text} moved by {semitones} "
-                                f"leaves the {self.file_extension.upper()} range {lowest_text} to {highest_text} "
+                                f"leaves the {self.file_extension.upper()} range {lowest_text} to {top} "
                                 f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
-                        index = min(max(index, lowest), highest)
+                        index = min(max(index, lo), hi)
                     changes.append((note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
         for note, text in changes:
             note.period = text
@@ -1740,6 +1739,10 @@ class Song(_EffectHelpersMixin, ABC):
     _FIRST_EFFECT_COMMAND = 0              # command byte of _EFFECT_LETTERS[0] (S3M/IT: A = 1)
     _CELL_INSTRUMENT_MAX = 255             # highest sample/instrument number in a cell (0 = none)
     _CELL_INSTRUMENT_KIND = 'instrument'
+
+    def _note_bounds_for(self, note, lowest: int, highest: int) -> tuple[int, int]:
+        """The note range (see ``_note_index_bounds``) a cell can hold with ``note``'s sample number."""
+        return lowest, highest
 
     def _note_index_bounds(self) -> tuple[int, int]:
         """The lowest and highest note (``octave * 12 + semitone``) the format's cells accept."""

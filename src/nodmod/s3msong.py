@@ -276,12 +276,15 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         if new.is_16bit and 2 not in self._SAMPLE_WIDTHS:
             raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit; convert the sample first "
                              "(for example with set_sample_pcm(..., sample_width=1) in its own song).")
+        if not keep_tuning and new.c2spd < 0:
+            raise ValueError(f"Invalid sample rate {new.c2spd} Hz (expected a positive number).")
         if not keep_tuning and new.c2spd > self._MAX_SAMPLE_RATE:
             raise ValueError(f"The sample's rate {new.c2spd} Hz is above {self._FORMAT_NAME}'s "
                              f"{self._MAX_SAMPLE_RATE} Hz (keep_tuning=True keeps this sample's rate).")
 
     def _sample_replaced(self, target: S3MSample) -> None:
         target.instrument_type = 1
+        self._sample_changed(target)    # its loop / 16-bit flags, now that it is a sample
 
     def _sample_from_wav(self, path: str) -> S3MSample:
         scratch = type(self)()   # the format's own load_sample (STM, STX and 669 reduce audio to 8 bits)
@@ -765,6 +768,8 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
     instruments as stored; see :class:`S3MSample`). Packed and stereo samples
     are detected and rejected explicitly.
     """
+
+    _MAX_PATTERNS = 0xFE    # orders name patterns 0-253 (254 and 255 are +++ and ---)
 
     @staticmethod
     def get_bpm(note_or_effect) -> int | None:
