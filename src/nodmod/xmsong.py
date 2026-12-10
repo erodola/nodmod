@@ -15,6 +15,7 @@ from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Pattern, XMNote, normalize_loop_type
 from .instrument_memory import InstrumentMemoryMixin
 from . import _wav
+from . import scaling as _scaling
 from .playback import TimingSetup
 from .views import SampleView
 
@@ -42,6 +43,7 @@ class XMSong(InstrumentMemoryMixin, Song):
     MAX_CHANNELS = 127
     FT2_CHANNELS = 32
     _MAX_ORDERS = 256
+    _VOLUMES = _scaling._XMVolumes
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (1, 8)

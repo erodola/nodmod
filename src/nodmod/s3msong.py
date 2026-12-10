@@ -9,6 +9,7 @@ import struct
 import sys
 
 from . import _wav
+from . import scaling as _scaling
 from .types import Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
@@ -46,6 +47,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
     _FORMAT_NAME = 'S3M'   # in error messages
     _MAX_ORDERS = 256       # order-list entries the format stores
+    _MAX_SPEED = 255        # Axx
+    _VOLUMES = _scaling._S3MVolumes
     # What a sample header stores: S3M (and STX) samples are 8- or 16-bit, with 28-character
     # names and 32-bit rates; STM and 669 narrow these.
     _SAMPLE_WIDTHS = (1, 2)

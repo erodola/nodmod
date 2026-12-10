@@ -21,7 +21,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from .effects import decode_effect, format_named_effect
+from .effects import _FINE_SLIDES_IN_COMMAND, decode_effect, format_named_effect
 
 __all__: list[str] = []
 
@@ -106,6 +106,7 @@ def scale_tempo(song, factor: float) -> list[str]:
                     if not 32 <= new <= 255:
                         errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {info.value} would become "
                                       f"{new} (tempo commands take 32-255)")
+                        continue
                 elif info.value:  # T00 repeats the last slide
                     new = min(15, max(1, scaled(info.value, factor)))
                 else:
@@ -178,7 +179,7 @@ class _Volumes:
         info = _decode(note.effect, self.fmt)
         if info is None or info.name not in _VOLUME_SLIDES:
             return []
-        arg = scale_slide_arg(info.arg, factor, self.fmt in ('s3m', 'it'), info.is_extended)
+        arg = scale_slide_arg(info.arg, factor, self.fmt in _FINE_SLIDES_IN_COMMAND, info.is_extended)
         new = f"{info.raw[0]}{arg:02X}"
         return [lambda: setattr(note, 'effect', new)] if new != info.raw else [lambda: None]
 
@@ -254,11 +255,7 @@ class _S3MVolumes(_Volumes):
 
 
 def _volumes_for(song) -> _Volumes:
-    kind = getattr(song, '_VOLUMES', None)
-    if kind is None:
-        kind = {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes,
-                'okt': _OKTVolumes}.get(song._effect_format, _Volumes)
-    return kind(song)
+    return song._VOLUMES(song)
 
 
 def _cell_keys(song, vol: _Volumes) -> dict[tuple[int, int, int], set]:

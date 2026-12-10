@@ -15,6 +15,7 @@ Two families of helpers live here:
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass
 
 # Effect commands past a format's last letter (S3M/IT command bytes 27-255, XM
@@ -63,7 +64,10 @@ class EffectInfo:
     ``name`` is the effect's name in ``EFFECT_CODES`` (``'vibrato'``, ``'speed'``,
     ...), or ``None`` for commands without one. ``value`` is its parameter as
     ``format_named_effect`` takes it, so ``format_named_effect(fmt, name, value)``
-    writes the same text back (for a pattern break, the row number).
+    writes the same text back (for a pattern break, the row number). A pattern
+    break whose digits are not decimal (``D0A``, ``DFF``) gives the row players
+    compute (10, 165); written back, it is in decimal digits (``D10``), and rows
+    above 99 are refused.
     """
 
     raw: str
@@ -212,13 +216,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
 def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT/STM."""
     info = decode_effect(effect, fmt)
-    if _check_format(fmt) == '669':
-        return info.command == 'F' and info.arg >= 1
-    if _check_format(fmt) == 'okt':
-        return info.command == 'S' and 1 <= info.arg < 0x20
-    if _check_format(fmt) in ('s3m', 'it', 'stm'):
-        return info.command == 'A' and info.arg >= 1
-    return info.command == 'F' and 1 <= info.arg <= 31
+    return info.name == 'speed' and info.value >= 1
 
 
 def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
@@ -228,13 +226,9 @@ def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
     speed and, with it, the tick length (so the tempo): it counts as both.
     """
     info = decode_effect(effect, fmt)
-    if _check_format(fmt) in ('669', 'okt'):
-        return False  # 669 and Oktalyzer files play at a fixed tempo
     if _check_format(fmt) == 'stm':
-        return info.command == 'A' and info.arg >= 1
-    if _check_format(fmt) in ('s3m', 'it'):
-        return info.command == 'T' and info.arg >= 0x20
-    return info.command == 'F' and info.arg >= 32
+        return info.name == 'speed' and info.value >= 1
+    return info.name == 'tempo' and info.value >= 0x20   # 669 and Oktalyzer have no tempo command
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +410,8 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
     'stm': {},
     'mtm': {},
     '669': {'frequency_adjust': 'D{:02X}', 'balance_slide': 'G{:02X}'},
-    'digi': {'play_backwards': 'E3{:X}', 'high_sample_offset': 'E8{:X}'},
+    'digi': {'play_backwards': 'E3{:X}', 'high_sample_offset': 'E8{:X}',
+             'stop_sample': 'E4{:X}'},          # E40 only; E41-E4F are vibrato waveforms
     'okt': {'arpeggio_down_up': 'A{:02X}', 'arpeggio_up_down': 'B{:02X}', 'note_slide_down': 'D{:02X}',
             'note_slide_up': 'U{:02X}', 'fine_note_slide_down': 'L{:02X}', 'fine_note_slide_up': 'H{:02X}',
             'amiga_filter': 'F{:02X}', 'release': 'R{:02X}', 'volume_slide_down': 'V4{:X}',
@@ -435,6 +430,18 @@ def _name_patterns(key: str) -> list[tuple[str, int, str, str]]:
 
 _NAME_PATTERNS = {key: _name_patterns(key) for key in EFFECT_CODES}
 
+# Formats where one command sets the speed below 0x20 and the tempo from 0x20 (MOD/XM ``Fxx``).
+_SHARED_SPEED_TEMPO = frozenset(key for key, codes in EFFECT_CODES.items()
+                                if 'tempo' in codes and codes['speed'][0] == codes['tempo'][0])
+
+# Formats whose fine slides are values of the normal slide command (S3M/IT ``DxF``, ``EFx``),
+# not commands of their own (MOD/XM ``EAx``, ``E1x``): the slide's top values are taken.
+_FINE_SLIDES_IN_COMMAND = frozenset(key for key, codes in EFFECT_CODES.items()
+                                    if codes.get('fine_volume_slide_up', '')[:1] == codes.get('volume_slide', '?')[:1])
+
+# Named effects that take one value only.
+_FIXED_VALUES = {'stop_sample': 0}
+
 
 def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
     """Return ``(name, value)`` for a canonical effect text, or ``(None, None)``.
@@ -445,7 +452,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
     """
     cmd, arg = raw[0], int(raw[1:], 16)
     x, y = arg >> 4, arg & 0x0F
-    if key in ('mod', 'xm', 'mtm', 'digi') and cmd == 'F':
+    if key in _SHARED_SPEED_TEMPO and cmd == EFFECT_CODES[key]['speed'][0]:
         return ('speed' if arg < 0x20 else 'tempo'), arg
     if key == 'okt' and cmd == 'V':
         if arg <= 0x40:
@@ -456,7 +463,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         return 'stop_sample', 0                   # DigiBooster: stop playing the sample (OpenMPT: a note cut)
     if key == 'okt' and cmd == 'S' and arg >= 0x20:
         return None, None                         # Oktalyzer ignores speeds of 32 and up
-    if key in ('s3m', 'it') and cmd == 'D':
+    if key in _FINE_SLIDES_IN_COMMAND and cmd == 'D':
         if y == 0xF and x:
             return 'fine_volume_slide_up', x      # DxF (DFF too)
         if x == 0xF and y:
@@ -494,20 +501,29 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
     ``speed << 4 | depth`` for vibrato). Pattern breaks take the target row and
     are converted to decimal digits where the format requires it.
 
-    :param fmt: Format name: ``'mod'``, ``'xm'``, ``'s3m'`` or ``'it'``.
+    :param fmt: Format name, as ``decode_effect`` takes it (``'mod'``, ``'.XM'``, ``'stx'``, ...).
     :param name: Effect name, a key of ``EFFECT_CODES[fmt]`` or a name ``decode_effect`` gives.
-    :param value: Effect parameter.
+    :param value: Effect parameter: 0-255 for a full parameter byte, 0-15 for a
+        4-bit one, 0-99 for a pattern break written in decimal digits.
     :raises NotImplementedError: If the format has no such effect.
+    :raises ValueError: The format is unknown, or ``value`` does not fit the effect.
     """
-    fmt = _FORMAT_ALIASES.get(fmt, fmt)
-    codes = EFFECT_CODES.get(fmt)
-    if codes is None:
-        raise ValueError(f"Unknown format {fmt!r} (expected one of {sorted(EFFECT_CODES)}).")
-    template = codes.get(name) or _EXTRA_NAMES[fmt].get(name)
+    key = _check_format(fmt)
+    label = fmt.lower().lstrip('.').upper()
+    template = EFFECT_CODES[key].get(name) or _EXTRA_NAMES[key].get(name)
     if template is None:
-        label = _EFFECT_LABELS.get(name, f"The {name.replace('_', ' ')} effect")
-        raise NotImplementedError(f"{label} is not available in {fmt.upper()} files.")
-    if name == 'pattern_break' and fmt in _DECIMAL_PATTERN_BREAK:
+        what = _EFFECT_LABELS.get(name, f"The {name.replace('_', ' ')} effect")
+        raise NotImplementedError(f"{what} is not available in {label} files.")
+    if isinstance(value, bool):
+        raise TypeError(f"Invalid {name.replace('_', ' ')} value {value!r} (expected an int).")
+    value = operator.index(value)
+    if name == 'pattern_break' and key in _DECIMAL_PATTERN_BREAK:
+        if not 0 <= value <= 99:
+            raise ValueError(f"Invalid pattern break row {value} (expected 0-99: {label} writes it as two "
+                             "decimal digits).")
         tens, ones = divmod(value, 10)
         value = (tens << 4) | ones
+    top = _FIXED_VALUES.get(name, 0xFF if '{:02X}' in template else 0x0F)
+    if not 0 <= value <= top:
+        raise ValueError(f"Invalid {name.replace('_', ' ')} value {value} (expected 0-{top} in {label}).")
     return template.format(value)

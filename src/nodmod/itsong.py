@@ -248,6 +248,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     """
 
     _MAX_PATTERNS = 0xFE   # order values 254 and 255 are +++ and ---
+    _MAX_SPEED = 255       # Axx
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_SPECIALS = ('off', 'cut', 'fade')

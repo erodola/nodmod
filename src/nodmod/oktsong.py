@@ -29,6 +29,7 @@ import struct
 
 from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, TimingSetup
+from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import Song
 from .types import Note, Pattern, Sample
@@ -96,6 +97,7 @@ class OKTSong(_ProTrackerSong):
     SAMPLES = 36
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
+    _VOLUMES = _scaling._OKTVolumes
     _MAX_PATTERNS = MAX_PATTERNS
     MAX_SAMPLE_BYTES = 0xFFFFFFFE
     GLOBAL_EFFECTS = frozenset({'P', 'S'})

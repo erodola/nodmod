@@ -317,7 +317,7 @@ Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) o
 
 | Helper | What it does | MOD / XM | S3M / IT |
 | --- | --- | --- | --- |
-| `set_speed(…, ticks)` / `set_tempo(…, bpm)` (aliases `set_ticks_per_row` / `set_bpm`) | speed / tempo | `Fxx` | `Axx` / `Txx` |
+| `set_speed(…, ticks)` / `set_tempo(…, bpm)` (aliases `set_ticks_per_row` / `set_bpm`) | speed (MOD/XM 1-31, S3M/IT 1-255) / tempo | `Fxx` | `Axx` / `Txx` |
 | `set_volume(…, volume)` | note volume 0-64 | MOD `Cxx`, XM volume column | volume column |
 | `set_volume_slide(…, slide)`, `set_fine_volume_slide` | volume up (+) or down (−) | `Axy`, `EAx`/`EBx` | `Dxy`, `DxF`/`DFx` |
 | `set_portamento(…, slide)`, `set_fine_portamento`, `set_extra_fine_portamento` | pitch up (+) or down (−) | `1xx`/`2xx`, `E1x`/`E2x`, XM `X1x`/`X2x` | `Fxx`/`Exx`, `FFx`/`EFx`, `FEx`/`EEx` |
@@ -342,7 +342,7 @@ song.set_volume_slide(0, 3, 8, -4, if_occupied='volume_column')     # XM: d4 nex
 
 The volume column (XM, IT; S3M, STM and STX hold only a volume, 0-64, and 669 one of 0-15) is written with `set_volume_column(…, command, value)`, which leaves the effect column alone, so a cell can carry both: for example `song.set_volume_column(0, 0, 8, 'vibrato_depth', 4)` next to a `Jxy` arpeggio. `Song.VOLUME_COLUMN_COMMANDS` lists the commands (`volume`, `panning`, volume slides, portamento, vibrato, panning slides) with each format's range; `None` empties the column.
 
-To read effects back, `decode_effect(text, fmt)` (or `song.decode_effect(text)`, and `iter_effects(decoded=True)`) gives the command, the argument and its nibbles, the sub-command of extended effects (`Exy`, XM `Xxy`, S3M/IT `Sxy`), and what the effect does: its `name` as in `EFFECT_CODES` (`'speed'` or `'tempo'` for MOD/XM `Fxx` by value, `'surround'` or `'reverb'` for `S9x`, ...) and its `value`, such that `format_named_effect(fmt, name, value)` writes the same text; `song.is_speed_effect(text)` / `song.is_tempo_effect(text)` know each format's commands.
+To read effects back, `decode_effect(text, fmt)` (or `song.decode_effect(text)`, and `iter_effects(decoded=True)`) gives the command, the argument and its nibbles, the sub-command of extended effects (`Exy`, XM `Xxy`, S3M/IT `Sxy`), and what the effect does: its `name` as in `EFFECT_CODES` (`'speed'` or `'tempo'` for MOD/XM `Fxx` by value, `'surround'` or `'reverb'` for `S9x`, ...) and its `value`, such that `format_named_effect(fmt, name, value)` writes the same text (a pattern break with non-decimal digits, such as `D0A`, gives the row players compute and is written back in decimal digits, `D10`); `song.is_speed_effect(text)` / `song.is_tempo_effect(text)` know each format's commands.
 
 ## Tempo and Volume
 

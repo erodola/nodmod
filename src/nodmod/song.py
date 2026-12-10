@@ -981,6 +981,8 @@ class Song(_EffectHelpersMixin, ABC):
         """The patterns that count toward ``_MAX_PATTERNS`` (formats that drop blank placeholders count fewer)."""
         return len(self.patterns)
 
+    _VOLUMES = _scaling._Volumes   # how scale_volume reads and writes volumes (XM, S3M, OKT and 669 their own)
+
     def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
         """
         Inserts an existing 0-based pattern pool index into the song sequence.
@@ -1962,7 +1964,8 @@ class Song(_EffectHelpersMixin, ABC):
             return effect[:2]
         if effect[0] not in self.GLOBAL_EFFECTS:
             return ''
-        if effect[0] == 'F' and self._effect_format in ('mod', 'xm', 'mtm', 'digi'):
+        fmt = self._effect_format
+        if fmt in _effects._SHARED_SPEED_TEMPO and effect[0] == _effects.EFFECT_CODES[fmt]['speed'][0]:
             try:
                 return 'F:speed' if int(effect[1:], 16) < 0x20 else 'F:tempo'
             except ValueError:

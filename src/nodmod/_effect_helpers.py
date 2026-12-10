@@ -10,7 +10,7 @@ from __future__ import annotations
 import functools
 import warnings
 
-from .effects import EFFECT_CODES, format_named_effect
+from .effects import _DECIMAL_PATTERN_BREAK, _FINE_SLIDES_IN_COMMAND, EFFECT_CODES, format_named_effect
 
 __all__: list[str] = []
 
@@ -188,6 +188,9 @@ class _EffectHelpersMixin:
                              f"column has no exact equivalent of {new}.")
         self.set_volume_column(sequence_idx, channel, row, *equivalent)
 
+    # The highest speed ``set_speed`` writes: MOD/XM ``F20`` and up set the tempo, S3M/IT ``Axx`` go to 255.
+    _MAX_SPEED = 31
+
     def _check_volume_can_be_emptied(self, note) -> None:
         """Raise ValueError if this cell must keep a volume (669 notes do)."""
 
@@ -223,8 +226,8 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
-        """Set the speed in ticks per row (1-31): ``Fxx`` in MOD/XM, ``Axx`` in S3M/IT. Alias: ``set_ticks_per_row``."""
-        self._check_range("ticks per row", ticks, 1, 31)
+        """Set the speed in ticks per row: ``Fxx`` in MOD/XM (1-31), ``Axx`` in S3M/IT (1-255). Alias: ``set_ticks_per_row``."""
+        self._check_range("ticks per row", ticks, 1, self._MAX_SPEED)
         return self._write_named_effect(sequence_idx, channel, row, 'speed', ticks, if_occupied=if_occupied)
 
     # Earlier names, kept as aliases.
@@ -248,7 +251,7 @@ class _EffectHelpersMixin:
         MTM (which have 16 positions, so the value is rounded down to a multiple of 16).
         """
         self._check_range("panning", panning, 0, 255)
-        if self._effect_format in ('s3m', 'mtm'):
+        if '{:X}' in EFFECT_CODES[self._effect_format].get('panning', ''):    # a 4-bit position (S8x, E8x)
             panning >>= 4
         return self._write_named_effect(sequence_idx, channel, row, 'panning', panning, if_occupied=if_occupied)
 
@@ -273,7 +276,8 @@ class _EffectHelpersMixin:
         Written as ``Dxx`` in MOD/XM and ``Cxx`` in S3M/IT; MOD, XM and S3M
         store the row as two decimal digits (0-99), IT in hexadecimal (0-255).
         """
-        self._check_range("pattern break row", row_target, 0, 255 if self._effect_format == 'it' else 99)
+        self._check_range("pattern break row", row_target, 0,
+                          99 if self._effect_format in _DECIMAL_PATTERN_BREAK else 255)
         return self._write_named_effect(sequence_idx, channel, row, 'pattern_break', row_target,
                                         if_occupied=if_occupied)
 
@@ -286,7 +290,7 @@ class _EffectHelpersMixin:
         :meth:`set_fine_portamento`). A slide of 0 writes ``100`` / ``F00``, which
         repeats the previous slide in formats with effect memory (XM, S3M, IT).
         """
-        limit = 0xDF if self._effect_format in ('s3m', 'it') else 255
+        limit = 0xDF if self._effect_format in _FINE_SLIDES_IN_COMMAND else 255
         return self._write_up_down(sequence_idx, channel, row, slide, 'portamento_up', 'portamento_down',
                                    "portamento slide", limit, if_occupied=if_occupied)
 
@@ -412,7 +416,7 @@ class _EffectHelpersMixin:
         """
         if slide == 0:
             raise ValueError("Invalid fine volume slide 0 (expected -15..-1 or 1..15).")
-        if slide == -15 and self._effect_format in ('s3m', 'it'):
+        if slide == -15 and self._effect_format in _FINE_SLIDES_IN_COMMAND:
             raise ValueError("S3M/IT fine volume slides go down by at most 14 (DFF means a fine slide up by 15).")
         return self._write_up_down(sequence_idx, channel, row, slide, 'fine_volume_slide_up', 'fine_volume_slide_down',
                                    "fine volume slide", 15, if_occupied=if_occupied)
