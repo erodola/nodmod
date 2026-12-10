@@ -482,11 +482,7 @@ class Composer669Song(_ScreamTrackerSong):
     def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
         """Load a WAV file into a sample slot (16-bit and wider audio is reduced to 8 bits)."""
         idx = super().load_sample(fname, sample_idx, name)
-        smp = self.get_sample(idx)
-        if smp.is_16bit:
-            smp.waveform = array.array('b', [min(127, (v + 128) >> 8) for v in smp.waveform])
-            smp.is_16bit = False
-        self._fix_sample(smp)
+        self._fix_sample(self.get_sample(idx))
         return idx
 
     def _sample_replaced(self, target: S3MSample) -> None:

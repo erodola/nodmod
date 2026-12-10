@@ -308,15 +308,10 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         scratch = type(self)()   # the format's own load_sample (STM, STX and 669 reduce audio to 8 bits)
         return scratch.get_sample(scratch.load_sample(path, 1))
 
-    def _sample_changed(self, sample) -> None:
-        # The loop, stereo and 16-bit bits of ``flags`` follow the sample, as save() writes them.
-        if getattr(sample, 'instrument_type', 1) == 1:
-            sample.flags = (sample.flags & ~0x07) | (0x01 if sample.repeat_len > 0 else 0) \
-                | (0x02 if sample.is_stereo else 0) | (0x04 if sample.is_16bit else 0)
-
     def _store_sample(self, sample: S3MSample, sample_idx: int | None) -> int:
         self._check_sample_frames(len(sample.waveform), sample.is_16bit)
         idx = self._free_slot(sample_idx)
+        self._sample_changed(sample)     # flags follow the new sample's width and loop
         self.samples[idx - 1] = sample
         self._update_n_actual_samples()
         self._on_mutation()
@@ -329,16 +324,20 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         8/16/24/32-bit PCM or 32/64-bit floating-point audio. The WAV's sample rate
         becomes the sample's ``c2spd``, so the note ``C-4`` plays it at its original
         pitch. Audio with more than one channel is mixed down to mono (nodmod writes
-        mono S3M samples), and 24-bit, 32-bit and floating-point audio is reduced to 16 bits.
+        mono S3M samples), and 24-bit, 32-bit and floating-point audio is reduced to 16 bits
+        (in STM, STX and 669, whose samples are 8-bit, to 8 bits; STM resamples audio
+        above 65535 Hz to 65535 Hz).
 
         :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
-        :param name: Sample name (at most 28 characters); defaults to the file name.
+        :param name: Sample name (at most 28 characters, STM 12); defaults to the file name.
         """
         if name is not None:
             self._check_sample_name(name)
         audio = _wav.to_mono(_wav.read_wav(fname))
         if audio.width > 2:
             audio = _wav.to_width(audio, 2)
+        if audio.width == 2 and 2 not in self._SAMPLE_WIDTHS:   # 8-bit formats: rounded to the nearest step
+            audio = _wav.WavAudio([min(127, (v + 128) >> 8) for v in audio.samples], 1, 1, audio.rate)
         if audio.rate > self._MAX_SAMPLE_RATE:      # STM stores rates up to 65535 Hz
             audio = _wav.resample(audio, self._MAX_SAMPLE_RATE)
         file_name = _wav.source_name(fname)
@@ -586,6 +585,12 @@ class _S3MSampleHeaders:
 
     Reads ``sample_type`` (1: signed data, 2: unsigned) and ``instrument_offsets``.
     """
+
+    def _sample_changed(self, sample) -> None:
+        # S3M and STX sample headers store flags: the loop, stereo and 16-bit bits of ``flags`` follow the sample, as save() writes them.
+        if getattr(sample, 'instrument_type', 1) == 1:
+            sample.flags = (sample.flags & ~0x07) | (0x01 if sample.repeat_len > 0 else 0) \
+                | (0x02 if sample.is_stereo else 0) | (0x04 if sample.is_16bit else 0)
 
     def _load_pcm_instruments(self, data: bytes, fname: str) -> None:
         """Load PCM instrument headers and sample bodies from an S3M file image."""
@@ -1261,16 +1266,16 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
         if self.n_channels + count > self.MAX_CHANNELS:
             raise ValueError(f"Too many channels: {self.n_channels + count} (S3M supports 1-{self.MAX_CHANNELS}).")
+        if self.channel_settings.count(255) < count:
+            raise ValueError("No unused S3M channel slots are available.")
         for _ in range(count):
-            try:
-                raw_slot = self.channel_settings.index(255)
-            except ValueError as exc:
-                raise ValueError("No unused S3M channel slots are available.") from exc
+            raw_slot = self.channel_settings.index(255)
             self.channel_settings[raw_slot] = self._default_channel_setting_for_index(self.n_channels)
             for pat in self.patterns:
                 pat.data.append([S3MNote() for _ in range(pat.n_rows)])
                 pat.n_channels += 1
             self._rebuild_channel_mappings()
+        self._on_mutation()
 
     def remove_channel(self, channel: int) -> None:
         """Remove a compact channel and free its backing raw S3M channel slot.

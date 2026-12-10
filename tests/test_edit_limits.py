@@ -242,3 +242,57 @@ def test_bools_are_not_indices() -> None:
     mod.load_sample_from_raw(bytes(20), 1)
     with pytest.raises(TypeError, match="True"):
         mod.get_sample(True)
+
+
+# #157: sample flags follow new samples, only where the file stores them; add_channel invalidates caches.
+
+import array  # noqa: E402
+
+from nodmod import ITSong  # noqa: E402
+
+
+def _wav16(path: Path) -> Path:
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(22050)
+        w.writeframes(array.array('h', range(-4000, 4000, 40)).tobytes())
+    return path
+
+
+def _reloads_unchanged(song, tmp_path: Path) -> None:
+    path = tmp_path / f"x.{song.file_extension}"
+    song.save(str(path))
+    assert song.diff(load_song(str(path))) == []
+
+
+def test_s3m_16bit_samples_reload_unchanged(tmp_path: Path) -> None:
+    raw = S3MSong()
+    raw.load_sample_from_raw([0.0, 0.5, -0.5, 0.25] * 8, sample_width=2)
+    assert raw.get_sample(1).flags == 0x04
+    _reloads_unchanged(raw, tmp_path)
+    wav = S3MSong()
+    wav.load_sample(_wav16(tmp_path / "a.wav"))
+    _reloads_unchanged(wav, tmp_path)
+    copied = S3MSong()
+    copied.copy_sample_from(raw, 1)
+    _reloads_unchanged(copied, tmp_path)
+
+
+@pytest.mark.parametrize("cls", [STMSong, STXSong, Composer669Song])
+def test_8bit_formats_reload_wav_and_loops_unchanged(cls, tmp_path: Path) -> None:
+    song = cls()
+    i = song.load_sample(_wav16(tmp_path / "a.wav"))
+    assert not song.get_sample(i).is_16bit
+    j = song.load_sample_from_raw([0.0, 0.5] * 20, 1)
+    song.set_sample_loop(j, 4, 20)
+    _reloads_unchanged(song, tmp_path)
+
+
+@pytest.mark.parametrize("cls", [S3MSong, XMSong, ITSong])
+def test_add_channel_invalidates_instrument_memory(cls) -> None:
+    song = cls()
+    version = song._memory_version
+    song.add_channel()
+    assert song._memory_version > version
+

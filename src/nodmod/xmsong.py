@@ -1391,6 +1391,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                 pat.data.append([XMNote() for _ in range(pat.n_rows)])
             pat.n_channels += count
         self._n_channels += count
+        self._on_mutation()
 
     def remove_channel(self, channel: int) -> None:
         """Remove one channel from every XM pattern.
