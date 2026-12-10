@@ -74,6 +74,17 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'digi'
     if data[:8] == b'OKTASONG':
         return 'okt'
+    if data[:4] == b'FAR\xfe':
+        return 'far'
+    if data[:4] == b'STP3':
+        return 'stp'
+    # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
+    # a whole header first; a damaged one only if no other format claims the file.
+    ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
+    if ptm_signature and _ptm_header_problem(data) is None:
+        return 'ptm'
+    if _sfx_signature(data) and _stm_header_problem(data) is not None:
+        return 'sfx'  # SoundFX: a signature at byte 60 or 124 (OpenMPT tries Scream Tracker 2 first)
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
     if stx_signature and _stx_header_problem(data) is None:
         return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
@@ -85,6 +96,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
     if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
         return '669'  # Composer 669: a weak signature, so the whole header is checked
+    if ptm_signature:
+        return 'ptm'  # a damaged one: probe_file and load say why
     lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
@@ -110,7 +123,21 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'digi'
     if lower.endswith(('.okt', '.okta')):
         return 'okt'
+    if lower.endswith(('.sfx', '.sfx2', '.mms')):
+        return 'sfx'
+    if lower.endswith('.ptm'):
+        return 'ptm'
+    if lower.endswith('.far'):
+        return 'far'
+    if lower.endswith('.stp'):
+        return 'stp'
     return None
+
+
+def _sfx_signature(data: bytes) -> bool:
+    """Whether a SoundFX header (``SONG`` at byte 60 or ``SO31`` at 124) is valid, as OpenMPT probes it."""
+    from .sfxsong import sfx_header_problem
+    return (data[60:64] == b'SONG' or data[124:128] == b'SO31') and sfx_header_problem(data) is None
 
 
 def detect_format(path: str) -> str | None:
@@ -384,6 +411,11 @@ def _probe_stx(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'stx', True, 'STXSong', (), (), metadata)
 
 
+def _ptm_header_problem(data: bytes) -> str | None:
+    from .ptmsong import ptm_header_problem
+    return ptm_header_problem(data)
+
+
 def _stx_header_problem(data: bytes) -> str | None:
     from .stxsong import stx_header_problem
     return stx_header_problem(data)
@@ -432,6 +464,68 @@ def _probe_okt(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'okt', True, 'OKTSong', (), (), metadata)
 
 
+def _probe_sfx(path: str, data: bytes) -> ProbeResult:
+    from .sfxsong import _HEADER_AT, _HEADER_SIZE, _SAMPLE_HEADER_SIZE, _variant, sfx_header_problem
+    problem = sfx_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'sfx', False, None, (), (f"Not a SoundFX module: {problem}.",), {})
+    n_samples = _variant(data)
+    orders_at = _HEADER_AT[n_samples] + _HEADER_SIZE + _SAMPLE_HEADER_SIZE * n_samples
+    n_orders = data[orders_at]
+    metadata = {
+        'n_samples': n_samples,
+        'n_channels': 4,
+        'n_orders': n_orders,
+        'n_patterns': max(data[orders_at + 2:orders_at + 2 + n_orders], default=-1) + 1,
+    }
+    return ProbeResult(path, 'sfx', True, 'SFXSong', (), (), metadata)
+
+
+def _probe_ptm(path: str, data: bytes) -> ProbeResult:
+    from .ptmsong import ptm_header_problem
+    problem = ptm_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'ptm', False, None, (), (f"Not a PTM module: {problem}.",), {})
+    n_orders, n_samples, n_patterns, n_channels = struct.unpack_from('<4H', data, 32)
+    metadata = {
+        'songname': data[:28].split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' '),
+        'n_samples': n_samples,
+        'n_channels': n_channels,
+        'n_orders': n_orders,
+        'n_patterns': n_patterns,
+    }
+    return ProbeResult(path, 'ptm', True, 'PTMSong', (), (), metadata)
+
+
+def _probe_far(path: str, data: bytes) -> ProbeResult:
+    from .farsong import _HEADER_SIZE, far_header_problem
+    problem = far_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'far', False, None, (), (f"Not a FAR module: {problem}.",), {})
+    at = _HEADER_SIZE + struct.unpack_from('<H', data, 96)[0]
+    sizes = struct.unpack_from('<256H', data, at + 259)
+    metadata = {
+        'songname': data[4:44].split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' '),
+        'n_channels': 16,
+        'n_orders': data[at + 257],
+        'n_patterns': sum(1 for size in sizes if size),
+    }
+    return ProbeResult(path, 'far', True, 'FARSong', (), (), metadata)
+
+
+def _probe_stp(path: str, data: bytes) -> ProbeResult:
+    from .stpsong import STPSong, stp_header_problem
+    problem = stp_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'stp', False, None, (), (f"Not a Soundtracker Pro II module: {problem}.",), {})
+    metadata = {
+        'version': struct.unpack_from('>H', data, 4)[0],
+        'n_orders': data[6],
+        'n_samples': struct.unpack_from('>H', data, 200)[0],
+    }
+    return ProbeResult(path, 'stp', True, STPSong.__name__, (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -477,6 +571,14 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_digi(resolved, data)
     if detected == 'okt':
         return _probe_okt(resolved, data)
+    if detected == 'sfx':
+        return _probe_sfx(resolved, data)
+    if detected == 'ptm':
+        return _probe_ptm(resolved, data)
+    if detected == 'far':
+        return _probe_far(resolved, data)
+    if detected == 'stp':
+        return _probe_stp(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

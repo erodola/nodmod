@@ -93,3 +93,61 @@ def test_speed_and_tempo_follow_the_format() -> None:
     assert_true(is_tempo_effect("T80", "it") and not is_tempo_effect("T05", "it"), "T80 tempo, T05 tempo slide")
     assert_true(S3MSong().is_speed_effect("A03") and ITSong().is_tempo_effect("T96"), "song methods")
     assert_true(XMSong().is_tempo_effect("F7D") and XMSong().is_speed_effect("F03"), "XM Fxx")
+
+
+# #162: decode_effect and format_named_effect agree; formats are named as decode_effect takes them.
+
+import pytest  # noqa: E402
+
+from nodmod.effects import _EFFECT_COMMANDS, decode_effect, format_named_effect  # noqa: E402
+
+
+def test_every_named_effect_writes_back_its_text() -> None:
+    for fmt, commands in _EFFECT_COMMANDS.items():
+        for command in commands:
+            for arg in range(256):
+                raw = f"{command}{arg:02X}"
+                try:
+                    info = decode_effect(raw, fmt)
+                except ValueError:
+                    continue
+                if info.name is None:
+                    continue
+                if info.name == 'pattern_break' and any(c not in '0123456789' for c in raw[1:]):
+                    continue    # non-decimal digits: the same row, written in decimal (below)
+                assert format_named_effect(fmt, info.name, info.value) == raw, (fmt, raw, info)
+
+
+def test_digi_stop_sample() -> None:
+    info = decode_effect('E40', 'digi')
+    assert (info.name, info.value) == ('stop_sample', 0)
+    assert format_named_effect('digi', 'stop_sample', 0) == 'E40'
+    with pytest.raises(ValueError, match="expected 0-0"):
+        format_named_effect('digi', 'stop_sample', 1)
+    assert decode_effect('E41', 'digi').name == 'vibrato_waveform'
+
+
+def test_format_names_as_decode_effect_takes_them() -> None:
+    assert format_named_effect('MOD', 'vibrato', 0x42) == '442'
+    assert format_named_effect('.mod', 'vibrato', 0x42) == '442'
+    assert format_named_effect('STX', 'speed', 0x60) == 'A60'
+    assert format_named_effect('.669', 'speed', 3) == 'F03'
+    with pytest.raises(NotImplementedError, match="in STX files"):
+        format_named_effect('stx', 'tempo', 125)
+    with pytest.raises(ValueError, match="Unknown format"):
+        format_named_effect('abc', 'vibrato', 0)
+
+
+def test_values_must_fit_the_effect() -> None:
+    assert decode_effect('DFF', 'mod').value == 165
+    with pytest.raises(ValueError, match="0-99"):
+        format_named_effect('mod', 'pattern_break', 165)
+    assert format_named_effect('mod', 'pattern_break', 99) == 'D99'
+    assert decode_effect('D0A', 'mod').value == 10 and format_named_effect('mod', 'pattern_break', 10) == 'D10'
+    assert format_named_effect('it', 'pattern_break', 200) == 'CC8'      # IT: hexadecimal rows
+    with pytest.raises(ValueError, match="0-255"):
+        format_named_effect('xm', 'speed', 256)
+    with pytest.raises(ValueError, match="0-15"):
+        format_named_effect('mod', 'note_cut', 16)
+    with pytest.raises(TypeError):
+        format_named_effect('mod', 'speed', True)

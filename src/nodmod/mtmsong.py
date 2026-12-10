@@ -32,9 +32,10 @@ import functools
 import struct
 import sys
 
+from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong
 from .playback import TimingSetup
-from .song import Song, _cut_sample_text, _encode_name, _frames_to_load
+from .song import Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
 from .types import Note, Pattern, Sample
 
 __all__ = ['MTMSong']
@@ -145,6 +146,7 @@ class MTMSong(_ProTrackerSong):
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'EE'})
     MAX_SAMPLE_BYTES = 0xFFFFFFFF
     MAX_PATTERNS = 256
+    _MAX_PATTERNS = MAX_PATTERNS
     _DEFAULT_PANNING = (0x04, 0x0C)
 
     def __init__(self):
@@ -206,8 +208,6 @@ class MTMSong(_ProTrackerSong):
         self.channel_panning.append(self._DEFAULT_PANNING[len(self.channel_panning) % 2])
 
     def add_pattern(self) -> int:
-        if len(self.patterns) >= self.MAX_PATTERNS:
-            raise ValueError(f"MTM files hold at most {self.MAX_PATTERNS} patterns.")
         rows = self.rows_per_pattern
         index = super().add_pattern()
         if rows != 64:
@@ -233,11 +233,21 @@ class MTMSong(_ProTrackerSong):
             pat.n_rows = n_rows
         self._on_mutation()
 
-    def resize_pattern(self, pattern: int, n_rows: int) -> None:
-        """MTM patterns all have the same length: refused unless ``n_rows`` is it (see :meth:`set_rows_per_pattern`)."""
+    def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
+        if self.patterns and pat.n_rows != self.rows_per_pattern:
+            raise ValueError(f"Source pattern {src_pattern_idx} has {pat.n_rows} rows; MTM patterns all have "
+                             f"{self.rows_per_pattern} here (see set_rows_per_pattern).")
+
+    @_old_pattern_keyword    # called ``pattern`` before 1.1.8
+    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
+        """MTM patterns all have the same length: refused unless ``n_rows`` is it (see :meth:`set_rows_per_pattern`).
+
+        The sequence position is checked even when the row count matches, as in every other format.
+        """
         if n_rows != self.rows_per_pattern:
             raise ValueError(f"MTM patterns all have {self.rows_per_pattern} rows; "
                              "use set_rows_per_pattern to change them all.")
+        self._get_sequence_pattern(sequence_idx)
 
     # Timing --------------------------------------------------------------------
 
@@ -369,7 +379,8 @@ class MTMSong(_ProTrackerSong):
             return out
 
         return TimingSetup(family='mtm', orders=list(self.pattern_seq), patterns=self.patterns,
-                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
+                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0,
+                           reset_loops_on_jump=True)
 
     # Loading -------------------------------------------------------------------
 
@@ -522,7 +533,7 @@ class MTMSong(_ProTrackerSong):
             return b''
         out = bytearray()
         for line in text.split('\n'):
-            encoded = line.encode('latin-1', errors='replace')
+            encoded = _encode_latin1(line, 'Message line')
             for start in range(0, max(len(encoded), 1), _LINE - 1):
                 out += encoded[start:start + _LINE - 1].ljust(_LINE, b'\x00')
         if len(out) > 0xFFFF:
@@ -653,7 +664,7 @@ class MTMSong(_ProTrackerSong):
 
         out = bytearray(b'MTM')
         out.append(self.version & 0xFF)
-        out += self.songname.encode('latin-1', errors='replace')[:20].ljust(20, b'\x00')
+        out += _encode_name(self.songname, 20)
         out += struct.pack('<HBBHBBBB', len(track_numbers), len(self.patterns) - 1, len(self.pattern_seq) - 1,
                            len(message), n_headers, self._attribute, rows_byte, n_channels)
         out += bytes(p & 0xFF for p in self.channel_panning[:32])

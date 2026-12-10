@@ -71,6 +71,14 @@ class TimingSetup:
     :param tempo_slide_per_tick: S3M/IT ``T0x``/``T1x``: change the tempo tick by
         tick, as in playback (True), or time the whole row at the tempo reached at
         its end, as OpenMPT's reported song length does (False).
+    :param hex_break: ``'mod'``/``'xm'``/``'mtm'``: a ``D`` break's parameter is the
+        row itself, not two decimal digits (Soundtracker Pro II). In these families
+        an ``S6x`` adds ``x`` ticks to the row (OpenMPT's loader writes them for STP's
+        fractional speeds).
+    :param reset_loops_on_jump: A break or jump to another order ends every running
+        pattern loop (always in ``'s3m'``). OpenMPT does this for formats it plays
+        with MOD or S3M rules but which are not MOD (MTM, DIGI, STP), not for those
+        it plays with IT's (PTM).
     """
 
     family: str
@@ -83,6 +91,8 @@ class TimingSetup:
     vblank: bool = False
     tick_duration: Callable[[int], float] | None = None
     tempo_slide_per_tick: bool = True
+    hex_break: bool = False
+    reset_loops_on_jump: bool = False
 
 
 class PlayedRow(NamedTuple):
@@ -133,6 +143,18 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
     """Yield the rows of a song in playback order, with their timing.
 
     :raises RuntimeError: More than ``max_steps`` rows were played.
+    """
+    return _simulate(setup, max_steps)
+
+
+def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool = False,
+              repeats: list[int] | None = None) -> Iterator[PlayedRow]:
+    """:func:`simulate`, with two options for ``Song.get_effective_row_count``.
+
+    :param one_pattern: Stop when playback leaves the first order (by a jump,
+        a break or the pattern's end; a pattern loop stays).
+    :param repeats: A list to append how many times each played row plays
+        (1, plus its row delay) to.
     """
     if max_steps <= 0:
         raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
@@ -226,6 +248,9 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                         continue
                 elif letter == 'E' and param >> 4 == 0xE:
                     row_delay = param & 0x0F          # the rightmost EEx wins
+                elif letter == 'S' and param >> 4 == 0x6:
+                    fine_delay += param & 0x0F        # STP fractional speed (written by OpenMPT's loader)
+                    continue
             elif letter == 'A':
                 if family == 'stm':
                     if param:
@@ -259,7 +284,7 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                     break_row = 0                    # Bxx after Dxx: FT2/ProTracker go to row 0
                 jump_order = param
             elif letter == ('D' if mod_like else 'C'):
-                row_target = param if family in ('it', 'stm') else _decimal_row(param)
+                row_target = param if family in ('it', 'stm') or setup.hex_break else _decimal_row(param)
                 if family == 's3m' and row_target >= 64:
                     continue                         # ST3 ignores invalid breaks
                 next_pattern_start_row = 0
@@ -310,6 +335,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
             else:
                 for tick_tempo in tick_tempos:
                     elapsed += tick_duration(tick_tempo)
+        if repeats is not None:
+            repeats.append(1 + (row_delay or 0))
         yield PlayedRow(order_idx, seq_of_order.get(order_idx), pat_idx, row, start, elapsed, speed, row_tempo, jumped)
 
         # Decide where to go next (OpenMPT's HandleNextRow).
@@ -322,8 +349,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
                 break_row = 0
             if jump_order >= len(orders):
                 jump_order = restart
-            if family == 's3m' and jump_order != order_idx:
-                loop_count[:] = [0] * n_ch       # ST3 forgets running loops when leaving the pattern
+            if (family == 's3m' or setup.reset_loops_on_jump) and jump_order != order_idx:
+                loop_count[:] = [0] * n_ch       # leaving the pattern ends running loops
                 loops_key = ()
             next_order, next_row = jump_order, break_row
             break_to_row = True
@@ -334,6 +361,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
             if loop_target >= n_rows:
                 next_order, next_row = order_idx + 1, 0
 
+        if one_pattern and (break_to_row or next_order != order_idx):
+            return
         # A MOD break on a row with EEx (x >= 1) skips the row it breaks to.
         ignore_row = family == 'mod' and break_to_row and (row_delay or 0) >= 1
         if family == 's3m' and (next_row == 0 or break_to_row):

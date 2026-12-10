@@ -1,8 +1,9 @@
-"""MOD modules (ProTracker's 4 channels, and 1-32 channel variants), and the ProTracker-style base MTM, DIGI and OKT share."""
+"""MOD modules (ProTracker's 4 channels, and 1-32 channel variants), and the ProTracker-style base MTM, DIGI, OKT, SFX and STP share."""
 
 from __future__ import annotations
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
+from ._effect_helpers import _old_pattern_keyword
 from .song import Song, _InvalidNote, _encode_name, _user_stacklevel
 from .types import Sample, Pattern, Note
 import array
@@ -46,13 +47,14 @@ _INV_PERIOD_TABLE = {value: key for key, value in _PERIOD_TABLE.items()}
 _SORTED_PERIODS = sorted(_PERIOD_TABLE, reverse=True)  # for the nearest-note lookup
 
 class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
-    """ProTracker-style cells, effects and samples: what MOD, MTM, DIGI and OKT share (internal).
+    """ProTracker-style cells, effects and samples: what MOD, MTM, DIGI, OKT, SFX and STP share (internal).
 
     Not a format: MODSong adds MOD's own file layout, format tag, Soundtracker support and
     timing rules; MTMSong, DIGISong and OKTSong their own.
     """
 
     _FORMAT_NAME = 'MOD'   # in error messages
+    _MAX_ORDERS = 128
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (2, 8)
@@ -208,7 +210,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :param fname: The complete file path to the .wav file.
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
         :return: A tuple (int, Sample) containing:
-                 - the index of the added sample, from 1 to 31
+                 - the index of the added sample, 1 to ``SAMPLES``
                  - the corresponding sample object
         """
         if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
@@ -257,7 +259,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
         :param input_sr: The sample rate of the input raw samples (default: the ``C-5`` rate above).
         :return: A tuple (int, Sample) containing:
-                 - the index of the added sample, from 1 to 31
+                 - the index of the added sample, 1 to ``SAMPLES``
                  - the corresponding sample object
         """
         if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
@@ -369,8 +371,12 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
         """Set the loop start and length for one MOD sample slot."""
         smp = self.get_sample(sample_idx)
+        self._check_loop_points(max(0, start), max(0, length))
         smp.repeat_point = max(0, start)
         smp.repeat_len = max(0, length)
+
+    def _check_loop_points(self, start: int, length: int) -> None:
+        """Hook: raise ValueError if the format cannot store this loop (byte units)."""
 
 
     def sanitize_samples(self, *, mode: str = "coerce") -> None:
@@ -410,7 +416,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         Duration depends on the effective playback rate, so the same waveform can
         produce a different result for a different reference note or finetune.
 
-        :param sample_idx: The sample index to query, 1 to 31.
+        :param sample_idx: The sample index to query, 1 to ``SAMPLES``.
         :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :return: The sample duration in seconds.
         :raises ValueError: The sample is empty, or ``period`` is not a note of the
@@ -437,7 +443,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         by the MOD finetune and the chosen reference pitch. ``force_sample_rate``
         can be used to resample the exported audio to a fixed output rate instead.
 
-        :param sample_idx: The sample index to save, 1 to 31.
+        :param sample_idx: The sample index to save, 1 to ``SAMPLES``.
         :param fname: The complete file path to the output .wav file.
         :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :param force_sample_rate: Optional output WAV rate to resample to.
@@ -488,26 +494,15 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     -------------------------------------
     '''
 
-    def resize_pattern(self, pattern: int, n_rows: int) -> None:
+    @_old_pattern_keyword    # called ``pattern`` before 1.1.8
+    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """
-        MOD patterns have a fixed length of 64 rows; resizing is not supported.
+        ProTracker patterns have a fixed length of 64 rows; resizing is not
+        supported. The sequence position is still checked, as in every other format.
         """
         if n_rows != self.ROWS:
             raise ValueError(f"{self._FORMAT_NAME} patterns have fixed 64 rows (got {n_rows}).")
-
-
-    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        """Insert a pattern into the MOD order list, enforcing the 128-order limit."""
-        if len(self.pattern_seq) + 1 > 128:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). {self._FORMAT_NAME} supports up to 128.")
-        super().add_to_sequence(pattern_idx, sequence_position)
-
-
-    def set_sequence(self, seq: list[int]) -> None:
-        """Replace the MOD order list, enforcing the 128-order limit."""
-        if len(seq) > 128:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}). {self._FORMAT_NAME} supports up to 128.")
-        super().set_sequence(seq)
+        self._get_sequence_pattern(sequence_idx)
 
 
     def add_pattern(self) -> int:
@@ -516,6 +511,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
         :return: The new pattern pool index.
         """
+        self._check_new_pattern()
         self.patterns.append(Pattern(self.ROWS, self.n_channels))
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
@@ -523,57 +519,6 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
         return n
         
-
-    def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
-        """
-        Returns the effective number of rows that get played in a sequence pattern.
-        Accounts for position jumps, loops, and breaks.
-
-        TODO: Implement a version for the entire song. 
-              It's not so trivial, because of position jumps effects (Dxx) and such.
-
-        :param sequence_idx: The 0-based sequence index to inspect.
-        :param include_loops: True to count rows replayed by ``E6x`` pattern loops.
-        :return: The effective number of rows that gets played in the pattern.
-        """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        loop_start_row = 0  # used by E6x effect
-
-        data = copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]].data)
-
-        unrolled_data = [[] for _ in range(self.n_channels)]
-
-        for r in range(len(data[0]) if data else 0):
-
-            interrupt = False  # if true, the pattern is cut short by Bxx or Dxx effects
-
-            for c in range(self.n_channels):
-
-                unrolled_data[c].append(data[c][r])
-
-                efx = data[c][r].effect
-                if efx != "":
-
-                    if efx[0] == "B" or efx[0] == "D":
-                        interrupt = True
-
-                    if include_loops and efx[:2] == "E6":
-
-                        if int(efx[2], 16) == 0:  # E60 means loop start
-                            loop_start_row = r
-                        
-                        loop_end_row = r
-                        loop_count = int(efx[2], 16)
-
-                        for loop in range(loop_count):
-                            unrolled_data[c] += unrolled_data[c][loop_start_row:loop_end_row + 1]
-
-            if interrupt:
-                break
-    
-        return max([len(unrolled_data[c]) for c in range(self.n_channels)])
 
     '''
     -------------------------------------
@@ -626,9 +571,9 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
 
     def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note:
-        """Return the stored raw MOD note cell without sample-memory resolution.
+        """Return the stored raw note cell without sample-memory resolution.
 
-        Raw sample values are the exact MOD cell sample nibble (`00..31`).
+        Raw sample values are the exact cell number (ProTracker stores `00..31`).
         Use this accessor when byte-level fidelity is required.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
@@ -647,6 +592,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 class MODSong(_ProTrackerSong):
     """A ProTracker MOD module (``.mod``): 4 channels, or 1-32 in multi-channel variants (``6CHN``, ``8CHN``, ...)."""
 
+    _MAX_PATTERNS = 128
     PAL_CLOCK = _PAL_CLOCK
     NTSC_SR = _NTSC_SR
     PERIOD_TABLE = _PERIOD_TABLE
@@ -809,7 +755,7 @@ class MODSong(_ProTrackerSong):
         if position is None:
             self._restart_position_raw = 127
             return
-        if not isinstance(position, int):
+        if not isinstance(position, int) or isinstance(position, bool):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position > 255:
             raise ValueError(f"Invalid restart position {position} (expected 0-255).")
@@ -1302,6 +1248,7 @@ class MODSong(_ProTrackerSong):
         if length_byte < 0:
             raise ValueError(f"Invalid loop length {length_byte} (expected >= 0).")
         smp = self.get_sample(sample_idx)
+        self._check_loop_points(start_byte, length_byte)
         smp.repeat_point = start_byte
         smp.repeat_len = length_byte
 

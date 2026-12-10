@@ -21,8 +21,9 @@ from difflib import SequenceMatcher
 
 from .effects import _unnamed_effect_command, decode_effect
 from . import effects as _effects
+from . import playback as _playback
 from .playback import TimingSetup, simulate
-from .types import Note, Sample
+from .types import Sample
 from .pcm import _integer_width, as_pcm, pcm_to_floats
 from . import scaling as _scaling
 from . import _diff
@@ -128,11 +129,16 @@ def _encode_name(text: str, length: int, pad: int = 0) -> bytes:
     Module names are 8-bit text: characters outside Latin-1 are written as ``?``
     (with a warning, so the loss is not silent), and longer names are cut.
     """
+    return _encode_latin1(text)[:length].ljust(length, bytes([pad]))
+
+
+def _encode_latin1(text: str, what: str = 'Name') -> bytes:
+    """Encode module text as Latin-1, characters outside it as ``?``, with a warning so the loss is not silent."""
     raw = text.encode('latin-1', errors='replace')
     if raw.count(b'?') > text.count('?'):
-        warnings.warn(f"Name {text!r} has characters module files cannot store; they are saved as '?'.",
+        warnings.warn(f"{what} {text!r} has characters module files cannot store; they are saved as '?'.",
                       UserWarning, stacklevel=_user_stacklevel())
-    return raw[:length].ljust(length, bytes([pad]))
+    return raw
 
 
 class Song(_EffectHelpersMixin, ABC):
@@ -942,19 +948,57 @@ class Song(_EffectHelpersMixin, ABC):
     -------------------------------------
     '''
 
-    @abstractmethod
-    def get_effective_row_count(self, sequence_idx: int) -> int:
-        """
-        Returns the effective number of rows that get played in a pattern.
-        Accounts for position jumps, loops, and breaks.
+    def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
+        """Return the number of rows the pattern at this order-list position plays.
 
-        TODO: do a separate version for the entire song
+        The pattern is played as :meth:`iter_playback_rows` plays it, by the
+        format's rules, from its first row until playback leaves it: at a
+        position jump or pattern break (its row included), or at its end. A row
+        delay (``EEx`` / ``SEx``) counts its repeats, and a pattern loop
+        (``E6x`` / ``SBx``) the rows it replays, unless ``include_loops`` is
+        False. Where the jump or break leads, and what the rest of the song
+        does, does not matter.
 
         :param sequence_idx: The 0-based sequence index to inspect.
-        :return: The effective number of rows that gets played in the pattern.
+        :param include_loops: False to ignore pattern loops.
+        :return: The number of rows played, row delays and loops included.
         """
-        pass
+        pat = self._get_sequence_pattern(sequence_idx)
+        setup = dataclasses.replace(self._timing_setup(), orders=[0], patterns=[pat], restart=0)
+        if not include_loops:
+            commands = setup.commands
+            letter, sub = ('E', 0x6) if setup.family in ('mod', 'xm', 'mtm') else ('S', 0xB)
+            setup.commands = lambda p, row: [cmd for cmd in commands(p, row)
+                                             if not (cmd[1] == letter and cmd[2] >> 4 == sub)]
+        repeats: list[int] = []
+        for _ in _playback._simulate(setup, one_pattern=True, repeats=repeats):
+            pass
+        return sum(repeats)
 
+
+    # Order-list entries and patterns a format's files hold (None: no limit nodmod checks on edit).
+    # Every call that adds an order or a pattern checks them, so a song never outgrows its file.
+    _MAX_ORDERS: int | None = None
+    _MAX_PATTERNS: int | None = None
+
+    def _format_label(self) -> str:
+        """The format's name in error messages."""
+        return getattr(self, '_FORMAT_NAME', None) or self.file_extension.upper()
+
+    def _check_order_count(self, n_orders: int) -> None:
+        """Raise ValueError if the order list would hold ``n_orders`` entries, more than the format stores."""
+        if self._MAX_ORDERS is not None and n_orders > self._MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long ({n_orders}). {self._format_label()} supports up to "
+                             f"{self._MAX_ORDERS} orders.")
+
+    def _check_new_pattern(self, new_orders: int = 1) -> None:
+        """Raise ValueError unless one more pattern, and ``new_orders`` more orders, fit the format."""
+        # The new pattern is number len(self.patterns), whatever the file stores: it must be one orders can name.
+        if self._MAX_PATTERNS is not None and len(self.patterns) + 1 > self._MAX_PATTERNS:
+            raise ValueError(f"{self._format_label()} files hold at most {self._MAX_PATTERNS} patterns.")
+        self._check_order_count(len(self.pattern_seq) + new_orders)
+
+    _VOLUMES = _scaling._Volumes   # how scale_volume reads and writes volumes (XM, S3M, OKT and 669 their own)
 
     def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
         """
@@ -963,6 +1007,7 @@ class Song(_EffectHelpersMixin, ABC):
         :param pattern_idx: The 0-based pattern pool index to insert.
         :param sequence_position: The 0-based insertion position in `pattern_seq`, or None to append.
         """
+        self._check_order_count(len(self.pattern_seq) + 1)
         if pattern_idx < 0 or pattern_idx >= len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns)-1}).")
         if sequence_position is None:
@@ -984,10 +1029,11 @@ class Song(_EffectHelpersMixin, ABC):
         if not isinstance(seq, list):
             raise ValueError("Pattern sequence must be a list of integers.")
         for idx in seq:
-            if not isinstance(idx, int):
-                raise ValueError(f"Invalid pattern index {idx} (expected int).")
+            if not isinstance(idx, int) or isinstance(idx, bool):
+                raise ValueError(f"Invalid pattern index {idx!r} (expected int).")
             if idx < 0 or idx >= len(self.patterns):
                 raise IndexError(f"Invalid pattern index {idx} (expected 0-{len(self.patterns)-1}).")
+        self._check_order_count(len(seq))
         self.pattern_seq = list(seq)
         self._sequence_changed()
         self._on_mutation()
@@ -1062,6 +1108,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+        self._check_new_pattern()
         self.patterns.append(copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]]))
         new_idx = len(self.patterns) - 1
         seq_pos = sequence_idx + 1 if after else sequence_idx
@@ -1079,7 +1126,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
+        self._check_new_pattern()
         self.patterns.append(copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]]))
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
@@ -1106,7 +1153,9 @@ class Song(_EffectHelpersMixin, ABC):
         self._check_same_format(src_song, 'copy_pattern_from')
         if src_pattern_idx < 0 or src_pattern_idx >= len(src_song.patterns):
             raise IndexError(f"Invalid source pattern index {src_pattern_idx} (expected 0-{len(src_song.patterns)-1}).")
+        self._check_new_pattern()
         pat = copy.deepcopy(src_song.patterns[src_pattern_idx])
+        self._check_copied_pattern(pat, src_pattern_idx)
         n_channels = self.n_channels
         if pat.n_channels > n_channels:
             if any(not note.is_empty() for column in pat.data[n_channels:] for note in column):
@@ -1123,6 +1172,9 @@ class Song(_EffectHelpersMixin, ABC):
         self._sequence_changed()
         self._on_mutation()
         return new_idx
+
+    def _check_copied_pattern(self, pat, src_pattern_idx: int) -> None:
+        """Raise ValueError if a pattern copied from another song of this format cannot be stored here."""
 
     def is_pattern_empty(self, pattern: int) -> bool:
         """
@@ -1213,7 +1265,7 @@ class Song(_EffectHelpersMixin, ABC):
         elif effect == '':
             effect = self._preserved_effect(cur_note.effect)  # keep only global effects
 
-        pat.data[channel][row] = Note(sample_idx, period, effect)
+        pat.data[channel][row] = type(cur_note)(sample_idx, period, effect)
         self._on_mutation()
 
     def clear_note(self, sequence_idx: int, channel: int, row: int):
@@ -1379,15 +1431,17 @@ class Song(_EffectHelpersMixin, ABC):
                         if number not in wanted_instruments:
                             continue
                     index = int(text[2]) * 12 + Song.PERIOD_SEQ.index(text[:2]) + semitones
-                    if not lowest <= index <= highest:
+                    lo, hi = self._note_bounds_for(note, lowest, highest)
+                    if not lo <= index <= hi:
                         if out_of_range == 'skip':
                             continue
                         if out_of_range == 'raise':
+                            top = highest_text if hi == highest else f"{Song.PERIOD_SEQ[hi % 12]}{hi // 12}"
                             raise ValueError(
                                 f"Pattern {pattern_idx}, row {row}, channel {channel}: {text} moved by {semitones} "
-                                f"leaves the {self.file_extension.upper()} range {lowest_text} to {highest_text} "
+                                f"leaves the {self.file_extension.upper()} range {lowest_text} to {top} "
                                 f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
-                        index = min(max(index, lowest), highest)
+                        index = min(max(index, lo), hi)
                     changes.append((note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
         for note, text in changes:
             note.period = text
@@ -1462,6 +1516,7 @@ class Song(_EffectHelpersMixin, ABC):
         if isinstance(source, Sample):
             if type(source) is not type(target):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
+            self._check_replacement_sample(source, keep_tuning)
             new = source
         elif isinstance(source, (str, os.PathLike)):
             new = load_wav(os.fspath(source))
@@ -1502,6 +1557,9 @@ class Song(_EffectHelpersMixin, ABC):
 
     def _sample_changed(self, sample: Sample) -> None:
         """Hook: ``sample``'s data or loop was changed (formats with derived sample fields update them)."""
+
+    def _check_replacement_sample(self, new: Sample, keep_tuning: bool) -> None:
+        """Hook: raise ValueError if ``replace_sample`` cannot put sample object ``new`` into this format."""
 
     def _get_pcm(self, sample: Sample, normalized: bool, right: bool = False):
         """A copy of a sample's data: ``array('b')`` / ``array('h')``, or floats (see :mod:`nodmod.pcm`)."""
@@ -1682,6 +1740,10 @@ class Song(_EffectHelpersMixin, ABC):
     _CELL_INSTRUMENT_MAX = 255             # highest sample/instrument number in a cell (0 = none)
     _CELL_INSTRUMENT_KIND = 'instrument'
 
+    def _note_bounds_for(self, note, lowest: int, highest: int) -> tuple[int, int]:
+        """The note range (see ``_note_index_bounds``) a cell can hold with ``note``'s sample number."""
+        return lowest, highest
+
     def _note_index_bounds(self) -> tuple[int, int]:
         """The lowest and highest note (``octave * 12 + semitone``) the format's cells accept."""
         lo, hi = self._NOTE_OCTAVES
@@ -1785,14 +1847,14 @@ class Song(_EffectHelpersMixin, ABC):
         """
         Transposes a note string by the given number of semitones, within ``C-0`` to ``B-9``.
 
-        Empty cells and ``off`` / ``cut`` / ``fade`` are returned unchanged.
+        Empty cells, ``off`` / ``cut`` / ``fade`` and SoundFX ``stp`` / ``brk`` are returned unchanged.
         Whether a format's cells hold the result is checked when it is written
         (``set_note``); :meth:`transpose` keeps notes in the format's range.
 
         :raises IndexError: The result is outside ``C-0`` to ``B-9``.
         """
-        if note_str in ('', 'off', 'cut', 'fade'):
-            return note_str  # empty cells and note off / cut / fade have no pitch
+        if note_str in ('', 'off', 'cut', 'fade', 'stp', 'brk'):
+            return note_str  # empty cells, note off / cut / fade and SoundFX stop / break have no pitch
         new_number = Song._note_number(note_str) + semitones
         if not 0 <= new_number < 120:
             raise IndexError(f"Transposing {note_str} by {semitones} semitones leaves the note range C-0 to B-9.")
@@ -1851,17 +1913,17 @@ class Song(_EffectHelpersMixin, ABC):
             raise TypeError(f"{method} needs a {type(self).__name__} source, got {type(src).__name__}: "
                             "samples, instruments and patterns differ between formats.")
 
-    # Channels muted in memory, for formats with no mute flag (IT and S3M store one).
+    # Channels muted in memory, for formats with no mute flag (IT, S3M and FAR store one).
     _muted_channels: frozenset[int] = frozenset()
 
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
         """Mute (``False``) or unmute a channel, keeping its notes.
 
-        MOD, XM, MTM, DIGI, OKT, STM, STX and 669 files have nowhere to store
+        MOD, XM, MTM, DIGI, OKT, SFX, STP, STM, STX, 669 and PTM files have nowhere to store
         a mute, so there it lives in memory only: :meth:`render` leaves the channel's notes out (keeping its
         speed, tempo and jump effects, as a tracker's mute does), while
         :meth:`save`, the timing and the analysis calls still see every note.
-        Copies keep the mute. IT and S3M store the mute in the file.
+        Copies keep the mute. IT, S3M and FAR store the mute in the file.
 
         :param channel: 0-based channel index.
         """
@@ -1879,6 +1941,11 @@ class Song(_EffectHelpersMixin, ABC):
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
         return channel not in self._muted_channels
+
+    def _channel_inserted(self, channel: int) -> None:
+        """Keep in-memory mutes on the same channels after a channel is inserted at ``channel``."""
+        if self._muted_channels:
+            self._muted_channels = frozenset(c + (c >= channel) for c in self._muted_channels)
 
     def _channel_removed(self, channel: int) -> None:
         """Keep in-memory mutes on the same channels after ``channel`` is removed."""
@@ -1925,7 +1992,8 @@ class Song(_EffectHelpersMixin, ABC):
             return effect[:2]
         if effect[0] not in self.GLOBAL_EFFECTS:
             return ''
-        if effect[0] == 'F' and self._effect_format in ('mod', 'xm', 'mtm', 'digi'):
+        fmt = self._effect_format
+        if fmt in _effects._SHARED_SPEED_TEMPO and effect[0] == _effects.EFFECT_CODES[fmt]['speed'][0]:
             try:
                 return 'F:speed' if int(effect[1:], 16) < 0x20 else 'F:tempo'
             except ValueError:

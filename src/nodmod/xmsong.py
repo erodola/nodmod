@@ -15,6 +15,7 @@ from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Pattern, XMNote, normalize_loop_type
 from .instrument_memory import InstrumentMemoryMixin
 from . import _wav
+from . import scaling as _scaling
 from .playback import TimingSetup
 from .views import SampleView
 
@@ -41,6 +42,9 @@ class XMSong(InstrumentMemoryMixin, Song):
     # Channels: FastTracker 2 plays up to 32; OpenMPT writes and plays XM files with up to 127.
     MAX_CHANNELS = 127
     FT2_CHANNELS = 32
+    _MAX_ORDERS = 256
+    _MAX_PATTERNS = 256     # orders are bytes
+    _VOLUMES = _scaling._XMVolumes
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (1, 8)
@@ -196,7 +200,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         """
         if position is None:
             position = 0
-        if not isinstance(position, int):
+        if not isinstance(position, int) or isinstance(position, bool):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position >= len(self.pattern_seq):
             raise IndexError(
@@ -1388,6 +1392,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                 pat.data.append([XMNote() for _ in range(pat.n_rows)])
             pat.n_channels += count
         self._n_channels += count
+        self._on_mutation()
 
     def remove_channel(self, channel: int) -> None:
         """Remove one channel from every XM pattern.
@@ -1539,6 +1544,8 @@ class XMSong(InstrumentMemoryMixin, Song):
 
     def get_instrument(self, inst_idx: int) -> Instrument:
         """Return the instrument at the given 1-based index."""
+        if isinstance(inst_idx, bool):
+            raise TypeError(f"Invalid instrument index {inst_idx!r} (expected an int).")
         if inst_idx <= 0 or inst_idx > len(self.instruments):
             raise IndexError(f"Invalid instrument index {inst_idx} (expected 1-{len(self.instruments)}).")
         return self.instruments[inst_idx - 1]
@@ -2172,18 +2179,6 @@ class XMSong(InstrumentMemoryMixin, Song):
     -------------------------------------
     '''
 
-    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        if len(self.pattern_seq) + 1 > 256:
-            raise ValueError(f"Pattern sequence too long ({len(self.pattern_seq) + 1}). XM supports up to 256.")
-        super().add_to_sequence(pattern_idx, sequence_position)
-
-
-    def set_sequence(self, seq: list[int]) -> None:
-        if len(seq) > 256:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}). XM supports up to 256.")
-        super().set_sequence(seq)
-
-
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """
         Resizes a sequence pattern to the given number of rows (1-256).
@@ -2234,7 +2229,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         """
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows}. XM supports 1-256 rows.")
-        
+        self._check_new_pattern()
+
         pat = self._empty_pattern(n_rows)
         
         self.patterns.append(pat)
@@ -2379,58 +2375,6 @@ class XMSong(InstrumentMemoryMixin, Song):
         if self.song_restart or null == len(name) - 1:
             return True
         return bool(name[null + 1:].strip(b' '))      # PlayerPRO pads with spaces after the zero
-
-    def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
-        """
-        Returns the effective number of rows that get played in a sequence pattern.
-        Accounts for position jumps, loops, and breaks.
-
-        TODO: do a separate version for the entire song
-
-        :param sequence_idx: The 0-based sequence index to inspect.
-        :param include_loops: True to also count the rows that get played in loops.
-        :return: The effective number of rows that gets played in the pattern.
-        """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        loop_start_row = 0  # used by E6x effect
-
-        data = copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]].data)
-        n_channels = len(data)
-        n_rows = len(data[0]) if data else 0
-
-        unrolled_data = [[] for _ in range(n_channels)]
-
-        for r in range(n_rows):
-
-            interrupt = False  # if true, the pattern is cut short by Bxx or Dxx effects
-
-            for c in range(n_channels):
-
-                unrolled_data[c].append(data[c][r])
-
-                efx = data[c][r].effect
-                if efx != "":
-
-                    if efx[0] == "B" or efx[0] == "D":
-                        interrupt = True
-
-                    if include_loops and efx[:2] == "E6":
-
-                        if int(efx[2], 16) == 0:  # E60 means loop start
-                            loop_start_row = r
-
-                        loop_end_row = r
-                        loop_count = int(efx[2], 16)
-
-                        for _ in range(loop_count):
-                            unrolled_data[c] += unrolled_data[c][loop_start_row:loop_end_row + 1]
-
-            if interrupt:
-                break
-
-        return max([len(unrolled_data[c]) for c in range(n_channels)]) if n_channels > 0 else 0
 
     def get_pattern_duration(self, pattern: int) -> float:
         """Deprecated, never implemented: always raises ``NotImplementedError``.

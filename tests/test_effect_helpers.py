@@ -118,7 +118,7 @@ def test_format_named_effect_lookup() -> None:
         format_named_effect('mod', 'reverb', 9)
     with pytest.raises(ValueError):
         format_named_effect('med', 'vibrato', 0)
-    assert_true(set(EFFECT_CODES) == {'mod', 'xm', 's3m', 'it', 'stm', 'mtm', '669', 'digi', 'okt'}, "formats")
+    assert_true(set(EFFECT_CODES) == {'mod', 'xm', 's3m', 'it', 'stm', 'mtm', '669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp'}, "formats")
 
 
 def test_speed_and_tempo_getters_follow_the_format() -> None:
@@ -137,3 +137,15 @@ def test_fine_volume_slide_rejects_ambiguous_values(fmt) -> None:
             song.set_fine_volume_slide(0, 0, 0, -15)  # DFF is a fine slide up
         song.set_fine_volume_slide(0, 0, 0, -14)
         assert_true(song.get_note_raw(0, 0, 0).effect == 'DFE', "largest fine slide down")
+
+
+# #162: set_speed takes S3M/IT's full Axx range.
+
+@pytest.mark.parametrize("cls, top, text", [(S3MSong, 255, 'AFF'), (ITSong, 255, 'AFF'), (MODSong, 31, 'F1F'),
+                                            (XMSong, 31, 'F1F')])
+def test_set_speed_range(cls, top, text) -> None:
+    song = cls()
+    song.set_speed(0, 0, 0, top)
+    assert song.get_note_raw(0, 0, 0).effect == text
+    with pytest.raises(ValueError, match=f"1-{top}"):
+        song.set_speed(0, 0, 1, top + 1)

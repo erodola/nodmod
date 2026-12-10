@@ -1,6 +1,6 @@
 """The sample bank and fixed-grid pattern helpers of the formats with numbered sample slots.
 
-MOD (and MTM, DIGI, OKT) and S3M (and STM, STX, 669) keep a fixed number of
+MOD (and MTM, DIGI, OKT, SFX, STP) and S3M (and STM, STX, 669, PTM, FAR) keep a fixed number of
 sample slots that notes name by number, and patterns whose channels all have
 the same rows. :class:`_SampleBankMixin` holds what they share; a format sets
 ``_SAMPLE_CLASS`` and ``_NOTE_CLASS``, gives its slot count as ``_bank_size``
@@ -31,6 +31,8 @@ class _SampleBankMixin:
         raise NotImplementedError
 
     def _check_sample_idx(self, sample_idx: int, what: str = '') -> None:
+        if not isinstance(sample_idx, int) or isinstance(sample_idx, bool):
+            raise TypeError(f"Invalid {what}sample index {sample_idx!r} (expected an int).")
         if sample_idx <= 0 or sample_idx > self._bank_size:
             raise IndexError(f"Invalid {what}sample index {sample_idx} (expected 1-{self._bank_size}).")
 
@@ -59,7 +61,7 @@ class _SampleBankMixin:
         """Return the sample in a slot (1-based; empty slots included).
 
         :param sample_idx: The 1-based sample index (1 to the format's slot count, e.g. 31 in MOD, 99 in S3M).
-        :return: The sample object (an :class:`S3MSample` in S3M, STM, STX and 669).
+        :return: The sample object (an :class:`S3MSample` in S3M, STM, STX, 669, PTM and FAR; an :class:`STPSample` in STP).
         """
         self._check_sample_idx(sample_idx)
         return self.samples[sample_idx - 1]
@@ -185,8 +187,8 @@ class _SampleBankMixin:
         ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
         or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
         see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
-        and of the stored result for floats; it defaults to the sample's own (MOD
-        and DIGI store 8-bit samples only). Name, volume, tuning and everything
+        and of the stored result for floats; it defaults to the sample's own (MOD,
+        DIGI, OKT, SFX, STP, STM, STX and 669 store 8-bit samples only). Name, volume, tuning and everything
         that uses the sample stay; the loop stays too, cut to the new length. In
         S3M an empty slot becomes a sample (at 8363 Hz).
         """

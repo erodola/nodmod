@@ -10,7 +10,7 @@ from __future__ import annotations
 import functools
 import warnings
 
-from .effects import EFFECT_CODES, format_named_effect
+from .effects import _DECIMAL_PATTERN_BREAK, _FINE_SLIDES_IN_COMMAND, EFFECT_CODES, format_named_effect
 
 __all__: list[str] = []
 
@@ -53,6 +53,29 @@ _IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel')
 _IT_VOLUME_TONE_PORTAMENTO = (0, 1, 4, 8, 16, 32, 64, 96, 128, 255)
 
 
+def _sequence_idx_keyword(name: str, kwargs: dict) -> None:
+    """Rename an old ``pattern=`` keyword to ``sequence_idx=`` in ``kwargs``, with a ``DeprecationWarning``."""
+    if 'pattern' in kwargs:
+        if 'sequence_idx' in kwargs:
+            raise TypeError(f"{name}() got both 'pattern' and 'sequence_idx'.")
+        warnings.warn(
+            f"{name}(pattern=...) is deprecated; use sequence_idx=... "
+            "(it is an order-list position, not a pattern index).",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        kwargs['sequence_idx'] = kwargs.pop('pattern')
+
+
+def _old_pattern_keyword(method):
+    """Accept the old ``pattern=`` keyword for a method whose first argument is now ``sequence_idx``."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        _sequence_idx_keyword(method.__name__, kwargs)
+        return method(self, *args, **kwargs)
+    return wrapper
+
+
 def _effect_helper(method):
     """Mark a public effect helper: document it, check ``if_occupied`` and accept the old ``pattern=`` keyword.
 
@@ -68,16 +91,7 @@ def _effect_helper(method):
     def wrapper(self, *args, if_occupied: str = 'replace', **kwargs):
         if if_occupied not in _IF_OCCUPIED:
             raise ValueError(f"Invalid if_occupied {if_occupied!r} (expected one of {', '.join(_IF_OCCUPIED)}).")
-        if 'pattern' in kwargs:
-            if 'sequence_idx' in kwargs:
-                raise TypeError(f"{method.__name__}() got both 'pattern' and 'sequence_idx'.")
-            warnings.warn(
-                f"{method.__name__}(pattern=...) is deprecated; use sequence_idx=... "
-                "(it is an order-list position, not a pattern index).",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            kwargs['sequence_idx'] = kwargs.pop('pattern')
+        _sequence_idx_keyword(method.__name__, kwargs)
         return method(self, *args, if_occupied=if_occupied, **kwargs)
     wrapper.__doc__ = (method.__doc__ or '').rstrip() + _EFFECT_HELPER_ARGS
     return wrapper
@@ -188,6 +202,12 @@ class _EffectHelpersMixin:
                              f"column has no exact equivalent of {new}.")
         self.set_volume_column(sequence_idx, channel, row, *equivalent)
 
+    # The highest speed ``set_speed`` writes: MOD/XM ``F20`` and up set the tempo, S3M/IT ``Axx`` go to 255.
+    _MAX_SPEED = 31
+
+    def _check_volume_can_be_emptied(self, note) -> None:
+        """Raise ValueError if this cell must keep a volume (669 notes do)."""
+
     def _supports_effect(self, name: str) -> bool:
         """Return True if this format has the named effect."""
         return name in EFFECT_CODES.get(self._effect_format, {})
@@ -220,8 +240,8 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
-        """Set the speed in ticks per row (1-31): ``Fxx`` in MOD/XM, ``Axx`` in S3M/IT. Alias: ``set_ticks_per_row``."""
-        self._check_range("ticks per row", ticks, 1, 31)
+        """Set the speed in ticks per row: ``Fxx`` in MOD/XM (1-31), ``Axx`` in S3M/IT (1-255). Alias: ``set_ticks_per_row``."""
+        self._check_range("ticks per row", ticks, 1, self._MAX_SPEED)
         return self._write_named_effect(sequence_idx, channel, row, 'speed', ticks, if_occupied=if_occupied)
 
     # Earlier names, kept as aliases.
@@ -245,7 +265,7 @@ class _EffectHelpersMixin:
         MTM (which have 16 positions, so the value is rounded down to a multiple of 16).
         """
         self._check_range("panning", panning, 0, 255)
-        if self._effect_format in ('s3m', 'mtm'):
+        if '{:X}' in EFFECT_CODES[self._effect_format].get('panning', ''):    # a 4-bit position (S8x, E8x)
             panning >>= 4
         return self._write_named_effect(sequence_idx, channel, row, 'panning', panning, if_occupied=if_occupied)
 
@@ -270,7 +290,8 @@ class _EffectHelpersMixin:
         Written as ``Dxx`` in MOD/XM and ``Cxx`` in S3M/IT; MOD, XM and S3M
         store the row as two decimal digits (0-99), IT in hexadecimal (0-255).
         """
-        self._check_range("pattern break row", row_target, 0, 255 if self._effect_format == 'it' else 99)
+        self._check_range("pattern break row", row_target, 0,
+                          99 if self._effect_format in _DECIMAL_PATTERN_BREAK else 255)
         return self._write_named_effect(sequence_idx, channel, row, 'pattern_break', row_target,
                                         if_occupied=if_occupied)
 
@@ -283,7 +304,7 @@ class _EffectHelpersMixin:
         :meth:`set_fine_portamento`). A slide of 0 writes ``100`` / ``F00``, which
         repeats the previous slide in formats with effect memory (XM, S3M, IT).
         """
-        limit = 0xDF if self._effect_format in ('s3m', 'it') else 255
+        limit = 0xDF if self._effect_format in _FINE_SLIDES_IN_COMMAND else 255
         return self._write_up_down(sequence_idx, channel, row, slide, 'portamento_up', 'portamento_down',
                                    "portamento slide", limit, if_occupied=if_occupied)
 
@@ -330,9 +351,10 @@ class _EffectHelpersMixin:
     # Volume-column commands: name -> (letter, {format: largest value}). The value
     # is what the column stores: slides and vibrato are 0-15 in XM and 0-9 in IT;
     # IT's tone portamento 0-9 picks a speed from a table (1, 4, 8, 16, 32, 64, 96,
-    # 128, 255), XM's is 0-15 (times 16).
+    # 128, 255), XM's is 0-15 (times 16). S3M, STM (and STX, which uses STM's
+    # effects) and 669 cells hold only a volume.
     VOLUME_COLUMN_COMMANDS: dict[str, tuple[str, dict[str, int]]] = {
-        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64}),
+        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64, 'stm': 64, '669': 15, 'ptm': 64, 'far': 15}),
         'panning': ('p', {'xm': 64, 'it': 64}),
         'volume_slide_up': ('c', {'xm': 15, 'it': 9}),
         'volume_slide_down': ('d', {'xm': 15, 'it': 9}),
@@ -355,19 +377,23 @@ class _EffectHelpersMixin:
         ``command`` is a name from ``VOLUME_COLUMN_COMMANDS`` (e.g. ``'vibrato_depth'``,
         ``'panning'``, ``'volume_slide_up'``), or ``None`` to empty the column. XM and IT
         have the full set (``vibrato_speed`` and the panning slides are XM only,
-        ``portamento_up`` / ``_down`` IT only); S3M only ``'volume'``; MOD has no
-        volume column. Panning is 0 (left) to 64 (right); XM stores 16 positions,
-        so it is rounded to a multiple of 4 (at most 60).
+        ``portamento_up`` / ``_down`` IT only); S3M, STM, STX and PTM only ``'volume'``
+        (0-64), 669 and FAR only ``'volume'`` (0-15; a 669 note always keeps one, so it
+        cannot be emptied). MOD, MTM, DIGI, OKT, SFX and STP have no volume column. Panning
+        is 0 (left) to 64 (right); XM stores 16 positions, so it is rounded to a
+        multiple of 4 (at most 60).
         """
         fmt = self._effect_format
+        name = self.file_extension.upper()
         note = self.get_note_raw(sequence_idx, row, channel)
         if command is None:
             if hasattr(note, 'vol_cmd'):
                 note.vol_cmd, note.vol_val = '', -1
             elif hasattr(note, 'volume'):
+                self._check_volume_can_be_emptied(note)
                 note.volume = -1
             else:
-                raise NotImplementedError(f"{fmt.upper()} cells have no volume column.")
+                raise NotImplementedError(f"{name} cells have no volume column.")
             self._on_mutation()
             return
         if command not in self.VOLUME_COLUMN_COMMANDS:
@@ -375,11 +401,12 @@ class _EffectHelpersMixin:
                              f"(expected one of {sorted(self.VOLUME_COLUMN_COMMANDS)}).")
         letter, limits = self.VOLUME_COLUMN_COMMANDS[command]
         if fmt not in limits:
-            have = sorted(name for name, (_, lim) in self.VOLUME_COLUMN_COMMANDS.items() if fmt in lim)
-            raise NotImplementedError(f"The {fmt.upper()} volume column has no {command!r} "
-                                      f"({'it has ' + ', '.join(have) if have else 'MOD has no volume column'}).")
+            have = sorted(cmd for cmd, (_, lim) in self.VOLUME_COLUMN_COMMANDS.items() if fmt in lim)
+            if not have:
+                raise NotImplementedError(f"{name} cells have no volume column.")
+            raise NotImplementedError(f"The {name} volume column has no {command!r} (it has {', '.join(have)}).")
         self._check_range(f"{command} value", value, 0, limits[fmt])
-        if fmt == 's3m':
+        if not hasattr(note, 'vol_cmd'):     # a volume-only column (S3M, STM, STX, 669, PTM, FAR)
             note.volume = value
         else:
             if fmt == 'xm' and letter == 'p':
@@ -403,8 +430,10 @@ class _EffectHelpersMixin:
         """
         if slide == 0:
             raise ValueError("Invalid fine volume slide 0 (expected -15..-1 or 1..15).")
-        if slide == -15 and self._effect_format in ('s3m', 'it'):
-            raise ValueError("S3M/IT fine volume slides go down by at most 14 (DFF means a fine slide up by 15).")
+        if slide == -15 and self._effect_format in _FINE_SLIDES_IN_COMMAND:
+            letter = 'A' if self._effect_format == 'ptm' else 'D'
+            raise ValueError(f"{self._format_label()} fine volume slides go down by at most 14 "
+                             f"({letter}FF means a fine slide up by 15).")
         return self._write_up_down(sequence_idx, channel, row, slide, 'fine_volume_slide_up', 'fine_volume_slide_down',
                                    "fine volume slide", 15, if_occupied=if_occupied)
 

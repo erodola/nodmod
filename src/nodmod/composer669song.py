@@ -30,11 +30,12 @@ import array
 import copy
 import struct
 
+from . import _wav
 from . import scaling as _scaling
 from .playback import ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song
+from .song import Song, _encode_latin1
 from .types import Pattern, S3MNote, S3MSample
 
 __all__ = ['Composer669Song']
@@ -139,6 +140,11 @@ class Composer669Song(_ScreamTrackerSong):
     MAX_SAMPLES = 64
     MAX_PATTERNS = 128
     MAX_ORDERS = 128
+    _MAX_PATTERNS = MAX_PATTERNS
+    _MAX_ORDERS = MAX_ORDERS
+    _SAMPLE_WIDTHS = (1,)
+    _MAX_SAMPLE_NAME = 12
+    _FIXED_SAMPLE_RATE = 8363
     _RATE_NOTE = 'C-5'    # 669 plays C-5 at the sample's 8363 Hz
     _S3M_LOOP_RULES = False   # see _ScreamTrackerSong.validate_sample_loop
 
@@ -214,7 +220,7 @@ class Composer669Song(_ScreamTrackerSong):
         lines = self.message.split('\n')
         if len(lines) > 3 or any(len(line) > _LINE for line in lines):
             raise ValueError(f"A 669 song message is at most 3 lines of {_LINE} characters.")
-        out = b''.join(line.encode('latin-1', errors='replace').ljust(_LINE, b' ') for line in lines)
+        out = b''.join(_encode_latin1(line, 'Message line').ljust(_LINE, b' ') for line in lines)
         return out.ljust(108, b' ')
 
     # Fixed layout ------------------------------------------------------------
@@ -254,21 +260,7 @@ class Composer669Song(_ScreamTrackerSong):
         """Append a new 64-row pattern (speed 4, no break) and add it to the order list."""
         if n_rows != self.ROWS:
             raise ValueError("669 patterns have 64 rows.")
-        if len(self.patterns) >= self.MAX_PATTERNS:
-            raise ValueError(f"669 files hold at most {self.MAX_PATTERNS} patterns.")
-        if len(self.pattern_seq) >= self.MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long: 669 files hold {self.MAX_ORDERS} orders.")
         return super().add_pattern(n_rows)
-
-    def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
-        if len(self.pattern_seq) >= self.MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long: 669 files hold {self.MAX_ORDERS} orders.")
-        Song.add_to_sequence(self, pattern_idx, sequence_position)
-
-    def set_sequence(self, seq: list[int]) -> None:
-        if len(seq) > self.MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}): 669 files hold {self.MAX_ORDERS} orders.")
-        Song.set_sequence(self, seq)
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         if n_rows != self.ROWS:
@@ -310,12 +302,6 @@ class Composer669Song(_ScreamTrackerSong):
         self._get_sequence_pattern(sequence_idx)._c669_break = row
         self._on_mutation()
 
-    def get_effective_row_count(self, sequence_idx: int) -> int:
-        """Return the number of rows the pattern plays: up to its break row (or the row OpenMPT moves the break to)."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        rows = self._played_commands(pat)
-        return next((row + 1 for row, cmds in enumerate(rows) if any(c[1] == 'C' for c in cmds)), pat.n_rows)
-
     # Cells ---------------------------------------------------------------------
 
     def _canonical_note(self, period: str) -> str:
@@ -349,9 +335,15 @@ class Composer669Song(_ScreamTrackerSong):
             raise ValueError("A 669 cell holds a sample number only with a note.")
         if period and volume == -1:
             raise ValueError("A 669 note always has a volume (0-15).")
+        if period == 'D#8' and isinstance(instrument_idx, int) and instrument_idx > 32:
+            raise ValueError(f"669 stores the note D#8 only with samples 1-32 (got sample {instrument_idx}).")
         if period and volume is None and self.get_note_raw(sequence_idx, row, channel).volume < 0:
             volume = 15
         super().set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
+
+    def _check_volume_can_be_emptied(self, note) -> None:
+        if note.period:
+            raise ValueError("A 669 note always has a volume (0-15); set another one, or clear the note.")
 
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
@@ -484,15 +476,45 @@ class Composer669Song(_ScreamTrackerSong):
         self._fix_sample(self.get_sample(idx))
         return idx
 
-    def load_sample(self, fname: str, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot (16-bit and wider audio is reduced to 8 bits)."""
+    def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
+        """Load a WAV file into a sample slot, resampled to 8363 Hz and reduced to 8 bits."""
         idx = super().load_sample(fname, sample_idx, name)
-        smp = self.get_sample(idx)
-        if smp.is_16bit:
-            smp.waveform = array.array('b', [min(127, (v + 128) >> 8) for v in smp.waveform])
-            smp.is_16bit = False
-        self._fix_sample(smp)
+        self._fix_sample(self.get_sample(idx))
         return idx
+
+    def _check_replacement_sample(self, new: S3MSample, keep_tuning: bool) -> None:
+        if new.c2spd < 0:
+            raise ValueError(f"Invalid sample rate {new.c2spd} Hz (expected a positive number).")
+        super()._check_replacement_sample(new, keep_tuning)
+        if not keep_tuning and new.c2spd not in (0, 8363):     # resampled to 8363 Hz (_replace_sample_data)
+            self._check_sample_frames(-(-len(new.waveform) * 8363 // new.c2spd), False)
+
+    def _replace_sample_data(self, target, source, keep_loop, keep_tuning, load_wav) -> None:
+        rate = getattr(source, 'c2spd', 0)
+        if isinstance(source, S3MSample) and not keep_tuning and rate not in (0, 8363) and len(source.waveform):
+            self._check_replacement_sample(source, keep_tuning)
+            # A sample from another song at another rate: resampled to 8363 Hz, so it keeps its pitch.
+            # Its own loop is moved with it; a kept loop (keep_loop) is already at 8363 Hz.
+            new = copy.deepcopy(source)
+            audio = _wav.resample(_wav.WavAudio(list(source.waveform), 1, 1, rate), 8363)
+            new.waveform = array.array('b', audio.samples)
+            n = len(new.waveform)
+            if new.repeat_len:
+                start = min(n, round(new.repeat_point * 8363 / rate))
+                length = min(n - start, round(new.repeat_len * 8363 / rate))
+                new.repeat_point, new.repeat_len = (start, length) if length else (0, 0)
+            new.c2spd = 8363
+            source = new
+        super()._replace_sample_data(target, source, keep_loop, keep_tuning, load_wav)
+
+    def _sample_replaced(self, target: S3MSample) -> None:
+        super()._sample_replaced(target)
+        self._fix_sample(target)   # 669's fixed volume and rate
+
+    def _note_bounds_for(self, note, lowest: int, highest: int) -> tuple[int, int]:
+        if note.instrument_idx > 32:      # D#8 is stored only with samples 1-32
+            highest = min(highest, 8 * 12 + 2)
+        return lowest, highest
 
     @staticmethod
     def _fix_sample(smp: S3MSample) -> None:
@@ -674,8 +696,8 @@ class Composer669Song(_ScreamTrackerSong):
     def _orders_for_save(self) -> list[int]:
         """The 128-entry order list to store: the loaded one when the sequence is unchanged."""
         seq = list(self.pattern_seq)
-        if len(seq) > self.MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}): 669 files hold {self.MAX_ORDERS} orders.")
+        if len(seq) > self._MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long ({len(seq)}): 669 files hold {self._MAX_ORDERS} orders.")
         if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
             raise ValueError("669 orders name patterns 0-127.")
         raw = list(self.order_list_raw[:128])
@@ -742,7 +764,7 @@ class Composer669Song(_ScreamTrackerSong):
             raise ValueError(f"Sample {idx} has {length} frames; 669 samples hold under 64 MiB.")
         name_raw = getattr(smp, '_c669_name_raw', None)
         if name_raw is None or name_raw.split(b'\x00', 1)[0].decode('latin-1') != smp.name:
-            name = smp.name.encode('latin-1', errors='replace')
+            name = _encode_latin1(smp.name)
             if len(name) > 12:
                 raise ValueError(f"Sample {idx} name {smp.name!r} is longer than 12 characters.")
             name_raw = name.ljust(13, b'\x00')
@@ -754,10 +776,19 @@ class Composer669Song(_ScreamTrackerSong):
                 loop = _NO_LOOP
         return name_raw + struct.pack('<3I', length, *loop)
 
-    def save(self, fname: str, verbose: bool = False):
-        """Save the song as a 669 module (the signature, message and unused table entries are kept)."""
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+        """Save the song as a 669 module (the signature, message and unused table entries are kept).
+
+        :param fname: Complete file path.
+        :param verbose: True to print progress messages (default: quiet).
+        :param validate_samples: When True, fail early if any sample loop
+            metadata is out of bounds (see :meth:`validate_samples`).
+        :return: None.
+        """
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
         orders = self._orders_for_save()
         n_patterns = self._stored_pattern_count()
         if n_patterns > self.MAX_PATTERNS:

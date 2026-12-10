@@ -53,9 +53,9 @@ def test_s3m_sequence_limits() -> None:
     song = S3MSong()
     song.patterns = []
     song.pattern_seq = []
-    for _ in range(256):
+    for _ in range(254):
         song.add_pattern()
-    assert_raises_msg(ValueError, "Pattern sequence too long", song.add_pattern)
+    assert_raises_msg(ValueError, "at most 254 patterns", song.add_pattern)   # orders name 0-253 (#169)
 
 
 def test_s3m_channel_ops() -> None:

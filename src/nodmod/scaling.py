@@ -21,11 +21,11 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from .effects import decode_effect, format_named_effect
+from .effects import _FINE_SLIDES_IN_COMMAND, decode_effect, format_named_effect
 
 __all__: list[str] = []
 
-_NON_TRIGGER = frozenset({'', 'off', 'cut', 'fade'})
+_NON_TRIGGER = frozenset({'', 'off', 'cut', 'fade', 'stp', 'brk'})   # SoundFX stp / brk play no sample
 _MAX_LISTED = 5
 
 
@@ -106,6 +106,7 @@ def scale_tempo(song, factor: float) -> list[str]:
                     if not 32 <= new <= 255:
                         errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {info.value} would become "
                                       f"{new} (tempo commands take 32-255)")
+                        continue
                 elif info.value:  # T00 repeats the last slide
                     new = min(15, max(1, scaled(info.value, factor)))
                 else:
@@ -147,6 +148,15 @@ class _Volumes:
 
     MAX = 64                 # the loudest set-volume value
     SAMPLE_DEFAULTS = True   # samples have a default volume to scale
+    DEFAULT_MAX = 64         # the loudest sample default volume
+
+    def stored_default(self, value: float) -> int:
+        """A scaled sample default volume (not yet rounded, at most ``DEFAULT_MAX``) as the format stores it."""
+        return scaled(value, 1)
+
+    def default_as_cell(self, value: int) -> int:
+        """The set-volume value that plays as a sample default volume of ``value``."""
+        return value
 
     def __init__(self, song):
         self.song = song
@@ -178,7 +188,7 @@ class _Volumes:
         info = _decode(note.effect, self.fmt)
         if info is None or info.name not in _VOLUME_SLIDES:
             return []
-        arg = scale_slide_arg(info.arg, factor, self.fmt in ('s3m', 'it'), info.is_extended)
+        arg = scale_slide_arg(info.arg, factor, self.fmt in _FINE_SLIDES_IN_COMMAND, info.is_extended)
         new = f"{info.raw[0]}{arg:02X}"
         return [lambda: setattr(note, 'effect', new)] if new != info.raw else [lambda: None]
 
@@ -254,11 +264,7 @@ class _S3MVolumes(_Volumes):
 
 
 def _volumes_for(song) -> _Volumes:
-    kind = getattr(song, '_VOLUMES', None)
-    if kind is None:
-        kind = {'xm': _XMVolumes, 's3m': _S3MVolumes, 'stm': _S3MVolumes,
-                'okt': _OKTVolumes}.get(song._effect_format, _Volumes)
-    return kind(song)
+    return song._VOLUMES(song)
 
 
 def _cell_keys(song, vol: _Volumes) -> dict[tuple[int, int, int], set]:
@@ -301,12 +307,12 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
     no_room: list[tuple[int, int, int]] = []
     edits: list[Callable[[], None]] = []
 
-    def scale_value(value: int) -> int:
+    def scale_value(value: int, top: int = vol.MAX) -> int:
         nonlocal capped
         new = scaled(value, factor)
-        if new > vol.MAX:
+        if new > top:
             capped += 1
-            new = vol.MAX
+            new = top
         return new
 
     exclusive: set = set()
@@ -320,7 +326,12 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
         exclusive = {key for key, chans in channels_of.items() if chans == {channel}}
     for key in sorted(targets if targets is not None and vol.SAMPLE_DEFAULTS else exclusive):
         smp = vol.sample_of(key)
-        new = scale_value(smp.volume)
+        if targets is None and not len(smp.waveform):
+            continue          # a channel's notes naming an empty slot: nothing plays, and some formats do not store it
+        exact = smp.volume * factor
+        if exact > vol.DEFAULT_MAX + 0.5:
+            capped += 1
+        new = vol.stored_default(min(exact, vol.DEFAULT_MAX))
         edits.append(lambda smp=smp, new=new: setattr(smp, 'volume', new))
 
     for p_idx, pat in enumerate(song.patterns):
@@ -351,9 +362,10 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
                             ambiguous.append((p_idx, row, ch))
                         continue
                     default = defaults.pop()
-                    new = scale_value(default)
+                    new = scale_value(default, vol.DEFAULT_MAX)
                     if new == default:
                         continue
+                    new = vol.default_as_cell(new)
                     place = vol.free_place(note)
                     if place is None:
                         no_room.append((p_idx, row, ch))

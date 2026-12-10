@@ -198,3 +198,43 @@ def test_playback_rows_with_cells_follow_the_played_order() -> None:
            if r.pattern_idx == 0 and r.row == 4]
     assert_true(raw == [0, 0], "resolved=False gives the stored number")
     assert_true(all(r.cells == () for r in song.iter_playback_rows()), "no cells unless asked")
+
+
+# #163: MTM and 669 names and messages, and IT messages, warn like other names do.
+
+def _set_mtm_name(song):
+    song.songname = "Café ♪"
+
+
+def _set_mtm_message(song):
+    song.message = "ok\nnote ♪"
+
+
+def _set_669_message(song):
+    song.message = "line ♪"
+
+
+def _set_669_sample(song):
+    song.load_sample_from_raw(bytes(8), 1, name="smp ♪")
+
+
+def _set_mtm_sample(song):
+    song.load_sample_from_raw(bytes(8), 1)
+    song.get_sample(1).name = "smp ♪"
+
+
+def _set_it_message(song):
+    song.message = "hello ♪"
+
+
+@pytest.mark.parametrize("cls, ext, edit", [
+    ('MTMSong', 'mtm', _set_mtm_name), ('MTMSong', 'mtm', _set_mtm_message), ('MTMSong', 'mtm', _set_mtm_sample),
+    ('Composer669Song', '669', _set_669_message), ('Composer669Song', '669', _set_669_sample),
+    ('ITSong', 'it', _set_it_message)], ids=lambda v: getattr(v, '__name__', str(v)))
+def test_more_text_outside_latin1_warns(cls, ext, edit, tmp_path) -> None:
+    import nodmod
+    song = getattr(nodmod, cls)()
+    edit(song)
+    with pytest.warns(UserWarning, match="saved as '\\?'") as record:
+        song.save(str(tmp_path / f"u.{ext}"))
+    assert record[0].filename == __file__        # the warning points at the caller

@@ -29,6 +29,7 @@ import struct
 
 from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, TimingSetup
+from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import Song
 from .types import Note, Pattern, Sample
@@ -96,6 +97,8 @@ class OKTSong(_ProTrackerSong):
     SAMPLES = 36
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
+    _VOLUMES = _scaling._OKTVolumes
+    _MAX_PATTERNS = 0xFE    # patterns orders can name (0-253); a file can store more
     MAX_SAMPLE_BYTES = 0xFFFFFFFE
     GLOBAL_EFFECTS = frozenset({'P', 'S'})
 
@@ -221,6 +224,7 @@ class OKTSong(_ProTrackerSong):
                 pat.data.insert(first + 1, [Note() for _ in range(pat.n_rows)])
                 pat.n_channels += 1
             self._n_channels += 1
+            self._channel_inserted(first + 1)
             self.channel_split[hardware_channel] = 1
         else:
             if any(not cell.is_empty() for pat in self.patterns for cell in pat.data[first + 1]):
@@ -228,6 +232,7 @@ class OKTSong(_ProTrackerSong):
             for pat in self.patterns:
                 pat.data.pop(first + 1)
                 pat.n_channels -= 1
+            self._channel_removed(first + 1)
             self._n_channels -= 1
             self.channel_split[hardware_channel] = 0
         self._on_mutation()
@@ -260,18 +265,22 @@ class OKTSong(_ProTrackerSong):
         pat.n_rows = n_rows
         self._on_mutation()
 
-    def add_pattern(self) -> int:
-        if len(self._stored_patterns()) >= self.MAX_PATTERNS:
-            raise ValueError(f"Oktalyzer files hold at most {self.MAX_PATTERNS} patterns.")
-        return super().add_pattern()
+    def _pcm_set(self, target: Sample) -> None:
+        self._fit_loop(target)
 
-    def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
-        """Return the rows the pattern plays: up to its first ``Pxx`` jump, or all of them."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        for row in range(pat.n_rows):
-            if any(pat.data[c][row].effect[:1] == 'P' for c in range(pat.n_channels)):
-                return row + 1
-        return pat.n_rows
+    def _sample_replaced(self, target: Sample) -> None:
+        self._fit_loop(target)
+
+    @staticmethod
+    def _fit_loop(smp: Sample) -> None:
+        """A loop cut by new data, made one Oktalyzer stores: whole words (else none)."""
+        smp.repeat_len -= smp.repeat_len % 2
+        if smp.repeat_len <= 0 or smp.repeat_point % 2:
+            smp.repeat_point, smp.repeat_len = 0, 0
+
+    def _check_loop_points(self, start: int, length: int) -> None:
+        if start % 2 or length % 2:
+            raise ValueError(f"Loop ({start}, {length}) is not in whole words: Oktalyzer loop points are even.")
 
     def _stored_patterns(self) -> list[Pattern]:
         count = len(self.patterns)

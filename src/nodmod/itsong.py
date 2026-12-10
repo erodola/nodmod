@@ -8,13 +8,13 @@ import os
 import struct
 import sys
 import warnings
-import wave
 
+from . import _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _encode_name, _frames_to_load,
+from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load,
                    _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
@@ -247,6 +247,9 @@ class ITSong(InstrumentMemoryMixin, Song):
     :mod:`nodmod.playback` and :meth:`_timing_setup`); song lengths match OpenMPT's.
     """
 
+    _MAX_PATTERNS = 0xFE   # order values 254 and 255 are +++ and ---
+    _MAX_SPEED = 255       # Axx
+
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_SPECIALS = ('off', 'cut', 'fade')
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -397,6 +400,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid IT pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
         if len(self.patterns) >= 0xFE:
             raise ValueError("IT songs can play patterns 0-253 (order values 254 and 255 are +++ and ---).")
+        self._check_new_pattern()
         self.patterns.append(self._new_pattern(n_rows))
         pat_idx = len(self.patterns) - 1
         self.pattern_seq.append(pat_idx)
@@ -490,6 +494,8 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def get_instrument(self, instrument_idx: int) -> ITInstrument:
         """Return an instrument by 1-based index."""
+        if isinstance(instrument_idx, bool):
+            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
         if instrument_idx < 1 or instrument_idx > len(self.instruments):
             raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
         return self.instruments[instrument_idx - 1]
@@ -500,6 +506,8 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def get_sample(self, sample_idx: int) -> ITSample:
         """Return a sample by 1-based index."""
+        if isinstance(sample_idx, bool):
+            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
         if sample_idx < 1 or sample_idx > len(self.samples):
             raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(self.samples)}).")
         return self.samples[sample_idx - 1]
@@ -798,36 +806,30 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.name = name
         return self.add_sample(sample)
 
-    def load_sample(self, fname: str, name: str | None = None) -> int:
-        """Load a PCM WAV file (8/16/24/32-bit, mono or stereo) as a new sample.
+    def load_sample(self, fname, name: str | None = None) -> int:
+        """Load a WAV file as a new sample and return its 1-based index.
 
-        The WAV's sample rate becomes the sample's C-5 playback rate, so a note
-        ``C-5`` plays it at its original pitch. 24- and 32-bit audio is reduced
-        to 16 bits. Returns the new 1-based sample index.
+        ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
+        8/16/24/32-bit PCM or 32/64-bit floating-point audio. The WAV's sample rate
+        becomes the sample's C-5 playback rate, so a note ``C-5`` plays it at its
+        original pitch. Stereo audio stays stereo; more channels are mixed down to
+        mono. 24-bit, 32-bit and floating-point audio is reduced to 16 bits.
         """
-        try:
-            with wave.open(fname, 'rb') as wav:
-                n_channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
-                frames = wav.readframes(wav.getnframes())
-        except wave.Error as exc:
-            raise ValueError(f"Cannot read {fname!r} as a PCM WAV file: {exc}.") from exc
-        if n_channels not in (1, 2):
-            raise ValueError(f"{fname!r} has {n_channels} channels; IT samples are mono or stereo.")
-        if width == 1:
-            pcm = array.array('b', bytes(b ^ 0x80 for b in frames))   # unsigned -> signed
-        else:
-            # Keep the two most significant bytes of each little-endian frame value.
-            if width > 2:
-                frames = b''.join(frames[i + width - 2:i + width] for i in range(0, len(frames), width))
-            pcm = array.array('h')
-            pcm.frombytes(frames)
-            if sys.byteorder == 'big':
-                pcm.byteswap()
+        if name is not None and len(name) > 25:
+            raise ValueError(f"Sample name {name!r} is longer than 25 characters.")
+        audio = _wav.read_wav(fname)
+        if audio.channels > 2:
+            audio = _wav.to_mono(audio)
+        if audio.width > 2:
+            audio = _wav.to_width(audio, 2)
+        pcm = _wav.to_array(audio)
+        n_channels = audio.channels
+        file_name = _wav.source_name(fname)
         sample = ITSample()
-        sample.name = os.path.splitext(os.path.basename(fname))[0][:25] if name is None else name
-        sample.filename = os.path.basename(fname)[:12]
-        sample.is_16bit = width > 1
-        sample.c5speed = rate
+        sample.name = os.path.splitext(file_name)[0][:25] if name is None else name
+        sample.filename = file_name[:12]
+        sample.is_16bit = audio.width == 2
+        sample.c5speed = audio.rate
         if n_channels == 2:
             sample.is_stereo = True
             sample.waveform, sample.waveform_right = pcm[0::2], pcm[1::2]
@@ -867,8 +869,11 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.c5speed = c5speed
         return self.add_sample(sample)
 
-    def save_sample(self, sample_idx: int, fname: str) -> None:
-        """Write a sample to a WAV file at its C-5 playback rate (stereo samples stay stereo)."""
+    def save_sample(self, sample_idx: int, fname) -> None:
+        """Write a sample to a WAV file at its C-5 playback rate (stereo samples stay stereo).
+
+        ``fname`` is a path, an ``os.PathLike`` or a binary file object.
+        """
         smp = self.get_sample(sample_idx)
         if not smp.has_data:
             raise ValueError(f"Sample {sample_idx} has no waveform data.")
@@ -876,17 +881,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         pcm = array.array(smp.waveform.typecode, [0] * (len(smp.waveform) * len(channels)))
         for offset, channel in enumerate(channels):
             pcm[offset::len(channels)] = channel
-        if smp.is_16bit:
-            if sys.byteorder == 'big':
-                pcm.byteswap()
-            data = pcm.tobytes()
-        else:
-            data = bytes(b ^ 0x80 for b in pcm.tobytes())   # signed -> unsigned
-        with wave.open(fname, 'wb') as wav:
-            wav.setnchannels(len(channels))
-            wav.setsampwidth(2 if smp.is_16bit else 1)
-            wav.setframerate(min(smp.c5speed, 0xFFFFFFFF) if smp.c5speed > 0 else 8363)   # 0 plays at 8363 Hz
-            wav.writeframes(data)
+        rate = min(smp.c5speed, 0xFFFFFFFF) if smp.c5speed > 0 else 8363   # 0 plays at 8363 Hz
+        _wav.write_wav(fname, _wav.WavAudio(list(pcm), 2 if smp.is_16bit else 1, len(channels), rate))
 
     def remove_sample(self, sample_idx: int) -> None:
         """Empty a sample slot. Indices are kept, so notes and instruments still refer to the same slots."""
@@ -1557,7 +1553,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         message_bytes = b''
         message_offset = 0
         if self.message:
-            message_bytes = self.message.replace('\n', '\r').encode('latin-1', errors='replace') + b'\x00'
+            message_bytes = _encode_latin1(self.message.replace('\n', '\r'), 'Message') + b'\x00'
             if len(message_bytes) > 0xFFFF:
                 raise ValueError("IT song message is too long.")
             message_offset = pos
@@ -1710,30 +1706,6 @@ class ITSong(InstrumentMemoryMixin, Song):
         inst = self.instruments[cell.instrument_idx - 1]
         note = last_note[channel]
         return note is not None and not 1 <= inst.midi_channel <= 17 and inst.keyboard[note][1] == 0
-
-    def get_effective_row_count(self, sequence_idx: int) -> int:
-        """Return the played row count of a sequence position, counting ``SEx`` repeats.
-
-        Stops at the first row with a ``Bxx`` jump or ``Cxx`` break. Pattern
-        loops are not expanded.
-        """
-        pat = self._get_sequence_pattern(sequence_idx)
-        played = 0
-        for row in range(pat.n_rows):
-            row_delay = None
-            interrupt = False
-            for channel in range(pat.n_channels):
-                effect = self._effect_text(pat.data[channel][row].effect)
-                if len(effect) != 3:
-                    continue
-                if effect.startswith('SE') and row_delay is None:
-                    row_delay = int(effect[2], 16)
-                elif effect[0] in ('B', 'C'):
-                    interrupt = True
-            played += 1 + (row_delay or 0)
-            if interrupt:
-                break
-        return played
 
     # ------------------------------------------------------------------
     # loading

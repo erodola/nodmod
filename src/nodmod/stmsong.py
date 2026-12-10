@@ -80,6 +80,8 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     MAX_CHANNELS = 4
     MAX_SAMPLES = 31
     MAX_PATTERNS = 64
+    _MAX_PATTERNS = MAX_PATTERNS
+    _SAMPLE_WIDTHS = (1,)   # STM and STX samples are 8-bit
     _NOTE_OCTAVES = (0, 5)
     _RATE_NOTE = 'C-2'    # c2spd is the rate of C-2 (S3M's C-4)
     _S3M_LOOP_RULES = False   # see _ScreamTrackerSong.validate_sample_loop
@@ -128,11 +130,10 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     def add_pattern(self, n_rows: int = ROWS) -> int:
         if n_rows != self.ROWS:
             raise ValueError(f"{self._FORMAT_NAME} patterns have 64 rows.")
-        if len(self.patterns) >= self.MAX_PATTERNS:
-            raise ValueError(f"{self._FORMAT_NAME} files hold at most {self.MAX_PATTERNS} patterns.")
         return super().add_pattern(n_rows)
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
+        self._get_sequence_pattern(sequence_idx)    # raises IndexError for a bad position
         if n_rows != self.ROWS:
             raise ValueError(f"{self._FORMAT_NAME} patterns have 64 rows.")
 
@@ -220,15 +221,6 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
             raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit; give 8-bit data (sample_width=1).")
         super().set_sample_pcm(sample_idx, pcm, sample_width=1 if sample_width is None and
                                _integer_width(pcm) is None else sample_width)
-
-    def load_sample(self, fname: str, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot (16-bit and wider audio is reduced to 8 bits)."""
-        idx = super().load_sample(fname, sample_idx, name)
-        smp = self.get_sample(idx)
-        if smp.is_16bit:
-            smp.waveform = array.array('b', [min(127, (v + 128) >> 8) for v in smp.waveform])
-            smp.is_16bit = False
-        return idx
 
     # Timing --------------------------------------------------------------------
 
@@ -328,6 +320,9 @@ class STMSong(_ScreamTracker2Song):
         self.version_major = 2
         self.version_minor = 21
         self._header_reserved = bytes(13)
+
+    _MAX_SAMPLE_NAME = 12        # the sample header's name field
+    _MAX_SAMPLE_RATE = 0xFFFF    # a 16-bit rate field
 
     def copy(self) -> 'STMSong':
         """Create a deep copy of the song."""
@@ -508,10 +503,19 @@ class STMSong(_ScreamTracker2Song):
         # the entries after the end marker are kept (a Bxx may jump there), as many as the file holds
         return (raw + [_ORDER_END] * n_orders)[:n_orders]
 
-    def save(self, fname: str, verbose: bool = False):
-        """Save the song as a Scream Tracker 2 module (the file's version and header bytes are kept)."""
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+        """Save the song as a Scream Tracker 2 module (the file's version and header bytes are kept).
+
+        :param fname: Complete file path.
+        :param verbose: True to print progress messages (default: quiet).
+        :param validate_samples: When True, fail early if any sample loop
+            metadata is out of bounds (see :meth:`validate_samples`).
+        :return: None.
+        """
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
         orders = self._orders_for_save()
         n_patterns = self._stored_pattern_count()
         if n_patterns > self.MAX_PATTERNS:

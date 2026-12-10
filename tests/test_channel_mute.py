@@ -56,15 +56,15 @@ def test_swap_channels_moves_the_mute(cls) -> None:
     assert_true(song.is_channel_enabled(0) and not song.is_channel_enabled(1), "mute follows its channel")
 
 
-@pytest.mark.parametrize("cls", ['STMSong', 'STXSong', 'Composer669Song'])
+@pytest.mark.parametrize("cls", ['STMSong', 'STXSong', 'Composer669Song', 'PTMSong'])
 def test_fixed_channel_formats_mute_in_memory(cls, tmp_dir: str) -> None:
-    """STM, STX and 669 store no mute either (#116)."""
+    """STM, STX, 669 and PTM store no mute either (#116)."""
     import nodmod
     song = getattr(nodmod, cls)()
     song.load_sample_from_raw([0.5, -0.5] * 50, 1)
     if not song.patterns:
         song.add_pattern()
-    effect = 'A03' if cls != 'Composer669Song' else ''
+    effect = {'Composer669Song': '', 'PTMSong': 'F03'}.get(cls, 'A03')
     song.set_note(0, 1, 0, 1, 'C-5', effect)
     song.set_channel_enabled(1, False)
     assert_true(not song.is_channel_enabled(1) and song.is_channel_enabled(0), "muted")

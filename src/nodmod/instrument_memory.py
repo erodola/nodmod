@@ -3,7 +3,7 @@
 In XM and S3M a cell may carry a note without restating its instrument
 (instrument ``0`` means "no instrument in this cell"). Playback then uses the
 instrument most recently latched on that channel; MOD and the formats built on
-it (MTM, DIGI, OKT) recall the sample number the same way. This module provides
+it (MTM, DIGI, OKT, SFX, STP) recall the sample number the same way. This module provides
 resolved ("effective") read views on top of the raw stored cells.
 
 Resolution rules (shared by every format):
@@ -31,7 +31,7 @@ from .views import PlaybackRowView, RowView
 
 __all__: list[str] = []
 
-_NON_TRIGGER_PERIODS = frozenset({'', 'off', 'cut', 'fade'})
+_NON_TRIGGER_PERIODS = frozenset({'', 'off', 'cut', 'fade', 'stp', 'brk'})   # SoundFX stp / brk play no sample
 
 
 class InstrumentMemoryMixin:

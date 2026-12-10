@@ -105,7 +105,7 @@ class SongView:
 
     ``default_speed`` / ``default_tempo``: what the song starts with (for MOD, from
     the first row's ``Fxx``). ``restart_position``: the order a finished song
-    plays again from (MOD and XM, as players read it; ``None`` in S3M and IT, which have none).
+    plays again from (MOD, XM and 669, as players read it; ``None`` in S3M and IT, which have none).
     ``tracker``: the program that wrote the file, as the file says, or ``''``.
     ``n_samples`` / ``n_instruments``: stored samples with sample data, and stored
     instruments (``0`` in MOD and S3M, which have none). ``n_used_samples`` /

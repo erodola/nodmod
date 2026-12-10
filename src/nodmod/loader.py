@@ -14,6 +14,10 @@ from .mtmsong import MTMSong
 from .composer669song import Composer669Song
 from .digisong import DIGISong
 from .oktsong import OKTSong
+from .sfxsong import SFXSong
+from .ptmsong import PTMSong
+from .farsong import FARSong
+from .stpsong import STPSong
 from .xmsong import XMSong
 
 __all__ = ["load_song"]
@@ -30,16 +34,7 @@ def load_song(path: str, *, verbose: bool = False):
 
     probe = _probe_data(path, data)
     if not probe.supported:
-        if detected == "mod":
-            fmt = "MOD"
-        elif detected == "xm":
-            fmt = "XM"
-        elif detected == "s3m":
-            fmt = "S3M"
-        elif detected == "it":
-            fmt = "IT"
-        else:
-            fmt = detected.upper()
+        fmt = detected.upper()
         details = "; ".join(probe.errors) if probe.errors else "unsupported module variant."
         raise NotImplementedError(f"Unsupported {fmt} module: {details}")
 
@@ -63,6 +58,14 @@ def load_song(path: str, *, verbose: bool = False):
         song = DIGISong()
     elif detected == "okt":
         song = OKTSong()
+    elif detected == "sfx":
+        song = SFXSong()
+    elif detected == "ptm":
+        song = PTMSong()
+    elif detected == "far":
+        song = FARSong()
+    elif detected == "stp":
+        song = STPSong()
     else:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
 

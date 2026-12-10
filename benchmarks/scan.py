@@ -4,7 +4,7 @@ Usage::
 
     uv run python benchmarks/scan.py FOLDER [FOLDER ...] [--repeat N] [--profile FORMAT]
 
-For every module found (recursively; .mod .xm .s3m .it), it times what a
+For every module found (recursively; every extension nodmod reads, see EXTENSIONS), it times what a
 scanner typically does: ``load_song``, ``get_song_duration()`` and
 ``get_used_samples()``. It prints the median time per file and
 format, and the files per minute that gives on one core. Files nodmod
@@ -25,17 +25,19 @@ import warnings
 
 from nodmod import load_song
 
-EXTENSIONS = ('.mod', '.xm', '.s3m', '.it', '.stm', '.stx', '.mtm', '.669', '.digi', '.okt', '.okta')
+EXTENSIONS = ('.mod', '.xm', '.s3m', '.it', '.stm', '.stx', '.mtm', '.669', '.digi', '.okt', '.okta',
+              '.sfx', '.sfx2', '.mms', '.ptm', '.far', '.stp')
+_FORMAT_OF = {'.okta': 'okt', '.sfx2': 'sfx', '.mms': 'sfx'}   # other extensions name their format
 
 
 def find_modules(folders: list[str]) -> dict[str, list[str]]:
-    found: dict[str, list[str]] = {ext[1:]: [] for ext in EXTENSIONS}
+    found: dict[str, list[str]] = {}
     for folder in folders:
         for root, _, files in os.walk(folder, followlinks=True):
             for name in files:
                 ext = os.path.splitext(name)[1].lower()
                 if ext in EXTENSIONS:
-                    found[ext[1:]].append(os.path.join(root, name))
+                    found.setdefault(_FORMAT_OF.get(ext, ext[1:]), []).append(os.path.join(root, name))
     return {fmt: sorted(paths) for fmt, paths in found.items() if paths}
 
 
@@ -54,7 +56,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('folders', nargs='+')
     parser.add_argument('--repeat', type=int, default=1, help="scan each file N times, keep the fastest")
-    parser.add_argument('--profile', metavar='FORMAT', help="profile one format (mod, xm, s3m, it, stm, stx, mtm, 669, digi, okt)")
+    parser.add_argument('--profile', metavar='FORMAT', help="profile one format (mod, xm, s3m, it, stm, stx, mtm, 669, digi, okt, sfx, ptm, far, stp)")
     args = parser.parse_args()
     warnings.simplefilter('ignore')
     modules = find_modules(args.folders)
