@@ -116,9 +116,9 @@ def test_envelope_point_repr() -> None:
 # #161: every call that adds an order or a pattern checks the format's limits; 8-bit
 # formats refuse 16-bit samples; per-format rules are checked on edit; bools are not ints.
 
-from nodmod import DIGISong, MTMSong, OKTSong, XMSong  # noqa: E402
+from nodmod import DIGISong, MTMSong, OKTSong, SFXSong, XMSong  # noqa: E402
 
-_ORDER_LIMITS = [(MODSong, 128), (MTMSong, 128), (DIGISong, 128), (OKTSong, 128), (STMSong, 128),
+_ORDER_LIMITS = [(MODSong, 128), (MTMSong, 128), (DIGISong, 128), (OKTSong, 128), (SFXSong, 128), (STMSong, 128),
                  (STXSong, 128), (Composer669Song, 128), (S3MSong, 256), (XMSong, 256)]
 _ADDERS = {
     'add_pattern': lambda song, cls: song.add_pattern(),

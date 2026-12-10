@@ -74,6 +74,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'digi'
     if data[:8] == b'OKTASONG':
         return 'okt'
+    if _sfx_signature(data) and _stm_header_problem(data) is not None:
+        return 'sfx'  # SoundFX: a signature at byte 60 or 124 (OpenMPT tries Scream Tracker 2 first)
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
     if stx_signature and _stx_header_problem(data) is None:
         return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
@@ -110,7 +112,15 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'digi'
     if lower.endswith(('.okt', '.okta')):
         return 'okt'
+    if lower.endswith(('.sfx', '.sfx2', '.mms')):
+        return 'sfx'
     return None
+
+
+def _sfx_signature(data: bytes) -> bool:
+    """Whether a SoundFX header (``SONG`` at byte 60 or ``SO31`` at 124) is valid, as OpenMPT probes it."""
+    from .sfxsong import sfx_header_problem
+    return (data[60:64] == b'SONG' or data[124:128] == b'SO31') and sfx_header_problem(data) is None
 
 
 def detect_format(path: str) -> str | None:
@@ -432,6 +442,23 @@ def _probe_okt(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'okt', True, 'OKTSong', (), (), metadata)
 
 
+def _probe_sfx(path: str, data: bytes) -> ProbeResult:
+    from .sfxsong import _HEADER_AT, _HEADER_SIZE, _SAMPLE_HEADER_SIZE, _variant, sfx_header_problem
+    problem = sfx_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'sfx', False, None, (), (f"Not a SoundFX module: {problem}.",), {})
+    n_samples = _variant(data)
+    orders_at = _HEADER_AT[n_samples] + _HEADER_SIZE + _SAMPLE_HEADER_SIZE * n_samples
+    n_orders = data[orders_at]
+    metadata = {
+        'n_samples': n_samples,
+        'n_channels': 4,
+        'n_orders': n_orders,
+        'n_patterns': max(data[orders_at + 2:orders_at + 2 + n_orders], default=-1) + 1,
+    }
+    return ProbeResult(path, 'sfx', True, 'SFXSong', (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -477,6 +504,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_digi(resolved, data)
     if detected == 'okt':
         return _probe_okt(resolved, data)
+    if detected == 'sfx':
+        return _probe_sfx(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

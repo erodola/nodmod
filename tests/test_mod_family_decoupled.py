@@ -5,7 +5,7 @@ import array
 
 import pytest
 
-from nodmod import DIGISong, MODSong, MTMSong, OKTSong
+from nodmod import DIGISong, MODSong, MTMSong, OKTSong, SFXSong
 from nodmod.modsong import _ProTrackerSong
 
 # MOD's own: Soundtracker modules, the format tag, the restart byte, raw period
@@ -44,7 +44,7 @@ def test_mtm_16bit_pcm_without_a_patched_flag() -> None:
         DIGISong().set_sample_pcm(1, array.array('h', [1, 2]))
 
 
-@pytest.mark.parametrize("cls", [MODSong, MTMSong, DIGISong, OKTSong])
+@pytest.mark.parametrize("cls", [MODSong, MTMSong, DIGISong, OKTSong, SFXSong])
 def test_copy_samples_from_names_the_bad_source_index(cls) -> None:
     with pytest.raises(IndexError, match="source"):
         cls().copy_samples_from(cls(), [200])

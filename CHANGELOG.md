@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- SoundFX modules (`.sfx`, `.sfx2`; SoundFX 1.x, 2.0 and MultiMedia Sound): `SFXSong` loads, edits, saves and times them as OpenMPT plays them, and `load_song`, `probe_file` and `detect_format` recognize them (#150). Cells and samples are MOD's; effects are SoundFX's own (`decode_effect(..., 'sfx')`), with `'stp'` (stop) and `'brk'` (pattern break) as notes, and the tempo comes from the header's timer value. Files save back byte for byte while unchanged.
+
 ### Changed
 - `get_effective_row_count(sequence_idx, include_loops=True)` has one implementation for every format, on the playback simulation `iter_playback_rows()` and `timestamp()` use, so it follows each format's rules (#107). It counts the rows a pattern plays until a jump, a break or its end, with row delays (`EEx` / `SEx`) and pattern loops (`E6x` / `SBx`, unless `include_loops=False`). Counts change where the old per-format code differed from playback: MOD, XM, MTM and DIGI now count row delays; S3M and IT expand pattern loops and take `include_loops`; MTM no longer expands `E6x`, which MultiTracker does not play; STM/STX `Bxx` waits for the pattern's end, as it plays; S3M ignores effects on disabled channels; FT2's loop quirks apply in XM. It no longer copies the pattern on each call (about 2.5 times faster).
 

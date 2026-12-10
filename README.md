@@ -6,7 +6,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M%20%7C%20IT%20%7C%20STM%20%7C%20STX%20%7C%20MTM%20%7C%20669%20%7C%20DIGI%20%7C%20OKT-4c8bf5)](https://github.com/erodola/nodmod)
+[![Formats](https://img.shields.io/badge/formats-MOD%20%7C%20XM%20%7C%20S3M%20%7C%20IT%20%7C%20STM%20%7C%20STX%20%7C%20MTM%20%7C%20669%20%7C%20DIGI%20%7C%20OKT%20%7C%20SFX-4c8bf5)](https://github.com/erodola/nodmod)
 
 NodMOD is a Python library for reading, editing, and writing tracker modules.
 
@@ -22,13 +22,14 @@ It currently focuses on these classic formats:
 - 669 (Composer 669 and UNIS 669)
 - DIGI (DigiBooster 1.x)
 - OKT (Oktalyzer)
+- SFX (SoundFX 1.x and 2.0, MultiMedia Sound)
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk.
 
 ## What It Does
 
-- Load MOD, XM, S3M, IT, STM, STX, MTM, 669, DigiBooster and Oktalyzer files (including IT compressed and stereo samples, and S3M Adlib instruments)
-- Save edited or newly created MOD, XM, S3M, IT, STM, STX, MTM, 669, DigiBooster and Oktalyzer files
+- Load MOD, XM, S3M, IT, STM, STX, MTM, 669, DigiBooster, Oktalyzer and SoundFX files (including IT compressed and stereo samples, and S3M Adlib instruments)
+- Save edited or newly created MOD, XM, S3M, IT, STM, STX, MTM, 669, DigiBooster, Oktalyzer and SoundFX files
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, XM and IT instruments, and IT envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
@@ -81,7 +82,7 @@ uv pip install -e .
 ```python
 from nodmod import load_song
 
-song = load_song("music/spice_it_up.mod")   # MOD, XM, S3M, IT, STM, STX, MTM, 669, DIGI or OKT, detected from the file
+song = load_song("music/spice_it_up.mod")   # MOD, XM, S3M, IT, STM, STX, MTM, 669, DIGI, OKT or SFX, detected from the file
 print(song.songname, song.get_song_duration())
 
 # Channels and rows are 0-based. Remove the notes of channels 2 and 3, keeping
@@ -158,8 +159,8 @@ song.save("music/lead.xm")
 - **Sequence position vs pattern.** `song.pattern_seq` is the order list: position `i` plays stored pattern `pattern_seq[i]`. Cell functions (`set_note`, `set_effect`, `get_note`, the effect helpers) take a *sequence position* and edit the stored pattern behind it, so every position that plays the same pattern changes too. `add_pattern()` appends a new pattern *and* a new sequence position and returns the pattern's index in `song.patterns`; `insert_pattern()` and `duplicate_pattern()` copy an existing pattern.
 - **Argument order.** Writers take `(sequence_idx, channel, row, ...)`: `set_note`, `set_effect`, `clear_note` and every effect helper. Readers take `(sequence_idx, row, channel)`: `get_note`, `get_note_raw`. The `*_rc` variants (`set_note_rc`, `set_effect_rc`, `clear_note_rc`, `get_note_rc`) all take `(sequence_idx, row, channel)`. Passing `channel=` and `row=` by name works everywhere and avoids mix-ups.
 - **Index bases.** Sequence positions, channels and rows are 0-based. Sample and instrument numbers are 1-based, as in trackers (`0` in a cell means "none"); `song.samples[0]` is sample 1.
-- **Notes.** A cell's `period` field holds the note name (`"C-5"`, or `"off"` / `"cut"` / `"fade"`). `set_note` accepts lower case and checks the note against the format's range: MOD and DIGI `C-2`-`B-8`, XM `C-1`-`B-8` and `off`, S3M `C-0`-`B-9` and `off`, IT `C-0`-`B-9`, `off`, `cut` and `fade`, MTM `C#3`-`D#8`, 669 `C-3`-`D#8`, OKT `C-4`-`B-6`, STM `C-0`-`B-5`, STX `C-0`-`B-9`. MOD, XM, IT, MTM, 669, DIGI and OKT use OpenMPT's octave numbers, where `C-5` is the note that plays a sample at its base rate (ProTracker calls it `C-2`, FastTracker 2 `C-4`). S3M uses Scream Tracker 3's numbers, where that note is `C-4`, and STM and STX the octaves Scream Tracker 2 stores, where it is `C-2` (OpenMPT shows both as `C-5`). So formats that share cells can number notes differently: `Composer669Song` uses S3M's cells, yet its `C-5` is an S3M `C-4`.
-- **Sample pitch.** Each format tunes samples differently: MOD by `finetune` (-8 to 7 eighths of a semitone; `C-5` plays at `MODSong.NTSC_SR` = 8287 Hz), XM by `relative_note` and `finetune` (1/128 semitone; `C-5` plays at 8363 Hz when both are 0), S3M by `c2spd` (the rate of ST3's `C-4`), IT by `c5speed` (the rate of `C-5`), STM and STX by `c2spd` (the rate of their `C-2`), MTM and DIGI by `finetune` in MOD's eighths of a semitone (MTM's `C-5` plays at 8363 Hz, as OpenMPT plays it, DIGI's at MOD's rate). 669 and OKT samples have no tuning of their own: 669 plays `C-5` at 8363 Hz, and OKT at MOD's rate with finetune 0. `load_sample` sets these from the WAV's rate, so `C-5` (`C-4` in S3M, `C-2` in STM and STX) plays a loaded WAV at its own pitch.
+- **Notes.** A cell's `period` field holds the note name (`"C-5"`, or `"off"` / `"cut"` / `"fade"`). `set_note` accepts lower case and checks the note against the format's range: MOD, DIGI and SFX `C-2`-`B-8` (SFX also `stp` and `brk`), XM `C-1`-`B-8` and `off`, S3M `C-0`-`B-9` and `off`, IT `C-0`-`B-9`, `off`, `cut` and `fade`, MTM `C#3`-`D#8`, 669 `C-3`-`D#8`, OKT `C-4`-`B-6`, STM `C-0`-`B-5`, STX `C-0`-`B-9`. MOD, XM, IT, MTM, 669, DIGI, OKT and SFX use OpenMPT's octave numbers, where `C-5` is the note that plays a sample at its base rate (ProTracker calls it `C-2`, FastTracker 2 `C-4`). S3M uses Scream Tracker 3's numbers, where that note is `C-4`, and STM and STX the octaves Scream Tracker 2 stores, where it is `C-2` (OpenMPT shows both as `C-5`). So formats that share cells can number notes differently: `Composer669Song` uses S3M's cells, yet its `C-5` is an S3M `C-4`.
+- **Sample pitch.** Each format tunes samples differently: MOD by `finetune` (-8 to 7 eighths of a semitone; `C-5` plays at `MODSong.NTSC_SR` = 8287 Hz), XM by `relative_note` and `finetune` (1/128 semitone; `C-5` plays at 8363 Hz when both are 0), S3M by `c2spd` (the rate of ST3's `C-4`), IT by `c5speed` (the rate of `C-5`), STM and STX by `c2spd` (the rate of their `C-2`), MTM, DIGI and SFX by `finetune` in MOD's eighths of a semitone (MTM's `C-5` plays at 8363 Hz, as OpenMPT plays it, DIGI's and SFX's at MOD's rate). 669 and OKT samples have no tuning of their own: 669 plays `C-5` at 8363 Hz, and OKT at MOD's rate with finetune 0. `load_sample` sets these from the WAV's rate, so `C-5` (`C-4` in S3M, `C-2` in STM and STX) plays a loaded WAV at its own pitch.
 - **Effect values are hexadecimal**, as in trackers: `T96` is tempo 150, `A06` is speed 6. The named helpers take plain integers and write the hex text for you.
 - **Panning.** The panning effect helper (`set_panning`) takes 0-255 in every format. Header and sample settings use each format's own scale: IT channel, sample and instrument panning 0-64; XM sample panning 0-255.
 - **Global effects.** Speed, tempo, jumps, breaks, pattern loops and delays, and global volume act on the whole song (`Song.GLOBAL_EFFECTS` lists them per format). `set_note` without an `effect` keeps the cell's effect; `clear_channel_notes` keeps global effects; the effect helpers refuse to replace a global effect with a different command.
@@ -183,6 +184,7 @@ At a high level, the library exposes a small set of central objects:
 - `Composer669Song` for Composer 669 and UNIS 669 modules (S3M's cells and samples, 669's limits)
 - `DIGISong` for DigiBooster 1.x modules (MOD's cells and samples, DigiBooster's layout)
 - `OKTSong` for Oktalyzer modules (MOD's cells and samples, Oktalyzer's layout)
+- `SFXSong` for SoundFX modules (MOD's cells and samples, SoundFX's effects and layout)
 - `Pattern` for pattern data
 - `Note`, `XMNote`, `S3MNote`, and `ITNote` for note cells
 - `Sample`, `XMSample`, `S3MSample`, and `ITSample` for waveform data
@@ -271,6 +273,13 @@ Current Oktalyzer scope (`.okt`, `.okta`):
 - Effects are Oktalyzer's command numbers written in base 32 (`0`-`V`) with a byte: `1`/`2` portamento, `A`/`B`/`C` arpeggios, `D`/`U`/`L`/`H` note slides, `F` filter, `P` position jump, `R` release, `S01`-`S1F` speed and `V00`-`V40` volume (`V4x`-`V7x` slides). `set_speed`, `set_volume`, `set_position_jump` and `scale_volume` write them; the tempo is fixed at 125 BPM.
 - Timing: `Sxx` and `Pxx`, as OpenMPT plays them; orders past the patterns the file stores are skipped. Samples keep their stored data and header length while unchanged (OpenMPT reads odd lengths that Oktalyzer writes); a new or changed sample of odd length gets a zero byte at its end, since Oktalyzer stores whole words.
 
+Current SoundFX scope (SoundFX 1.x and 2.0, MultiMedia Sound; `.sfx`, `.sfx2`):
+
+- `SFXSong` has MOD's cells and samples with SoundFX's layout (it is not a `MODSong`, see MTM): 4 channels, 64-row patterns, 15 samples (SoundFX 1.x, `SONG`) or 31 (SoundFX 2.0, `SO31`; `SFXSong(31)`, `convert_to_31_samples()`, `n_sample_slots`) of up to 128 KB, a restart position (`restart_position`, `set_restart_position`) and no song title.
+- Effects are SoundFX's own: `1xy` arpeggio, `2x0` / `20y` portamento down / up, `3xx` / `4xx` filter on / off, `5xx` / `6xx` raise / lower the volume from the sample's, `7xy` / `8xy` note slides (`x` semitones at speed `y`) and `9xy` (not played by OpenMPT). `set_arpeggio` and `set_portamento` write them; `decode_effect(..., 'sfx')` names the others. Two cells fill the whole cell and are notes in nodmod: `'stp'` stops the note and `'brk'` ends the pattern (`set_pattern_break(seq, channel, row, 0)` writes it; a break always goes to row 0).
+- Timing: every row lasts 6 ticks, and the header's timer value gives the tempo (`14565 * 122 / timer`, 122 BPM by default; `set_default_tempo` and `scale_tempo` change it); there is no speed or tempo command. The "Operation Stealth" conversions whose first sample is `BASSE2.AMI` or `PRA1.AMI` read `brk` cells as `stp`, as OpenMPT does.
+- Bytes the player ignores (in special cells, sample data past the played length, after the samples) are saved back unchanged.
+
 For most day-to-day use, the practical rule is simple: sequence positions, rows, and channels behave like normal Python indices, while tracker sample and instrument slots follow tracker conventions.
 
 ## Playback Timing
@@ -282,7 +291,7 @@ For most day-to-day use, the practical rule is simple: sequence positions, rows,
 
 `iter_playback_rows()` yields one view per played row with `sequence_idx`, `pattern_idx`, `row`, start and end time, `speed` and `tempo`. `timestamp()` returns lists of `(end_time, speed, tempo)`, one list per stretch of rows played in a row (a new list starts at every order change, jump, break or loop).
 
-Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 296 S3M (5 with Adlib instruments), 528 IT, 231 STM, 10 STX, 206 MTM, 150 669, 149 DigiBooster and 150 Oktalyzer files from The Mod Archive, the Moduli collection and OpenMPT's player test cases; each also saves and reloads with nothing changed (`diff` finds no difference), and saving nodmod's own file again gives the same bytes. `tests/test_local_corpus.py` checks all of this for a folder of your own modules (`NODMOD_CORPUS_DIR=... pytest tests/test_local_corpus.py`; the length check needs `openmpt123`). The files nodmod refuses are formats it does not support yet: IT ADPCM samples and a DigiBooster Pro file named `.digi`. OpenMPT rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos, and with STM's fractional tempos (the STM, STX, MTM, 669, DigiBooster and Oktalyzer comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
+Song lengths match OpenMPT's (`openmpt123 --info`) on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 296 S3M (5 with Adlib instruments), 528 IT, 231 STM, 10 STX, 206 MTM, 150 669, 149 DigiBooster, 150 Oktalyzer and 42 SoundFX files from The Mod Archive, the Moduli collection, modland and OpenMPT's player test cases; each also saves and reloads with nothing changed (`diff` finds no difference), and saving nodmod's own file again gives the same bytes. `tests/test_local_corpus.py` checks all of this for a folder of your own modules (`NODMOD_CORPUS_DIR=... pytest tests/test_local_corpus.py`; the length check needs `openmpt123`). The files nodmod refuses are formats it does not support yet: IT ADPCM samples and a DigiBooster Pro file named `.digi`. OpenMPT rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos, and with STM's fractional tempos (the STM, STX, MTM, 669, DigiBooster, Oktalyzer and SoundFX comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; OpenMPT's reported length times a tempo-slide row at its final tempo (the comparison uses OpenMPT's convention). IT files that OpenMPT identifies as made with old ModPlug Tracker versions play with legacy ModPlug rules in OpenMPT; nodmod uses Impulse Tracker's rules for every IT file, so pattern-loop edge cases can differ there (for S3M, nodmod follows OpenMPT's tracker detection).
 
 ## Performance
 

@@ -78,7 +78,8 @@ def compare_mod_songs(a: MODSong, b: MODSong) -> None:
                 assert_true(na.effect == nb.effect, "MOD note effect mismatch")
 
     # Samples: compare metadata + full waveform content
-    for i in range(31):
+    assert_true(len(a.samples) == len(b.samples), "MOD sample count mismatch")
+    for i in range(len(a.samples)):
         sa = a.samples[i]
         sb = b.samples[i]
         assert_true(sa.finetune == sb.finetune, "MOD sample finetune mismatch")

@@ -1,0 +1,591 @@
+"""SoundFX modules (``.sfx``, ``.sfx2``): load, edit, save, and time them as OpenMPT plays them.
+
+SoundFX (Amiga, 1988) writes 4-channel modules of 64-row patterns with 15
+8-bit samples (SoundFX 1.x, signature ``SONG``) or 31 (SoundFX 2.0 and
+MultiMedia Sound, signature ``SO31``). ``SFXSong`` shares MOD's cells, samples
+and editing API (not ``MODSong`` itself). What differs:
+
+- Every row plays 6 ticks; the tempo comes from a timer value in the header
+  (``tempo = 14565 * 122 / timer``, 122 BPM for the usual 14565) and no effect
+  changes the speed or tempo.
+- Effects are SoundFX's own: ``1xy`` arpeggio, ``2x0`` / ``20y`` portamento
+  down / up, ``3xx`` / ``4xx`` Amiga filter on / off, ``5xx`` / ``6xx`` raise /
+  lower the volume by ``xx`` from the sample's, ``7xy`` / ``8xy`` slide ``x``
+  semitones down / up at speed ``y`` (as OpenMPT reads them), and ``9xy`` (an
+  automatic slide OpenMPT does not play).
+- Two special cells fill the note, sample and effect: ``'stp'`` stops the note
+  and ``'brk'`` ends the pattern (the next order starts at row 0). They are
+  notes in nodmod: ``set_note(..., 0, 'stp')``.
+- Samples are at most 128 KB; a sample's loop starts at any byte and lasts a
+  whole number of words. The file stores no song title.
+"""
+
+from __future__ import annotations
+
+import array
+import copy
+import struct
+
+from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
+from ._effect_helpers import _effect_helper
+from .playback import TimingSetup
+from .song import Song, _cut_sample_text
+from .types import Note, Pattern, Sample
+
+__all__ = ['SFXSong']
+
+_MAGICS = {15: b'SONG', 31: b'SO31'}
+_HEADER_AT = {15: 0x3C, 31: 0x7C}          # after the 32-bit sample lengths
+_HEADER_SIZE = 20                          # magic, timer, 14 unknown bytes
+_SAMPLE_HEADER_SIZE = 30
+_ORDER_HEADER_SIZE = 130
+_MAX_LENGTH = 131072                       # OpenMPT refuses longer samples
+_ROWS = 64
+_PATTERN_SIZE = _ROWS * 4 * 4
+_SPEED = 6
+_TEMPO_FACTOR = 14565 * 122                # tempo = _TEMPO_FACTOR / timer
+_MIN_TIMER = 178
+_DEFAULT_TIMER = 14565                     # 122 BPM
+_SPECIAL_BYTES = {'stp': 0xFE, 'brk': 0xFC}
+_PIC = 0xFD                                # "no note": an empty cell
+# The "Operation Stealth" conversions (BOND23 / BOND32) wrote STP cells as BRK; OpenMPT reads them back as STP.
+_BOND_FIRST_SAMPLES = ('BASSE2.AMI', 'PRA1.AMI')
+
+
+def _variant(data: bytes) -> int | None:
+    """15 or 31 (the sample count the header signature gives), or None, as OpenMPT tries them."""
+    for n_samples in (15, 31):
+        at = _HEADER_AT[n_samples]
+        if data[at:at + 4] == _MAGICS[n_samples] and len(data) >= at + 6 and \
+                struct.unpack_from('>H', data, at + 4)[0] >= _MIN_TIMER:
+            return n_samples
+    return None
+
+
+def sfx_header_problem(data: bytes) -> str | None:
+    """Why ``data`` is not a SoundFX module OpenMPT loads, or None if it is one."""
+    if len(data) < _HEADER_AT[15] + _HEADER_SIZE:
+        return "the file is shorter than the SoundFX header"
+    n_samples = _variant(data)
+    if n_samples is None:
+        if data[0x3C:0x40] == b'SONG' or data[0x7C:0x80] == b'SO31':
+            return f"the timer value is below {_MIN_TIMER}"
+        return "it has no 'SONG' (15 samples) or 'SO31' (31 samples) signature"
+    lengths = struct.unpack_from(f'>{n_samples}I', data, 0)
+    for idx, length in enumerate(lengths, start=1):
+        if length > _MAX_LENGTH:
+            return f"sample {idx} is {length} bytes long (at most {_MAX_LENGTH})"
+    orders_at = _HEADER_AT[n_samples] + _HEADER_SIZE + _SAMPLE_HEADER_SIZE * n_samples
+    if len(data) < orders_at + _ORDER_HEADER_SIZE:
+        return "the file ends before the order list"
+    if data[orders_at] > 128:
+        return f"{data[orders_at]} orders (at most 128)"
+    control = sum(1 for idx in range(n_samples)
+                  for byte in data[orders_at - _SAMPLE_HEADER_SIZE * (n_samples - idx):][:22] if 0 < byte < 32)
+    if control >= 128:
+        return "its sample names are not text"
+    return None
+
+
+def _decode_name(raw: bytes) -> str:
+    """A sample name as OpenMPT reads it: control characters and NULs as spaces, trailing spaces cut."""
+    return bytes(32 if byte < 32 else byte for byte in raw).decode('latin-1').rstrip(' ')
+
+
+def _decode_cell(raw: bytes, bond: bool) -> tuple[str, int, str]:
+    """``(note, sample, effect)`` of a stored 4-byte cell, as OpenMPT reads it."""
+    if raw[0] == 0xFF and raw[1] in (0xFC, 0xFD, 0xFE):
+        if raw[1] == _PIC:
+            return '', 0, ''
+        return ('brk' if raw[1] == 0xFC and not bond else 'stp'), 0, ''
+    note = MODSong._decode_cell(raw)
+    return note.period, note.instrument_idx, note.effect
+
+
+def _played_length(header: tuple[int, int, int, int, int, int]) -> int:
+    """The bytes a stored sample plays: all of them when looped, else the one-shot length (none without data)."""
+    length, oneshot, _, _, _, loop_words = header
+    if not length:
+        return 0          # OpenMPT reads no data, whatever the one-shot length says
+    return length if loop_words > 1 else 2 * oneshot
+
+
+def _cell_key(note: Note) -> tuple[str, int, str]:
+    return note.period, note.instrument_idx, note.effect
+
+
+class SFXSong(_ProTrackerSong):
+    """A SoundFX module (``.sfx``). See the module docstring for how it differs from MOD."""
+
+    _FORMAT_NAME = 'SoundFX'   # in error messages
+
+    _NOTE_SPECIALS = ('stp', 'brk')
+    _EFFECT_EXAMPLE = '137'
+    MAX_CHANNELS = 4
+    MAX_PATTERNS = 256
+    _MAX_PATTERNS = MAX_PATTERNS
+    MAX_SAMPLE_BYTES = _MAX_LENGTH
+    GLOBAL_EFFECTS = frozenset()
+
+    def __init__(self, n_samples: int = 15):
+        """Create an empty SoundFX module: 15 samples (SoundFX 1.x; 31 for SoundFX 2.0), one pattern, 122 BPM."""
+        if n_samples not in (15, 31):
+            raise ValueError(f"SoundFX modules have 15 or 31 samples (got {n_samples!r}).")
+        super().__init__()
+        self._set_sample_slots(n_samples)
+        self.samples = [Sample() for _ in range(n_samples)]
+        self.timer = _DEFAULT_TIMER
+        self._header_unknown = bytes(14)
+        self._restart_raw = 0
+        self._order_raw = bytes(128)
+        self._order_extra = bytes(4)
+        self._tail = b''
+        self._sfx_ready = True
+
+    def _set_sample_slots(self, n_samples: int) -> None:
+        self.SAMPLES = n_samples
+        self._CELL_INSTRUMENT_MAX = n_samples
+
+    @property
+    def n_sample_slots(self) -> int:
+        """15 (SoundFX 1.x, ``SONG``) or 31 (SoundFX 2.0 / MultiMedia Sound, ``SO31``)."""
+        return self.SAMPLES
+
+    def convert_to_31_samples(self) -> None:
+        """Make a 15-sample (SoundFX 1.x) module a 31-sample (SoundFX 2.0) one; nothing else changes."""
+        if self.SAMPLES == 31:
+            return
+        self._set_sample_slots(31)
+        self.samples.extend(Sample() for _ in range(16))
+        self._on_mutation()
+
+    @property
+    def songname(self) -> str:
+        """SoundFX files store no title: always empty."""
+        return ''
+
+    @songname.setter
+    def songname(self, name: str) -> None:
+        if name and self.__dict__.get('_sfx_ready'):
+            raise ValueError("SoundFX files store no song title.")
+
+    @property
+    def file_extension(self) -> str:
+        """File extension used when saving SoundFX songs."""
+        return 'sfx'
+
+    def _tracker_text(self) -> str:
+        if self.SAMPLES == 31:
+            return 'SoundFX 2.0 / MultiMedia Sound'
+        return f"SoundFX 1.{self._version_digit()}"
+
+    def _version_digit(self) -> int:
+        """The version OpenMPT gives a 15-sample file: 9 with a BRK cell, 8 with low notes or ``9xy``, else 0."""
+        digit = 0
+        for pat in self._stored_patterns():
+            for column in pat.data:
+                for cell in column:
+                    if cell.period == 'brk':
+                        return 9
+                    if (cell.period[2:].isdigit() and int(cell.period[2]) < 4) or cell.effect[:1] == '9':
+                        digit = 8
+        return digit
+
+    def copy(self) -> 'SFXSong':
+        """Create a deep copy of the song."""
+        return copy.deepcopy(self)
+
+    # Speed and tempo ---------------------------------------------------------------
+
+    @property
+    def default_speed(self) -> int:
+        """SoundFX rows always last 6 ticks."""
+        return _SPEED
+
+    @property
+    def default_tempo(self) -> float:
+        """The tempo the header's timer value gives: ``14565 * 122 / timer`` BPM (122 for 14565)."""
+        return round(_TEMPO_FACTOR / self.timer, 4)   # OpenMPT keeps 4 decimals
+
+    def set_default_speed(self, speed: int) -> None:
+        if speed != _SPEED:
+            raise NotImplementedError("SoundFX rows always last 6 ticks; only the tempo changes (set_default_tempo).")
+
+    def set_default_tempo(self, bpm: float) -> None:
+        """Set the tempo (about 27-9982 BPM): the header's timer value becomes ``round(14565 * 122 / bpm)``."""
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0:
+            raise ValueError(f"Invalid tempo {bpm!r} (expected a positive number of BPM).")
+        timer = round(_TEMPO_FACTOR / bpm)
+        if not _MIN_TIMER <= timer <= 0xFFFF:
+            raise ValueError(f"Invalid tempo {bpm} (SoundFX plays {_TEMPO_FACTOR / 0xFFFF:.1f}-"
+                             f"{_TEMPO_FACTOR / _MIN_TIMER:.1f} BPM).")
+        self.timer = timer
+
+    def scale_tempo(self, factor: float) -> list[str]:
+        """Play the song ``factor`` times as fast: the header's timer value is divided by ``factor``.
+
+        :return: A note when the rounded timer value does not give the exact tempo (empty otherwise).
+        """
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not factor > 0:
+            raise ValueError(f"Invalid factor {factor!r} (expected a positive number).")
+        target = self.default_tempo * factor
+        self.set_default_tempo(target)
+        if abs(self.default_tempo - target) > 1e-6:
+            return [f"The tempo is {self.default_tempo} BPM (asked: {target:.4f}): the timer value is a whole number."]
+        return []
+
+    @_effect_helper
+    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
+        """SoundFX has no tempo command: refused."""
+        raise NotImplementedError("SoundFX has no tempo command; the header sets the tempo (set_default_tempo).")
+
+    set_bpm = set_tempo
+
+    @_effect_helper
+    def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
+        """SoundFX has no speed command: refused."""
+        raise NotImplementedError("SoundFX rows always last 6 ticks: there is no speed command.")
+
+    set_ticks_per_row = set_speed
+
+    @_effect_helper
+    def set_pattern_break(self, sequence_idx: int, channel: int, row: int, row_target: int,
+                          *, if_occupied: str = 'replace'):
+        """After this row, continue at row 0 of the next order: a ``'brk'`` cell (only row 0 is possible).
+
+        ``if_occupied`` applies to the whole cell, which ``'brk'`` fills.
+        """
+        if row_target != 0:
+            raise ValueError(f"Invalid pattern break row {row_target!r}: a SoundFX break always goes to row 0.")
+        current = self.get_note_raw(sequence_idx, row, channel)
+        if not current.is_empty() and current.period != 'brk' and if_occupied != 'replace':
+            if if_occupied == 'raise':
+                raise ValueError(f"Sequence position {sequence_idx}, channel {channel}, row {row} is not empty; "
+                                 "not writing a break (if_occupied='raise').")
+            raise ValueError(f"A SoundFX break fills the whole cell: if_occupied={if_occupied!r} cannot apply.")
+        self.set_note(sequence_idx, channel, row, 0, 'brk')
+        return channel
+
+    @staticmethod
+    def get_bpm(note_or_effect) -> int | None:
+        """SoundFX has no tempo command: always None."""
+        return None
+
+    @staticmethod
+    def get_ticks_per_row(note_or_effect) -> int | None:
+        """SoundFX has no speed command: always None."""
+        return None
+
+    # Orders ------------------------------------------------------------------------
+
+    @property
+    def restart_position(self) -> int:
+        """The order the song restarts at, as stored (played from order 0 when it is past the last order)."""
+        return self._restart_raw
+
+    def set_restart_position(self, position: int) -> None:
+        """Set the stored restart order (0-255; one past the last order restarts at 0)."""
+        self._check_range("restart position", position, 0, 255)
+        self._restart_raw = position
+
+    def _played_restart(self) -> int:
+        return self._restart_raw if self._restart_raw < len(self.pattern_seq) else 0
+
+    def _view_restart_position(self) -> int | None:
+        return self._played_restart()
+
+    # Channels and patterns ----------------------------------------------------------
+
+    def add_channel(self, count: int = 1) -> None:
+        raise NotImplementedError("SoundFX modules always have 4 channels.")
+
+    def remove_channel(self, channel: int) -> None:
+        raise NotImplementedError("SoundFX modules always have 4 channels.")
+
+    def set_n_channels(self, n: int) -> None:
+        if n != 4:
+            raise NotImplementedError("SoundFX modules always have 4 channels.")
+
+    def _n_counted_patterns(self) -> int:
+        return len(self._stored_patterns())
+
+    def _stored_patterns(self) -> list[Pattern]:
+        """Patterns 0 up to the highest one the order list names: the ones a SoundFX file stores."""
+        return self.patterns[:max(self.pattern_seq, default=-1) + 1]
+
+    def set_note(self, sequence_idx: int, channel: int, row: int, sample_idx: int, period: str,
+                 effect: str | None = None):
+        """Write a note (see :meth:`Song.set_note`). ``'stp'`` (stop the note) and ``'brk'`` (end the
+        pattern) fill the whole cell: they take no sample and no effect."""
+        if self._canonical_note(period) in _SPECIAL_BYTES:
+            if sample_idx or effect:
+                raise ValueError(f"A SoundFX {period.strip().upper()} cell holds no sample or effect.")
+            current = self.get_note_raw(sequence_idx, row, channel)
+            if current.effect and effect is None:
+                effect = ''
+        super().set_note(sequence_idx, channel, row, sample_idx, period, effect)
+
+    def _check_loop_points(self, start: int, length: int) -> None:
+        if length % 2:
+            raise ValueError(f"Loop ({start}, {length}) is not a whole number of words: SoundFX loop lengths are even.")
+        if start > 0xFFFF:
+            raise ValueError(f"Loop start {start} does not fit a SoundFX header (at most 65535).")
+
+    # Timing --------------------------------------------------------------------------
+
+    def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
+        """Describe the song for the playback simulation, as OpenMPT plays SoundFX files.
+
+        Speed 6 and the header's tempo throughout; a ``'brk'`` cell breaks to
+        row 0 of the next order.
+        """
+        def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
+            return [(channel, 'D', 0) for channel in range(pat.n_channels) if pat.data[channel][row].period == 'brk']
+
+        n_stored = len(self._stored_patterns())
+        patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
+        return TimingSetup(family='mtm', orders=list(self.pattern_seq), patterns=patterns, commands=commands,
+                           tick_duration=self.get_tick_duration, speed=_SPEED, tempo=self.default_tempo,
+                           restart=self._played_restart())
+
+    # Loading -------------------------------------------------------------------------
+
+    def _is_bond(self) -> bool:
+        return len(self.samples) > 0 and self.samples[0].name in _BOND_FIRST_SAMPLES
+
+    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
+        """Load a SoundFX module."""
+        if verbose:
+            print(f'Loading {fname}... ', end='', flush=True)
+        data = self._read_module(fname)
+        problem = sfx_header_problem(data)
+        if problem:
+            raise NotImplementedError(f"Not a SoundFX module: {problem}.")
+        self.load_warnings = []
+        self.artist = ''
+        n_samples = _variant(data)
+        self._set_sample_slots(n_samples)
+        lengths = struct.unpack_from(f'>{n_samples}I', data, 0)
+        pos = _HEADER_AT[n_samples] + 4
+        self.timer = struct.unpack_from('>H', data, pos)[0]
+        self._header_unknown = bytes(data[pos + 2:pos + 16])
+        pos += 16
+
+        self.samples = []
+        for idx in range(n_samples):
+            header = bytes(data[pos:pos + _SAMPLE_HEADER_SIZE])
+            pos += _SAMPLE_HEADER_SIZE
+            smp = Sample()
+            smp._sfx_name_raw = header[:22]
+            smp.name = _decode_name(header[:22])
+            oneshot, finetune, volume, loop_start, loop_words = struct.unpack_from('>HBBHH', header, 22)
+            smp._sfx_header = (lengths[idx], oneshot, finetune, volume, loop_start, loop_words)
+            smp.volume = min(volume, 64)
+            smp.finetune = finetune & 0x0F
+            self.samples.append(smp)
+
+        n_orders, self._restart_raw = data[pos], data[pos + 1]
+        self._order_raw = bytes(data[pos + 2:pos + 130])
+        pos += _ORDER_HEADER_SIZE
+        seq = list(self._order_raw[:n_orders])
+        if n_samples == 31:
+            self._order_extra = bytes(data[pos:pos + 4])
+            pos += 4
+        else:
+            self._order_extra = bytes(4)
+
+        bond = self._is_bond()
+        self._n_channels = 4
+        self.patterns = []
+        cut = False
+        for _ in range(max(seq, default=-1) + 1):
+            chunk = bytes(data[pos:pos + _PATTERN_SIZE])
+            pos += _PATTERN_SIZE
+            if len(chunk) < _PATTERN_SIZE:
+                cut = True
+                chunk = chunk.ljust(_PATTERN_SIZE, b'\x00')
+            pat = Pattern(_ROWS, 4)
+            for row in range(_ROWS):
+                for ch in range(4):
+                    at = 16 * row + 4 * ch
+                    period, sample, effect = _decode_cell(chunk[at:at + 4], bond)
+                    if period or sample or effect:
+                        pat.data[ch][row] = Note(sample, period, effect)
+            pat._sfx_raw = chunk
+            self.patterns.append(pat)
+        if cut:
+            self.load_warnings.append("The file ends inside the patterns; the rest of them is empty.")
+        if not self.patterns:
+            self.patterns.append(Pattern(_ROWS, 4))
+        self.pattern_seq = seq
+
+        for idx, smp in enumerate(self.samples, start=1):
+            length, _, _, _, loop_start, loop_words = smp._sfx_header
+            body = bytes(data[pos:pos + length])
+            pos += length
+            played = _played_length(smp._sfx_header)
+            if len(body) < length:
+                self.load_warnings.append(_cut_sample_text(f"Sample {idx}", length, len(body))
+                                          if body else f"Sample {idx} has no data in the file; it is silent.")
+            elif played > length:
+                self.load_warnings.append(f"Sample {idx} is {played} bytes long by its header but stores {length}; "
+                                          "the rest is silent.")
+            smp._sfx_body = body
+            smp.waveform = array.array('b', body[:played].ljust(played, b'\x00'))
+            smp.repeat_point, smp.repeat_len = self._played_loop(played, loop_start, loop_words)
+            smp._sfx_loop = (smp.repeat_point, smp.repeat_len)
+        self._tail = bytes(data[pos:])
+        if metadata_from_filename:
+            self.artist = Song.artist_songname_from_filename(fname)[0]   # SoundFX stores no title
+        self._update_n_actual_samples()
+        self._on_mutation()
+        if verbose:
+            print('done.')
+
+    @staticmethod
+    def _played_loop(length: int, loop_start: int, loop_words: int) -> tuple[int, int]:
+        """``(repeat_point, repeat_len)`` in bytes of a stored loop, as OpenMPT clamps it; ``(0, 0)`` for none."""
+        if not length:
+            return 0, 0
+        start, end = loop_start, loop_start + 2 * loop_words
+        start = min(start, length - 1)
+        end = min(end, length)
+        if start > end or end < 4 or end - start < 4:
+            return 0, 0
+        return start, end - start
+
+    # Saving ---------------------------------------------------------------------------
+
+    def _update_n_actual_samples(self) -> None:
+        for smp in self.samples:   # unlooped SoundFX samples are whole words: an odd last byte is padded with 0
+            if len(smp.waveform) % 2 and self._stored_body(smp) is None:
+                smp.waveform.append(0)
+        super()._update_n_actual_samples()
+
+    @staticmethod
+    def _stored_body(smp: Sample) -> bytes | None:
+        """The loaded sample data, while the waveform is what it played (bytes past it included)."""
+        body = getattr(smp, '_sfx_body', None)
+        header = getattr(smp, '_sfx_header', None)
+        if body is None or header is None:
+            return None
+        played = _played_length(header)
+        if len(smp.waveform) != played or \
+                bytes(array.array('b', smp.waveform)) != body[:played].ljust(played, b'\x00'):
+            return None
+        return body
+
+    def _sample_fields(self, smp: Sample, idx: int) -> tuple[int, bytes, bytes]:
+        """``(stored length, 30-byte header, data)`` of one sample."""
+        name_raw = getattr(smp, '_sfx_name_raw', None)
+        if name_raw is None or _decode_name(name_raw) != smp.name:
+            name_raw = _encode_name(smp.name, 22)
+        header = getattr(smp, '_sfx_header', None)
+        body = self._stored_body(smp)
+        loop_kept = getattr(smp, '_sfx_loop', None) == (smp.repeat_point, smp.repeat_len)
+        if body is not None and loop_kept:
+            length, oneshot, _, _, loop_start, loop_words = header
+        else:
+            body = bytes(array.array('b', smp.waveform))
+            length = len(body)
+            if length > _MAX_LENGTH:
+                raise ValueError(f"Sample {idx} is {length} bytes long (SoundFX: at most {_MAX_LENGTH}).")
+            if smp.repeat_len > 3 and smp.repeat_point + smp.repeat_len <= length:
+                if smp.repeat_len % 2:
+                    raise ValueError(f"Sample {idx} loop ({smp.repeat_point}, {smp.repeat_len}) is not a whole "
+                                     "number of words.")
+                if smp.repeat_point > 0xFFFF:
+                    raise ValueError(f"Sample {idx} loop starts at byte {smp.repeat_point} (SoundFX: at most 65535).")
+                loop_start, loop_words = smp.repeat_point, smp.repeat_len // 2
+                oneshot = min(length // 2, 0xFFFF)
+            else:
+                if length % 2 or length > 0x1FFFE:
+                    raise ValueError(f"Sample {idx} is {length} bytes long: an unlooped SoundFX sample is a whole "
+                                     "number of words, at most 131070 bytes.")
+                loop_start, loop_words, oneshot = 0, 1, length // 2
+        finetune = header[2] if header is not None and header[2] & 0x0F == smp.finetune & 0x0F else smp.finetune & 0x0F
+        volume = header[3] if header is not None and min(header[3], 64) == smp.volume else max(0, min(64, smp.volume))
+        packed = name_raw[:22].ljust(22, b'\x00') + struct.pack('>HBBHH', oneshot, finetune, volume,
+                                                                 loop_start, loop_words)
+        return length, packed, body
+
+    def _encode_cell(self, note: Note, p_idx: int, row: int, ch: int, bond: bool) -> bytes:
+        where = f"Pattern {p_idx}, row {row}, channel {ch}"
+        try:
+            effect = self._canonical_effect(note.effect)
+            period = self._canonical_note(note.period)
+            self._check_cell_instrument(note.instrument_idx)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"{where}: {exc}") from None
+        if period in _SPECIAL_BYTES:
+            if note.instrument_idx or effect:
+                raise ValueError(f"{where}: a SoundFX {period.upper()} cell holds no sample or effect.")
+            if period == 'brk' and bond:
+                raise ValueError(f"{where}: this module's first sample is named {self.samples[0].name!r}, so OpenMPT "
+                                 "reads its BRK cells as STP (the 'Operation Stealth' conversions): rename it first.")
+            return bytes([0xFF, _SPECIAL_BYTES[period], 0, 0])
+        pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
+        command = int(effect[0], 16) if effect else 0
+        param = int(effect[1:], 16) if effect else 0
+        instrument = note.instrument_idx
+        return bytes([(instrument & 0xF0) | (pd >> 8), pd & 0xFF, (instrument & 0x0F) << 4 | command, param])
+
+    def _encode_pattern(self, pat: Pattern, p_idx: int, bond: bool) -> bytes:
+        if pat.n_rows != _ROWS or pat.n_channels != 4:
+            raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; "
+                             "SoundFX patterns are 64 x 4.")
+        raw = getattr(pat, '_sfx_raw', None)
+        out = bytearray()
+        for row in range(_ROWS):
+            for ch in range(4):
+                note = pat.data[ch][row]
+                if raw is not None:
+                    stored = raw[16 * row + 4 * ch:16 * row + 4 * ch + 4]
+                    if _decode_cell(stored, bond) == _cell_key(note):
+                        out += stored   # unchanged: keep bytes OpenMPT ignores (and PIC cells)
+                        continue
+                out += self._encode_cell(note, p_idx, row, ch, bond)
+        return bytes(out)
+
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+        """Save the song as a SoundFX module (``SONG`` with 15 samples, ``SO31`` with 31)."""
+        if verbose:
+            print(f'Saving to {fname}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
+        seq = list(self.pattern_seq)
+        if len(seq) > 128:
+            raise ValueError(f"SoundFX order lists hold at most 128 entries ({len(seq)} given).")
+        if any(not 0 <= p <= 255 for p in seq):
+            raise ValueError("SoundFX orders name patterns 0-255.")
+        stored = self._stored_patterns()
+        for p_idx in range(len(stored), len(self.patterns)):
+            if any(not cell.is_empty() for column in self.patterns[p_idx].data for cell in column):
+                raise ValueError(f"Pattern {p_idx} is not in the order list: SoundFX files store only the patterns "
+                                 f"up to the highest one played ({len(stored) - 1}).")
+        n_samples = self.SAMPLES
+        if len(self.samples) != n_samples:
+            raise ValueError(f"The song has {len(self.samples)} samples; a SoundFX file stores {n_samples}.")
+        if not _MIN_TIMER <= self.timer <= 0xFFFF:
+            raise ValueError(f"Invalid timer value {self.timer} (SoundFX: {_MIN_TIMER}-65535).")
+        fields = [self._sample_fields(smp, idx) for idx, smp in enumerate(self.samples, start=1)]
+        raw_orders = self._order_raw
+        orders = raw_orders if list(raw_orders[:len(seq)]) == seq else bytes(seq) + raw_orders[len(seq):]
+        bond = self._is_bond()
+
+        out = bytearray(struct.pack(f'>{n_samples}I', *(f[0] for f in fields)))
+        out += _MAGICS[n_samples] + struct.pack('>H', self.timer) + self._header_unknown[:14].ljust(14, b'\x00')
+        for field in fields:
+            out += field[1]
+        out += bytes([len(seq), self._restart_raw]) + bytes(orders[:128]).ljust(128, b'\x00')
+        if n_samples == 31:
+            out += self._order_extra[:4].ljust(4, b'\x00')
+        for p_idx, pat in enumerate(stored):
+            out += self._encode_pattern(pat, p_idx, bond)
+        for field in fields:
+            out += field[2]
+        out += self._tail
+        with open(fname, 'wb') as handle:
+            handle.write(out)
+        if verbose:
+            print('done.')

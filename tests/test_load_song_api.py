@@ -72,7 +72,7 @@ if __name__ == "__main__":
     print("OK: test_load_song_api.py")
 
 
-@pytest.mark.parametrize("cls", ["MTMSong", "DIGISong", "OKTSong"])
+@pytest.mark.parametrize("cls", ["MTMSong", "DIGISong", "OKTSong", "SFXSong"])
 def test_mod_family_takes_the_shared_keywords(cls, tmp_path) -> None:
     """save(validate_samples=) and load(metadata_from_filename=) work as in MOD (#117)."""
     import nodmod
@@ -88,7 +88,7 @@ def test_mod_family_takes_the_shared_keywords(cls, tmp_path) -> None:
         song.save(str(path), validate_sample=True)                           # a typo is not ignored
     back = getattr(nodmod, cls)()
     back.load(str(path), metadata_from_filename=True)
-    title = "" if cls == "OKTSong" else "Some Song"                         # OKT stores no title
+    title = "" if cls in ("OKTSong", "SFXSong") else "Some Song"            # OKT and SFX store no title
     assert back.artist == "Some Artist" and back.songname == title
 
 
@@ -97,7 +97,7 @@ def test_load_song_reads_the_file_once(tmp_path, monkeypatch) -> None:
     import builtins
     import nodmod
     for cls in ("MODSong", "XMSong", "S3MSong", "ITSong", "STMSong", "MTMSong", "Composer669Song",
-                "DIGISong", "OKTSong", "STXSong"):
+                "DIGISong", "OKTSong", "STXSong", "SFXSong"):
         song = getattr(nodmod, cls)()
         if not song.patterns:
             song.add_pattern()

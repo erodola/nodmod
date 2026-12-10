@@ -154,13 +154,14 @@ _EFFECT_COMMANDS = {
     '669': 'ABCDEFGHIJKLMNOP',  # I-P are stored but do nothing; the parameter is one hex digit
     'digi': '0123456789ABCDEF',
     'okt': '0123456789ABCDEFGHIJKLMNOPQRSTUV',  # Oktalyzer's command numbers 0-31 in base 32
+    'sfx': '0123456789ABCDEF',  # SoundFX's own commands 1-9; the others are stored but do nothing
 }
 _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
-                      'okt': ''}
+                      'okt': '', 'sfx': ''}
 
 
 # Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
-_FORMAT_ALIASES = {'stx': 'stm'}
+_FORMAT_ALIASES = {'stx': 'stm', 'sfx2': 'sfx'}
 
 
 def _check_format(fmt: str) -> str:
@@ -168,12 +169,12 @@ def _check_format(fmt: str) -> str:
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
         raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', "
-                         "'digi' or 'okt').")
+                         "'digi', 'okt' or 'sfx').")
     return key
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'`` or ``'okt'``).
+    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'`` or ``'sfx'``).
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
     nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
@@ -189,7 +190,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
     raw = effect.strip()
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
-    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt')
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -387,6 +388,13 @@ _OKT_CODES: dict[str, str] = {
     'volume': 'V{:02X}',                  # 0-64 (V00-V40)
 }
 
+# SoundFX: 2x0 is a portamento down by x, 20y up by y (as Ultimate Soundtracker's).
+_SFX_CODES: dict[str, str] = {
+    'arpeggio': '1{:02X}',
+    'portamento_up': '20{:X}',
+    'portamento_down': '2{:X}0',
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -397,6 +405,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     '669': _669_CODES,
     'digi': _DIGI_CODES,
     'okt': _OKT_CODES,
+    'sfx': _SFX_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -416,6 +425,8 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
             'note_slide_up': 'U{:02X}', 'fine_note_slide_down': 'L{:02X}', 'fine_note_slide_up': 'H{:02X}',
             'amiga_filter': 'F{:02X}', 'release': 'R{:02X}', 'volume_slide_down': 'V4{:X}',
             'volume_slide_up': 'V5{:X}', 'fine_volume_slide_down': 'V6{:X}', 'fine_volume_slide_up': 'V7{:X}'},
+    'sfx': {'filter_on': '3{:02X}', 'filter_off': '4{:02X}', 'volume_up': '5{:02X}', 'volume_down': '6{:02X}',
+            'note_slide_down': '7{:02X}', 'note_slide_up': '8{:02X}', 'auto_slide': '9{:02X}'},
 }
 
 
@@ -461,6 +472,8 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
             return None, None
     if key == 'digi' and raw == 'E40':
         return 'stop_sample', 0                   # DigiBooster: stop playing the sample (OpenMPT: a note cut)
+    if key == 'sfx' and cmd == '2' and (arg == 0 or (x and y)):
+        return None, None                         # 200 does nothing; 2xy plays as 2x0 (unnamed: x and y would not write back)
     if key == 'okt' and cmd == 'S' and arg >= 0x20:
         return None, None                         # Oktalyzer ignores speeds of 32 and up
     if key in _FINE_SLIDES_IN_COMMAND and cmd == 'D':
