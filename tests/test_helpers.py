@@ -151,7 +151,7 @@ def compare_xm_songs(a: XMSong, b: XMSong) -> None:
 
 
 def compare_scream_tracker_songs(a, b) -> None:
-    """STM, STX, 669 and PTM (S3M's cells and samples without S3M's header): sequence, cells, samples."""
+    """STM, STX, 669, PTM and FAR (S3M's cells and samples without S3M's header): sequence, cells, samples."""
     name = type(a).__name__
     assert_true(type(a) is type(b), f"{name} class mismatch")
     assert_true(a.pattern_seq == b.pattern_seq, f"{name} pattern_seq mismatch")

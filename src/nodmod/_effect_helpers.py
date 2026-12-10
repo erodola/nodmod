@@ -354,7 +354,7 @@ class _EffectHelpersMixin:
     # 128, 255), XM's is 0-15 (times 16). S3M, STM (and STX, which uses STM's
     # effects) and 669 cells hold only a volume.
     VOLUME_COLUMN_COMMANDS: dict[str, tuple[str, dict[str, int]]] = {
-        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64, 'stm': 64, '669': 15, 'ptm': 64}),
+        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64, 'stm': 64, '669': 15, 'ptm': 64, 'far': 15}),
         'panning': ('p', {'xm': 64, 'it': 64}),
         'volume_slide_up': ('c', {'xm': 15, 'it': 9}),
         'volume_slide_down': ('d', {'xm': 15, 'it': 9}),
@@ -378,7 +378,7 @@ class _EffectHelpersMixin:
         ``'panning'``, ``'volume_slide_up'``), or ``None`` to empty the column. XM and IT
         have the full set (``vibrato_speed`` and the panning slides are XM only,
         ``portamento_up`` / ``_down`` IT only); S3M, STM, STX and PTM only ``'volume'``
-        (0-64), 669 only ``'volume'`` (0-15; a 669 note always keeps one, so it
+        (0-64), 669 and FAR only ``'volume'`` (0-15; a 669 note always keeps one, so it
         cannot be emptied). MOD, MTM, DIGI and OKT have no volume column. Panning
         is 0 (left) to 64 (right); XM stores 16 positions, so it is rounded to a
         multiple of 4 (at most 60).

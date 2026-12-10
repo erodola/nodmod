@@ -8,7 +8,7 @@ import pytest
 
 import wave
 
-from nodmod import (Composer669Song, DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, S3MSong, STMSong,
+from nodmod import (Composer669Song, DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, FARSong, S3MSong, STMSong,
                     STXSong, XMSong, load_song)
 from nodmod.modsong import _ProTrackerSong
 from nodmod.types import S3MSample, XMSample
@@ -282,7 +282,7 @@ def test_s3m_loop_validation_and_sanitizing_follow_s3m_rules() -> None:
 
 
 @pytest.mark.parametrize("cls, s3m_rules", [(STXSong, True), (STMSong, False), (Composer669Song, False),
-                                             (PTMSong, False)])
+                                             (PTMSong, False), (FARSong, False)])
 def test_loop_rules_of_the_formats_sharing_s3m_helpers(cls, s3m_rules: bool) -> None:
     song = cls()
     idx = song.load_sample_from_raw(bytes(100), 1)

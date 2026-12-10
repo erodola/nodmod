@@ -6,10 +6,10 @@ import os
 
 import pytest
 
-from nodmod import Composer669Song, MODSong, MTMSong, PTMSong, S3MSong, STMSong, STXSong
+from nodmod import Composer669Song, FARSong, MODSong, MTMSong, PTMSong, S3MSong, STMSong, STXSong
 
 
-_SAVE_WITH_VALIDATION = [S3MSong, STMSong, STXSong, Composer669Song, PTMSong]
+_SAVE_WITH_VALIDATION = [S3MSong, STMSong, STXSong, Composer669Song, PTMSong, FARSong]
 
 
 def _song_with_bad_loop(cls):

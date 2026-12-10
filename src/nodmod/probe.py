@@ -76,6 +76,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'okt'
     if len(data) >= 48 and data[44:48] == b'PTMF':
         return 'ptm'
+    if data[:4] == b'FAR\xfe':
+        return 'far'
     if _sfx_signature(data) and _stm_header_problem(data) is not None:
         return 'sfx'  # SoundFX: a signature at byte 60 or 124 (OpenMPT tries Scream Tracker 2 first)
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
@@ -118,6 +120,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'sfx'
     if lower.endswith('.ptm'):
         return 'ptm'
+    if lower.endswith('.far'):
+        return 'far'
     return None
 
 
@@ -479,6 +483,22 @@ def _probe_ptm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'ptm', True, 'PTMSong', (), (), metadata)
 
 
+def _probe_far(path: str, data: bytes) -> ProbeResult:
+    from .farsong import _HEADER_SIZE, far_header_problem
+    problem = far_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'far', False, None, (), (f"Not a FAR module: {problem}.",), {})
+    at = _HEADER_SIZE + struct.unpack_from('<H', data, 96)[0]
+    sizes = struct.unpack_from('<256H', data, at + 259)
+    metadata = {
+        'songname': data[4:44].split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' '),
+        'n_channels': 16,
+        'n_orders': data[at + 257],
+        'n_patterns': sum(1 for size in sizes if size),
+    }
+    return ProbeResult(path, 'far', True, 'FARSong', (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -528,6 +548,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_sfx(resolved, data)
     if detected == 'ptm':
         return _probe_ptm(resolved, data)
+    if detected == 'far':
+        return _probe_far(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

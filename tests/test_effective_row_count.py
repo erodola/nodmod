@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import pytest
 
-from nodmod import DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, S3MSong, STMSong, STXSong, XMSong, Composer669Song
+from nodmod import DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, FARSong, S3MSong, STMSong, STXSong, XMSong, Composer669Song
 from nodmod import playback
 
-_ALL = [MODSong, XMSong, MTMSong, DIGISong, OKTSong, S3MSong, STMSong, STXSong, ITSong, Composer669Song, PTMSong]
+_ALL = [MODSong, XMSong, MTMSong, DIGISong, OKTSong, S3MSong, STMSong, STXSong, ITSong, Composer669Song, PTMSong, FARSong]
 _MOD_LIKE = [MODSong, XMSong, DIGISong, PTMSong]  # E6x loops and EEx row delays
 _ST3_LIKE = [S3MSong, ITSong]                    # SBx loops and SEx row delays
 

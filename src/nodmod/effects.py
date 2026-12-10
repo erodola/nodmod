@@ -156,9 +156,10 @@ _EFFECT_COMMANDS = {
     'okt': '0123456789ABCDEFGHIJKLMNOPQRSTUV',  # Oktalyzer's command numbers 0-31 in base 32
     'sfx': '0123456789ABCDEF',  # SoundFX's own commands 1-9; the others are stored but do nothing
     'ptm': '0123456789ABCDEFGHIJKLMN',  # PolyTracker: ProTracker's 0-F, then its own commands 0x10-0x17
+    'far': '0123456789ABCDEF',  # Farandole: a command and one hex digit, written X0Y
 }
 _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
-                      'okt': '', 'sfx': '', 'ptm': 'E'}
+                      'okt': '', 'sfx': '', 'ptm': 'E', 'far': ''}
 
 
 # Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
@@ -170,12 +171,12 @@ def _check_format(fmt: str) -> str:
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
         raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', "
-                         "'digi', 'okt', 'sfx' or 'ptm').")
+                         "'digi', 'okt', 'sfx', 'ptm' or 'far').")
     return key
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'`` or ``'ptm'``).
+    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'`` or ``'far'``).
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
     nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
@@ -191,7 +192,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
     raw = effect.strip()
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
-    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm')
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm', 'far')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -415,6 +416,15 @@ _PTM_CODES: dict[str, str] = {
     'fine_vibrato': 'I{:02X}',
 }
 
+# Farandole Composer: a command and one hex digit (written X0Y). OpenMPT plays 1x / 2x as fine
+# pitch slides (in Hz), Bx as panning and Fx as the speed; the others are named in _EXTRA_NAMES.
+_FAR_CODES: dict[str, str] = {
+    'fine_portamento_up': '10{:X}',
+    'fine_portamento_down': '20{:X}',
+    'panning': 'B0{:X}',                  # 4-bit position (0-255 input >> 4)
+    'speed': 'F0{:X}',                    # 1-15 (F00 does nothing)
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -427,6 +437,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'okt': _OKT_CODES,
     'sfx': _SFX_CODES,
     'ptm': _PTM_CODES,
+    'far': _FAR_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -450,6 +461,10 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
             'note_slide_down': '7{:02X}', 'note_slide_up': '8{:02X}', 'auto_slide': '9{:02X}'},
     'ptm': {'note_slide_up': 'J{:02X}', 'note_slide_down': 'K{:02X}', 'note_slide_up_retrigger': 'L{:02X}',
             'note_slide_down_retrigger': 'M{:02X}', 'reverse_sample_offset': 'N{:02X}'},
+    'far': {'tone_portamento_rows': '30{:X}', 'retrigger_count': '40{:X}', 'vibrato_depth': '50{:X}',
+            'vibrato_speed': '60{:X}', 'volume_slide_up': '70{:X}', 'volume_slide_down': '80{:X}',
+            'sustained_vibrato': '90{:X}', 'volume_portamento': 'A0{:X}', 'note_offset': 'C0{:X}',
+            'fine_tempo_down': 'D0{:X}', 'fine_tempo_up': 'E0{:X}'},
 }
 
 

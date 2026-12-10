@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Farandole Composer modules (`.far`): `FARSong` loads, edits, saves and times them as OpenMPT plays them, and `load_song`, `probe_file` and `detect_format` recognize them (#145). Cells and samples are S3M's, with 16 channels, patterns of 2-256 rows and Farandole's one-digit effects (`decode_effect(..., 'far')`); songs play at a fixed tempo, and channels switched off in the header are muted, effects included. Files save back byte for byte while unchanged.
 - PolyTracker modules (`.ptm`): `PTMSong` loads, edits, saves and times them as OpenMPT plays them, and `load_song`, `probe_file` and `detect_format` recognize them (#144). Cells and samples are S3M's (16-bit samples and ping-pong loops included); effects use ProTracker's letters with S3M-style fine slides plus PolyTracker's own `G`-`N` (`decode_effect(..., 'ptm')`). Files save back byte for byte while unchanged.
 - SoundFX modules (`.sfx`, `.sfx2`; SoundFX 1.x, 2.0 and MultiMedia Sound): `SFXSong` loads, edits, saves and times them as OpenMPT plays them, and `load_song`, `probe_file` and `detect_format` recognize them (#150). Cells and samples are MOD's; effects are SoundFX's own (`decode_effect(..., 'sfx')`), with `'stp'` (stop) and `'brk'` (pattern break) as notes, and the tempo comes from the header's timer value. Files save back byte for byte while unchanged.
 
