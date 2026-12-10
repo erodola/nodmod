@@ -268,3 +268,165 @@ def test_sample_names_and_paths_fit_what_openmpt_reads(tmp_path) -> None:
     song.samples[0].filename = 'p' * 257
     with pytest.raises(ValueError, match="paths 256"):
         song.save(str(tmp_path / 'long.stp'))
+
+
+# v1.1.8 audit (#166) ---------------------------------------------------------------
+
+
+def test_empty_samples_have_no_loop(tmp_path) -> None:
+    song = STPSong()
+    song.set_sample_name(1, 'empty')
+    song.get_sample(3).filename = 'drum.iff'                 # a path alone is kept too
+    path = _write(tmp_path, b'')
+    song.save(path)
+    back = load_song(path)
+    assert (back.get_sample(1).repeat_point, back.get_sample(1).repeat_len) == (0, 0)
+    back.validate_samples()
+    back.save(path, validate_samples=True)
+    assert back.diff(song) == [] and back.get_sample(3).filename == 'drum.iff'
+
+
+def _two_sample_song(tmp_path, version: int = 2) -> STPSong:
+    make = _sample_v2 if version == 2 else _sample_v1
+    samples = [(1, b'\x01\x02\x03\x04', make(1, b'\x01\x02\x03\x04', name=b'unused')),
+               (3, b'\x05\x06\x07\x08\x09\x0a', make(3, b'\x05\x06\x07\x08\x09\x0a', name=b'kick'))]
+    data = _build({0: (4, 4, {(0, 0): (3, 36, 0, 0)})}, version=version, samples=samples)
+    return load_song(_write(tmp_path, data, f'two{version}.stp'))
+
+
+@pytest.mark.parametrize('version', [1, 2])
+def test_moved_and_copied_samples_save_under_their_new_number(tmp_path, version) -> None:
+    song = _two_sample_song(tmp_path, version)
+    assert song.remove_unused_samples() == {3: 1}             # sample 3 moves to slot 1
+    path = _write(tmp_path, b'', 'moved.stp')
+    song.save(path)
+    back = load_song(path)
+    assert back.diff(song) == [] and back.get_sample(1).name == 'kick'
+    assert bytes(back.get_sample(1).waveform) == b'\x05\x06\x07\x08\x09\x0a' and not back.get_sample(3).name
+
+    src = _two_sample_song(tmp_path, version)
+    for dst in (STPSong(), _two_sample_song(tmp_path, 1), _two_sample_song(tmp_path, 2)):   # v1 into v2 and back
+        dst.copy_sample_from(src, 3, 5)
+        dst.save(path)
+        back = load_song(path)
+        assert back.diff(dst) == [] and back.get_sample(5).name == 'kick'
+
+
+def test_removing_patterns_keeps_their_file_order_and_timing(tmp_path) -> None:
+    cells = {0: {}, 1: {(0, 0): (0, 0, 0x0F, 0x62)}, 2: {(3, 0): (0, 0, 0x0F, 0x51)}, 3: {(1, 0): (0, 0, 0x0F, 0x43)}}
+    data = _build({p: (7, 4, cells[p]) for p in range(4)}, orders=(1, 2, 3), frac=1, file_order=[2, 3, 1, 0])
+    song = load_song(_write(tmp_path, data))
+    before = song.get_song_duration()
+    assert song.remove_unused_patterns() == {1: 0, 2: 1, 3: 2}
+    assert song.get_song_duration() == pytest.approx(before)
+    path = _write(tmp_path, b'', 'compact.stp')
+    song.save(path)
+    assert load_song(path).get_song_duration() == pytest.approx(before)
+
+    # an unplayed pattern that sets the fraction stays in the file (unplayable), so the timing holds
+    data = _build({p: (7, 4, cells[p]) for p in range(4)}, orders=(0, 2), frac=1, file_order=[3, 1, 0, 2])
+    song = load_song(_write(tmp_path, data))
+    before = song.get_song_duration()
+    song.remove_unused_patterns()
+    assert len(song.patterns) == 2 and song.get_song_duration() == pytest.approx(before)
+    song.save(path)
+    back = load_song(path)
+    assert back.get_song_duration() == pytest.approx(before) and len(back.patterns) == 2
+
+
+def test_c2_is_not_an_stp_note() -> None:
+    song = STPSong()
+    song.set_note(0, 0, 0, 1, 'C#2')
+    with pytest.raises(ValueError, match="C#2 to B-9"):
+        song.transpose(-1)
+    song.transpose(-1, out_of_range='clamp')
+    assert song.get_note(0, 0, 0).period == 'C#2'
+    with pytest.raises(ValueError, match="C-2"):
+        song.set_note(0, 0, 0, 1, 'C-2')
+
+
+def test_cut_sample_headers_raise_a_clear_error(tmp_path) -> None:
+    song = STPSong()
+    song.load_sample_from_raw([0.1] * 20, 1)
+    path = _write(tmp_path, b'')
+    song.save(path)
+    data = open(path, 'rb').read()
+    for cut in range(204, 240):
+        try:
+            load_song(_write(tmp_path, data[:cut], 'cut.stp'))
+        except (NotImplementedError, ValueError):
+            pass
+
+
+def test_a_cut_sample_keeps_its_stored_length_only_while_last(tmp_path) -> None:
+    samples = [(1, b'\x01\x02\x03\x04', _sample_v2(1, b'\x01\x02\x03\x04', name=b'cut'))]
+    song = load_song(_write(tmp_path, _build({0: (4, 4, {(0, 0): (1, 36, 0, 0)})}, samples=samples)[:-2]))
+    assert len(song.get_sample(1).waveform) == 2 and song.load_warnings
+    song.load_sample_from_raw([0.5] * 10, 2)                  # data now follows the cut sample
+    path = _write(tmp_path, b'', 'after.stp')
+    song.save(path)
+    back = load_song(path)
+    assert back.diff(song) == [] and len(back.get_sample(2).waveform) == len(song.get_sample(2).waveform)
+
+
+def test_speed_and_tempo_predicates() -> None:
+    from nodmod.effects import is_speed_effect, is_tempo_effect
+    assert is_speed_effect('0F62', 'stp') and is_speed_effect('4F06', 'stp')
+    assert not is_speed_effect('0F02', 'stp') and not is_speed_effect('4F20', 'stp')
+    assert is_tempo_effect('F800', 'stp') and is_tempo_effect('4F7D', 'stp')
+    assert not is_tempo_effect('F000', 'stp') and not is_tempo_effect('4F06', 'stp')
+
+
+def test_scale_volume_and_tempo() -> None:
+    song = STPSong()
+    song.load_sample_from_raw([0.5] * 20, 1)
+    song.set_note(0, 0, 0, 1, 'C-5', '0D24')
+    song.set_note(0, 0, 1, 1, 'C-5', '1D40')
+    song.set_note(0, 0, 2, 1, 'C-5', '0C30')
+    song.scale_volume(0.5, sample=1)
+    assert [song.get_note(0, r, 0).effect for r in range(3)] == ['0D12', '1D20', '0C18']
+    with pytest.raises(ValueError, match=r"would become 0\.01 BPM"):
+        song.scale_tempo(1e-4)
+
+
+def test_edits_check_what_the_file_can_store(tmp_path) -> None:
+    song = STPSong()
+    for _ in range(100):
+        song.add_pattern()
+    song.set_sequence([0])
+    for _ in range(27):
+        song.add_pattern()
+    with pytest.raises(ValueError, match="at most 128 patterns"):
+        song.add_pattern()
+
+    v0 = load_song(_write(tmp_path, _build({0: (64, 4, {})}, version=0)))
+    src = STPSong()
+    src.resize_pattern(0, 32)
+    with pytest.raises(ValueError, match="Source pattern 0"):
+        v0.copy_pattern_from(src, 0)
+
+    tuned = STPSong()
+    tuned.load_sample_from_raw([0.1] * 20, 1)
+    tuned.set_sample_finetune(1, 3)
+    v1 = load_song(_write(tmp_path, _build({0: (4, 4, {})}, version=1), 'v1.stp'))
+    v1.load_sample_from_raw([0.2] * 20, 1)
+    with pytest.raises(ValueError, match="finetune"):
+        v1.replace_sample(1, tuned.get_sample(1))
+    v1.replace_sample(1, tuned.get_sample(1), keep_tuning=True)
+    with pytest.raises(ValueError, match="finetune"):
+        v1.copy_sample_from(tuned, 1, 2)
+
+    with pytest.raises(ValueError, match="Invalid tempo"):
+        song.set_default_tempo(1e-320)
+    with pytest.raises(TypeError):
+        song.set_restart_position(False)
+
+
+def test_a_resized_placeholder_pattern_is_saved(tmp_path) -> None:
+    song = load_song(_write(tmp_path, _build({0: (4, 4, {})}, orders=(0, 2))))
+    assert song.patterns[2]._unstored
+    song.resize_pattern(1, 16)                                # order 1 names pattern 2, which the file lacks
+    path = _write(tmp_path, b'', 'placeholder.stp')
+    song.save(path)
+    back = load_song(path)
+    assert back.patterns[2].n_rows == 16 and back.get_song_duration() == pytest.approx(song.get_song_duration())

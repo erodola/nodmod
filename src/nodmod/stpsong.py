@@ -41,6 +41,7 @@ from .modsong import _ProTrackerSong, _INV_PERIOD_TABLE, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
 from .effects import decode_effect
 from .playback import TimingSetup
+from . import scaling as _scaling
 from .song import Song, _InvalidNote, _cut_sample_text, _encode_latin1
 from .types import Note, Pattern, Sample
 
@@ -169,6 +170,21 @@ class STPSample(Sample):
         self.filename = ''
 
 
+class _STPVolumes(_scaling._Volumes):
+    """``scale_volume`` for STP: ``0Cxx`` sets the volume; ``0Dxy`` / ``1Dxy`` slide it (``x`` down, ``y`` up)."""
+
+    SLIDES = frozenset({'volume_slide_down_up', 'fine_volume_slide_down_up'})
+
+    def slides(self, note, factor):
+        if not note.effect:
+            return []
+        info = _scaling._decode(note.effect, self.fmt)
+        if info is None or info.name not in self.SLIDES:
+            return []
+        new = f"{info.command}{_scaling.scale_rate(info.x, factor):X}{_scaling.scale_rate(info.y, factor):X}"
+        return [lambda: setattr(note, 'effect', new)] if new != info.raw else [lambda: None]
+
+
 class STPSong(_ProTrackerSong):
     """A Soundtracker Pro II module (``.stp``). See the module docstring for how it differs from MOD."""
 
@@ -186,6 +202,7 @@ class STPSong(_ProTrackerSong):
     _MAX_PATTERNS = MAX_PATTERNS
     _MAX_ORDERS = 128
     GLOBAL_EFFECTS = frozenset({'07', '08', '0F', '12', '14', '4E6', '4EE', '4F', 'F'})
+    _VOLUMES = _STPVolumes
 
     def __init__(self):
         """Create an empty Soundtracker Pro II module (version 2): 4 channels, one 64-row pattern, speed 6, 125 BPM."""
@@ -278,7 +295,8 @@ class STPSong(_ProTrackerSong):
         """Set the starting tempo (about 6.8-443250 BPM): the CIA timer value becomes ``round(443250 / bpm)``."""
         if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0:
             raise ValueError(f"Invalid tempo {bpm!r} (expected a positive number of BPM).")
-        timer = round(_CIA_FACTOR / bpm)
+        ratio = _CIA_FACTOR / bpm if math.isfinite(bpm) else 0.0
+        timer = round(ratio) if ratio < 0x10000 else 0x10000     # a tiny tempo does not overflow round()
         if not 1 <= timer <= 0xFFFF:
             raise ValueError(f"Invalid tempo {bpm} (Soundtracker Pro II plays {_CIA_FACTOR / 0xFFFF:.2f}-"
                              f"{_CIA_FACTOR} BPM).")
@@ -289,7 +307,7 @@ class STPSong(_ProTrackerSong):
         """``scale_tempo``: the header's timer value and the ``Fxyz`` CIA tempo commands are divided by ``factor``."""
         timer = round(self.timer / factor)
         if not 1 <= timer <= 0xFFFF:
-            errors.append(f"the starting tempo {self.default_tempo} would become {_CIA_FACTOR / factor / self.timer:.2f}"
+            errors.append(f"the starting tempo {self.default_tempo} would become {_CIA_FACTOR * factor / self.timer:.2f}"
                           " BPM (the CIA timer value takes 1-65535)")
         edits = []
         for p_idx, pat in enumerate(self.patterns):
@@ -381,6 +399,8 @@ class STPSong(_ProTrackerSong):
 
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Soundtracker Pro II files store no restart position: only 0 (or None) is accepted."""
+        if isinstance(position, bool):
+            raise TypeError(f"Invalid restart position {position!r} (expected an order-list position, not a bool).")
         if position not in (0, None):
             raise NotImplementedError("Soundtracker Pro II files store no restart position: the song restarts at "
                                       "its first order.")
@@ -436,7 +456,62 @@ class STPSong(_ProTrackerSong):
             del column[n_rows:]
             column.extend(STPNote() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
+        pat._unstored = False                     # a resized placeholder is saved, with its rows
         self._on_mutation()
+
+    def _check_new_pattern(self, new_orders: int = 1) -> None:
+        super()._check_new_pattern(new_orders)
+        if self.version >= 1 and len(self._save_order()) + 1 > _PATTERN_CHUNKS:
+            raise ValueError(f"Soundtracker Pro II files store at most {_PATTERN_CHUNKS} patterns.")
+
+    def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
+        try:
+            self._check_rows(pat.n_rows)
+        except ValueError as exc:
+            raise ValueError(f"Source pattern {src_pattern_idx}: {exc}") from None
+        pat._unstored = False
+
+    def remove_unused_patterns(self) -> dict[int, int]:
+        """See :meth:`Song.remove_unused_patterns`. The patterns keep their order in the file, which
+        fractional speeds depend on; a removed pattern that sets the fraction (``0Fxy``,
+        ``4F00``-``4F1F``) stays in the file under a number no order can name (256 and up), as
+        OpenMPT's loader still reads its fraction, so the song plays the same."""
+        old_patterns, old_order = list(self.patterns), self._save_order()
+        mapping = super().remove_unused_patterns()
+        if len(mapping) == len(old_patterns):
+            return mapping
+        spare = iter(idx for idx in range(256, _MAX_SAMPLE_INDEX)
+                     if idx not in {entry[1] for entry in old_order if entry[0] == 'raw'})
+        chunks = []
+        for entry in old_order:
+            if entry[0] == 'pat' and entry[1] in mapping:
+                chunks.append(('pat', mapping[entry[1]]))
+                continue
+            if entry[0] == 'raw' and entry[1] >= 256:
+                chunks.append(entry)
+                continue
+            if entry[0] == 'raw' and entry[1] in mapping:            # a second copy OpenMPT does not play
+                chunks.append(('raw', mapping[entry[1]], *entry[2:]))
+                continue
+            if entry[0] == 'pat':
+                pat = old_patterns[entry[1]]
+                n_rows, n_ch = pat.n_rows, self._stored_channels(pat)
+                body, scanned = self._encode_pattern(pat, entry[1], n_ch), True
+            else:
+                _, _, n_rows, n_ch, body, scanned = entry
+            if scanned and self._sets_fraction(body, n_rows, n_ch):
+                chunks.append(('raw', next(spare), n_rows, n_ch, body, True))
+        self._chunks = chunks
+        return mapping
+
+    @staticmethod
+    def _sets_fraction(body: bytes, n_rows: int, n_ch: int) -> bool:
+        """Whether stored cells change the speed fraction OpenMPT's loader carries (``0Fxy``, ``4F00``-``4F1F``)."""
+        for at in range(0, n_rows * n_ch * 4, 4):
+            command, param = body[at + 2], body[at + 3]
+            if command == 0x0F or (command == 0x4F and param < 0x20):
+                return True
+        return False
 
     @staticmethod
     def _pattern_is_stored(pat: Pattern) -> bool:
@@ -475,9 +550,13 @@ class STPSong(_ProTrackerSong):
     def set_note(self, sequence_idx: int, channel: int, row: int, sample_idx: int, period: str,
                  effect: str | None = None):
         """Write a note (see :meth:`Song.set_note`): ``C#2`` to ``B-9``, a sample 0-255 and a four-digit effect."""
-        if self._canonical_note(period) == 'C-2':
-            raise ValueError("Invalid STP note 'C-2' (Soundtracker Pro II notes are C#2 to B-9).")
         super().set_note(sequence_idx, channel, row, sample_idx, period, effect)
+
+    def _canonical_note(self, period: str) -> str:
+        note = super()._canonical_note(period)
+        if note == 'C-2':                       # stored note 0 is no note: STP's lowest is C#2
+            raise ValueError("Invalid STP note 'C-2' (Soundtracker Pro II notes are C#2 to B-9).")
+        return note
 
     def _canonical_effect(self, effect: str) -> str:
         """Return an effect as cells store it (``'4f06'`` -> ``'4F06'``; ``'0000'`` is no effect)."""
@@ -533,7 +612,7 @@ class STPSong(_ProTrackerSong):
             note = self._canonical_note(period)
         except (ValueError, TypeError):
             note = ''
-        if not note or note == 'C-2':
+        if not note:
             raise _InvalidNote(f"Invalid note {period!r} for an STPSong sample (expected a note of the format, "
                                "e.g. 'C-5').")
         if note in _INV_PERIOD_TABLE:
@@ -548,6 +627,18 @@ class STPSong(_ProTrackerSong):
         if not isinstance(new, STPSample) and not keep_tuning and getattr(new, 'finetune', 0):
             raise ValueError("Replace with a Soundtracker Pro II sample, a WAV, or keep_tuning=True: other "
                              "formats' finetune values mean something else.")
+        if self.version < 2 and not keep_tuning and getattr(new, 'finetune', 0):
+            raise ValueError(f"The new sample has a finetune; version {self.version} files store none "
+                             "(use keep_tuning=True).")
+
+    def copy_sample_from(self, src: Song, src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
+        """See :meth:`MODSong.copy_sample_from` (version 0 and 1 files refuse a sample with a finetune)."""
+        self._check_same_format(src, 'copy_sample_from')
+        src._check_sample_idx(src_sample_idx, 'source ')
+        if self.version < 2 and src.get_sample(src_sample_idx).finetune:
+            raise ValueError(f"Source sample {src_sample_idx} has a finetune; version {self.version} files "
+                             "store none.")
+        return super().copy_sample_from(src, src_sample_idx, dst_sample_idx)
 
     # Timing --------------------------------------------------------------------------
 
@@ -661,6 +752,8 @@ class STPSong(_ProTrackerSong):
             pos += 2
             size = struct_size
             if self.version == 2:
+                if pos + 4 > len(data):
+                    fail("the sample headers are cut short")
                 size = (struct.unpack_from('>I', data, pos)[0] - 2) & 0xFFFFFFFF
                 pos += 4
             chunk = bytes(data[pos:pos + size])
@@ -773,7 +866,9 @@ class STPSong(_ProTrackerSong):
             smp.waveform = array.array('b', body)
             smp.repeat_point, smp.repeat_len = self._played_loop(len(body), *smp._stp_loop)
             smp._stp_raw = raw
+            smp._stp_layout = self._sample_layout()
             smp._stp_body = body
+            smp._stp_cut = len(body) < length          # the file ends inside it
             smp._stp_fields = self._sample_fields(smp)
         self._tail = bytes(data[pos:])
         if metadata_from_filename:
@@ -800,6 +895,21 @@ class STPSong(_ProTrackerSong):
         for _ in range(pat.n_channels, self.n_channels):
             pat.data.append([STPNote() for _ in range(pat.n_rows)])
         pat.n_channels = self.n_channels
+
+    def _sample_layout(self) -> tuple[int, int | None]:
+        """How this song stores a sample header: its version and, before version 2, the header size."""
+        if self.version == 2:
+            return 2, None
+        return self.version, struct.unpack_from('>H', self._header_raw, 202)[0] if self._header_raw else \
+            _V01_SAMPLE_STRUCT
+
+    def _stored_entry(self, smp: STPSample, idx: int) -> bytes | None:
+        """A sample's loaded header entry, renumbered to ``idx``, or None if this song cannot reuse it
+        (a new sample, or one loaded from a file storing headers another way)."""
+        raw = getattr(smp, '_stp_raw', None)
+        if raw is None or getattr(smp, '_stp_layout', None) != self._sample_layout():
+            return None
+        return struct.pack('>H', idx) + raw[2:]
 
     def _sample_chunk_of(self, raw: bytes) -> bytes:
         """The header chunk inside a stored sample entry (after its number, and its size in version 2)."""
@@ -832,6 +942,8 @@ class STPSong(_ProTrackerSong):
     @staticmethod
     def _played_loop(length: int, loop_start: int, loop_length: int) -> tuple[int, int]:
         """``(repeat_point, repeat_len)`` OpenMPT plays from a stored loop (in bytes), ``(0, 0)`` for none."""
+        if length <= 0:
+            return 0, 0
         start, end = loop_start, loop_start + loop_length
         if start >= length:
             start = length - 1
@@ -849,9 +961,10 @@ class STPSong(_ProTrackerSong):
 
     def _sample_entry(self, smp: STPSample, idx: int) -> tuple[bytes, bytes]:
         """``(stored header entry, data)`` of one sample: the loaded bytes while nothing changed."""
-        raw = getattr(smp, '_stp_raw', None)
-        if raw is not None and getattr(smp, '_stp_fields', None) == self._sample_fields(smp):
-            return raw, smp._stp_body
+        raw = self._stored_entry(smp, idx)
+        if raw is not None and getattr(smp, '_stp_fields', None) == self._sample_fields(smp) and (
+                not getattr(smp, '_stp_cut', False) or self._is_last_data(idx)):
+            return raw, smp._stp_body     # a cut sample's stored length holds only while no data follows
         body = bytes(array.array('b', smp.waveform))
         if len(body) > self.MAX_SAMPLE_BYTES:
             raise ValueError(f"Sample {idx} is {len(body)} bytes long (at most {self.MAX_SAMPLE_BYTES}).")
@@ -895,7 +1008,8 @@ class STPSong(_ProTrackerSong):
             if chunk and old.name == smp.name and old.filename == smp.filename:
                 front = chunk[:at]
             else:
-                flags = bytes([chunk[_read_c_string(chunk, 0, 257)[1]]]) if chunk else b'\x00'
+                flag_at = _read_c_string(chunk, 0, 257)[1]
+                flags = chunk[flag_at:flag_at + 1] or b'\x00'
                 front = path + b'\x00' + flags + name + b'\x00'
                 front += b'\x00' * (len(front) % 2)
             rest = chunk[at + _SAMPLE_HEADER_SIZE:] if at is not None else b''
@@ -1006,9 +1120,13 @@ class STPSong(_ProTrackerSong):
                 patterns += struct.pack('>H', _END)    # OpenMPT reads no end marker after the 128th
 
         entries = []
-        indices = list(self._sample_order)
+        # Loaded entries keep their place while their slot still holds them (samples moved or emptied
+        # by an edit leave it); slots with something to store follow, by number.
+        indices = [idx for idx in self._sample_order if idx in self._extra_samples
+                   or self._stored_entry(self.samples[idx - 1], idx) is not None
+                   or self._sample_has_content(self.samples[idx - 1])]
         indices += [idx for idx in range(1, self.SAMPLES + 1) if idx not in indices
-                    and (len(self.samples[idx - 1].waveform) or self.samples[idx - 1].name)]
+                    and self._sample_has_content(self.samples[idx - 1])]
         bodies = {}
         for idx in indices:
             if idx in self._extra_samples:
@@ -1028,6 +1146,15 @@ class STPSong(_ProTrackerSong):
             handle.write(out)
         if verbose:
             print('done.')
+
+    def _is_last_data(self, idx: int) -> bool:
+        """Whether no sample after ``idx`` stores data (the file's data are in sample order)."""
+        return not any(len(smp.waveform) for smp in self.samples[idx:]) and \
+            not any(body for _, body in self._extra_samples.values())
+
+    @staticmethod
+    def _sample_has_content(smp: STPSample) -> bool:
+        return bool(len(smp.waveform) or smp.name or smp.filename)
 
     def _new_header(self) -> bytes:
         header = bytearray(_HEADER_SIZE)
