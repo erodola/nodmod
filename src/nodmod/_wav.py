@@ -1,4 +1,4 @@
-"""WAV reading, writing and conversion for MOD and XM sample I/O, with no third-party packages (#96).
+"""WAV reading, writing and conversion for sample I/O in every format, with no third-party packages (#96).
 
 nodmod used pydub (and through it ``audioop``) for these steps. This module
 reproduces the exact integer arithmetic of the calls it made, so samples

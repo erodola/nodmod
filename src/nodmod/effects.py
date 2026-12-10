@@ -169,7 +169,7 @@ def _check_format(fmt: str) -> str:
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'`` or ``'it'``).
+    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'`` or ``'okt'``).
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
     nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
@@ -494,7 +494,7 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
     ``speed << 4 | depth`` for vibrato). Pattern breaks take the target row and
     are converted to decimal digits where the format requires it.
 
-    :param fmt: Format name: ``'mod'``, ``'xm'``, ``'s3m'`` or ``'it'``.
+    :param fmt: Format name: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'`` or ``'okt'``.
     :param name: Effect name, a key of ``EFFECT_CODES[fmt]`` or a name ``decode_effect`` gives.
     :param value: Effect parameter.
     :raises NotImplementedError: If the format has no such effect.

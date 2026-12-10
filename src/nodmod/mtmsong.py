@@ -233,11 +233,15 @@ class MTMSong(_ProTrackerSong):
             pat.n_rows = n_rows
         self._on_mutation()
 
-    def resize_pattern(self, pattern: int, n_rows: int) -> None:
-        """MTM patterns all have the same length: refused unless ``n_rows`` is it (see :meth:`set_rows_per_pattern`)."""
+    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
+        """MTM patterns all have the same length: refused unless ``n_rows`` is it (see :meth:`set_rows_per_pattern`).
+
+        The sequence position is checked even when the row count matches, as in every other format.
+        """
         if n_rows != self.rows_per_pattern:
             raise ValueError(f"MTM patterns all have {self.rows_per_pattern} rows; "
                              "use set_rows_per_pattern to change them all.")
+        self._get_sequence_pattern(sequence_idx)
 
     # Timing --------------------------------------------------------------------
 

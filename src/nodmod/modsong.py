@@ -208,7 +208,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :param fname: The complete file path to the .wav file.
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
         :return: A tuple (int, Sample) containing:
-                 - the index of the added sample, from 1 to 31
+                 - the index of the added sample, 1 to ``SAMPLES``
                  - the corresponding sample object
         """
         if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
@@ -257,7 +257,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
         :param input_sr: The sample rate of the input raw samples (default: the ``C-5`` rate above).
         :return: A tuple (int, Sample) containing:
-                 - the index of the added sample, from 1 to 31
+                 - the index of the added sample, 1 to ``SAMPLES``
                  - the corresponding sample object
         """
         if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
@@ -410,7 +410,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         Duration depends on the effective playback rate, so the same waveform can
         produce a different result for a different reference note or finetune.
 
-        :param sample_idx: The sample index to query, 1 to 31.
+        :param sample_idx: The sample index to query, 1 to ``SAMPLES``.
         :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :return: The sample duration in seconds.
         :raises ValueError: The sample is empty, or ``period`` is not a note of the
@@ -437,7 +437,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         by the MOD finetune and the chosen reference pitch. ``force_sample_rate``
         can be used to resample the exported audio to a fixed output rate instead.
 
-        :param sample_idx: The sample index to save, 1 to 31.
+        :param sample_idx: The sample index to save, 1 to ``SAMPLES``.
         :param fname: The complete file path to the output .wav file.
         :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :param force_sample_rate: Optional output WAV rate to resample to.
@@ -488,12 +488,14 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     -------------------------------------
     '''
 
-    def resize_pattern(self, pattern: int, n_rows: int) -> None:
+    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """
-        MOD patterns have a fixed length of 64 rows; resizing is not supported.
+        ProTracker patterns have a fixed length of 64 rows; resizing is not
+        supported. The sequence position is still checked, as in every other format.
         """
         if n_rows != self.ROWS:
             raise ValueError(f"{self._FORMAT_NAME} patterns have fixed 64 rows (got {n_rows}).")
+        self._get_sequence_pattern(sequence_idx)
 
 
     def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
@@ -626,9 +628,9 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
 
     def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note:
-        """Return the stored raw MOD note cell without sample-memory resolution.
+        """Return the stored raw note cell without sample-memory resolution.
 
-        Raw sample values are the exact MOD cell sample nibble (`00..31`).
+        Raw sample values are the exact cell number (ProTracker stores `00..31`).
         Use this accessor when byte-level fidelity is required.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
