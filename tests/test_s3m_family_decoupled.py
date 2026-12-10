@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from nodmod import Composer669Song, S3MSong, STMSong, STXSong
+from nodmod import Composer669Song, PTMSong, S3MSong, STMSong, STXSong
 from nodmod.s3msong import _ScreamTrackerSong
 
 # S3M's own: its 32-slot channel table and header fields.
@@ -32,7 +32,7 @@ def test_stx_is_not_an_stm_and_has_no_stm_header() -> None:
     assert song.sample_type == 1 and song.copy().diff(song) == []
 
 
-@pytest.mark.parametrize("cls", [STMSong, STXSong, Composer669Song])
+@pytest.mark.parametrize("cls", [STMSong, STXSong, Composer669Song, PTMSong])
 def test_mute_stays_in_memory(cls) -> None:
     song = cls()
     song.set_channel_enabled(1, False)

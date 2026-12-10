@@ -155,9 +155,10 @@ _EFFECT_COMMANDS = {
     'digi': '0123456789ABCDEF',
     'okt': '0123456789ABCDEFGHIJKLMNOPQRSTUV',  # Oktalyzer's command numbers 0-31 in base 32
     'sfx': '0123456789ABCDEF',  # SoundFX's own commands 1-9; the others are stored but do nothing
+    'ptm': '0123456789ABCDEFGHIJKLMN',  # PolyTracker: ProTracker's 0-F, then its own commands 0x10-0x17
 }
 _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
-                      'okt': '', 'sfx': ''}
+                      'okt': '', 'sfx': '', 'ptm': 'E'}
 
 
 # Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
@@ -169,12 +170,12 @@ def _check_format(fmt: str) -> str:
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
         raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', "
-                         "'digi', 'okt' or 'sfx').")
+                         "'digi', 'okt', 'sfx' or 'ptm').")
     return key
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'`` or ``'sfx'``).
+    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'`` or ``'ptm'``).
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
     nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
@@ -190,7 +191,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
     raw = effect.strip()
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
-    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx')
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -395,6 +396,25 @@ _SFX_CODES: dict[str, str] = {
     'portamento_down': '2{:X}0',
 }
 
+# PolyTracker: ProTracker's letters, but portamento and volume slides work as in S3M (fine
+# slides are values of the slide command), 8xx panning plays oddly (E8x is the named one),
+# and commands 0x10-0x17 are PolyTracker's own (G-N).
+_PTM_CODES: dict[str, str] = {
+    **{name: code for name, code in _MOD_CODES.items()
+       if name not in ('panning', 'fine_portamento_up', 'fine_portamento_down', 'fine_volume_slide_up',
+                       'fine_volume_slide_down')},
+    'fine_portamento_up': '1F{:X}',
+    'fine_portamento_down': '2F{:X}',
+    'extra_fine_portamento_up': '1E{:X}',
+    'extra_fine_portamento_down': '2E{:X}',
+    'fine_volume_slide_up': 'A{:X}F',
+    'fine_volume_slide_down': 'AF{:X}',
+    'panning': 'E8{:X}',                  # 4-bit position (0-255 input >> 4)
+    'global_volume': 'G{:02X}',           # 0-64
+    'retrigger_volume_slide': 'H{:02X}',  # x = volume change, y = interval
+    'fine_vibrato': 'I{:02X}',
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -406,6 +426,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'digi': _DIGI_CODES,
     'okt': _OKT_CODES,
     'sfx': _SFX_CODES,
+    'ptm': _PTM_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -427,6 +448,8 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
             'volume_slide_up': 'V5{:X}', 'fine_volume_slide_down': 'V6{:X}', 'fine_volume_slide_up': 'V7{:X}'},
     'sfx': {'filter_on': '3{:02X}', 'filter_off': '4{:02X}', 'volume_up': '5{:02X}', 'volume_down': '6{:02X}',
             'note_slide_down': '7{:02X}', 'note_slide_up': '8{:02X}', 'auto_slide': '9{:02X}'},
+    'ptm': {'note_slide_up': 'J{:02X}', 'note_slide_down': 'K{:02X}', 'note_slide_up_retrigger': 'L{:02X}',
+            'note_slide_down_retrigger': 'M{:02X}', 'reverse_sample_offset': 'N{:02X}'},
 }
 
 
@@ -476,11 +499,11 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         return None, None                         # 200 does nothing; 2xy plays as 2x0 (unnamed: x and y would not write back)
     if key == 'okt' and cmd == 'S' and arg >= 0x20:
         return None, None                         # Oktalyzer ignores speeds of 32 and up
-    if key in _FINE_SLIDES_IN_COMMAND and cmd == 'D':
+    if key in _FINE_SLIDES_IN_COMMAND and cmd == EFFECT_CODES[key]['volume_slide'][0]:
         if y == 0xF and x:
-            return 'fine_volume_slide_up', x      # DxF (DFF too)
+            return 'fine_volume_slide_up', x      # DxF (DFF too; PTM AxF)
         if x == 0xF and y:
-            return 'fine_volume_slide_down', y    # DFy
+            return 'fine_volume_slide_down', y    # DFy (PTM AFy)
         return 'volume_slide', arg                # D0F and DF0 are normal slides by 15
     if key in ('s3m', 'it') and cmd == 'S' and x == 9:
         if y in (0, 1):
@@ -498,7 +521,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
 
 
 # Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
-_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi'})
+_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi', 'ptm'})
 
 
 # How errors name effects whose table name is not the helper's name.

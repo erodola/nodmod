@@ -15,6 +15,7 @@ from .composer669song import Composer669Song
 from .digisong import DIGISong
 from .oktsong import OKTSong
 from .sfxsong import SFXSong
+from .ptmsong import PTMSong
 from .xmsong import XMSong
 
 __all__ = ["load_song"]
@@ -57,6 +58,8 @@ def load_song(path: str, *, verbose: bool = False):
         song = OKTSong()
     elif detected == "sfx":
         song = SFXSong()
+    elif detected == "ptm":
+        song = PTMSong()
     else:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
 

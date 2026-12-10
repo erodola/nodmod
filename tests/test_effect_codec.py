@@ -135,7 +135,7 @@ def test_format_names_as_decode_effect_takes_them() -> None:
     with pytest.raises(NotImplementedError, match="in STX files"):
         format_named_effect('stx', 'tempo', 125)
     with pytest.raises(ValueError, match="Unknown format"):
-        format_named_effect('ptm', 'vibrato', 0)
+        format_named_effect('abc', 'vibrato', 0)
 
 
 def test_values_must_fit_the_effect() -> None:

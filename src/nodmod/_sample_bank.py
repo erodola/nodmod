@@ -61,7 +61,7 @@ class _SampleBankMixin:
         """Return the sample in a slot (1-based; empty slots included).
 
         :param sample_idx: The 1-based sample index (1 to the format's slot count, e.g. 31 in MOD, 99 in S3M).
-        :return: The sample object (an :class:`S3MSample` in S3M, STM, STX and 669).
+        :return: The sample object (an :class:`S3MSample` in S3M, STM, STX, 669 and PTM).
         """
         self._check_sample_idx(sample_idx)
         return self.samples[sample_idx - 1]

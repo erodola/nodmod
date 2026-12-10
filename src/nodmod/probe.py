@@ -74,6 +74,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'digi'
     if data[:8] == b'OKTASONG':
         return 'okt'
+    if len(data) >= 48 and data[44:48] == b'PTMF':
+        return 'ptm'
     if _sfx_signature(data) and _stm_header_problem(data) is not None:
         return 'sfx'  # SoundFX: a signature at byte 60 or 124 (OpenMPT tries Scream Tracker 2 first)
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
@@ -114,6 +116,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'okt'
     if lower.endswith(('.sfx', '.sfx2', '.mms')):
         return 'sfx'
+    if lower.endswith('.ptm'):
+        return 'ptm'
     return None
 
 
@@ -459,6 +463,22 @@ def _probe_sfx(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'sfx', True, 'SFXSong', (), (), metadata)
 
 
+def _probe_ptm(path: str, data: bytes) -> ProbeResult:
+    from .ptmsong import ptm_header_problem
+    problem = ptm_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'ptm', False, None, (), (f"Not a PTM module: {problem}.",), {})
+    n_orders, n_samples, n_patterns, n_channels = struct.unpack_from('<4H', data, 32)
+    metadata = {
+        'songname': data[:28].split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' '),
+        'n_samples': n_samples,
+        'n_channels': n_channels,
+        'n_orders': n_orders,
+        'n_patterns': n_patterns,
+    }
+    return ProbeResult(path, 'ptm', True, 'PTMSong', (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -506,6 +526,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_okt(resolved, data)
     if detected == 'sfx':
         return _probe_sfx(resolved, data)
+    if detected == 'ptm':
+        return _probe_ptm(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

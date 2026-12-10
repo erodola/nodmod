@@ -1916,7 +1916,7 @@ class Song(_EffectHelpersMixin, ABC):
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
         """Mute (``False``) or unmute a channel, keeping its notes.
 
-        MOD, XM, MTM, DIGI, OKT, STM, STX and 669 files have nowhere to store
+        MOD, XM, MTM, DIGI, OKT, SFX, STM, STX, 669 and PTM files have nowhere to store
         a mute, so there it lives in memory only: :meth:`render` leaves the channel's notes out (keeping its
         speed, tempo and jump effects, as a tracker's mute does), while
         :meth:`save`, the timing and the analysis calls still see every note.

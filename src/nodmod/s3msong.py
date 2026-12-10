@@ -39,10 +39,10 @@ def _flip_sign(raw: bytes, is_16bit: bool) -> bytes:
 _UNPARSED = object()  # cache-miss marker
 
 class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
-    """Scream Tracker cells, effects and samples: what S3M, STM, STX and 669 share (internal).
+    """Scream Tracker cells, effects and samples: what S3M, STM, STX, 669 and PTM share (internal).
 
     Not a format: S3MSong adds S3M's channel table, header and file layout; STMSong,
-    STXSong and Composer669Song their own.
+    STXSong, Composer669Song and PTMSong their own.
     """
 
     _FORMAT_NAME = 'S3M'   # in error messages
