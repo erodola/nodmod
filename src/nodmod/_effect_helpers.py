@@ -188,6 +188,9 @@ class _EffectHelpersMixin:
                              f"column has no exact equivalent of {new}.")
         self.set_volume_column(sequence_idx, channel, row, *equivalent)
 
+    def _check_volume_can_be_emptied(self, note) -> None:
+        """Raise ValueError if this cell must keep a volume (669 notes do)."""
+
     def _supports_effect(self, name: str) -> bool:
         """Return True if this format has the named effect."""
         return name in EFFECT_CODES.get(self._effect_format, {})
@@ -330,9 +333,10 @@ class _EffectHelpersMixin:
     # Volume-column commands: name -> (letter, {format: largest value}). The value
     # is what the column stores: slides and vibrato are 0-15 in XM and 0-9 in IT;
     # IT's tone portamento 0-9 picks a speed from a table (1, 4, 8, 16, 32, 64, 96,
-    # 128, 255), XM's is 0-15 (times 16).
+    # 128, 255), XM's is 0-15 (times 16). S3M, STM (and STX, which uses STM's
+    # effects) and 669 cells hold only a volume.
     VOLUME_COLUMN_COMMANDS: dict[str, tuple[str, dict[str, int]]] = {
-        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64}),
+        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64, 'stm': 64, '669': 15}),
         'panning': ('p', {'xm': 64, 'it': 64}),
         'volume_slide_up': ('c', {'xm': 15, 'it': 9}),
         'volume_slide_down': ('d', {'xm': 15, 'it': 9}),
@@ -355,19 +359,23 @@ class _EffectHelpersMixin:
         ``command`` is a name from ``VOLUME_COLUMN_COMMANDS`` (e.g. ``'vibrato_depth'``,
         ``'panning'``, ``'volume_slide_up'``), or ``None`` to empty the column. XM and IT
         have the full set (``vibrato_speed`` and the panning slides are XM only,
-        ``portamento_up`` / ``_down`` IT only); S3M only ``'volume'``; MOD has no
-        volume column. Panning is 0 (left) to 64 (right); XM stores 16 positions,
-        so it is rounded to a multiple of 4 (at most 60).
+        ``portamento_up`` / ``_down`` IT only); S3M, STM and STX only ``'volume'``
+        (0-64), 669 only ``'volume'`` (0-15; a 669 note always keeps one, so it
+        cannot be emptied). MOD, MTM, DIGI and OKT have no volume column. Panning
+        is 0 (left) to 64 (right); XM stores 16 positions, so it is rounded to a
+        multiple of 4 (at most 60).
         """
         fmt = self._effect_format
+        name = self.file_extension.upper()
         note = self.get_note_raw(sequence_idx, row, channel)
         if command is None:
             if hasattr(note, 'vol_cmd'):
                 note.vol_cmd, note.vol_val = '', -1
             elif hasattr(note, 'volume'):
+                self._check_volume_can_be_emptied(note)
                 note.volume = -1
             else:
-                raise NotImplementedError(f"{fmt.upper()} cells have no volume column.")
+                raise NotImplementedError(f"{name} cells have no volume column.")
             self._on_mutation()
             return
         if command not in self.VOLUME_COLUMN_COMMANDS:
@@ -375,11 +383,12 @@ class _EffectHelpersMixin:
                              f"(expected one of {sorted(self.VOLUME_COLUMN_COMMANDS)}).")
         letter, limits = self.VOLUME_COLUMN_COMMANDS[command]
         if fmt not in limits:
-            have = sorted(name for name, (_, lim) in self.VOLUME_COLUMN_COMMANDS.items() if fmt in lim)
-            raise NotImplementedError(f"The {fmt.upper()} volume column has no {command!r} "
-                                      f"({'it has ' + ', '.join(have) if have else 'MOD has no volume column'}).")
+            have = sorted(cmd for cmd, (_, lim) in self.VOLUME_COLUMN_COMMANDS.items() if fmt in lim)
+            if not have:
+                raise NotImplementedError(f"{name} cells have no volume column.")
+            raise NotImplementedError(f"The {name} volume column has no {command!r} (it has {', '.join(have)}).")
         self._check_range(f"{command} value", value, 0, limits[fmt])
-        if fmt == 's3m':
+        if not hasattr(note, 'vol_cmd'):     # a volume-only column (S3M, STM, STX, 669)
             note.volume = value
         else:
             if fmt == 'xm' and letter == 'p':

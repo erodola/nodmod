@@ -353,6 +353,10 @@ class Composer669Song(_ScreamTrackerSong):
             volume = 15
         super().set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
 
+    def _check_volume_can_be_emptied(self, note) -> None:
+        if note.period:
+            raise ValueError("A 669 note always has a volume (0-15); set another one, or clear the note.")
+
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the volume, 0-15, of the cell (with its note, or alone)."""
