@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import pytest
 
-from nodmod import DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, FARSong, S3MSong, STMSong, STXSong, XMSong, Composer669Song
+from nodmod import DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, FARSong, STPSong, S3MSong, STMSong, STXSong, XMSong, Composer669Song
 from nodmod import playback
 
-_ALL = [MODSong, XMSong, MTMSong, DIGISong, OKTSong, S3MSong, STMSong, STXSong, ITSong, Composer669Song, PTMSong, FARSong]
+_ALL = [MODSong, XMSong, MTMSong, DIGISong, OKTSong, S3MSong, STMSong, STXSong, ITSong, Composer669Song, PTMSong, FARSong, STPSong]
 _MOD_LIKE = [MODSong, XMSong, DIGISong, PTMSong]  # E6x loops and EEx row delays
 _ST3_LIKE = [S3MSong, ITSong]                    # SBx loops and SEx row delays
 
@@ -73,3 +73,18 @@ def test_matches_playback(cls) -> None:
         played.append(row.row)
     assert played == list(range(0, 6)) + list(range(2, 31))
     assert song.get_effective_row_count(0) == len(played)
+
+
+@pytest.mark.parametrize("cls, ends", [(DIGISong, True), (STPSong, True), (MODSong, False), (PTMSong, False)],
+                         ids=lambda v: getattr(v, '__name__', str(v)))
+def test_leaving_the_pattern_ends_a_running_loop(cls, ends: bool) -> None:
+    """OpenMPT ends running pattern loops on a jump to another order in DIGI and STP, not in MOD or PTM."""
+    brk, loop = ('1205', '4E61') if cls is STPSong else ('D05', 'E61')
+    song = cls()
+    song.add_pattern()
+    song.set_effect(0, 0, 0, brk)                 # order 0 breaks to order 1 row 5 ...
+    song.set_effect(1, 0, 8, brk)                 # ... which breaks past the end: order 0 row 5
+    song.set_effect(0, 1, 12, loop)               # loops back to row 0 and its break: still running?
+    rows = [(r.sequence_idx, r.row) for r in song.iter_playback_rows()]
+    # a reset loop starts over at row 12 forever, so the song stops at the first repeat
+    assert (rows[13:14] == [(0, 0)] and len(rows) == 14) == ends

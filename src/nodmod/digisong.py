@@ -141,7 +141,8 @@ class DIGISong(_ProTrackerSong):
             return out
 
         return TimingSetup(family='mtm', orders=list(self.pattern_seq), patterns=patterns,
-                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
+                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0,
+                           reset_loops_on_jump=True)
 
     # Loading -------------------------------------------------------------------
 

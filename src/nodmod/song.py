@@ -23,7 +23,7 @@ from .effects import _unnamed_effect_command, decode_effect
 from . import effects as _effects
 from . import playback as _playback
 from .playback import TimingSetup, simulate
-from .types import Note, Sample
+from .types import Sample
 from .pcm import _integer_width, as_pcm, pcm_to_floats
 from . import scaling as _scaling
 from . import _diff
@@ -1268,7 +1268,7 @@ class Song(_EffectHelpersMixin, ABC):
         elif effect == '':
             effect = self._preserved_effect(cur_note.effect)  # keep only global effects
 
-        pat.data[channel][row] = Note(sample_idx, period, effect)
+        pat.data[channel][row] = type(cur_note)(sample_idx, period, effect)
         self._on_mutation()
 
     def clear_note(self, sequence_idx: int, channel: int, row: int):

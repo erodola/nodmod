@@ -78,6 +78,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'ptm'
     if data[:4] == b'FAR\xfe':
         return 'far'
+    if data[:4] == b'STP3':
+        return 'stp'
     if _sfx_signature(data) and _stm_header_problem(data) is not None:
         return 'sfx'  # SoundFX: a signature at byte 60 or 124 (OpenMPT tries Scream Tracker 2 first)
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
@@ -122,6 +124,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'ptm'
     if lower.endswith('.far'):
         return 'far'
+    if lower.endswith('.stp'):
+        return 'stp'
     return None
 
 
@@ -499,6 +503,19 @@ def _probe_far(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'far', True, 'FARSong', (), (), metadata)
 
 
+def _probe_stp(path: str, data: bytes) -> ProbeResult:
+    from .stpsong import STPSong, stp_header_problem
+    problem = stp_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'stp', False, None, (), (f"Not a Soundtracker Pro II module: {problem}.",), {})
+    metadata = {
+        'version': struct.unpack_from('>H', data, 4)[0],
+        'n_orders': data[6],
+        'n_samples': struct.unpack_from('>H', data, 200)[0],
+    }
+    return ProbeResult(path, 'stp', True, STPSong.__name__, (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -550,6 +567,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_ptm(resolved, data)
     if detected == 'far':
         return _probe_far(resolved, data)
+    if detected == 'stp':
+        return _probe_stp(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

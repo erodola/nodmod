@@ -104,7 +104,7 @@ if __name__ == "__main__":
     print("OK: test_probe_api.py")
 
 
-@pytest.mark.parametrize('cls', ['MTMSong', 'DIGISong', 'OKTSong', 'STXSong', 'SFXSong', 'PTMSong', 'FARSong'])
+@pytest.mark.parametrize('cls', ['MTMSong', 'DIGISong', 'OKTSong', 'STXSong', 'SFXSong', 'PTMSong', 'FARSong', 'STPSong'])
 def test_mod_tag_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
     """A MOD tag at byte 1080 (in a sample name or sample data) does not hide a signature at the start (#114)."""
     import nodmod

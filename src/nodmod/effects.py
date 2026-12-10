@@ -157,9 +157,10 @@ _EFFECT_COMMANDS = {
     'sfx': '0123456789ABCDEF',  # SoundFX's own commands 1-9; the others are stored but do nothing
     'ptm': '0123456789ABCDEFGHIJKLMN',  # PolyTracker: ProTracker's 0-F, then its own commands 0x10-0x17
     'far': '0123456789ABCDEF',  # Farandole: a command and one hex digit, written X0Y
+    'stp': '0123456789ABCDEF',  # Soundtracker Pro II: a command byte and a parameter byte, four hex digits
 }
 _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
-                      'okt': '', 'sfx': '', 'ptm': 'E', 'far': ''}
+                      'okt': '', 'sfx': '', 'ptm': 'E', 'far': '', 'stp': ('4E',)}
 
 
 # Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
@@ -171,12 +172,17 @@ def _check_format(fmt: str) -> str:
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
         raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', "
-                         "'digi', 'okt', 'sfx', 'ptm' or 'far').")
+                         "'digi', 'okt', 'sfx', 'ptm', 'far' or 'stp').")
     return key
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode a three-character effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'`` or ``'far'``).
+    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'`` or ``'stp'``).
+
+    Effects are a command character and two hex digits, except in Soundtracker
+    Pro II (``'stp'``): four hex digits, a command byte and a parameter byte
+    (``'4F06'``; ``command`` is ``'4F'``). There ``Fxyz`` sets a 12-bit CIA tempo
+    (``command`` ``'F'`` followed by its first digit).
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
     nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
@@ -190,6 +196,8 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
     if not isinstance(effect, str):
         raise TypeError(f"Invalid effect type {type(effect).__name__} (expected str).")
     raw = effect.strip()
+    if key == 'stp':
+        return _decode_stp_effect(effect, raw)
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
     unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm', 'far')
@@ -214,6 +222,20 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
         name=name,
         value=value,
     )
+
+
+def _decode_stp_effect(effect: str, raw: str) -> EffectInfo:
+    """``decode_effect`` for Soundtracker Pro II: a command byte and a parameter byte, as four hex digits."""
+    text = raw.upper()
+    if len(text) != 4 or any(c not in '0123456789ABCDEF' for c in text):
+        raise ValueError(f"Invalid STP effect {effect!r} (expected four hex digits: a command byte and a "
+                         "parameter byte, e.g. '4F06').")
+    cmd, arg = text[:2], int(text[2:], 16)
+    x, y = split_xy(arg)
+    is_extended = cmd in _EXTENDED_COMMANDS['stp']
+    name, value = _effect_meaning(text, 'stp')
+    return EffectInfo(raw=text, command=cmd, arg=arg, x=x, y=y, is_extended=is_extended,
+                      extended_cmd=f"{cmd}{x:X}" if is_extended else None, name=name, value=value)
 
 
 def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
@@ -425,6 +447,30 @@ _FAR_CODES: dict[str, str] = {
     'speed': 'F0{:X}',                    # 1-15 (F00 does nothing)
 }
 
+# Soundtracker Pro II: a command byte and a parameter byte. The helpers write the commands that
+# OpenMPT plays as ProTracker's; STP's own (auto slides, loop sequences, ...) are named in _EXTRA_NAMES.
+_STP_CODES: dict[str, str] = {
+    'arpeggio': '00{:02X}',
+    'portamento_up': '01{:02X}',
+    'portamento_down': '02{:02X}',
+    'global_volume': '07{:02X}',          # 0-64
+    'fine_portamento_up': '09{:02X}',     # 0-15
+    'fine_portamento_down': '0A{:02X}',
+    'volume': '0C{:02X}',                 # 0-64
+    'vibrato': '10{:02X}',                # STP's auto vibrato
+    'tremolo': '11{:02X}',                # STP's auto tremolo
+    'pattern_break': '12{:02X}',          # row in hex
+    'tone_portamento': '13{:02X}',        # STP's auto tone portamento
+    'position_jump': '14{:02X}',
+    'note_delay': '21{:02X}',             # 0-15
+    'retrigger': '22{:02X}',              # 0-15
+    'sample_offset': '49{:02X}',          # ProTracker's 9xx
+    'pattern_loop': '4E6{:X}',            # ProTracker's E6x
+    'pattern_delay': '4EE{:X}',           # ProTracker's EEx
+    'speed': '4F{:02X}',                  # 1-31 (ProTracker's Fxx)
+    'tempo': '4F{:02X}',                  # 32-255
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -438,6 +484,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'sfx': _SFX_CODES,
     'ptm': _PTM_CODES,
     'far': _FAR_CODES,
+    'stp': _STP_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -465,7 +512,21 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
             'vibrato_speed': '60{:X}', 'volume_slide_up': '70{:X}', 'volume_slide_down': '80{:X}',
             'sustained_vibrato': '90{:X}', 'volume_portamento': 'A0{:X}', 'note_offset': 'C0{:X}',
             'fine_tempo_down': 'D0{:X}', 'fine_tempo_up': 'E0{:X}'},
+    # STP slides store the down step in the high nibble and the up step in the low one (they add up).
+    'stp': {'auto_fine_portamento_up': '03{:02X}', 'auto_fine_portamento_down': '04{:02X}',
+            'auto_portamento_up': '05{:02X}', 'auto_portamento_down': '06{:02X}',
+            'auto_global_fine_volume_slide': '08{:02X}', 'auto_fine_volume_slide': '0B{:02X}',
+            'volume_slide_down_up': '0D{:02X}', 'amiga_filter': '0E{:02X}', 'fractional_speed': '0F{:02X}',
+            'start_loop_sequence': '16{:02X}', 'play_loop': '17{:02X}', 'play_loop_sequence_once': '18{:02X}',
+            'play_loop_once': '19{:02X}', 'fine_volume_slide_down_up': '1D{:02X}', 'delayed_fade': '20{:02X}',
+            'cia_tempo': 'F{:03X}'},
 }
+
+
+def _template_digits(template: str) -> int:
+    """How many hex digits a template's value takes: ``'{:X}'`` 1, ``'{:02X}'`` 2, ``'{:03X}'`` 3."""
+    spec = template[template.index('{'):template.index('}')]
+    return int(spec[-2]) if spec[-2].isdigit() else 1
 
 
 def _name_patterns(key: str) -> list[tuple[str, int, str, str]]:
@@ -473,7 +534,7 @@ def _name_patterns(key: str) -> list[tuple[str, int, str, str]]:
     out = []
     for name, template in list(EFFECT_CODES[key].items()) + list(_EXTRA_NAMES[key].items()):
         start, end = template.index('{'), template.index('}')
-        out.append((template[:start], 2 if '02' in template[start:end] else 1, template[end + 1:], name))
+        out.append((template[:start], _template_digits(template), template[end + 1:], name))
     return sorted(out, key=lambda p: -(len(p[0]) + len(p[2])))
 
 
@@ -481,7 +542,7 @@ _NAME_PATTERNS = {key: _name_patterns(key) for key in EFFECT_CODES}
 
 # Formats where one command sets the speed below 0x20 and the tempo from 0x20 (MOD/XM ``Fxx``).
 _SHARED_SPEED_TEMPO = frozenset(key for key, codes in EFFECT_CODES.items()
-                                if 'tempo' in codes and codes['speed'][0] == codes['tempo'][0])
+                                if 'tempo' in codes and codes['speed'].split('{')[0] == codes['tempo'].split('{')[0])
 
 # Formats whose fine slides are values of the normal slide command (S3M/IT ``DxF``, ``EFx``),
 # not commands of their own (MOD/XM ``EAx``, ``E1x``): the slide's top values are taken.
@@ -499,6 +560,10 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
     most specific first, so ``Q0x`` is a retrigger and ``Qxy`` a retrigger with
     volume change). Commands whose meaning depends on the value are decided first.
     """
+    if key == 'stp':
+        if raw[:2] == '4F':
+            return ('speed' if int(raw[2:], 16) < 0x20 else 'tempo'), int(raw[2:], 16)
+        return _template_meaning(raw, key)
     cmd, arg = raw[0], int(raw[1:], 16)
     x, y = arg >> 4, arg & 0x0F
     if key in _SHARED_SPEED_TEMPO and cmd == EFFECT_CODES[key]['speed'][0]:
@@ -526,8 +591,13 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         if y in (8, 9):
             return 'reverb', y
         return None, None
+    return _template_meaning(raw, key)
+
+
+def _template_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
+    """``(name, value)`` of the first template of the format that ``raw`` matches, or ``(None, None)``."""
     for prefix, digits, suffix, name in _NAME_PATTERNS[key]:
-        if raw.startswith(prefix) and raw.endswith(suffix) and len(prefix) + digits + len(suffix) == 3:
+        if raw.startswith(prefix) and raw.endswith(suffix) and len(prefix) + digits + len(suffix) == len(raw):
             value = int(raw[len(prefix):len(prefix) + digits], 16)
             if name == 'pattern_break' and key in _DECIMAL_PATTERN_BREAK:
                 value = (value >> 4) * 10 + (value & 0x0F)
@@ -574,7 +644,7 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
                              "decimal digits).")
         tens, ones = divmod(value, 10)
         value = (tens << 4) | ones
-    top = _FIXED_VALUES.get(name, 0xFF if '{:02X}' in template else 0x0F)
+    top = _FIXED_VALUES.get(name, (1 << 4 * _template_digits(template)) - 1)
     if not 0 <= value <= top:
         raise ValueError(f"Invalid {name.replace('_', ' ')} value {value} (expected 0-{top} in {label}).")
     return template.format(value)
