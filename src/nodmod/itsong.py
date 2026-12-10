@@ -998,6 +998,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def _check_loop(self, sample_idx: int, start: int, length: int) -> ITSample:
         """Return the sample after checking that a loop fits inside it."""
+        self._check_loop_ints(start, length)
         smp = self.get_sample(sample_idx)
         if start < 0 or length < 0 or start + length > len(smp.waveform):
             raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")

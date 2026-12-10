@@ -390,6 +390,7 @@ class SFXSong(_ProTrackerSong):
     def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
         """Set a sample's loop (see :meth:`MODSong.set_sample_loop`): at least 4 bytes, a whole number of words,
         starting at byte 0-65535; ``length`` 0 removes it."""
+        self._check_loop_ints(start, length)
         if length <= 0 and len(self.get_sample(sample_idx).waveform) > self.MAX_SAMPLE_BYTES:
             raise ValueError(f"Sample {sample_idx} is {len(self.get_sample(sample_idx).waveform)} bytes long: "
                              f"without a loop, SoundFX stores at most {self.MAX_SAMPLE_BYTES}.")

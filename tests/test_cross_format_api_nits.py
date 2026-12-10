@@ -85,3 +85,53 @@ def test_resize_pattern_still_takes_the_old_keyword(cls) -> None:
     assert record[0].filename == __file__
     with pytest.raises(TypeError, match="both 'pattern' and 'sequence_idx'"):
         song.resize_pattern(pattern=0, sequence_idx=0, n_rows=64)
+
+
+# set_sample_loop takes integer loop points everywhere (#172) -------------------------
+
+import numpy as np  # noqa: E402
+
+from nodmod import DIGISong, ITSong, OKTSong, SFXSong, STPSong, XMSong  # noqa: E402
+
+_LOOP_FORMATS = [MODSong, MTMSong, DIGISong, OKTSong, SFXSong, STPSong, S3MSong, STMSong, STXSong, Composer669Song,
+                 FARSong, PTMSong, ITSong, XMSong]
+
+
+def _looped(cls):
+    """A song with a 16-frame sample and a call that sets its loop: ``loop(start, length)``."""
+    song = cls()
+    if cls is XMSong:
+        inst = song.new_instrument()
+        song.load_sample_from_raw(inst, bytes(16), 1)
+        return song, lambda start, length: song.set_sample_loop(inst, 1, start, length)
+    if cls is ITSong:
+        idx = song.load_sample_from_raw(bytes(16), 1)
+    else:
+        song.set_sample_pcm(1, bytes(16))
+        idx = 1
+    return song, lambda start, length: song.set_sample_loop(idx, start, length)
+
+
+@pytest.mark.parametrize("cls", _LOOP_FORMATS, ids=lambda c: c.__name__)
+def test_set_sample_loop_refuses_bools_and_floats(cls) -> None:
+    song, loop = _looped(cls)
+    for start, length in ((True, 4), (0, False), (2.0, 4), (0, 4.0)):
+        with pytest.raises(TypeError, match="integers"):
+            loop(start, length)
+    loop(np.int64(2), np.int16(4))                 # numpy integers are integers
+
+
+def test_other_loop_setters_refuse_bools() -> None:
+    mod = MODSong()
+    mod.set_sample_pcm(1, bytes(16))
+    with pytest.raises(TypeError):
+        mod.set_sample_loop_bytes(1, True, 4)
+    it = ITSong()
+    idx = it.load_sample_from_raw(bytes(16), 1)
+    with pytest.raises(TypeError):
+        it.set_sample_sustain_loop(idx, 0, False)
+    sfx = SFXSong()
+    sfx.set_sample_pcm(1, bytes(16))
+    sfx.get_sample(1).waveform.extend(bytes(SFXSong.MAX_SAMPLE_BYTES))   # too long to store without a loop
+    with pytest.raises(TypeError):                               # the type is checked first
+        sfx.set_sample_loop(1, 0, False)

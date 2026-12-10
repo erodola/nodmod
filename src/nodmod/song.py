@@ -9,6 +9,7 @@ import array
 import copy
 import dataclasses
 import functools
+import numbers
 import os
 import shutil
 import subprocess
@@ -984,6 +985,14 @@ class Song(_EffectHelpersMixin, ABC):
     def _format_label(self) -> str:
         """The format's name in error messages."""
         return getattr(self, '_FORMAT_NAME', None) or self.file_extension.upper()
+
+    @staticmethod
+    def _check_loop_ints(start, length) -> None:
+        """Raise TypeError unless a loop's start and length are integers (``True`` / ``False`` are not 1 / 0)."""
+        for value in (start, length):
+            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+                raise TypeError(f"Invalid loop ({start!r}, {length!r}): start and length are integers, not "
+                                f"{type(value).__name__}.")
 
     def _check_order_count(self, n_orders: int) -> None:
         """Raise ValueError if the order list would hold ``n_orders`` entries, more than the format stores."""

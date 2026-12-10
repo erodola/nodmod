@@ -1707,6 +1707,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         :param start: First looped sample frame.
         :param length: Number of looped frames (negative values become 0).
         :param loop_type: 0 no loop, 1 forward, 2 ping-pong, or a name like 'forward'/'pingpong'/'bidi'/'none'."""
+        self._check_loop_ints(start, length)
         loop_type = normalize_loop_type(loop_type)
         smp = self.get_sample(inst_idx, sample_idx)
         smp.repeat_point = max(0, start)

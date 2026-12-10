@@ -407,6 +407,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
     def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
         """Loop the sample from ``start`` for ``length`` samples (forward; these formats have no other loop). ``length`` 0 turns it off."""
+        self._check_loop_ints(start, length)
         smp = self.get_sample(sample_idx)
         if start < 0 or length < 0 or start + length > len(smp.waveform):
             raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")

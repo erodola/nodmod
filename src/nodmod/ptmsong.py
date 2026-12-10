@@ -389,8 +389,7 @@ class PTMSong(_ScreamTrackerSong):
         """
         kind = normalize_loop_type(loop_type)
         smp = self.get_sample(sample_idx)
-        if any(isinstance(v, bool) or not isinstance(v, int) for v in (start, length)):
-            raise TypeError(f"Invalid loop ({start!r}, {length!r}): start and length are ints.")
+        self._check_loop_ints(start, length)
         if start < 0 or length < 0 or start + length > len(smp.waveform):
             raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
         if kind == Sample.LOOP_NONE or length == 0:

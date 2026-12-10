@@ -370,6 +370,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
     def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
         """Set the loop start and length for one MOD sample slot."""
+        self._check_loop_ints(start, length)
         smp = self.get_sample(sample_idx)
         self._check_loop_points(max(0, start), max(0, length))
         smp.repeat_point = max(0, start)
@@ -1243,6 +1244,7 @@ class MODSong(_ProTrackerSong):
 
     def set_sample_loop_bytes(self, sample_idx: int, start_byte: int, length_byte: int) -> None:
         """Set MOD sample loop points using explicit byte units."""
+        self._check_loop_ints(start_byte, length_byte)
         if start_byte < 0:
             raise ValueError(f"Invalid loop start {start_byte} (expected >= 0).")
         if length_byte < 0:

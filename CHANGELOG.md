@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- `set_sample_loop` (and MOD's `set_sample_loop_bytes`, IT's `set_sample_sustain_loop`) raises `TypeError` for loop points that are not integers in every format, as PTM did: `True` / `False` were taken as 1 / 0, and a float was stored as it was. Integers of other types, such as NumPy's, are accepted everywhere; PTM refused them (#172).
 - `STPSong.copy_sample_from` into a version 0 or 1 song refuses a sample whose name is longer than 30 characters or whose path is longer than 31, as those files store them, instead of `save()` failing later; version 2 samples can hold longer ones (#173, #175 by @Beehtrix).
 
 ## [1.1.8] - 2026-12-10
