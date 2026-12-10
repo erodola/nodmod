@@ -258,9 +258,10 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         self.get_note_raw(sequence_idx, row, channel).volume = volume
         self._on_mutation()
 
-    # Sample editing. S3M has 99 fixed sample slots (1-99); a note plays the
-    # sample whose number it carries. A sample's rate (``c2spd``) is the rate
-    # the note C-4 plays it at (S3M note names, see the README).
+    # Sample editing. The format has fixed 1-based sample slots (99 in S3M, 31 in
+    # STM, 96 in STX, 64 in 669); a note plays the sample whose number it carries.
+    # A sample's rate (``c2spd``) is the rate the note ``_RATE_NOTE`` plays it at
+    # (S3M's C-4, STM's and STX's C-2; see the README).
 
     def _free_slot(self, sample_idx: int | None) -> int:
         """Return ``sample_idx`` after checking it, or the first empty slot."""
@@ -330,7 +331,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         above 65535 Hz to 65535 Hz, and 669, whose samples all play at 8363 Hz, resamples
         every WAV to 8363 Hz, so it keeps its pitch.
 
-        :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
+        :param sample_idx: Slot to fill (1 to ``MAX_SAMPLES``); ``None`` for the first empty one.
         :param name: Sample name (at most 28 characters, STM and 669 12); defaults to the file name.
         """
         if name is not None:
@@ -366,9 +367,9 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
         :param raw: Signed little-endian PCM bytes, or floats in ``[-1.0, 1.0]``.
         :param sample_width: 1 (8-bit) or 2 (16-bit).
-        :param c2spd: Rate in Hz the note ``C-4`` plays the sample at.
+        :param c2spd: Rate in Hz the note ``_RATE_NOTE`` (``C-4`` in S3M) plays the sample at.
         :param name: Sample name (at most 28 characters).
-        :param sample_idx: Slot to fill (1-99); ``None`` for the first empty one.
+        :param sample_idx: Slot to fill (1 to ``MAX_SAMPLES``); ``None`` for the first empty one.
         """
         if sample_width not in self._SAMPLE_WIDTHS:
             if sample_width in (1, 2):
@@ -425,7 +426,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         self.get_sample(sample_idx).volume = volume
 
     def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
-        """Loop the sample from ``start`` for ``length`` samples (forward; S3M has no other loop). ``length`` 0 turns it off."""
+        """Loop the sample from ``start`` for ``length`` samples (forward; these formats have no other loop). ``length`` 0 turns it off."""
         smp = self.get_sample(sample_idx)
         if start < 0 or length < 0 or start + length > len(smp.waveform):
             raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
@@ -943,10 +944,20 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         new_song._rebuild_channel_mappings()
         return new_song
 
-    def save(self, fname: str, verbose: bool = False):
-        """Save the song as a standard PCM S3M file."""
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+        """Save the song as a standard PCM S3M file.
+
+        :param fname: Complete file path.
+        :param verbose: True to print progress messages (default: quiet).
+        :param validate_samples: When True, fail early if any sample loop
+            metadata is out of bounds (see :meth:`validate_samples`).
+        :return: None.
+        """
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
+
+        if validate_samples:
+            self.validate_samples()
 
         order_list = self._build_order_list_for_save()
         instrument_count = self._instrument_count_for_save()

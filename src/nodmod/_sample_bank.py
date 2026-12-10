@@ -187,8 +187,8 @@ class _SampleBankMixin:
         ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
         or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
         see :mod:`nodmod.pcm`). ``sample_width`` (1 or 2) is the width of raw bytes
-        and of the stored result for floats; it defaults to the sample's own (MOD
-        and DIGI store 8-bit samples only). Name, volume, tuning and everything
+        and of the stored result for floats; it defaults to the sample's own (MOD,
+        DIGI, OKT, STM, STX and 669 store 8-bit samples only). Name, volume, tuning and everything
         that uses the sample stay; the loop stays too, cut to the new length. In
         S3M an empty slot becomes a sample (at 8363 Hz).
         """

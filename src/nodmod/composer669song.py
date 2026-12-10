@@ -687,8 +687,8 @@ class Composer669Song(_ScreamTrackerSong):
     def _orders_for_save(self) -> list[int]:
         """The 128-entry order list to store: the loaded one when the sequence is unchanged."""
         seq = list(self.pattern_seq)
-        if len(seq) > self.MAX_ORDERS:
-            raise ValueError(f"Pattern sequence too long ({len(seq)}): 669 files hold {self.MAX_ORDERS} orders.")
+        if len(seq) > self._MAX_ORDERS:
+            raise ValueError(f"Pattern sequence too long ({len(seq)}): 669 files hold {self._MAX_ORDERS} orders.")
         if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
             raise ValueError("669 orders name patterns 0-127.")
         raw = list(self.order_list_raw[:128])
@@ -767,10 +767,19 @@ class Composer669Song(_ScreamTrackerSong):
                 loop = _NO_LOOP
         return name_raw + struct.pack('<3I', length, *loop)
 
-    def save(self, fname: str, verbose: bool = False):
-        """Save the song as a 669 module (the signature, message and unused table entries are kept)."""
+    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+        """Save the song as a 669 module (the signature, message and unused table entries are kept).
+
+        :param fname: Complete file path.
+        :param verbose: True to print progress messages (default: quiet).
+        :param validate_samples: When True, fail early if any sample loop
+            metadata is out of bounds (see :meth:`validate_samples`).
+        :return: None.
+        """
         if verbose:
             print(f'Saving to {fname}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
         orders = self._orders_for_save()
         n_patterns = self._stored_pattern_count()
         if n_patterns > self.MAX_PATTERNS:

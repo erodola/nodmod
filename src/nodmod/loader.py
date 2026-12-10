@@ -30,16 +30,7 @@ def load_song(path: str, *, verbose: bool = False):
 
     probe = _probe_data(path, data)
     if not probe.supported:
-        if detected == "mod":
-            fmt = "MOD"
-        elif detected == "xm":
-            fmt = "XM"
-        elif detected == "s3m":
-            fmt = "S3M"
-        elif detected == "it":
-            fmt = "IT"
-        else:
-            fmt = detected.upper()
+        fmt = detected.upper()
         details = "; ".join(probe.errors) if probe.errors else "unsupported module variant."
         raise NotImplementedError(f"Unsupported {fmt} module: {details}")
 
