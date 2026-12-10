@@ -128,11 +128,16 @@ def _encode_name(text: str, length: int, pad: int = 0) -> bytes:
     Module names are 8-bit text: characters outside Latin-1 are written as ``?``
     (with a warning, so the loss is not silent), and longer names are cut.
     """
+    return _encode_latin1(text)[:length].ljust(length, bytes([pad]))
+
+
+def _encode_latin1(text: str, what: str = 'Name') -> bytes:
+    """Encode module text as Latin-1, characters outside it as ``?``, with a warning so the loss is not silent."""
     raw = text.encode('latin-1', errors='replace')
     if raw.count(b'?') > text.count('?'):
-        warnings.warn(f"Name {text!r} has characters module files cannot store; they are saved as '?'.",
+        warnings.warn(f"{what} {text!r} has characters module files cannot store; they are saved as '?'.",
                       UserWarning, stacklevel=_user_stacklevel())
-    return raw[:length].ljust(length, bytes([pad]))
+    return raw
 
 
 class Song(_EffectHelpersMixin, ABC):

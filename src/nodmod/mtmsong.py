@@ -34,7 +34,7 @@ import sys
 
 from .modsong import _ProTrackerSong
 from .playback import TimingSetup
-from .song import Song, _cut_sample_text, _encode_name, _frames_to_load
+from .song import Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
 from .types import Note, Pattern, Sample
 
 __all__ = ['MTMSong']
@@ -526,7 +526,7 @@ class MTMSong(_ProTrackerSong):
             return b''
         out = bytearray()
         for line in text.split('\n'):
-            encoded = line.encode('latin-1', errors='replace')
+            encoded = _encode_latin1(line, 'Message line')
             for start in range(0, max(len(encoded), 1), _LINE - 1):
                 out += encoded[start:start + _LINE - 1].ljust(_LINE, b'\x00')
         if len(out) > 0xFFFF:
@@ -657,7 +657,7 @@ class MTMSong(_ProTrackerSong):
 
         out = bytearray(b'MTM')
         out.append(self.version & 0xFF)
-        out += self.songname.encode('latin-1', errors='replace')[:20].ljust(20, b'\x00')
+        out += _encode_name(self.songname, 20)
         out += struct.pack('<HBBHBBBB', len(track_numbers), len(self.patterns) - 1, len(self.pattern_seq) - 1,
                            len(message), n_headers, self._attribute, rows_byte, n_channels)
         out += bytes(p & 0xFF for p in self.channel_panning[:32])

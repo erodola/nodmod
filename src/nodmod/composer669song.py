@@ -35,7 +35,7 @@ from . import scaling as _scaling
 from .playback import ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song
+from .song import Song, _encode_latin1
 from .types import Pattern, S3MNote, S3MSample
 
 __all__ = ['Composer669Song']
@@ -220,7 +220,7 @@ class Composer669Song(_ScreamTrackerSong):
         lines = self.message.split('\n')
         if len(lines) > 3 or any(len(line) > _LINE for line in lines):
             raise ValueError(f"A 669 song message is at most 3 lines of {_LINE} characters.")
-        out = b''.join(line.encode('latin-1', errors='replace').ljust(_LINE, b' ') for line in lines)
+        out = b''.join(_encode_latin1(line, 'Message line').ljust(_LINE, b' ') for line in lines)
         return out.ljust(108, b' ')
 
     # Fixed layout ------------------------------------------------------------
@@ -755,7 +755,7 @@ class Composer669Song(_ScreamTrackerSong):
             raise ValueError(f"Sample {idx} has {length} frames; 669 samples hold under 64 MiB.")
         name_raw = getattr(smp, '_c669_name_raw', None)
         if name_raw is None or name_raw.split(b'\x00', 1)[0].decode('latin-1') != smp.name:
-            name = smp.name.encode('latin-1', errors='replace')
+            name = _encode_latin1(smp.name)
             if len(name) > 12:
                 raise ValueError(f"Sample {idx} name {smp.name!r} is longer than 12 characters.")
             name_raw = name.ljust(13, b'\x00')

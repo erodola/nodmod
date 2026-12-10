@@ -14,7 +14,7 @@ from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, 
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _encode_name, _frames_to_load,
+from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load,
                    _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
@@ -1547,7 +1547,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         message_bytes = b''
         message_offset = 0
         if self.message:
-            message_bytes = self.message.replace('\n', '\r').encode('latin-1', errors='replace') + b'\x00'
+            message_bytes = _encode_latin1(self.message.replace('\n', '\r'), 'Message') + b'\x00'
             if len(message_bytes) > 0xFFFF:
                 raise ValueError("IT song message is too long.")
             message_offset = pos
