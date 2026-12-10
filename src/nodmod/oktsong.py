@@ -269,14 +269,6 @@ class OKTSong(_ProTrackerSong):
         if start % 2 or length % 2:
             raise ValueError(f"Loop ({start}, {length}) is not in whole words: Oktalyzer loop points are even.")
 
-    def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
-        """Return the rows the pattern plays: up to its first ``Pxx`` jump, or all of them."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        for row in range(pat.n_rows):
-            if any(pat.data[c][row].effect[:1] == 'P' for c in range(pat.n_channels)):
-                return row + 1
-        return pat.n_rows
-
     def _n_counted_patterns(self) -> int:
         return len(self._stored_patterns())
 

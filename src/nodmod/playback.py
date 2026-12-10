@@ -134,6 +134,18 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
 
     :raises RuntimeError: More than ``max_steps`` rows were played.
     """
+    return _simulate(setup, max_steps)
+
+
+def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool = False,
+              repeats: list[int] | None = None) -> Iterator[PlayedRow]:
+    """:func:`simulate`, with two options for ``Song.get_effective_row_count``.
+
+    :param one_pattern: Stop when playback leaves the first order (by a jump,
+        a break or the pattern's end; a pattern loop stays).
+    :param repeats: A list to append how many times each played row plays
+        (1, plus its row delay) to.
+    """
     if max_steps <= 0:
         raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
     family = setup.family
@@ -310,6 +322,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
             else:
                 for tick_tempo in tick_tempos:
                     elapsed += tick_duration(tick_tempo)
+        if repeats is not None:
+            repeats.append(1 + (row_delay or 0))
         yield PlayedRow(order_idx, seq_of_order.get(order_idx), pat_idx, row, start, elapsed, speed, row_tempo, jumped)
 
         # Decide where to go next (OpenMPT's HandleNextRow).
@@ -334,6 +348,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow
             if loop_target >= n_rows:
                 next_order, next_row = order_idx + 1, 0
 
+        if one_pattern and (break_to_row or next_order != order_idx):
+            return
         # A MOD break on a row with EEx (x >= 1) skips the row it breaks to.
         ignore_row = family == 'mod' and break_to_row and (row_delay or 0) >= 1
         if family == 's3m' and (next_row == 0 or break_to_row):

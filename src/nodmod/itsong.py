@@ -1701,30 +1701,6 @@ class ITSong(InstrumentMemoryMixin, Song):
         note = last_note[channel]
         return note is not None and not 1 <= inst.midi_channel <= 17 and inst.keyboard[note][1] == 0
 
-    def get_effective_row_count(self, sequence_idx: int) -> int:
-        """Return the played row count of a sequence position, counting ``SEx`` repeats.
-
-        Stops at the first row with a ``Bxx`` jump or ``Cxx`` break. Pattern
-        loops are not expanded.
-        """
-        pat = self._get_sequence_pattern(sequence_idx)
-        played = 0
-        for row in range(pat.n_rows):
-            row_delay = None
-            interrupt = False
-            for channel in range(pat.n_channels):
-                effect = self._effect_text(pat.data[channel][row].effect)
-                if len(effect) != 3:
-                    continue
-                if effect.startswith('SE') and row_delay is None:
-                    row_delay = int(effect[2], 16)
-                elif effect[0] in ('B', 'C'):
-                    interrupt = True
-            played += 1 + (row_delay or 0)
-            if interrupt:
-                break
-        return played
-
     # ------------------------------------------------------------------
     # loading
 

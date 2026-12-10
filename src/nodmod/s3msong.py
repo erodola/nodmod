@@ -115,31 +115,6 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             count -= 1
         return count
 
-    def get_effective_row_count(self, sequence_idx: int) -> int:
-        """Return the played row count for a sequence position, including row delays."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        played_rows = 0
-        for row in range(pat.n_rows):
-            row_delay = 0
-            interrupt = False
-            for channel in range(pat.n_channels):
-                effect = self._effect_text(pat.data[channel][row].effect)
-                if effect == '':
-                    continue
-                if effect.startswith('SE') and len(effect) == 3:
-                    row_delay = max(row_delay, int(effect[2], 16))
-                if effect.startswith('B') and len(effect) == 3:
-                    interrupt = True
-                if effect.startswith('C') and len(effect) == 3:
-                    hi = int(effect[1], 16)
-                    lo = int(effect[2], 16)
-                    if hi * 10 + lo < pat.n_rows:
-                        interrupt = True
-            played_rows += 1 + row_delay
-            if interrupt:
-                break
-        return played_rows
-
     def get_used_samples(
         self,
         *,

@@ -302,12 +302,6 @@ class Composer669Song(_ScreamTrackerSong):
         self._get_sequence_pattern(sequence_idx)._c669_break = row
         self._on_mutation()
 
-    def get_effective_row_count(self, sequence_idx: int) -> int:
-        """Return the number of rows the pattern plays: up to its break row (or the row OpenMPT moves the break to)."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        rows = self._played_commands(pat)
-        return next((row + 1 for row, cmds in enumerate(rows) if any(c[1] == 'C' for c in cmds)), pat.n_rows)
-
     # Cells ---------------------------------------------------------------------
 
     def _canonical_note(self, period: str) -> str:

@@ -21,6 +21,7 @@ from difflib import SequenceMatcher
 
 from .effects import _unnamed_effect_command, decode_effect
 from . import effects as _effects
+from . import playback as _playback
 from .playback import TimingSetup, simulate
 from .types import Note, Sample
 from .pcm import _integer_width, as_pcm, pcm_to_floats
@@ -947,18 +948,32 @@ class Song(_EffectHelpersMixin, ABC):
     -------------------------------------
     '''
 
-    @abstractmethod
-    def get_effective_row_count(self, sequence_idx: int) -> int:
-        """
-        Returns the effective number of rows that get played in a pattern.
-        Accounts for position jumps, loops, and breaks.
+    def get_effective_row_count(self, sequence_idx: int, include_loops: bool = True) -> int:
+        """Return the number of rows the pattern at this order-list position plays.
 
-        TODO: do a separate version for the entire song
+        The pattern is played as :meth:`iter_playback_rows` plays it, by the
+        format's rules, from its first row until playback leaves it: at a
+        position jump or pattern break (its row included), or at its end. A row
+        delay (``EEx`` / ``SEx``) counts its repeats, and a pattern loop
+        (``E6x`` / ``SBx``) the rows it replays, unless ``include_loops`` is
+        False. Where the jump or break leads, and what the rest of the song
+        does, does not matter.
 
         :param sequence_idx: The 0-based sequence index to inspect.
-        :return: The effective number of rows that gets played in the pattern.
+        :param include_loops: False to ignore pattern loops.
+        :return: The number of rows played, row delays and loops included.
         """
-        pass
+        pat = self._get_sequence_pattern(sequence_idx)
+        setup = dataclasses.replace(self._timing_setup(), orders=[0], patterns=[pat], restart=0)
+        if not include_loops:
+            commands = setup.commands
+            letter, sub = ('E', 0x6) if setup.family in ('mod', 'xm', 'mtm') else ('S', 0xB)
+            setup.commands = lambda p, row: [cmd for cmd in commands(p, row)
+                                             if not (cmd[1] == letter and cmd[2] >> 4 == sub)]
+        repeats: list[int] = []
+        for _ in _playback._simulate(setup, one_pattern=True, repeats=repeats):
+            pass
+        return sum(repeats)
 
 
     # Order-list entries and patterns a format's files hold (None: no limit nodmod checks on edit).

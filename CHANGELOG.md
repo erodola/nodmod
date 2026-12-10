@@ -4,9 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- `get_effective_row_count(sequence_idx, include_loops=True)` has one implementation for every format, on the playback simulation `iter_playback_rows()` and `timestamp()` use, so it follows each format's rules (#107). It counts the rows a pattern plays until a jump, a break or its end, with row delays (`EEx` / `SEx`) and pattern loops (`E6x` / `SBx`, unless `include_loops=False`). Counts change where the old per-format code differed from playback: MOD, XM, MTM and DIGI now count row delays; S3M and IT expand pattern loops and take `include_loops`; MTM no longer expands `E6x`, which MultiTracker does not play; STM/STX `Bxx` waits for the pattern's end, as it plays; S3M ignores effects on disabled channels; FT2's loop quirks apply in XM. It no longer copies the pattern on each call (about 2.5 times faster).
+
 ### Fixed
 - Cross-format API (#164, #165 by @Beehtrix): `save()` in S3M, STM, STX and 669 takes `validate_samples=` (keyword only, default False) as MOD, MTM, DIGI and OKT do; `resize_pattern` in MOD, DIGI and MTM checks the order-list position, as in the other formats, and its first argument is now named `sequence_idx` like theirs (`pattern=` still works, with a `DeprecationWarning`); docstrings and README notes name every format that shares the code.
-
 - S3M, STM, STX, 669 and IT read and write WAV files through the same code as MOD and XM (#156). Their `load_sample` / `save_sample` now take a `pathlib.Path` or other `os.PathLike` (they raised `AttributeError`) and binary file objects such as `io.BytesIO`, and `load_sample` reads 32/64-bit float WAVs, WAVs with more than two channels (mixed to mono; IT keeps stereo as before), RF64 files and files whose `fmt` chunk comes after the audio, which it refused. 24- and 32-bit stereo WAVs loaded into S3M, STM, STX and 669 are mixed down before they are reduced to 16 bits, as in MOD and XM, so some values differ by 1 from before. Error messages for unreadable files are those of MOD and XM.
 - Text outside Latin-1 in MTM song names and messages, 669 messages and sample names, and IT messages is saved as `?` with a `UserWarning`, as names in the other formats are, instead of silently (#163).
 - OKT `set_channel_split` keeps channel mutes (`set_channel_enabled`) on the same channels: splitting moved a mute onto the channel before it, and joining left mutes on removed or shifted channels (#160).
