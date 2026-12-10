@@ -354,3 +354,14 @@ def test_a_header_cut_before_the_timer_says_so() -> None:
         problem = sfx_header_problem(data[:cut])
         assert problem and 'timer' not in problem
     assert sfx_header_problem(data[:129]) == "the file is shorter than the SoundFX header"
+
+
+def test_restart_position_calls_match_mod() -> None:
+    """SoundFX stores a restart order: get_restart_position as well as set_restart_position (#170)."""
+    song = SFXSong()
+    song.add_pattern()
+    song.set_sequence([0, 1, 0])
+    song.set_restart_position(2)
+    assert song.get_restart_position() == song.get_restart_position(raw=True) == song.restart_position == 2
+    song.set_restart_position(None)
+    assert song.get_restart_position() == 0

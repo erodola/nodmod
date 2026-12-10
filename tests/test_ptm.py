@@ -201,10 +201,9 @@ def test_timing_and_starting_tempo(tmp_path) -> None:
     assert song.get_song_duration() == pytest.approx(79 * 3 * 2.5 / 150)
     with pytest.raises(NotImplementedError, match="no song tempo"):
         song.initial_tempo = 140
-    with pytest.raises(NotImplementedError, match="restart"):
-        song.set_restart_position(1)
-    song.set_restart_position(0)
-    assert song.get_restart_position() == 0
+    # no restart position is stored: no restart calls, as in S3M (#170)
+    assert not hasattr(song, 'set_restart_position') and not hasattr(song, 'get_restart_position')
+    assert song.view().restart_position is None and 'restart_position' not in song.get_song_info()
 
 
 def test_channels_and_panning(tmp_path) -> None:
@@ -282,7 +281,7 @@ def test_channel_edits(tmp_path) -> None:
     assert load_song(path).diff(song) == []
 
     for bad in (lambda s: s.add_channel(True), lambda s: s.remove_channel(False),
-                lambda s: s.set_restart_position(False), lambda s: s.set_sample_loop(1, False, 4),
+                lambda s: s.set_sample_loop(1, False, 4),
                 lambda s: s.set_note(0, 0, 0, 1, 'C-4', '', volume=True)):
         target = PTMSong()
         target.load_sample_from_raw([0.5] * 40, 1)

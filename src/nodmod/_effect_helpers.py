@@ -379,7 +379,7 @@ class _EffectHelpersMixin:
         have the full set (``vibrato_speed`` and the panning slides are XM only,
         ``portamento_up`` / ``_down`` IT only); S3M, STM, STX and PTM only ``'volume'``
         (0-64), 669 and FAR only ``'volume'`` (0-15; a 669 note always keeps one, so it
-        cannot be emptied). MOD, MTM, DIGI and OKT have no volume column. Panning
+        cannot be emptied). MOD, MTM, DIGI, OKT, SFX and STP have no volume column. Panning
         is 0 (left) to 64 (right); XM stores 16 positions, so it is rounded to a
         multiple of 4 (at most 60).
         """
@@ -406,7 +406,7 @@ class _EffectHelpersMixin:
                 raise NotImplementedError(f"{name} cells have no volume column.")
             raise NotImplementedError(f"The {name} volume column has no {command!r} (it has {', '.join(have)}).")
         self._check_range(f"{command} value", value, 0, limits[fmt])
-        if not hasattr(note, 'vol_cmd'):     # a volume-only column (S3M, STM, STX, 669)
+        if not hasattr(note, 'vol_cmd'):     # a volume-only column (S3M, STM, STX, 669, PTM, FAR)
             note.volume = value
         else:
             if fmt == 'xm' and letter == 'p':

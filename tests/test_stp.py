@@ -197,8 +197,7 @@ def test_patterns_channels_samples_and_tempo(tmp_path) -> None:
         song.add_pattern(0)
     with pytest.raises(NotImplementedError, match="channels"):
         song.add_channel()
-    with pytest.raises(NotImplementedError, match="restart"):
-        song.set_restart_position(1)
+    assert not hasattr(song, 'set_restart_position') and song.view().restart_position is None   # (#170)
     idx, smp = song.load_sample_from_raw([0.0, 0.5, -0.5, 0.25] * 8, input_sr=8287)
     song.set_sample_loop(idx, 4, 12)
     song.set_sample_volume(idx, 40)
@@ -418,8 +417,6 @@ def test_edits_check_what_the_file_can_store(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="Invalid tempo"):
         song.set_default_tempo(1e-320)
-    with pytest.raises(TypeError):
-        song.set_restart_position(False)
 
 
 def test_a_resized_placeholder_pattern_is_saved(tmp_path) -> None:

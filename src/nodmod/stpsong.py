@@ -393,23 +393,8 @@ class STPSong(_ProTrackerSong):
 
     # Orders, channels and patterns ---------------------------------------------------
 
-    def get_restart_position(self, raw: bool = False) -> int | None:
-        """Always 0: Soundtracker Pro II files store no restart position."""
-        return 0
-
-    def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
-        """Soundtracker Pro II files store no restart position: only 0 (or None) is accepted."""
-        if isinstance(position, bool):
-            raise TypeError(f"Invalid restart position {position!r} (expected an order-list position, not a bool).")
-        if position not in (0, None):
-            raise NotImplementedError("Soundtracker Pro II files store no restart position: the song restarts at "
-                                      "its first order.")
-
-    def _view_restart_position(self) -> int | None:
-        return 0
-
-    def _played_restart(self) -> int:
-        return 0
+    # No restart position is stored (the song restarts at its first order): like MTM, STPSong has no
+    # restart-position calls, and view().restart_position is None.
 
     def add_channel(self, count: int = 1) -> None:
         raise NotImplementedError("Soundtracker Pro II songs keep the channels they have (4 in a new song).")

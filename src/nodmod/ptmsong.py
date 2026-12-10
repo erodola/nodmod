@@ -373,21 +373,8 @@ class PTMSong(_ScreamTrackerSong):
     get_bpm = staticmethod(Song.get_bpm)
     get_ticks_per_row = staticmethod(Song.get_ticks_per_row)
 
-    # Restart position (PTM files store none: the song restarts at its first order) --------
-
-    def get_restart_position(self, raw: bool = False) -> int | None:
-        """Always 0: PTM files store no restart position."""
-        return 0
-
-    def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
-        """PTM files store no restart position: only 0 (or None) is accepted."""
-        if isinstance(position, bool):
-            raise TypeError(f"Invalid restart position {position!r} (expected an order-list position, not a bool).")
-        if position not in (None, 0):
-            raise NotImplementedError("PTM files store no restart position: the song restarts at its first order.")
-
-    def _view_restart_position(self) -> int | None:
-        return 0
+    # PTM files store no restart position (the song restarts at its first order): like S3M,
+    # PTMSong has no restart-position calls, and view().restart_position is None.
 
     # Samples -----------------------------------------------------------------------
 

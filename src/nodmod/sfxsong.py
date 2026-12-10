@@ -311,8 +311,19 @@ class SFXSong(_ProTrackerSong):
         """The order the song restarts at, as stored (played from order 0 when it is past the last order)."""
         return self._restart_raw
 
-    def set_restart_position(self, position: int) -> None:
-        """Set the stored restart order (0-255; one past the last order restarts at 0)."""
+    def get_restart_position(self, raw: bool = False) -> int:
+        """The order the song restarts at, as stored (0-255; see :attr:`restart_position`).
+
+        ``raw`` is accepted for the MOD signature: SoundFX stores the order itself.
+        """
+        return self._restart_raw
+
+    def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
+        """Set the stored restart order (0-255; None: 0; one past the last order restarts at 0).
+
+        ``raw`` is accepted for the MOD signature: SoundFX stores the order itself.
+        """
+        position = 0 if position is None else position
         self._check_range("restart position", position, 0, 255)
         self._restart_raw = position
         self._on_mutation()

@@ -1,4 +1,4 @@
-"""MOD modules (ProTracker's 4 channels, and 1-32 channel variants), and the ProTracker-style base MTM, DIGI and OKT share."""
+"""MOD modules (ProTracker's 4 channels, and 1-32 channel variants), and the ProTracker-style base MTM, DIGI, OKT, SFX and STP share."""
 
 from __future__ import annotations
 from .instrument_memory import InstrumentMemoryMixin
@@ -47,7 +47,7 @@ _INV_PERIOD_TABLE = {value: key for key, value in _PERIOD_TABLE.items()}
 _SORTED_PERIODS = sorted(_PERIOD_TABLE, reverse=True)  # for the nearest-note lookup
 
 class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
-    """ProTracker-style cells, effects and samples: what MOD, MTM, DIGI and OKT share (internal).
+    """ProTracker-style cells, effects and samples: what MOD, MTM, DIGI, OKT, SFX and STP share (internal).
 
     Not a format: MODSong adds MOD's own file layout, format tag, Soundtracker support and
     timing rules; MTMSong, DIGISong and OKTSong their own.
