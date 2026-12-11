@@ -9,8 +9,7 @@ fractional tempos, ...), and a serialized block (``228``, see ``_ssb``) at the
 end of the file, which the last four bytes point to, holds the order lists
 ("sequences", with their own names, restart positions, tempos and speeds), the
 per-pattern time signatures and swing, and the parameter-control (PC) events
-of plugins. Layouts follow OpenMPT's ``Load_it.cpp``, ``ModSequence.cpp`` and
-``pattern.cpp``.
+of plugins. Layouts are the ones OpenMPT reads and writes.
 """
 from __future__ import annotations
 
@@ -53,7 +52,7 @@ _SAVED_WITH = b'VWSL'
 _MIX_LEVELS = b'.MMP'
 _CUES = b'CUES'
 
-# OpenMPT's playback behaviour flags (``PlayBehaviour`` in ``Snd_defs.h``) that change song timing.
+# OpenMPT's playback behaviour flags (bits of the stored ``_BEHAVIOUR`` entry) that change song timing.
 _COMPATIBLE_PLAY = 0
 _TEMPO_CLAMP = 8
 _LOOP_TARGET_RESET = 16
@@ -63,7 +62,7 @@ _LOOP_WITH_JUMPS_OLD = 49
 _LOOP_WITH_JUMPS = 103
 _IGNORE_UNMAPPED_CELL = 123
 _N_BEHAVIOURS = 139
-# The flags OpenMPT sets for a new MPTM song (GetDefaultPlaybackBehaviour(MOD_TYPE_MPT)).
+# The flags OpenMPT sets for a new MPTM song.
 _DEFAULT_BEHAVIOUR = bytes.fromhex('80a637d786f2050000000000480308')
 
 
@@ -73,7 +72,7 @@ def _version(text: str) -> int:
 
 
 def _timing_behaviours(stored: bytes | None, saved_with: int) -> set[int]:
-    """The timing flags OpenMPT plays a file with: the stored ones, upgraded by the version that saved it (UpgradeModule)."""
+    """The timing flags OpenMPT plays a file with: the stored ones, upgraded by the version that saved it."""
     bits = set()
     for i in range(min(len(stored or b''), _N_BEHAVIOURS // 8 + 1) * 8):
         if i < _N_BEHAVIOURS and stored[i >> 3] >> (i & 7) & 1:
@@ -101,7 +100,7 @@ def _timing_behaviours(stored: bytes | None, saved_with: int) -> set[int]:
 
 
 def _normalized_swing(factors: list[int]) -> list[int]:
-    """Tempo swing factors as OpenMPT keeps them (TempoSwing::Normalize): 1/4-4, averaging 1."""
+    """Tempo swing factors as OpenMPT keeps them: each clamped to 1/4-4, then scaled to average 1."""
     if not factors:
         return []
     out = [min(max(f, SWING_UNITY // 4), SWING_UNITY * 4) for f in factors]
@@ -1225,7 +1224,7 @@ class MPTMSong(ITSong):
 
     def _modern_row_timer(self, rate: int | None):
         """``row_seconds`` for modern tempo mode: a tick lasts 60 / (tempo x speed x rows per beat) seconds,
-        times the row's swing factor (OpenMPT's GetTickDuration)."""
+        times the row's swing factor."""
         song_rpb = self.rows_per_beat or 1
         song_swing = _fitted_swing(self.tempo_swing, song_rpb)
         carry = [0.0]

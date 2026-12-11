@@ -1,4 +1,4 @@
-"""SoundFX modules (``.sfx``, ``.sfx2``): load, edit, save, and time them as OpenMPT plays them.
+"""SoundFX modules (``.sfx``, ``.sfx2``): load, edit, save, and time them.
 
 SoundFX (Amiga, 1988) writes 4-channel modules of 64-row patterns with 15
 8-bit samples (SoundFX 1.x, signature ``SONG``) or 31 (SoundFX 2.0 and
@@ -11,8 +11,8 @@ and editing API (not ``MODSong`` itself). What differs:
 - Effects are SoundFX's own: ``1xy`` arpeggio, ``2x0`` / ``20y`` portamento
   down / up, ``3xx`` / ``4xx`` Amiga filter on / off, ``5xx`` / ``6xx`` raise /
   lower the volume by ``xx`` from the sample's, ``7xy`` / ``8xy`` slide ``x``
-  semitones down / up at speed ``y`` (as OpenMPT reads them), and ``9xy`` (an
-  automatic slide OpenMPT does not play).
+  semitones down / up at speed ``y``, and ``9xy`` (an automatic slide, stored
+  but not played).
 - Two special cells fill the note, sample and effect: ``'stp'`` stops the note
   and ``'brk'`` ends the pattern (the next order starts at row 0). They are
   notes in nodmod: ``set_note(..., 0, 'stp')``.
@@ -40,7 +40,7 @@ _HEADER_AT = {15: 0x3C, 31: 0x7C}          # after the 32-bit sample lengths
 _HEADER_SIZE = 20                          # magic, timer, 14 unknown bytes
 _SAMPLE_HEADER_SIZE = 30
 _ORDER_HEADER_SIZE = 130
-_MAX_LENGTH = 131072                       # OpenMPT refuses longer samples
+_MAX_LENGTH = 131072                       # longer samples are invalid
 _ROWS = 64
 _PATTERN_SIZE = _ROWS * 4 * 4
 _SPEED = 6
@@ -49,12 +49,12 @@ _MIN_TIMER = 178
 _DEFAULT_TIMER = 14565                     # 122 BPM
 _SPECIAL_BYTES = {'stp': 0xFE, 'brk': 0xFC}
 _PIC = 0xFD                                # "no note": an empty cell
-# The "Operation Stealth" conversions (BOND23 / BOND32) wrote STP cells as BRK; OpenMPT reads them back as STP.
+# The "Operation Stealth" conversions (BOND23 / BOND32) wrote STP cells as BRK; they read back as STP.
 _BOND_FIRST_SAMPLES = ('BASSE2.AMI', 'PRA1.AMI')
 
 
 def _variant(data: bytes) -> int | None:
-    """15 or 31 (the sample count the header signature gives), or None, as OpenMPT tries them."""
+    """15 or 31 (the sample count the header signature gives), or None; 15 is tried first."""
     for n_samples in (15, 31):
         at = _HEADER_AT[n_samples]
         if data[at:at + 4] == _MAGICS[n_samples] and len(data) >= at + 6 and \
@@ -64,7 +64,7 @@ def _variant(data: bytes) -> int | None:
 
 
 def sfx_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a SoundFX module OpenMPT loads, or None if it is one."""
+    """Why ``data`` is not a valid SoundFX module (None if it is)."""
     if len(data) < _HEADER_AT[15] + _HEADER_SIZE:
         return "the file is shorter than the SoundFX header"
     n_samples = _variant(data)
@@ -93,12 +93,12 @@ def sfx_header_problem(data: bytes) -> str | None:
 
 
 def _decode_name(raw: bytes) -> str:
-    """A sample name as OpenMPT reads it: control characters and NULs as spaces, trailing spaces cut."""
+    """A stored sample name: control characters and NULs as spaces, trailing spaces cut."""
     return bytes(32 if byte < 32 else byte for byte in raw).decode('latin-1').rstrip(' ')
 
 
 def _decode_cell(raw: bytes, bond: bool) -> tuple[str, int, str]:
-    """``(note, sample, effect)`` of a stored 4-byte cell, as OpenMPT reads it."""
+    """``(note, sample, effect)`` of a stored 4-byte cell."""
     if raw[0] == 0xFF and raw[1] in (0xFC, 0xFD, 0xFE):
         if raw[1] == _PIC:
             return '', 0, ''
@@ -111,7 +111,7 @@ def _played_length(header: tuple[int, int, int, int, int, int]) -> int:
     """The bytes a stored sample plays: all of them when looped, else the one-shot length (none without data)."""
     length, oneshot, _, _, _, loop_words = header
     if not length:
-        return 0          # OpenMPT reads no data, whatever the one-shot length says
+        return 0          # no data, whatever the one-shot length says
     return length if loop_words > 1 else 2 * oneshot
 
 
@@ -205,7 +205,7 @@ class SFXSong(_ProTrackerSong):
         return f"SoundFX 1.{self._version_digit()}"
 
     def _version_digit(self) -> int:
-        """The version OpenMPT gives a 15-sample file: 9 with a BRK cell, 8 with low notes or ``9xy``, else 0."""
+        """The version digit a 15-sample file is shown with: 9 with a BRK cell, 8 with low notes or ``9xy``, else 0."""
         digit = 0
         for pat in self._stored_patterns():
             for column in pat.data:
@@ -230,7 +230,7 @@ class SFXSong(_ProTrackerSong):
     @property
     def default_tempo(self) -> float:
         """The tempo the header's timer value gives: ``14565 * 122 / timer`` BPM (122 for 14565)."""
-        return round(_TEMPO_FACTOR / self.timer, 4)   # OpenMPT keeps 4 decimals
+        return round(_TEMPO_FACTOR / self.timer, 4)   # to 4 decimals
 
     def set_default_speed(self, speed: int) -> None:
         if speed != _SPEED:
@@ -421,7 +421,7 @@ class SFXSong(_ProTrackerSong):
     # Timing --------------------------------------------------------------------------
 
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT plays SoundFX files.
+        """Describe the song for the playback simulation.
 
         Speed 6 and the header's tempo throughout; a ``'brk'`` cell breaks to
         row 0 of the next order.
@@ -531,7 +531,7 @@ class SFXSong(_ProTrackerSong):
 
     @staticmethod
     def _played_loop(length: int, loop_start: int, loop_words: int) -> tuple[int, int]:
-        """``(repeat_point, repeat_len)`` in bytes of a stored loop, as OpenMPT clamps it; ``(0, 0)`` for none."""
+        """``(repeat_point, repeat_len)`` in bytes of a stored loop, clamped to the sample; ``(0, 0)`` for none."""
         if not length:
             return 0, 0
         start, end = loop_start, loop_start + 2 * loop_words
@@ -608,8 +608,8 @@ class SFXSong(_ProTrackerSong):
             if note.instrument_idx or effect:
                 raise ValueError(f"{where}: a SoundFX {period.upper()} cell holds no sample or effect.")
             if period == 'brk' and bond:
-                raise ValueError(f"{where}: this module's first sample is named {self.samples[0].name!r}, so OpenMPT "
-                                 "reads its BRK cells as STP (the 'Operation Stealth' conversions): rename it first.")
+                raise ValueError(f"{where}: this module's first sample is named {self.samples[0].name!r}, which marks "
+                                 "an 'Operation Stealth' conversion: its BRK cells read back as STP. Rename it first.")
             return bytes([0xFF, _SPECIAL_BYTES[period], 0, 0])
         pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
         command = int(effect[0], 16) if effect else 0
@@ -629,7 +629,7 @@ class SFXSong(_ProTrackerSong):
                 if raw is not None:
                     stored = raw[16 * row + 4 * ch:16 * row + 4 * ch + 4]
                     if _decode_cell(stored, bond) == _cell_key(note):
-                        out += stored   # unchanged: keep bytes OpenMPT ignores (and PIC cells)
+                        out += stored   # unchanged: keep the ignored bits (and PIC cells)
                         continue
                 out += self._encode_cell(note, p_idx, row, ch, bond)
         return bytes(out)

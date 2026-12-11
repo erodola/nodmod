@@ -1,11 +1,11 @@
-"""Farandole Composer modules (``.far``): load, edit, save, and time them as OpenMPT plays them.
+"""Farandole Composer modules (``.far``): load, edit, save, and time them.
 
 Farandole Composer (1994, PC) has 16 channels, up to 64 samples (8- or 16-bit)
 and up to 256 patterns of 2-256 rows. ``FARSong`` shares S3M's cells, samples and
 editing API; what differs:
 
-- Every tick lasts as at tempo 80 in OpenMPT's terms (FAR's tempo commands are
-  not played); the song starts at the header's speed (``set_default_speed``).
+- Ticks run at a fixed 32 a second, or 80 BPM (FAR's tempo commands are not
+  played); the song starts at the header's speed (``set_default_speed``).
 - A note (``C-3`` to ``B-8``) always has a sample (1-64); a cell's volume is 0-15
   (``volume``, stored 1-16) and can stand alone. Samples have no rate of their own:
   ``C-4`` plays them at 8363 Hz. A sample's volume (0-64) is stored in steps of 4.
@@ -44,17 +44,17 @@ _ORDER_HEADER_SIZE = 771
 _SAMPLE_HEADER_SIZE = 48
 _ORDER_END = 0xFF
 _ORDER_SKIP = 0xFE
-_TEMPO = 80               # OpenMPT plays every FAR file at tempo 80
+_TEMPO = 80               # every FAR file plays at tempo 80, following OpenMPT rather than Farandole's own timing
 _LINE = 132               # song message characters per line
 _MAX_SAMPLES = 64
 _MAX_ROWS = 256
 _EFFECT_LETTERS = '0123456789ABCDEF'
-_UNPLAYED = frozenset('0ADE')   # commands OpenMPT loads as no effect (a break can go there)
+_UNPLAYED = frozenset('0ADE')   # commands that play no effect (a break can go there)
 _EMPTY_CELL = ('', 0, -1, '')
 
 
 def far_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a FAR module OpenMPT loads, or None if it is one (OpenMPT's checks)."""
+    """Why ``data`` is not a valid FAR module (None if it is)."""
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 98-byte header"
     if data[:4] != _MAGIC:
@@ -79,7 +79,7 @@ def _note_name(value: int) -> str:
 
 
 def _decode_cell(raw: bytes) -> tuple[str, int, int, str]:
-    """``(note, sample, volume, effect)`` of a stored 4-byte cell, as OpenMPT reads it."""
+    """``(note, sample, volume, effect)`` of a stored 4-byte cell."""
     note, instrument, volume, effect = raw
     period, sample = ('', 0) if not 1 <= note <= 72 else (_note_name(note), instrument + 1)
     return (period, sample, volume - 1 if 1 <= volume <= 16 else -1,
@@ -87,7 +87,7 @@ def _decode_cell(raw: bytes) -> tuple[str, int, int, str]:
 
 
 def _played_loop(length: int, loop_start: int, loop_end: int, on: bool) -> tuple[int, int]:
-    """``(repeat_point, repeat_len)`` OpenMPT plays (in frames), from frame counts."""
+    """``(repeat_point, repeat_len)`` played (in frames), from frame counts."""
     end = min(loop_end, length)
     if not on or loop_start >= end:
         return 0, 0
@@ -95,7 +95,7 @@ def _played_loop(length: int, loop_start: int, loop_end: int, on: bool) -> tuple
 
 
 class _FARVolumes(_scaling._S3MVolumes):
-    """``scale_volume`` for FAR: cell volumes are 0-15 (OpenMPT plays ``v * 64 / 15``); sample volumes 0-64,
+    """``scale_volume`` for FAR: cell volumes are 0-15 (played as ``v * 64 / 15``); sample volumes 0-64,
     stored in steps of 4. ``70y`` / ``80y`` slide the volume by ``y``."""
 
     MAX = 15
@@ -128,7 +128,7 @@ class FARSong(_ScreamTrackerSong):
     _MAX_SPEED = 15
     _MAX_SAMPLE_NAME = 31
     _FIXED_SAMPLE_RATE = 8363
-    _RATE_NOTE = 'C-4'    # FAR plays C-4 at 8363 Hz (OpenMPT: C-5 at 16726 Hz)
+    _RATE_NOTE = 'C-4'    # FAR plays C-4 at 8363 Hz (the pitch of C-5 at 16726 Hz)
     _S3M_LOOP_RULES = False
     _NOTE_OCTAVES = (3, 8)
     _NOTE_SPECIALS = ()
@@ -197,13 +197,13 @@ class FARSong(_ScreamTrackerSong):
         raise NotImplementedError("FAR files have 16 channels.")
 
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
-        """Switch a channel on or off, stored in the file. OpenMPT plays nothing on a channel switched off,
+        """Switch a channel on or off, stored in the file. A channel switched off plays nothing,
         not even its effects, so switching off a channel with a speed change changes the song's timing."""
         super().set_channel_enabled(channel, enabled)
         self._on_mutation()
 
     def _channel_plays_effects(self, channel: int) -> bool:
-        return self.is_channel_enabled(channel)   # OpenMPT skips the effects of muted FAR channels
+        return self.is_channel_enabled(channel)   # a muted FAR channel plays no effects
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         pan = self.channel_panning
@@ -217,7 +217,7 @@ class FARSong(_ScreamTrackerSong):
         self.channel_panning[channel] = panning >> 4
 
     def get_default_channel_panning(self, channel: int) -> int:
-        """A channel's starting panning, 0-255, as OpenMPT plays it."""
+        """A channel's starting panning, 0-255."""
         if not 0 <= channel < 16:
             raise IndexError(f"Invalid channel index {channel} (expected 0-15).")
         return (self.channel_panning[channel] & 0x0F) * 16 + 8
@@ -308,7 +308,7 @@ class FARSong(_ScreamTrackerSong):
 
     @property
     def initial_speed(self) -> int:
-        """Ticks per row the song starts with: the header's default speed (OpenMPT plays 0 as 6)."""
+        """Ticks per row the song starts with: the header's default speed (0 plays as 6)."""
         return self._speed or 6
 
     @initial_speed.setter
@@ -317,7 +317,7 @@ class FARSong(_ScreamTrackerSong):
 
     @property
     def initial_tempo(self) -> int:
-        """80: the fixed tempo OpenMPT plays FAR files at."""
+        """80: the fixed tempo FAR files play at (32 ticks a second)."""
         return _TEMPO
 
     @initial_tempo.setter
@@ -331,7 +331,7 @@ class FARSong(_ScreamTrackerSong):
         self._on_mutation()
 
     def set_default_tempo(self, bpm) -> None:
-        raise NotImplementedError("FAR files play at a fixed tempo (80 in OpenMPT's terms).")
+        raise NotImplementedError("FAR files play at a fixed tempo of 32 ticks a second (80 BPM).")
 
     @_effect_helper
     def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
@@ -341,7 +341,7 @@ class FARSong(_ScreamTrackerSong):
 
     @_effect_helper
     def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
-        """FAR's tempo commands are not played (OpenMPT): refused."""
+        """FAR's tempo commands are not played: refused."""
         raise NotImplementedError("FAR files play at a fixed tempo; F0x sets the speed (set_speed).")
 
     @_effect_helper
@@ -448,11 +448,11 @@ class FARSong(_ScreamTrackerSong):
     # Timing --------------------------------------------------------------------------
 
     def _played_commands(self, pat: Pattern) -> list[list[tuple[int, str, int]]]:
-        """The speed (``A``) and break (``C``) commands OpenMPT plays in a pattern, row by row.
+        """The speed (``A``) and break (``C``) commands played in a pattern, row by row.
 
-        OpenMPT's loader writes a pattern break on the row after a stored break
-        row (when it ends the pattern early), on the first channel whose effect
-        it does not play, or on the next row when every channel has one.
+        A stored break row that ends the pattern early plays as a pattern break
+        on the row after it, on the first channel whose effect does not play,
+        or on the next row when every channel has one.
         """
         rows: list[list[tuple[int, str, int]]] = [[] for _ in range(pat.n_rows)]
         taken = [[False] * 16 for _ in range(pat.n_rows)]
@@ -475,11 +475,11 @@ class FARSong(_ScreamTrackerSong):
         return rows
 
     def _timing_setup(self) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT loads and plays FAR files.
+        """Describe the song for the playback simulation.
 
         The order list ends at its first 255; 254 entries and orders naming a
         pattern the file does not store are skipped. Every tick lasts 2.5 / 80 seconds.
-        Channels switched off play no effect, a break the loader put there included.
+        Channels switched off play no effect, a break placed there included.
         """
         muted = self._muted_channels
         n_stored = self._stored_pattern_count()
@@ -617,7 +617,7 @@ class FARSong(_ScreamTrackerSong):
             smp = self.samples[idx]
             smp._far_header = header
             smp._far_body = body
-            smp.name = header[:31].split(b'\x00', 1)[0].decode('latin-1')    # OpenMPT: 31 characters and a NUL
+            smp.name = header[:31].split(b'\x00', 1)[0].decode('latin-1')    # 31 characters and a NUL
             smp.filename = ''
             smp.is_16bit = bool(kind & 0x01)
             width = 2 if smp.is_16bit else 1
@@ -804,7 +804,7 @@ class FARSong(_ScreamTrackerSong):
         struct.pack_into('<H', header, 96, len(message))
 
         stored = sum(1 for s in sizes if s)
-        # The byte OpenMPT ignores: kept while the patterns stored are the loaded ones, else their count.
+        # A byte loading ignores: kept while the patterns stored are the loaded ones, else their count.
         n_patterns_byte = self._order_counts[0] if self._order_raw and stored == self._far_stored else stored
         order_header = bytes(orders) + bytes([n_patterns_byte, n_orders, self.restart_position])
         order_header += struct.pack('<256H', *sizes)

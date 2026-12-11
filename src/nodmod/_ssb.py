@@ -4,10 +4,9 @@ A block starts with ``228``, an id (``mptm``, ``mptSeqC``, ``mptPc``, ...),
 header flags and a version, then holds entries, each an id and its bytes,
 found through a map that follows the data. Entries can be blocks themselves.
 Integers in the header and the map are "adaptive": their lowest bits tell how
-many bytes they take. This module reads any block OpenMPT writes (see
-``common/serialization_utils.cpp``) and writes blocks in the layout OpenMPT
-uses: variable-length ids, a map with each entry's position and size, and a
-version number.
+many bytes they take. This module reads any block OpenMPT writes and writes
+blocks in the layout OpenMPT uses: variable-length ids, a map with each
+entry's position and size, and a version number.
 """
 from __future__ import annotations
 
@@ -204,7 +203,7 @@ def write(block: Block) -> bytes:
 # Entry values ---------------------------------------------------------------
 
 def uint(raw: bytes | None, default: int = 0) -> int:
-    """An integer entry (OpenMPT writes them little-endian, at their C++ size)."""
+    """An integer entry (OpenMPT writes them little-endian, at the width of their type)."""
     return int.from_bytes(raw, 'little') if raw else default
 
 

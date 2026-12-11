@@ -1,7 +1,7 @@
-"""Composer 669 and UNIS 669 modules (``.669``): load, edit, save, and time them as OpenMPT plays them.
+"""Composer 669 and UNIS 669 modules (``.669``): load, edit, save, and time them.
 
 Composer 669 (1992, PC) has 8 channels, up to 64 unsigned 8-bit samples and up to
-128 patterns of 64 rows, played at a fixed tick rate (OpenMPT plays it at 78 BPM).
+128 patterns of 64 rows, played at a fixed 31.2 ticks a second (78 BPM).
 UNIS 669 files (``JN`` instead of ``if``) add two commands. ``Composer669Song``
 shares S3M's cells, samples and editing API (it is not an :class:`S3MSong`: S3M's
 channel table, header fields and file layout are S3M's own). What differs:
@@ -9,9 +9,9 @@ channel table, header fields and file layout are S3M's own). What differs:
 - Each pattern starts at its own speed and ends after its break row; both are
   kept in the header, not in the cells. See :meth:`Composer669Song.set_pattern_speed`
   and :meth:`Composer669Song.set_break_row` (row 63 plays the whole pattern).
-  OpenMPT writes them into the pattern as a speed command on row 0 (unless that
-  row sets the speed itself) and a break on the break row, each on the first
-  channel without an effect (or the next row that has one): the timing follows that.
+  The timing plays them as a speed command on row 0 (unless that row sets the
+  speed itself) and a break on the break row, each on the first channel without
+  an effect (or the next row that has one).
 - A note always has a sample (1-64) and a volume; a cell can also hold a volume
   alone. ``volume`` is the stored value, 0-15. Notes run from ``C-3`` to ``D#8``.
 - An effect is a letter and one hex digit, written ``A00``-``A0F``: ``A``
@@ -45,19 +45,19 @@ _SAMPLE_HEADER_SIZE = 25
 _PATTERN_BYTES = 64 * 8 * 3
 _ORDER_END = 0xFF
 _ORDER_SKIP = 0xFE
-_TEMPO = 78               # OpenMPT's tempo for 669 files: about 31 ticks a second
+_TEMPO = 78               # the fixed 31.2 ticks a second, in BPM
 _DEFAULT_SPEED = 4
 _LAST_ROW = 63
-_MAX_SAMPLE_LENGTH = 0x4000000   # OpenMPT refuses longer samples
+_MAX_SAMPLE_LENGTH = 0x4000000   # longer samples are invalid
 _LINE = 36                # characters per song-message line
 _NO_LOOP = (0, 0xFFFFF)   # loop points Composer 669 writes for a sample without a loop
 _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOP'
 
 
 def c669_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a 669 module OpenMPT loads, or None if it is one.
+    """Why ``data`` is not a valid 669 module (None if it is).
 
-    The checks are OpenMPT's: ``if`` is a weak signature, so every header table counts.
+    ``if`` is a weak signature, so every header table is checked.
     """
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 497-byte header"
@@ -92,7 +92,7 @@ def c669_header_problem(data: bytes) -> str | None:
 
 
 def _note_name(index: int) -> str:
-    """The name of 669 note ``index`` (0 = ``C-3``), as OpenMPT shows it."""
+    """The name of 669 note ``index`` (0 = ``C-3``)."""
     return f"{Song.PERIOD_SEQ[index % 12]}{index // 12 + 3}"
 
 
@@ -102,7 +102,7 @@ def _note_index(note: str) -> int:
 
 
 def _loop_of(length: int, loop_start: int, loop_end: int) -> tuple[int, int]:
-    """``(repeat_point, repeat_len)`` OpenMPT plays for stored loop points (``(0, 0)``: no loop)."""
+    """``(repeat_point, repeat_len)`` played for stored loop points (``(0, 0)``: no loop)."""
     if loop_end == 0 or (loop_end > length and loop_start == 0):
         return 0, 0
     loop_end = min(loop_end, length)
@@ -245,7 +245,7 @@ class Composer669Song(_ScreamTrackerSong):
         raise NotImplementedError("669 files have 8 channels.")
 
     def get_default_channel_panning(self, channel: int) -> int:
-        """A channel's starting panning as OpenMPT plays it: 0x30 (even channels) or 0xD0 (odd)."""
+        """A channel's starting panning: 0x30 (even channels) or 0xD0 (odd)."""
         if not 0 <= channel < 8:
             raise IndexError(f"Invalid channel index {channel} (expected 0-7).")
         return 0xD0 if channel & 1 else 0x30
@@ -365,7 +365,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     @property
     def initial_speed(self) -> int:
-        """Ticks per row before the first pattern sets its own: 4, as OpenMPT starts 669 files."""
+        """Ticks per row before the first pattern sets its own: 4."""
         return _DEFAULT_SPEED
 
     @initial_speed.setter
@@ -374,7 +374,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     @property
     def initial_tempo(self) -> int:
-        """The fixed tempo 669 files play at: 78 BPM in OpenMPT's terms."""
+        """The fixed tempo 669 files play at: 78 BPM, or 31.2 ticks a second."""
         return _TEMPO
 
     @initial_tempo.setter
@@ -386,7 +386,7 @@ class Composer669Song(_ScreamTrackerSong):
                                   "use set_pattern_speed.")
 
     def set_default_tempo(self, bpm) -> None:
-        raise NotImplementedError("669 files play at a fixed tempo (78 BPM in OpenMPT's terms).")
+        raise NotImplementedError("669 files play at a fixed tempo of 31.2 ticks a second (78 BPM).")
 
     @_effect_helper
     def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
@@ -440,7 +440,7 @@ class Composer669Song(_ScreamTrackerSong):
         return self._played_restart()
 
     def _played_restart(self) -> int:
-        """The restart position OpenMPT uses: the header's, if that order names a stored pattern."""
+        """The restart position played: the header's, if that order names a stored pattern (else 0)."""
         orders = self._orders_for_save()
         restart = self.restart_position
         if restart < len(orders) and orders[restart] < self._stored_pattern_count():
@@ -523,18 +523,18 @@ class Composer669Song(_ScreamTrackerSong):
     # Timing --------------------------------------------------------------------
 
     def _played_commands(self, pat: Pattern) -> list[list[tuple[int, str, int]]]:
-        """The speed (``A``) and break (``C``) commands OpenMPT plays in a pattern, row by row.
+        """The speed (``A``) and break (``C``) commands played in a pattern, row by row.
 
-        OpenMPT's loader repeats a ``G00``/``G01`` on the rows after it until the
-        channel's next note, then writes the pattern's break (on its break row)
-        and speed (on row 0, unless a row-0 cell has ``F``) on the first channel
-        without an effect, moving on to the next row when every channel has one.
+        A ``G00``/``G01`` repeats on the rows after it until the channel's next
+        note; the pattern's break (on its break row) and speed (on row 0, unless
+        a row-0 cell has ``F``) go on the first channel without an effect,
+        moving on to the next row when every channel has one.
         """
         unis = self.is_unis
         rows: list[list[tuple[int, str, int]]] = [[] for _ in range(pat.n_rows)]
         taken = [[False] * pat.n_channels for _ in range(pat.n_rows)]
         has_speed = [False] * pat.n_rows
-        held = [None] * pat.n_channels        # the effect byte OpenMPT carries to the next rows (G only)
+        held = [None] * pat.n_channels        # the effect carried to the next rows (G only)
         for row in range(pat.n_rows):
             for ch in range(pat.n_channels):
                 cell = pat.data[ch][row]
@@ -583,7 +583,7 @@ class Composer669Song(_ScreamTrackerSong):
         return rows
 
     def _timing_setup(self) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT loads and plays 669 files.
+        """Describe the song for the playback simulation.
 
         The order list ends at its first 255; 254 entries and orders naming a
         pattern the file does not store are skipped. Every tick lasts 2.5 / 78 seconds.
@@ -810,7 +810,7 @@ class Composer669Song(_ScreamTrackerSong):
             speeds[p_idx] = getattr(pat, '_c669_speed', _DEFAULT_SPEED)
             breaks[p_idx] = getattr(pat, '_c669_break', _LAST_ROW)
         for idx in range(n_patterns, 128):
-            # OpenMPT pairs each order with the speed entry of the same index: keep it valid.
+            # Readers may pair each order with the speed entry of the same index: keep it valid.
             if speeds[idx] > 15 or (orders[idx] < 128 and speeds[idx] == 0):
                 speeds[idx] = _DEFAULT_SPEED
             if breaks[idx] > _LAST_ROW:

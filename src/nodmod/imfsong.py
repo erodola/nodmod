@@ -1,4 +1,4 @@
-"""Imago Orpheus modules (``.imf``): load, edit, save, and time them as OpenMPT plays them.
+"""Imago Orpheus modules (``.imf``): load, edit, save, and time them.
 
 Imago Orpheus (1994-1996, DOS) has 1-32 channels, patterns of 1-256 rows,
 up to 256 orders and up to 255 instruments. Like FastTracker 2 (XM), each
@@ -14,10 +14,10 @@ What differs:
   ``decode_effect(..., 'imf')`` names them). :meth:`IMFSong.set_effect2` and
   ``set_note(..., effect2=...)`` write the second one, and the effect helpers
   write into it with ``if_occupied='second_column'``. Cells have no volume column.
-- Notes run from ``C-1`` to ``B-9`` (OpenMPT's octave numbers), or ``'off'``.
+- Notes run from ``C-1`` to ``B-9`` (octave numbers as in IT), or ``'off'``.
   A sample's rate (``c5speed``) is the rate ``C-5`` plays it at.
-- OpenMPT keeps one effect per cell and moves the other to its volume column
-  when it fits there; when it does not, the lower-ranked one is lost. The
+- A cell plays one of its effects, and the other as a volume command when it
+  fits there; when it does not, the lower-ranked one is lost. The
   timing follows: a speed, tempo, jump or break that loses to another command
   does not play. ``Xex`` with ``x`` from 4 plays as a pattern delay of ``x`` rows.
 - Each channel has a name, a starting panning (0-255), chorus and reverb
@@ -67,13 +67,13 @@ _ENV_KINDS = ('volume', 'panning', 'filter')
 _STATUS_ENABLED, _STATUS_MUTED, _STATUS_DISABLED = 0, 1, 2
 _MAP_NOTES = 120            # note map entries, from C-1
 _FIRST_MAP_NOTE = 12        # the map starts at C-1 (note index octave * 12 + semitone)
-_PLAYED_MAP_NOTES = 108     # entries C-1 to B-9; OpenMPT ignores the last 12
-_MAX_LOADED_ROWS = 4096     # OpenMPT skips patterns of 0 rows or more than this (CPatternContainer::Insert)
+_PLAYED_MAP_NOTES = 108     # entries C-1 to B-9; the last 12 are not used
+_MAX_LOADED_ROWS = 4096     # patterns of 0 rows or more than this are skipped
 _EMPTY_CELL = ('', 0, '', '')
 
 
 def imf_header_problem(data: bytes) -> str | None:
-    """Why OpenMPT would refuse ``data`` as an Imago Orpheus module, or None if it loads it."""
+    """Why ``data`` is not a valid Imago Orpheus module (None if it is)."""
     if len(data) < _HEADER_SIZE:
         return f"the file is shorter than the {_HEADER_SIZE}-byte header"
     if data[60:64] != _SIGNATURE:
@@ -105,12 +105,12 @@ def _channel_count(statuses) -> int:
 
 
 def _decode_text(raw: bytes) -> str:
-    """A NUL-terminated text field, as OpenMPT reads it: its last byte always ends the text."""
+    """A NUL-terminated text field: its last byte always ends the text."""
     return raw[:-1].split(b'\x00', 1)[0].decode('latin-1')
 
 
 def _note_name(value: int) -> str:
-    """A stored note byte as cells hold it (OpenMPT's reading: octave nibble + 1, semitone nibble)."""
+    """A stored note byte as cells hold it (octave nibble + 1, semitone nibble)."""
     if value == _NOTE_OFF:
         return 'off'
     index = (value >> 4) * 12 + (value & 0x0F) + _FIRST_MAP_NOTE
@@ -139,7 +139,7 @@ def _effect_bytes(text: str) -> tuple[int, int]:
 def _read_pattern(data: bytes, pos: int, n_channels: int):
     """``(stored bytes, rows, {channel: {row: cell key}}, next position)`` of the pattern at ``pos``.
 
-    As OpenMPT reads it: bytes past the end of the file read as 0 (so an
+    Bytes past the end of the file read as 0 (so an
     unfinished pattern ends in empty rows), and cells of channels past the
     song's are read and dropped.
     """
@@ -194,10 +194,10 @@ def _encode_pcm(waveform, wide: bool) -> bytes:
     return data.tobytes()
 
 
-# How OpenMPT loads a cell's two effects (Load_imf.cpp, TranslateIMFEffect and
-# ModCommand::FillInTwoCommands): it translates both to its own commands, keeps one in
-# the effect column and moves the other to the volume column if it fits there; if it
-# does not, the lower-ranked one is lost. Commands are named as below.
+# How a cell's two effects play. The timing follows OpenMPT's playback, which has one effect
+# column and a volume column: both effects become commands (named as below), one stays in the
+# effect column and the other moves to the volume column if it fits there; if it does not,
+# the lower-ranked one is lost.
 _KINDS = ('NONE', 'SPEED', 'TEMPO', 'TONE', 'TONE_VOL', 'VIBRATO', 'VIBRATO_VOL', 'FINEVIBRATO', 'TREMOLO',
           'ARPEGGIO', 'PANNING', 'PANNINGSLIDE', 'VOLUME', 'VOLSLIDE', 'VOLSLIDE', 'FINETUNE', 'NOTESLIDEUP',
           'NOTESLIDEDOWN', 'PORTA_UP', 'PORTA_DOWN', 'PORTA_UP', 'PORTA_DOWN', 'MIDI', 'MIDI', 'OFFSET', 'NONE',
@@ -214,7 +214,7 @@ _EXTENDED = {0x3: 0x20, 0x5: 0x30, 0x8: 0x40, 0xA: 0xB0, 0xB: 0xE0}   # X3x, X5x
 
 
 def _translate(command: int, param: int) -> tuple[str, int]:
-    """OpenMPT's command for one stored IMF effect (TranslateIMFEffect)."""
+    """The command one stored IMF effect plays as: ``(kind, param)``, a kind from ``_KINDS``."""
     if command > _LAST_COMMAND:
         return 'NONE', param
     if command == 0x0E:                                  # fine volume slide
@@ -248,7 +248,7 @@ def _translate(command: int, param: int) -> tuple[str, int]:
 
 
 def _fits_volume_column(kind: str, param: int, force: bool) -> bool:
-    """Whether OpenMPT's ConvertToVolCommand finds a volume-column command for this one."""
+    """Whether this command can move to the volume column (with ``force``, also at a loss of precision)."""
     if kind in ('VOLUME', 'PANNING'):
         return True
     if kind in ('PORTA_UP', 'PORTA_DOWN'):
@@ -268,14 +268,14 @@ def _fits_volume_column(kind: str, param: int, force: bool) -> bool:
 
 
 def _is_global(kind: str, param: int) -> bool:
-    """OpenMPT's ModCommand::IsGlobalCommand, for the commands IMF files load as."""
+    """Whether a command acts on the whole song rather than its channel, among those IMF effects play as."""
     return kind in ('SPEED', 'TEMPO', 'JUMP', 'BREAK', 'GLOBALVOL', 'GLOBALVOLSLIDE', 'MIDI') or (
         kind == 'CMDEX' and param & 0xF0 in (0x60, 0x90, 0xB0, 0xE0))
 
 
 @functools.lru_cache(maxsize=4096)
 def _loaded_effect(effect: str, effect2: str) -> tuple[str, int]:
-    """The command OpenMPT keeps in the effect column for a cell's two effects."""
+    """The command a cell's two effects leave in the effect column."""
     if not (effect and effect2):
         kind, param = _translate(*_effect_bytes(effect or effect2))
         return ('NONE', 0) if kind == 'VOLUME' else (kind, param)   # a lone volume goes to the volume column
@@ -729,13 +729,13 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self.channel_names[channel] = name
 
     def set_channel_chorus(self, channel: int, level: int) -> None:
-        """Set a channel's chorus level, 0-255 (Imago Orpheus's; OpenMPT does not play it)."""
+        """Set a channel's chorus level, 0-255 (Imago Orpheus's; stored but not played)."""
         self._check_channel(channel)
         self._check_range("chorus level", level, 0, 255)
         self.channel_chorus[channel] = level
 
     def set_channel_reverb(self, channel: int, level: int) -> None:
-        """Set a channel's reverb level, 0-255 (Imago Orpheus's; OpenMPT does not play it)."""
+        """Set a channel's reverb level, 0-255 (Imago Orpheus's; stored but not played)."""
         self._check_channel(channel)
         self._check_range("reverb level", level, 0, 255)
         self.channel_reverb[channel] = level
@@ -783,7 +783,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
     @staticmethod
     def _skipped_bytes(pat: Pattern) -> bytes | None:
-        """The stored bytes of a loaded pattern OpenMPT skips (0 rows, or more than 4096) while it is blank, or None.
+        """The stored bytes of a loaded pattern that is skipped (0 rows, or more than 4096) while it is blank, or None.
 
         Such a pattern loads as a blank 64-row placeholder that is not played,
         and saves back as stored; once written into (or resized) it is an
@@ -1291,7 +1291,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
         Negative values become 0 and a loop running past the end is shortened to
         end there; an empty loop, or one starting past the end, is turned off
-        (OpenMPT does not play it).
+        (it would not play).
         """
         if mode != "coerce":
             raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
@@ -1361,14 +1361,14 @@ class IMFSong(InstrumentMemoryMixin, Song):
     # Timing ---------------------------------------------------------------------------
 
     def _timing_setup(self) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT loads and plays IMF files.
+        """Describe the song for the playback simulation.
 
-        Both effect columns count, as OpenMPT loads them (see the module
-        docstring): ``1xx`` speed, ``2xx`` tempo (``20x`` / ``21x`` slide it; ``200``
-        does nothing), ``Txx`` jumps, ``Uxx`` breaks (hexadecimal row), ``XAx``
-        loops and ``XBx`` (and ``XE4``-``XEF``) row delays. Disabled channels'
-        global effects are ignored. A loop jumping back from a row with a row delay
-        continues one row after its start, as OpenMPT plays every format but IT and S3M.
+        Both effect columns count, as the module docstring describes: ``1xx``
+        speed, ``2xx`` tempo (``20x`` / ``21x`` slide it; ``200`` does nothing),
+        ``Txx`` jumps, ``Uxx`` breaks (hexadecimal row), ``XAx`` loops and
+        ``XBx`` (and ``XE4``-``XEF``) row delays. Disabled channels' global
+        effects are ignored. A loop jumping back from a row with a row delay
+        continues one row after its start, as in every format but IT and S3M.
         ``+++`` (255) orders and orders naming a
         pattern the file does not store (or one of 0 or more than 4096 rows) are skipped.
         """
@@ -1428,14 +1428,14 @@ class IMFSong(InstrumentMemoryMixin, Song):
             if pos + 4 > len(data):
                 self.load_warnings.append(f"The file ends before pattern {p_idx}; it is not played.")
                 placeholder = self._new_pattern()
-                placeholder._unstored = True       # as OpenMPT reads it: a pattern of 0 rows, which it skips
+                placeholder._unstored = True       # read as a pattern of 0 rows, which is skipped
                 self.patterns.append(placeholder)
                 continue
             length, n_rows = struct.unpack_from('<2H', data, pos)
             whole = length >= 4 and pos + length <= len(data)   # its stored length matches the bytes there
             if not 1 <= n_rows <= _MAX_LOADED_ROWS:
                 end = pos + length if length >= 4 else len(data)
-                self.load_warnings.append(f"Pattern {p_idx} has {n_rows} rows; it is not played, as in OpenMPT.")
+                self.load_warnings.append(f"Pattern {p_idx} has {n_rows} rows (1-4096 play); it is not played.")
                 placeholder = self._new_pattern()
                 placeholder._imf_skipped = bytes(data[pos:end]) if whole else struct.pack('<2H', 4, 0)
                 self.patterns.append(placeholder)
@@ -1458,7 +1458,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self.instruments = []
         for i_idx in range(n_instruments):
             if pos + _INSTRUMENT_SIZE > len(data):
-                # OpenMPT keeps the instrument but reads nothing into it: it stays empty.
+                # The instrument is kept but nothing is read into it: it stays empty.
                 self.load_warnings.append(f"The file ends before instrument {i_idx + 1}; it is empty.")
                 self.instruments.append(IMFInstrument())
                 pos = len(data)

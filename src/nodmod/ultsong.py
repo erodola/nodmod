@@ -1,4 +1,4 @@
-"""UltraTracker modules (``.ult``): load, edit, save, and time them as OpenMPT plays them.
+"""UltraTracker modules (``.ult``): load, edit, save, and time them.
 
 UltraTracker (1993-1995, PC, for the Gravis UltraSound) has 1-32 channels, up
 to 255 samples (8- or 16-bit, with forward or ping-pong loops) and up to 256
@@ -17,11 +17,11 @@ samples (with rates) and its editing API; what differs:
   speed 6 and tempo 125); ``Bxx`` sets the panning (``B0x``), ``9xx`` starts the
   sample at ``xx * 1024``, ``E8x`` (version 4) adds ``x`` ticks to the row.
   Version 1-2 files do not play ``0xy``, version 1-3 files ``7xy`` and ``E8x``.
-- Notes run from ``C-2`` to ``B-9`` (OpenMPT's octave numbers). A sample's rate
+- Notes run from ``C-2`` to ``B-9`` (octave numbers as in S3M). A sample's rate
   (``c2spd``, UltraTracker's "C-4 speed") is the rate ``C-4`` plays it at; version 4
   files store it (older ones play every sample at 8363 Hz) and a ``finetune`` in
   32768ths of a semitone.
-- A sample loop plays until the note is released (OpenMPT plays it as a sustain loop).
+- A sample loop plays until the note is released: it is a sustain loop.
 - The song starts at speed 6 and tempo 125 (the file stores no others), with
   each channel's panning from the header (version 3 and later; older files pan
   channels left and right in turn). There is no restart position.
@@ -67,7 +67,7 @@ def _sample_header_size(version: int) -> int:
 
 
 def ult_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a ULT module nodmod loads, or None if it is one (OpenMPT's checks)."""
+    """Why ``data`` is not a valid ULT module (None if it is)."""
     if len(data) < _HEADER_SIZE or data[:14] != _SIGNATURE:
         return "no 'MAS_UTrack_V00' signature"
     if not 0x31 <= data[14] <= 0x34:
@@ -112,7 +112,7 @@ def _effect_text(command: int, param: int) -> str:
 
 
 def _read_track(data: bytes, pos: int):
-    """Read one channel's 64 rows of a pattern at ``pos``: ``(cells, starts, end)``, as OpenMPT reads them.
+    """Read one channel's 64 rows of a pattern at ``pos``: ``(cells, starts, end)``.
 
     ``cells`` maps a row to ``(note, sample, effect, effect2)``; ``starts`` holds
     the rows where an event starts. A repeat count of 0 ends the track there; a
@@ -127,7 +127,7 @@ def _read_track(data: bytes, pos: int):
         if pos < end and data[pos] == _REPEAT:
             repeat = data[pos + 1] if pos + 1 < end else 0
             pos += 2
-        event = bytes(data[pos:pos + 5]).ljust(5, b'\x00')   # OpenMPT reads zeros past the end
+        event = bytes(data[pos:pos + 5]).ljust(5, b'\x00')   # bytes past the end read as zeros
         pos += 5
         if repeat == 0:
             break
@@ -159,11 +159,11 @@ def _encode_pcm(waveform, wide: bool) -> bytes:
     return pcm.tobytes()
 
 
-# How OpenMPT loads a cell's two effects (Load_ult.cpp, ModCommand::FillInTwoCommands): it
-# translates both to its own commands, keeps one in the effect column and moves the other to
-# the volume column if it fits there. A global command that fits nowhere goes to the first
-# channel of the row whose effect column is free, which is often the cell being loaded (it is
-# then overwritten): what the timing plays depends on it. Commands are named as below.
+# How a cell's two effects play. The timing follows OpenMPT's playback, which has one effect
+# column and a volume column: both effects become commands (named as below), one stays in the
+# effect column and the other moves to the volume column if it fits there. A global command
+# that fits nowhere goes to the first channel of the row whose effect column is free, which is
+# often the cell being loaded (it is then overwritten): what the timing plays depends on it.
 _WEIGHTS = {kind: idx for idx, kind in enumerate((
     'NONE', 'KEYOFF', 'TREMOLO', 'VIBRATO', 'CMDEX', 'PANNING', 'PORTA_UP', 'PORTA_DOWN', 'VOLSLIDE',
     'VIBRATO_VOL', 'VOLUME', 'REVERSE_OFFSET', 'OFFSET', 'RETRIG', 'ARPEGGIO', 'TONE', 'TONE_VOL',
@@ -174,7 +174,7 @@ _IT_TONE_PORTAMENTO = (0, 1, 4, 8, 16, 32, 64, 96, 128, 255)
 
 
 def _translate(command: int, param: int, version: int) -> tuple[str, int]:
-    """OpenMPT's command for one stored ULT effect (TranslateULTCommands)."""
+    """The command one stored ULT effect plays as: ``(kind, param)``, a kind named in ``_WEIGHTS``."""
     if command == 0x0:
         return ('ARPEGGIO' if param and version >= 3 else 'NONE'), param
     if command == 0x5:
@@ -216,7 +216,7 @@ def _translate(command: int, param: int, version: int) -> tuple[str, int]:
 
 
 def _fits_volume_column(kind: str, param: int, force: bool) -> bool:
-    """Whether OpenMPT's ConvertToVolCommand finds a volume-column command for this one."""
+    """Whether this command can move to the volume column (with ``force``, also at a loss of precision)."""
     if kind == 'VOLUME':
         return force or not param & 3
     if kind in ('PORTA_UP', 'PORTA_DOWN'):
@@ -240,7 +240,7 @@ def _is_global(kind: str, param: int) -> bool:
 
 @functools.lru_cache(maxsize=4096)
 def _loaded_event(effect: str, effect2: str, version: int) -> tuple[tuple[str, int], tuple[str, int] | None]:
-    """``(effect column, lost command)`` OpenMPT keeps for a cell's two effects (ReadULTEvent).
+    """``(effect column, lost command)`` that a cell's two effects play as.
 
     The lost command is one that fitted neither column, or None.
     """
@@ -260,7 +260,7 @@ def _loaded_event(effect: str, effect2: str, version: int) -> tuple[tuple[str, i
         c2 = 'NONE'
     if c2 == 'NONE':
         c1, p1, c2, p2 = c2, p2, c1, p1
-    # CombineEffects(c2, p2, c1, p1): a volume slide merges with a vibrato of speed 0, an offset with "backwards".
+    # Pairs that merge into one command: a volume slide and a vibrato of speed 0, an offset and "backwards".
     if c2 == 'VOLSLIDE' and c1 == 'VIBRATO' and p1 == 0:
         c2, c1 = 'VIBRATO_VOL', 'NONE'
     elif c1 == 'VOLSLIDE' and c2 == 'VIBRATO' and p2 == 0:
@@ -269,7 +269,8 @@ def _loaded_event(effect: str, effect2: str, version: int) -> tuple[tuple[str, i
         c2, c1 = 'REVERSE_OFFSET', 'NONE'
     elif c2 == 'CMDEX' and p2 == 0x9F and c1 == 'OFFSET':
         c2, p2, c1 = 'REVERSE_OFFSET', p1, 'NONE'
-    # FillInTwoCommands(c1, p1, c2, p2)
+    # Place the pair: one command moves to the volume column if it fits (exactly, then at a loss of
+    # precision) and the other keeps the effect column; when neither fits, the lower-ranked one is lost.
     if c1 == c2 and c1 in _ABSOLUTE:
         c2 = 'NONE'
     for n in range(4):
@@ -285,14 +286,14 @@ def _loaded_event(effect: str, effect2: str, version: int) -> tuple[tuple[str, i
 
 def _loaded_pattern(columns: list[list[tuple[str, str]]], starts: list[frozenset[int]], version: int,
                     fix_speed_zero: bool) -> list[list[tuple[str, int]]]:
-    """The effect column OpenMPT has for each cell of a pattern once loaded: ``grid[channel][row]``.
+    """The effect column each cell of a pattern plays once loaded: ``grid[channel][row]``.
 
     ``columns[channel][row]`` are the cell's ``(effect, effect2)``; ``starts[channel]``
     the rows where an event of the track starts (a repeated event moves its lost
-    command once). OpenMPT loads channel by channel: a lost global command goes to
+    command once). Channels load one after another: a lost global command goes to
     the first channel of its row whose effect column is free, unless the row has the
     same command; when that is the channel being loaded, its own cell overwrites it.
-    With ``fix_speed_zero``, ``F00`` becomes speed 6 and tempo 125, written as OpenMPT does.
+    With ``fix_speed_zero``, ``F00`` becomes speed 6 and tempo 125 (see :func:`_write_tempo_125`).
     """
     n_channels = len(columns)
     grid = [[('NONE', 0)] * 64 for _ in range(n_channels)]
@@ -318,7 +319,12 @@ def _loaded_pattern(columns: list[list[tuple[str, str]]], starts: list[frozenset
 
 
 def _write_tempo_125(grid: list[list[tuple[str, int]]], row: int) -> None:
-    """OpenMPT's EffectWriter(CMD_TEMPO, 125).Row(row).RetryNextRow() on a loaded pattern."""
+    """Write tempo 125 on ``row`` of a loaded pattern, or the first row after it with room.
+
+    Nothing is written when the row already has a tempo. The tempo goes on the
+    first channel with no effect, else on one with a panning command (which
+    moves to the volume column); with neither, the next row is tried.
+    """
     while row < 64:
         cells = [grid[ch][row] for ch in range(len(grid))]
         if any(kind == 'TEMPO' for kind, _ in cells):
@@ -557,7 +563,7 @@ class ULTSong(_ScreamTrackerSong):
         self.channel_panning[channel] = panning >> 4
 
     def get_default_channel_panning(self, channel: int) -> int:
-        """A channel's starting panning, 0-255, as OpenMPT plays it."""
+        """A channel's starting panning, 0-255."""
         self._check_int_index("channel", channel)
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
@@ -779,10 +785,10 @@ class ULTSong(_ScreamTrackerSong):
     # Samples -----------------------------------------------------------------------
 
     def _played_rate(self, smp: S3MSample, sample_idx: int) -> int:
-        """The rate ``C-4`` plays a sample at: its rate, transposed by its finetune (OpenMPT)."""
+        """The rate ``C-4`` plays a sample at: its rate, transposed by its finetune."""
         rate = 8363 if self.version < 4 else self._stored_rate(smp, sample_idx)
         if rate == 0:
-            return 8363   # OpenMPT plays a rate of 0 at 8363 Hz (the finetune transposes nothing)
+            return 8363   # a rate of 0 plays at 8363 Hz (the finetune transposes nothing)
         finetune = getattr(smp, 'finetune', 0)
         return round(rate * 2 * 2 ** (finetune / (12 * 32768))) // 2 if finetune else rate
 
@@ -901,7 +907,7 @@ class ULTSong(_ScreamTrackerSong):
         """Loop the sample from ``start`` for ``length`` samples. ``loop_type``: ``'forward'`` or ``'pingpong'``.
 
         ``length`` 0 (or ``loop_type='none'``) turns the loop off. The loop plays
-        until the note is released (as OpenMPT plays it).
+        until the note is released (a sustain loop).
         """
         kind = normalize_loop_type(loop_type)
         smp = self.get_sample(sample_idx)
@@ -937,7 +943,7 @@ class ULTSong(_ScreamTrackerSong):
     # Timing --------------------------------------------------------------------------
 
     def _timing_setup(self) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT loads and plays ULT files.
+        """Describe the song for the playback simulation.
 
         Both effect columns count: ``Fxx`` speed and tempo, ``Dxx`` breaks (a
         decimal row) and ``E8x`` (version 4) extra ticks. The song ends at the
@@ -1034,7 +1040,7 @@ class ULTSong(_ScreamTrackerSong):
         self._panning_raw = b''
         if version >= 3:
             self._panning_raw = bytes(data[pos:pos + n_channels])
-            # A table cut by the end of the file reads as zeros, as OpenMPT reads it.
+            # A table cut by the end of the file reads as zeros.
             self.channel_panning[:n_channels] = list(self._panning_raw.ljust(n_channels, b'\x00'))
             pos += n_channels
 
@@ -1044,7 +1050,7 @@ class ULTSong(_ScreamTrackerSong):
         for ch in range(n_channels):
             for p_idx in range(n_patterns):
                 if pos + 5 > len(data):
-                    break         # OpenMPT reads no more tracks
+                    break         # no more tracks are read
                 cells, starts, end = _read_track(data, pos)
                 tracks[p_idx][ch] = (bytes(data[pos:end]), cells, starts)
                 if cells:
@@ -1123,7 +1129,7 @@ class ULTSong(_ScreamTrackerSong):
     def _orders_for_save(self) -> list[int]:
         """The 256 stored order entries: the loaded ones while the sequence is unchanged.
 
-        An empty order list is stored as 256 end markers (OpenMPT then plays nothing).
+        An empty order list is stored as 256 end markers (the song then plays nothing).
         """
         seq = list(self.pattern_seq)
         if len(seq) > self.MAX_ORDERS:
@@ -1211,7 +1217,7 @@ class ULTSong(_ScreamTrackerSong):
             flags |= _SMP_LOOP | (_SMP_PINGPONG if kind == Sample.LOOP_PINGPONG else 0)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
         if size_start + frames > 0xFFFFFFFF:
-            size_start = 0   # past the 32-bit addresses (OpenMPT reads only the end minus the start)
+            size_start = 0   # past the 32-bit addresses (loading uses only the end minus the start)
         struct.pack_into('<4I', header, 44, loop_start, loop_end, size_start, size_start + frames)
         self._check_range(f"Sample {idx} volume", smp.volume, 0, 255)
         header[60], header[61] = smp.volume, flags

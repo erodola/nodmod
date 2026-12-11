@@ -1,4 +1,4 @@
-"""Oktalyzer modules (``.okt``, ``.okta``): load, edit, save, and time them as OpenMPT plays them.
+"""Oktalyzer modules (``.okt``, ``.okta``): load, edit, save, and time them.
 
 Oktalyzer (Amiga, 1990) plays 4 hardware channels, each of which can be split
 into two mixed channels (4-8 channels in all), with 36 8-bit samples, patterns
@@ -17,8 +17,8 @@ tag, Soundtracker support and restart position are MOD's own). What differs:
   pattern-break, loop or delay command.
 - ``channel_split`` (4 values) says which hardware channels are split; see
   :meth:`OKTSong.set_channel_split`. Samples have a ``sample_type``: 0 for split
-  channels, 1 for unsplit ones, 2 for both (OpenMPT silences a note whose
-  sample does not suit its channel).
+  channels, 1 for unsplit ones, 2 for both (a note whose sample does
+  not suit its channel is silent).
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ __all__ = ['OKTSong']
 
 _MAGIC = b'OKTASONG'
 _COMMANDS = '0123456789ABCDEFGHIJKLMNOPQRSTUV'
-_MAX_ROWS = 1024           # OpenMPT reads up to 1024 rows; Oktalyzer writes at most 128
+_MAX_ROWS = 1024           # patterns are read with up to 1024 rows; Oktalyzer writes at most 128
 _DEFAULT_SPEED = 6
 _TEMPO = 125
 
@@ -55,7 +55,7 @@ def okt_channel_split(data: bytes) -> tuple[int, ...] | None:
 
 
 def okt_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not an Oktalyzer module OpenMPT loads, or None if it is one."""
+    """Why ``data`` is not a valid Oktalyzer module (None if it is)."""
     if data[:8] != _MAGIC:
         return "it does not start with 'OKTASONG'"
     if okt_channel_split(data) is None:
@@ -64,7 +64,7 @@ def okt_header_problem(data: bytes) -> str | None:
 
 
 def _note_name(note: int) -> str:
-    """Oktalyzer note 1-36 as OpenMPT names it (1 = ``C-4``)."""
+    """The name of Oktalyzer note 1-36 (1 = ``C-4``)."""
     return f"{Song.PERIOD_SEQ[(note - 1) % 12]}{(note - 1) // 12 + 4}"
 
 
@@ -73,7 +73,7 @@ def _note_number(name: str) -> int:
 
 
 def _decode_cell(raw: bytes | bytearray) -> tuple[str, int, str]:
-    """``(note, sample, effect)`` of a stored 4-byte cell, as OpenMPT reads it."""
+    """``(note, sample, effect)`` of a stored 4-byte cell."""
     note, instrument, command, param = raw
     if 1 <= note <= 36:
         period, sample = _note_name(note), instrument + 1
@@ -321,7 +321,7 @@ class OKTSong(_ProTrackerSong):
     # Timing --------------------------------------------------------------------------
 
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT plays Oktalyzer files.
+        """Describe the song for the playback simulation.
 
         Speed from the ``SPEE`` chunk and ``S01``-``S1F``, position jumps
         ``Pxx``, a fixed tempo of 125; orders naming a pattern the file does not
@@ -521,7 +521,7 @@ class OKTSong(_ProTrackerSong):
                     at = 4 * (row * n_ch + ch)
                     stored = raw[1][at:at + 4]
                     if len(stored) == 4 and _decode_cell(stored) == (note.period, note.instrument_idx, note.effect):
-                        out += stored   # unchanged: keep bytes OpenMPT ignores
+                        out += stored   # unchanged: keep the ignored bits
                         continue
                 out += self._encode_cell(note, p_idx, row, ch)
         return bytes(out)
@@ -601,7 +601,7 @@ class OKTSong(_ProTrackerSong):
         for p_idx, pat in enumerate(stored):
             out += self._chunk(b'PBOD', self._encode_pattern(pat, p_idx))
         for smp in self.samples[:n_headers]:
-            if len(smp.waveform):       # OpenMPT skips empty SBOD chunks, as it does empty samples
+            if len(smp.waveform):       # no SBOD for an empty sample: empty SBOD chunks are skipped on load
                 stored = self._stored_body(smp)
                 out += self._chunk(b'SBOD', stored if stored is not None else bytes(array.array('b', smp.waveform)))
         with open(fname, 'wb') as handle:
