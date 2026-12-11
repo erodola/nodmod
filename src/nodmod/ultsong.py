@@ -676,7 +676,8 @@ class ULTSong(_ScreamTrackerSong):
         self._check_range("sample offset", offset, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'sample_offset', offset, if_occupied=if_occupied)
 
-    def set_volume_column(self, *args, **kwargs):
+    def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
+                          *, if_occupied: str = 'replace'):
         """ULT cells have no volume column."""
         raise NotImplementedError("ULT cells have no volume column; use set_volume (Cxx) or the second effect column.")
 

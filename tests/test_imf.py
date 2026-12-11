@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import struct
+import warnings
 
 import pytest
 
@@ -251,3 +252,214 @@ def test_detection_and_probe(tmp_path) -> None:
     result = probe_file(_write(tmp_path, bytes(bad), 'bad.imf'))
     assert not result.supported and 'Imago Orpheus' in result.errors[0]
     assert imf_header_problem(_build(statuses=(2, 2))) == "every channel is disabled"
+
+
+# v1.1.9 audit (#179) ---------------------------------------------------------------------------
+
+
+def _reloaded(tmp_path, song: IMFSong) -> IMFSong:
+    path = tmp_path / 'reloaded.imf'
+    song.save(str(path))
+    return load_song(str(path))
+
+
+def test_damaged_parts_save_with_their_real_lengths(tmp_path) -> None:
+    # A 16-bit sample claiming 9 bytes, with 8 in the file: saving rewrites its length, so a sample added
+    # after it is not shifted by a byte.
+    header = bytearray(_sample(frames=4, flags=4)[:64])
+    struct.pack_into('<I', header, 16, 9)
+    song = load_song(_write(tmp_path, _build(instruments=[_instrument(samples=[bytes(header) + bytes(8)])])))
+    song.load_sample_from_raw(1, [0.5] * 10, 1, name='two')
+    again = _reloaded(tmp_path, song)
+    assert len(again.get_instrument(1).samples) == 2 and not again.diff(song)
+    # A pattern cut short by the end of the file: saving rewrites its length.
+    data = _build(patterns=[_pattern({0: [_cell(0, 0x40, 1)]}, n_rows=4)[:-1]])
+    song = load_song(_write(tmp_path, data))
+    song.add_pattern()
+    song.new_instrument('x')
+    again = _reloaded(tmp_path, song)
+    assert (len(again.patterns), len(again.instruments)) == (2, 1) and not again.diff(song)
+    # An instrument claiming 5 samples, with 1 in the file: saving rewrites its count.
+    inst = bytearray(_instrument(samples=[_sample()]))
+    struct.pack_into('<H', inst, 378, 5)
+    song = load_song(_write(tmp_path, _build(instruments=[bytes(inst)])))
+    assert song.load_warnings
+    song.new_instrument('two')
+    again = _reloaded(tmp_path, song)
+    assert [len(i.samples) for i in again.instruments] == [1, 0] and not again.diff(song)
+
+
+@pytest.mark.parametrize("stored", [struct.pack('<2H', 4, 0), struct.pack('<2H', 7, 4097) + bytes(3)])
+def test_patterns_of_0_or_more_than_4096_rows_are_not_played(tmp_path, stored) -> None:
+    data = _build(orders=(0, 1, 2), patterns=[_pattern({}), stored, _pattern({}, n_rows=32)])
+    song = load_song(_write(tmp_path, data))
+    assert song.load_warnings and song.patterns[1].n_rows == 64        # a blank placeholder
+    assert song.get_song_duration() == pytest.approx(96 * 6 * TICK)      # openmpt123: 11.519s
+    assert len(list(song.iter_playback_rows())) == 96 and len(song.timestamp()) == 2
+    song.get_effective_row_count(1)                                      # no IndexError
+    assert _resaved(tmp_path, song) == data
+    song.set_note(1, 0, 0, 0, '', '106')                                 # written into: an ordinary pattern
+    assert song.get_song_duration() == pytest.approx((96 * 6 + 64 * 6) * TICK)
+    assert not _reloaded(tmp_path, song).diff(song)
+
+
+def test_a_pattern_of_4096_rows_is_played(tmp_path) -> None:
+    song = load_song(_write(tmp_path, _build(patterns=[_pattern({}, n_rows=4096)])))
+    assert song.get_song_duration() == pytest.approx(4096 * 6 * TICK)    # openmpt123: 8:11.520
+
+
+def test_speed_0_plays_as_6(tmp_path) -> None:
+    song = load_song(_write(tmp_path, _build(speed=0)))
+    assert song.get_song_duration() == pytest.approx(64 * 6 * TICK)      # openmpt123: 7.680s
+    song = load_song(_write(tmp_path, _build(speed=0, patterns=[_pattern({0: [_cell(0, effects=[(0x02, 0x80)])]})])))
+    song._SLIDE_TEMPO_PER_TICK = False
+    assert song.get_song_duration() == pytest.approx(64 * 6 * 2.5 / 128)
+
+
+def test_add_channel_takes_a_positive_int() -> None:
+    song = IMFSong()
+    for count, error in ((0, ValueError), (-1, ValueError), (True, TypeError), (False, TypeError), (1.0, TypeError)):
+        with pytest.raises(error):
+            song.add_channel(count)
+    assert song.n_channels == 8
+    song.add_channel(2)
+    assert song.n_channels == 10
+
+
+@pytest.mark.parametrize("edit, args", [('remove_channel', (3,)), ('set_n_channels', (3,)),
+                                        ('swap_channels', (2, 3)), ('swap_channels', (3, 2))])
+def test_channel_edits_never_leave_a_disabled_channel_last(tmp_path, edit, args) -> None:
+    song = load_song(_write(tmp_path, _build(statuses=(0, 0, 2, 0))))
+    with pytest.raises(ValueError, match='disabled'):
+        getattr(song, edit)(*args)
+    assert song.n_channels == 4 and song.channel_status[:4] == [0, 0, 2, 0]
+    song.remove_channel(1)                                               # the last channel stays: fine
+    song.swap_channels(0, 1)
+    assert song.channel_status[:3] == [2, 0, 0]
+    assert not _reloaded(tmp_path, song).diff(song)
+
+
+def test_skip_markers_survive_pattern_removal(tmp_path) -> None:
+    jump = {0: [_cell(0, effects=[(0x1D, 0x02)])]}                       # T02: jump to order 2 (+++ counted)
+    patterns = [_pattern({}), _pattern(jump), _pattern({}), _pattern({})]
+    song = load_song(_write(tmp_path, _build(orders=(1, 0xFF, 2, 3), patterns=patterns)))
+    assert song.order_list_raw == [1, 0xFF, 2, 3] and song.pattern_seq == [1, 2, 3]
+    expected = (1 + 128) * 6 * TICK                                      # openmpt123: 15.479s
+    assert song.get_song_duration() == pytest.approx(expected)
+    assert song.remove_unused_patterns() == {1: 0, 2: 1, 3: 2}
+    assert song.order_list_raw == [0, 0xFF, 1, 2]
+    assert song.get_song_duration() == pytest.approx(expected)
+    again = _reloaded(tmp_path, song)
+    assert again.get_song_duration() == pytest.approx(expected) and not again.diff(song)
+    without = load_song(_write(tmp_path, _build(orders=(0, 1, 2), patterns=patterns[1:]), 'without.imf'))
+    assert without.diff(again)                                           # the +++ is a difference
+
+
+def test_names_are_checked_when_set_and_warned_about_once_at_save(tmp_path) -> None:
+    song = IMFSong()
+    inst = song.new_instrument()
+    song.load_sample_from_raw(inst, [0.25] * 10, 1)
+    wav = str(tmp_path / 'a_long_file_name.wav')
+    song.save_sample(inst, 1, wav)
+    with pytest.raises(ValueError):
+        song.load_sample(inst, wav, name='x' * 13)
+    assert song.get_sample(inst, song.load_sample(inst, wav)).name == 'a_long_file_'   # the file name is cut
+    with pytest.raises(ValueError):
+        song.load_sample_from_raw(inst, [0.25], 1, name='x' * 13)
+    with pytest.raises(TypeError):
+        song.load_sample_from_raw(inst, [0.25], True)
+    with pytest.raises(ValueError):
+        song.set_songname('x' * 32)
+    song.set_songname('x' * 31)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        song.set_channel_name(0, 'Ω')
+        song.set_instrument_name(inst, 'Ω')
+        song.set_sample_name(inst, 1, 'Ω')
+        assert not caught                                                # nothing at edit time
+        song.save(str(tmp_path / 'w.imf'))
+    assert len(caught) == 3                                              # one each, at save
+
+
+def test_resized_or_copied_placeholder_is_saved(tmp_path) -> None:
+    data = _build(orders=(0, 1))                                         # pattern 1 is not in the file
+    song = load_song(_write(tmp_path, data))
+    song.resize_pattern(1, 32)
+    again = _reloaded(tmp_path, song)
+    assert again.patterns[1].n_rows == 32 and not again.diff(song)
+    copied = IMFSong()
+    copied.copy_pattern_from(load_song(_write(tmp_path, data)), 1)
+    assert not _reloaded(tmp_path, copied).diff(copied)
+
+
+def test_truncated_files(tmp_path) -> None:
+    data = _build(orders=(0, 1), patterns=[_pattern({}), _pattern({})])
+    song = load_song(_write(tmp_path, data[:576 + 256 + len(_pattern({}))]))
+    assert song.load_warnings
+    assert song.get_song_duration() == pytest.approx(64 * 6 * TICK)      # openmpt123: 7.680s
+    song = load_song(_write(tmp_path, _build(instruments=[_instrument(name=b'cut')])[:-10]))
+    assert song.load_warnings and song.get_instrument(1).name == ''     # OpenMPT reads nothing into it
+
+
+def test_an_envelope_without_points_has_no_sustain_or_loop() -> None:
+    song = IMFSong()
+    inst = song.new_instrument()
+    for kwargs in ({'sustain': 0}, {'loop': (0, 0)}):
+        with pytest.raises(ValueError):
+            song.set_volume_envelope(inst, [], enabled=False, **kwargs)
+    song.set_volume_envelope(inst, [], enabled=False)
+
+
+def test_sample_loop_off(tmp_path) -> None:
+    song = IMFSong()
+    inst = song.new_instrument()
+    song.load_sample_from_raw(inst, [0.25] * 10, 1)
+    song.set_sample_loop(inst, 1, 0, 0, 'forward')                      # an empty loop is no loop
+    assert song.get_sample(inst, 1).loop_type == 0 and not _reloaded(tmp_path, song).diff(song)
+    song.set_sample_loop(inst, 1, 2, 4, 'pingpong')
+    again = _reloaded(tmp_path, song)
+    again.set_sample_loop(inst, 1, 0, 0, 'none')
+    header = _resaved(tmp_path, again)[-10 - 64:-10]                     # the last sample's header
+    assert header[60:64] == b'IS10'
+    assert header[48] & 0x03 == 0 and struct.unpack_from('<2I', header, 20) == (0, 0)
+
+
+def test_channel_status(tmp_path) -> None:
+    song = IMFSong()
+    song.channel_status[0] = 3
+    with pytest.raises(ValueError):
+        song.save(str(tmp_path / 's.imf'))
+    song.channel_status[0] = 2
+    song.set_channel_enabled(0, False)                                   # a disabled channel stays disabled
+    assert song.channel_status[0] == 2
+    song.set_channel_enabled(0, True)
+    assert song.channel_status[0] == 0
+
+
+def test_xm_and_ult_parity() -> None:
+    song = IMFSong()
+    song.set_key_off(0, 0, 0, 5)
+    assert song.patterns[0].data[0][0].effect == 'Q05'
+    with pytest.raises(NotImplementedError):
+        song.set_volume_column(0, 0, 0, 'volume', 10)
+    src = IMFSong()
+    for name in ('one', 'two'):
+        inst = src.new_instrument(name)
+        src.load_sample_from_raw(inst, [0.25] * 20, 1, name=name)
+        src.load_sample_from_raw(inst, [0.5] * 20, 1)
+    assert song.copy_instruments_from(src, [2, 1]) == {2: 1, 1: 2}
+    assert [i.name for i in song.instruments] == ['two', 'one']
+    assert song.copy_samples_from(src, 1, [2, 1], 1) == [3, 4]
+    assert song.get_sample(1, 4).name == 'one'
+    song.set_sample_loop(1, 1, 5, 10, 'pingpong')
+    assert (song.get_sample_loop_type(1, 1), song.get_sample_loop_type(1, 2)) == ('pingpong', 'none')
+    smp = song.get_sample(1, 2)
+    smp.loop_type, smp.repeat_point, smp.repeat_len = 1, 15, 10          # runs past the end
+    other = song.get_sample(1, 3)
+    other.loop_type, other.repeat_point, other.repeat_len = 1, 30, 4     # starts past the end
+    song.sanitize_samples()
+    assert (smp.repeat_point, smp.repeat_len, smp.loop_type) == (15, 5, 1)
+    assert (other.repeat_point, other.repeat_len, other.loop_type) == (0, 0, 0)
+    song.validate_samples()
+    with pytest.raises(ValueError):
+        song.sanitize_samples(mode='strict')

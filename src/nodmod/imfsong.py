@@ -40,7 +40,7 @@ from ._effect_helpers import _effect_helper
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup
-from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
 from .types import Note, Pattern, Sample, normalize_loop_type
 from .views import SampleView
 
@@ -68,6 +68,7 @@ _STATUS_ENABLED, _STATUS_MUTED, _STATUS_DISABLED = 0, 1, 2
 _MAP_NOTES = 120            # note map entries, from C-1
 _FIRST_MAP_NOTE = 12        # the map starts at C-1 (note index octave * 12 + semitone)
 _PLAYED_MAP_NOTES = 108     # entries C-1 to B-9; OpenMPT ignores the last 12
+_MAX_LOADED_ROWS = 4096     # OpenMPT skips patterns of 0 rows or more than this (CPatternContainer::Insert)
 _EMPTY_CELL = ('', 0, '', '')
 
 
@@ -471,6 +472,8 @@ class IMFSong(InstrumentMemoryMixin, Song):
     MAX_ORDERS = 256
     _MAX_PATTERNS = MAX_PATTERNS
     _MAX_ORDERS = MAX_ORDERS
+    _ORDER_SKIP = 0xFF       # order_list_raw's "+++" entries
+    _ORDER_END = 0x100       # IMF order lists have no end marker: a value no entry holds
     _MAX_SPEED = 255
     _NOTE_OCTAVES = (1, 9)
     _NOTE_SPECIALS = ('off',)
@@ -503,8 +506,8 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self._n_channels = 8
         self._header_raw = b''
         self._header_fields: tuple | None = None
+        self.order_list_raw: list[int] = []   # the stored order list, with its +++ (255) entries
         self._order_raw = b''
-        self._order_count = 0
         self._trailer = b''
         self.add_pattern()
 
@@ -562,6 +565,19 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self._check_range("tempo", bpm, 32, 255)
         self.initial_tempo = bpm
 
+    @staticmethod
+    def _check_text(text: str, limit: int, what: str) -> None:
+        """Refuse text longer than its field (one byte per character once saved; ``save`` warns about non-Latin-1)."""
+        if not isinstance(text, str):
+            raise TypeError(f"{what} must be a string (got {text!r}).")
+        if len(text) > limit:
+            raise ValueError(f"{what} {text!r} is longer than {limit} characters.")
+
+    def set_songname(self, song_name: str):
+        """Set the song's title (at most 31 characters)."""
+        self._check_text(song_name, 31, 'Song name')
+        self.songname = song_name
+
     def set_amplification(self, amplification: int) -> None:
         """Set the mixing amplification, 4-127 (Imago Orpheus's default: 48)."""
         self._check_range("amplification", amplification, 4, 127)
@@ -587,6 +603,8 @@ class IMFSong(InstrumentMemoryMixin, Song):
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
             raise ValueError(f"Invalid channel count {n!r} (expected 1-{self.MAX_CHANNELS}).")
         old = self._n_channels
+        if n < old:
+            self._check_last_channel(self.channel_status[n - 1], n - 1)
         for pat in self.patterns:
             if pat.n_channels < n:
                 pat.data.extend([IMFNote() for _ in range(pat.n_rows)] for _ in range(n - pat.n_channels))
@@ -604,8 +622,19 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self.channel_panning[ch] = 128
         self.channel_status[ch] = _STATUS_ENABLED
 
+    @staticmethod
+    def _check_last_channel(status: int, channel: int) -> None:
+        """Refuse an edit that would leave a disabled channel last: IMF files end at the last channel that is not."""
+        if status == _STATUS_DISABLED:
+            raise ValueError(f"Channel {channel} is disabled and would be the last one, but IMF files end at the "
+                             "last channel that is not: enable it (set_channel_enabled) or remove it first.")
+
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels."""
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise TypeError(f"Invalid channel count {count!r} (expected an int).")
+        if count <= 0:
+            raise ValueError(f"Invalid channel count {count} (expected >=1).")
         self.set_n_channels(self.n_channels + count)
 
     def remove_channel(self, channel: int) -> None:
@@ -613,6 +642,9 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self._check_channel(channel)
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
+        last = self.n_channels - 1
+        if channel == last:
+            self._check_last_channel(self.channel_status[last - 1], last - 1)
         for pat in self.patterns:
             pat.data.pop(channel)
             pat.n_channels -= 1
@@ -624,6 +656,18 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self._n_channels -= 1
         self._channel_removed(channel)
         self._on_mutation()
+
+    def swap_channels(self, ch1: int, ch2: int):
+        """Swap two channels: their columns in every pattern and their settings (name, panning, status...).
+
+        A disabled channel cannot move to the last place (IMF files end at the
+        last channel that is not disabled).
+        """
+        last = self.n_channels - 1
+        for moved, other in ((ch1, ch2), (ch2, ch1)):
+            if moved == last and other != last and isinstance(other, int) and 0 <= other < last:
+                self._check_last_channel(self.channel_status[other], other)
+        super().swap_channels(ch1, ch2)
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         for settings in (self.channel_names, self.channel_chorus, self.channel_reverb, self.channel_panning,
@@ -647,9 +691,16 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self._on_mutation()
 
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
-        """Mute (``False``) or unmute a channel; the file stores it. Unmuting also enables a disabled channel."""
+        """Mute (``False``) or unmute a channel; the file stores it.
+
+        Unmuting also enables a disabled channel; muting one leaves it disabled
+        (its global effects stay ignored).
+        """
         self._check_channel(channel)
-        self.channel_status[channel] = _STATUS_ENABLED if enabled else _STATUS_MUTED
+        if enabled:
+            self.channel_status[channel] = _STATUS_ENABLED
+        elif self.channel_status[channel] != _STATUS_DISABLED:
+            self.channel_status[channel] = _STATUS_MUTED
         self._on_mutation()
 
     def is_channel_enabled(self, channel: int) -> bool:
@@ -674,8 +725,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
     def set_channel_name(self, channel: int, name: str) -> None:
         """Name a channel (at most 11 characters)."""
         self._check_channel(channel)
-        if len(_encode_latin1(name, 'Channel name')) > 11:
-            raise ValueError(f"Channel name {name!r} is longer than 11 characters.")
+        self._check_text(name, 11, 'Channel name')
         self.channel_names[channel] = name
 
     def set_channel_chorus(self, channel: int, level: int) -> None:
@@ -717,13 +767,32 @@ class IMFSong(InstrumentMemoryMixin, Song):
             del column[n_rows:]
             column.extend(IMFNote() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
+        pat._unstored = False          # a resized placeholder is saved (and played), with its rows
+        pat._imf_skipped = None
         self._on_mutation()
+
+    def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
+        pat._unstored = False          # a copied placeholder is saved (and played)
+        pat._imf_skipped = None
 
     def clear_pattern(self, sequence_idx: int) -> None:
         """Clear every cell of the pattern at a sequence position."""
         pat = self._get_sequence_pattern(sequence_idx)
         pat.data = [[IMFNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
         self._on_mutation()
+
+    @staticmethod
+    def _skipped_bytes(pat: Pattern) -> bytes | None:
+        """The stored bytes of a loaded pattern OpenMPT skips (0 rows, or more than 4096) while it is blank, or None.
+
+        Such a pattern loads as a blank 64-row placeholder that is not played,
+        and saves back as stored; once written into (or resized) it is an
+        ordinary pattern.
+        """
+        raw = getattr(pat, '_imf_skipped', None)
+        if raw is None or any(not cell.is_empty() for column in pat.data for cell in column):
+            return None
+        return raw
 
     def _stored_pattern_count(self) -> int:
         """Patterns to store: all but trailing placeholders (orders naming patterns the file lacks) still blank."""
@@ -806,7 +875,14 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self._check_range("volume", volume, 0, 64)
         return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
 
-    def set_volume_column(self, *args, **kwargs):
+    @_effect_helper
+    def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
+        """Release the note (like a key-off note) after ``ticks`` ticks (``Qxx``)."""
+        self._check_range("key-off tick", ticks, 0, 255)
+        return self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks, if_occupied=if_occupied)
+
+    def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
+                          *, if_occupied: str = 'replace'):
         """IMF cells have no volume column."""
         raise NotImplementedError("IMF cells have no volume column; use set_volume (Cxx) or the second effect column.")
 
@@ -880,10 +956,16 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self._on_mutation()
         return len(self.instruments)
 
-    @staticmethod
-    def _check_instrument_name(name: str) -> None:
-        if len(_encode_latin1(name, 'Instrument name')) > 31:
-            raise ValueError(f"Instrument name {name!r} is longer than 31 characters.")
+    def copy_instruments_from(self, src: 'IMFSong', instrument_indices: list[int]) -> dict[int, int]:
+        """Append copies of several of another IMF song's instruments; return ``{source number: new number}``."""
+        mapping: dict[int, int] = {}
+        for idx in instrument_indices:
+            mapping[idx] = self.copy_instrument_from(src, idx)
+        return mapping
+
+    @classmethod
+    def _check_instrument_name(cls, name: str) -> None:
+        cls._check_text(name, 31, 'Instrument name')
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Set an instrument's name (at most 31 characters)."""
@@ -963,15 +1045,17 @@ class IMFSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"An IMF envelope has at most 16 points (got {len(nodes)}).")
         if enabled and len(nodes) < 2:
             raise ValueError("An enabled envelope needs at least 2 points.")
+        if not nodes and (sustain is not None or loop is not None):
+            raise ValueError("An envelope without points has no sustain or loop point.")
         env = IMFEnvelope()
         env.enabled, env.nodes = bool(enabled), nodes
         if sustain is not None:
-            self._check_range("sustain point", sustain, 0, max(len(nodes) - 1, 0))
+            self._check_range("sustain point", sustain, 0, len(nodes) - 1)
             env.sustain, env.sustain_point = True, sustain
         if loop is not None:
             first, last = loop
-            self._check_range("loop start point", first, 0, max(len(nodes) - 1, 0))
-            self._check_range("loop end point", last, first, max(len(nodes) - 1, 0))
+            self._check_range("loop start point", first, 0, len(nodes) - 1)
+            self._check_range("loop end point", last, first, len(nodes) - 1)
             env.loop, env.loop_start, env.loop_end = True, first, last
         setattr(inst, f"{kind}_envelope", env)
         self._on_mutation()
@@ -1051,13 +1135,21 @@ class IMFSong(InstrumentMemoryMixin, Song):
         self._check_same_format(src, 'copy_sample_from')
         return self.add_sample(instrument_idx, copy.deepcopy(src.get_sample(src_instrument_idx, src_sample_idx)))
 
+    def copy_samples_from(self, src: 'IMFSong', src_instrument_idx: int, src_sample_indices: list[int],
+                          instrument_idx: int) -> list[int]:
+        """Append copies of several of another IMF song's samples to an instrument here; return their numbers."""
+        return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
+
     def load_sample(self, instrument_idx: int, fname, name: str | None = None) -> int:
         """Load a WAV file as a new sample of an instrument and return its number within it.
 
         Stereo audio is mixed to mono, and 24- or 32-bit audio is reduced to 16
         bits. The rate (``c5speed``) is the WAV's, so ``C-5`` plays it at its pitch.
-        The name defaults to the file's name (12 characters are kept).
+        The name defaults to the file's name (12 characters are kept); a ``name``
+        given has at most 12.
         """
+        if name is not None:
+            self._check_text(name, 12, 'Sample name')
         inst = self.get_instrument(instrument_idx)
         audio = _wav.to_mono(_wav.read_wav(fname))
         if audio.width > 2:
@@ -1066,7 +1158,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
         smp.waveform = _wav.to_array(audio)
         smp.is_16bit = audio.width == 2
         smp.c5speed = audio.rate
-        smp.name = (_wav.source_name(fname) if name is None else name)[:12]
+        smp.name = _wav.source_name(fname)[:12] if name is None else name
         if len(inst.samples) >= self.MAX_SAMPLES_PER_INSTRUMENT:
             raise ValueError(f"An IMF instrument holds at most {self.MAX_SAMPLES_PER_INSTRUMENT} samples.")
         return self.add_sample(instrument_idx, smp)
@@ -1077,11 +1169,15 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
         :param sample_width: 1 (8-bit) or 2 (16-bit).
         :param c5speed: The rate ``C-5`` plays it at.
+        :param name: The sample's name (at most 12 characters).
         :return: The sample's number within the instrument.
         """
+        if isinstance(sample_width, bool) or not isinstance(sample_width, int):
+            raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (IMF: 1 or 2).")
         self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
+        self._check_text(name, 12, 'Sample name')
         smp = IMFSample()
         smp.name = name
         self._set_pcm(smp, raw, sample_width)
@@ -1124,8 +1220,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
     def set_sample_name(self, instrument_idx: int, sample_idx: int, name: str) -> None:
         """Set a sample's name, its file name in IMF (at most 12 characters)."""
-        if len(_encode_latin1(name, 'Sample name')) > 12:
-            raise ValueError(f"Sample name {name!r} is longer than 12 characters.")
+        self._check_text(name, 12, 'Sample name')
         self.get_sample(instrument_idx, sample_idx).name = name
 
     def set_sample_volume(self, instrument_idx: int, sample_idx: int, volume: int) -> None:
@@ -1161,16 +1256,27 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
     def set_sample_loop(self, instrument_idx: int, sample_idx: int, start: int, length: int,
                         loop_type: int | str = 'forward') -> None:
-        """Set a sample's loop: ``start`` and ``length`` in frames; ``loop_type`` 'forward', 'pingpong' or 'none'."""
+        """Set a sample's loop: ``start`` and ``length`` in frames; ``loop_type`` 'forward', 'pingpong' or 'none'.
+
+        ``length`` 0 (or ``loop_type='none'``) turns the loop off.
+        """
         self._check_loop_ints(start, length)
         kind = normalize_loop_type(loop_type)
         smp = self.get_sample(instrument_idx, sample_idx)
-        if kind == Sample.LOOP_NONE:
+        if kind == Sample.LOOP_NONE or length <= 0:
+            kind = Sample.LOOP_NONE
             smp.repeat_point = smp.repeat_len = 0
         else:
             smp.repeat_point, smp.repeat_len = max(0, start), max(0, length)
         smp.loop_type = kind
         self._on_mutation()
+
+    def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
+        """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
+        smp = self.get_sample(instrument_idx, sample_idx)
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+            return 'none'
+        return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
 
     def validate_sample_loop(self, instrument_idx: int, sample_idx: int) -> None:
         """Raise ValueError if a sample's loop is enabled but empty or reaches past the end of the sample."""
@@ -1191,6 +1297,31 @@ class IMFSong(InstrumentMemoryMixin, Song):
                     self.validate_sample_loop(inst_idx, sample_idx)
                 except ValueError as exc:
                     raise ValueError(f"Instrument {inst_idx} sample {sample_idx}: {exc}") from exc
+
+    def sanitize_samples(self, *, mode: str = "coerce") -> None:
+        """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
+
+        Negative values become 0 and a loop running past the end is shortened to
+        end there; an empty loop, or one starting past the end, is turned off
+        (OpenMPT does not play it).
+        """
+        if mode != "coerce":
+            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
+        changed = False
+        for smp in self._all_samples():
+            if smp.loop_type == Sample.LOOP_NONE:
+                continue
+            frames = len(smp.waveform)
+            start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
+            length = min(length, frames - start) if start < frames else 0
+            kind = smp.loop_type if length > 0 else Sample.LOOP_NONE
+            if length <= 0:
+                start = length = 0
+            if (start, length, kind) != (smp.repeat_point, smp.repeat_len, smp.loop_type):
+                smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
+                changed = True
+        if changed:
+            self._on_mutation()
 
     def _volume_targets(self, sample, instrument) -> set:
         if instrument is not None:
@@ -1251,10 +1382,11 @@ class IMFSong(InstrumentMemoryMixin, Song):
         global effects are ignored. A loop jumping back from a row with a row delay
         continues one row after its start, as OpenMPT plays every format but IT and S3M.
         ``+++`` (255) orders and orders naming a
-        pattern the file does not store are skipped.
+        pattern the file does not store (or one of 0 or more than 4096 rows) are skipped.
         """
         n_stored = self._stored_pattern_count()
-        patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
+        patterns = [pat if idx < n_stored and self._skipped_bytes(pat) is None else None
+                    for idx, pat in enumerate(self.patterns)]
         disabled = [status == _STATUS_DISABLED for status in self.channel_status]
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
@@ -1270,7 +1402,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
         orders = [ORDER_SKIP if order == _ORDER_SKIP else order for order in self._orders_for_save()]
         return TimingSetup(family='it', orders=orders, patterns=patterns, commands=commands,
-                           tick_duration=self.get_tick_duration, speed=self.initial_speed,
+                           tick_duration=self.get_tick_duration, speed=self.initial_speed or 6,
                            tempo=self.initial_tempo, restart=0, tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
                            loop_skips_delayed_row=True)
 
@@ -1300,23 +1432,35 @@ class IMFSong(InstrumentMemoryMixin, Song):
             self._reset_channel(ch)    # past the song's channels (the stored bytes are kept while unchanged)
         self._header_fields = self._song_fields()
         self._order_raw = bytes(data[_HEADER_SIZE:_HEADER_SIZE + 256])
-        self._order_count = n_orders
+        self.order_list_raw = list(self._order_raw[:n_orders])
 
         pos = _HEADER_SIZE + 256
         self.patterns = []
         for p_idx in range(n_patterns):
             if pos + 4 > len(data):
-                self.load_warnings.append(f"The file ends before pattern {p_idx}; it and later ones are empty.")
-                raw, n_rows, cells = b'', 64, {}
-            else:
-                raw, n_rows, cells, pos = _read_pattern(data, pos, n_channels)
+                self.load_warnings.append(f"The file ends before pattern {p_idx}; it is not played.")
+                placeholder = self._new_pattern()
+                placeholder._unstored = True       # as OpenMPT reads it: a pattern of 0 rows, which it skips
+                self.patterns.append(placeholder)
+                continue
+            length, n_rows = struct.unpack_from('<2H', data, pos)
+            whole = length >= 4 and pos + length <= len(data)   # its stored length matches the bytes there
+            if not 1 <= n_rows <= _MAX_LOADED_ROWS:
+                end = pos + length if length >= 4 else len(data)
+                self.load_warnings.append(f"Pattern {p_idx} has {n_rows} rows; it is not played, as in OpenMPT.")
+                placeholder = self._new_pattern()
+                placeholder._imf_skipped = bytes(data[pos:end]) if whole else struct.pack('<2H', 4, 0)
+                self.patterns.append(placeholder)
+                pos = min(end, len(data))
+                continue
+            raw, n_rows, cells, pos = _read_pattern(data, pos, n_channels)
             grid = {ch: {row: IMFNote(inst, period, effect, effect2)
                          for row, (period, inst, effect, effect2) in rows.items()} for ch, rows in cells.items()}
             pat = Pattern._from_cells(n_rows, n_channels, IMFNote, grid)
-            if raw:
+            if whole:
                 pat._imf_raw = (raw, n_channels, n_rows, cells)
             self.patterns.append(pat)
-        seq = [order for order in self._order_raw[:n_orders] if order != _ORDER_SKIP]
+        seq = [order for order in self.order_list_raw if order != _ORDER_SKIP]
         while len(self.patterns) <= max(seq, default=-1):
             placeholder = self._new_pattern()
             placeholder._unstored = True
@@ -1325,7 +1469,13 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
         self.instruments = []
         for i_idx in range(n_instruments):
-            header = bytes(data[pos:pos + _INSTRUMENT_SIZE]).ljust(_INSTRUMENT_SIZE, b'\x00')
+            if pos + _INSTRUMENT_SIZE > len(data):
+                # OpenMPT keeps the instrument but reads nothing into it: it stays empty.
+                self.load_warnings.append(f"The file ends before instrument {i_idx + 1}; it is empty.")
+                self.instruments.append(IMFInstrument())
+                pos = len(data)
+                continue
+            header = bytes(data[pos:pos + _INSTRUMENT_SIZE])
             pos += _INSTRUMENT_SIZE
             inst = self._decode_instrument(header)
             n_samples = struct.unpack_from('<H', header, 378)[0]
@@ -1336,7 +1486,9 @@ class IMFSong(InstrumentMemoryMixin, Song):
                     break
                 smp, pos = self._decode_sample(data, pos, f"Instrument {i_idx + 1} sample {s_idx + 1}")
                 inst.samples.append(smp)
-            inst._imf_raw = (header, inst._fields())
+            # The stored header is reused as it is only while its sample count matches the samples loaded;
+            # otherwise saving rewrites the count (and keeps its other bytes).
+            inst._imf_raw = (header, inst._fields() if len(inst.samples) == n_samples else None)
             self.instruments.append(inst)
         self._trailer = bytes(data[pos:])
         self._on_mutation()
@@ -1376,6 +1528,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
             body += bytes(kept * width - len(body))
         smp.waveform = _decode_pcm(body, wide)
         extra = bytes(data[pos + frames * width:pos + length]) if kept == frames else b''
+        whole = kept == frames and pos + length <= len(data)   # the file holds every byte the header claims
         pos += length
         if wide:
             loop_start, loop_end = loop_start // 2, loop_end // 2
@@ -1383,7 +1536,8 @@ class IMFSong(InstrumentMemoryMixin, Song):
         if flags & _SMP_LOOP and loop_start < loop_end:
             smp.repeat_point, smp.repeat_len = loop_start, loop_end - loop_start
             smp.loop_type = Sample.LOOP_PINGPONG if flags & _SMP_PINGPONG else Sample.LOOP_FORWARD
-        smp._imf_raw = (header, smp._fields(), extra)
+        # Otherwise saving rewrites the length (and keeps the header's other bytes).
+        smp._imf_raw = (header, smp._fields(), extra) if whole else (header, None, b'')
         return smp, pos
 
     # Saving ---------------------------------------------------------------------------
@@ -1394,12 +1548,12 @@ class IMFSong(InstrumentMemoryMixin, Song):
                 tuple(self.channel_panning), tuple(self.channel_status[:self.n_channels]), self.n_channels)
 
     def _orders_for_save(self) -> list[int]:
-        """The stored order list (``ordNum`` entries): the loaded one while the sequence is unchanged."""
-        seq = list(self.pattern_seq)
-        raw = list(self._order_raw[:self._order_count])
-        if self._order_raw and [order for order in raw if order != _ORDER_SKIP] == seq:
-            return raw   # unchanged: keep the skip markers
-        return seq
+        """The stored order list (``ordNum`` entries): ``order_list_raw`` with ``pattern_seq``'s edits applied.
+
+        ``+++`` entries stay before the order they preceded, so ``Txx`` jumps
+        (which count them) keep their targets.
+        """
+        return _rebuild_order_list(self.order_list_raw, self.pattern_seq, _ORDER_SKIP, self._ORDER_END)
 
     @staticmethod
     def _put_text(header: bytearray, offset: int, size: int, text: str, what: str) -> None:
@@ -1432,11 +1586,16 @@ class IMFSong(InstrumentMemoryMixin, Song):
                 values = (self.channel_chorus[ch], self.channel_reverb[ch], self.channel_panning[ch], status)
                 if any(not 0 <= v <= 255 for v in values):
                     raise ValueError(f"Channel {ch} chorus, reverb and panning are 0-255.")
+                if status not in (_STATUS_ENABLED, _STATUS_MUTED, _STATUS_DISABLED):
+                    raise ValueError(f"Channel {ch} status {status!r} (0 enabled, 1 muted, 2 disabled).")
                 header[at + 12:at + 16] = bytes(values)
         struct.pack_into('<4H', header, 32, n_orders, n_patterns, len(self.instruments), self.flags & 0xFFFF)
         return bytes(header)
 
     def _encode_pattern(self, pat: Pattern, p_idx: int) -> bytes:
+        skipped = self._skipped_bytes(pat)
+        if skipped is not None:
+            return skipped
         stored = getattr(pat, '_imf_raw', None)
         n_channels = self.n_channels
         cells = {}
@@ -1541,11 +1700,11 @@ class IMFSong(InstrumentMemoryMixin, Song):
             header[60:64] = b'IS10'
         self._put_text(header, 0, 13, smp.name, f"{where} name")
         width = 2 if smp.is_16bit else 1
-        flags = header[48] & ~(_SMP_LOOP | _SMP_16BIT | _SMP_PANNING) & 0xFF
+        flags = header[48] & ~(_SMP_LOOP | _SMP_PINGPONG | _SMP_16BIT | _SMP_PANNING) & 0xFF
         flags |= (_SMP_16BIT if smp.is_16bit else 0) | (_SMP_PANNING if smp.use_panning else 0)
-        loop_start, loop_end = struct.unpack_from('<2I', header, 20)
-        if smp.loop_type != Sample.LOOP_NONE:
-            flags = flags & ~_SMP_PINGPONG | _SMP_LOOP | (_SMP_PINGPONG if smp.loop_type == Sample.LOOP_PINGPONG else 0)
+        loop_start = loop_end = 0
+        if smp.loop_type != Sample.LOOP_NONE and smp.repeat_len > 0:
+            flags |= _SMP_LOOP | (_SMP_PINGPONG if smp.loop_type == Sample.LOOP_PINGPONG else 0)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
         self._check_range(f"{where} volume", smp.volume, 0, 255)      # set_sample_volume takes 0-64
         self._check_range(f"{where} panning", smp.panning, 0, 255)
