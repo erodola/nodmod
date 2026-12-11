@@ -104,7 +104,7 @@ if __name__ == "__main__":
     print("OK: test_probe_api.py")
 
 
-@pytest.mark.parametrize('cls', ['MTMSong', 'DIGISong', 'OKTSong', 'STXSong', 'SFXSong', 'PTMSong', 'FARSong', 'STPSong'])
+@pytest.mark.parametrize('cls', ['MTMSong', 'DIGISong', 'OKTSong', 'STXSong', 'SFXSong', 'PTMSong', 'FARSong', 'STPSong', 'ULTSong'])
 def test_mod_tag_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
     """A MOD tag at byte 1080 (in a sample name or sample data) does not hide a signature at the start (#114)."""
     import nodmod
@@ -113,7 +113,7 @@ def test_mod_tag_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
     if cls == 'MTMSong':
         song.load_sample_from_raw([0.5, -0.5] * 600, sample_idx=28)
         song.set_sample_name(28, 'x' * 15 + 'M.K.')      # sample 28's name covers bytes 1065-1086
-    elif cls in ('STXSong', 'PTMSong', 'FARSong'):
+    elif cls in ('STXSong', 'PTMSong', 'FARSong', 'ULTSong'):
         song.load_sample_from_raw([0.5, -0.5] * 600, 1)
         if not song.patterns:
             song.add_pattern()

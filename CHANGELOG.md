@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- UltraTracker modules (`.ult`, UltraTracker 1.3-1.6): `ULTSong` loads, edits, saves and times them as OpenMPT plays them, and `load_song`, `probe_file` and `detect_format` recognize them (#146). Samples are S3M's (16-bit samples and ping-pong loops included, volumes 0-255, a finetune in version 4 files); cells are `ULTNote`, with no volume column and two effect columns in ProTracker's letters (`decode_effect(..., 'ult')`). Timing follows OpenMPT's loader, which keeps one of a cell's two effects and can drop a speed, tempo or break that fits nowhere else. Files save back byte for byte while unchanged.
+- A second effect column, for ULT: `effect2` on its cells, `set_note(..., effect2=...)`, `set_effect2`, `if_occupied='second_column'` for the effect helpers, `CellView.effect2` (None in other formats) and `EffectView.column` (`'effect'` or `'effect2'`; `iter_effects()` gives one view per column). `scale_tempo` and `scale_volume` read both columns.
+
 ### Fixed
 - `set_sample_loop` (and MOD's `set_sample_loop_bytes`, IT's `set_sample_sustain_loop`) raises `TypeError` for loop points that are not integers in every format, as PTM did: `True` / `False` were taken as 1 / 0, and a float was stored as it was. Integers of other types, such as NumPy's, are accepted everywhere; PTM refused them (#172).
 - `STPSong.copy_sample_from` into a version 0 or 1 song refuses a sample whose name is longer than 30 characters or whose path is longer than 31, as those files store them, instead of `save()` failing later; version 2 samples can hold longer ones (#173, #175 by @Beehtrix).

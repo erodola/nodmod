@@ -160,6 +160,9 @@ class Song(_EffectHelpersMixin, ABC):
     # effect helpers refuse to replace them with a different command. Entries
     # are command letters or two-character prefixes (``E6`` = ``E6x``).
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E0', 'E6', 'EE'})  # MOD
+    # The cell attributes holding effects: ULT cells have a second effect column, ``effect2``.
+    _EFFECT_COLUMNS: tuple[str, ...] = ('effect',)
+    _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
 
     def __init__(self):
         """Initialize shared song metadata, pattern storage, and sequence state."""
@@ -327,6 +330,7 @@ class Song(_EffectHelpersMixin, ABC):
             vol_cmd=vol_cmd,
             vol_val=vol_val,
             volume=volume,
+            effect2=getattr(note, 'effect2', None),
         )
 
     def iter_cells(self, *, sequence_only: bool = True):
@@ -426,46 +430,51 @@ class Song(_EffectHelpersMixin, ABC):
         ``nodmod.decode_effect``): command, argument, nibbles and, for extended
         commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``, and what
         it does: ``name`` (as in ``EFFECT_CODES``, e.g. ``'vibrato'``) and ``value``.
-        Effects the format cannot store have ``None`` fields.
+        Effects the format cannot store have ``None`` fields. In formats with
+        two effect columns (ULT), a cell gives one snapshot per column, the
+        second with ``column='effect2'``.
         """
+        columns = self._EFFECT_COLUMNS
         for cell in self.iter_cells(sequence_only=sequence_only):
-            raw = cell.effect
-            if not include_empty and raw == '':
-                continue
+            for column in columns:
+                raw = getattr(cell, column) or ''
+                if not include_empty and raw == '':
+                    continue
 
-            command = None
-            arg = None
-            x = None
-            y = None
-            extended_cmd = None
-            name = value = None
-            if decoded and raw != '':
-                try:
-                    info = decode_effect(raw, self._effect_format)
-                except (TypeError, ValueError):
-                    info = None
-                if info is not None:
-                    command = info.command
-                    arg = info.arg
-                    x = info.x
-                    y = info.y
-                    extended_cmd = info.extended_cmd
-                    name, value = info.name, info.value
+                command = None
+                arg = None
+                x = None
+                y = None
+                extended_cmd = None
+                name = value = None
+                if decoded and raw != '':
+                    try:
+                        info = decode_effect(raw, self._effect_format)
+                    except (TypeError, ValueError):
+                        info = None
+                    if info is not None:
+                        command = info.command
+                        arg = info.arg
+                        x = info.x
+                        y = info.y
+                        extended_cmd = info.extended_cmd
+                        name, value = info.name, info.value
 
-            yield EffectView(
-                sequence_idx=cell.sequence_idx,
-                pattern_idx=cell.pattern_idx,
-                row=cell.row,
-                channel=cell.channel,
-                raw=raw,
-                command=command,
-                arg=arg,
-                x=x,
-                y=y,
-                extended_cmd=extended_cmd,
-                name=name,
-                value=value,
-            )
+                yield EffectView(
+                    sequence_idx=cell.sequence_idx,
+                    pattern_idx=cell.pattern_idx,
+                    row=cell.row,
+                    channel=cell.channel,
+                    raw=raw,
+                    command=command,
+                    arg=arg,
+                    x=x,
+                    y=y,
+                    extended_cmd=extended_cmd,
+                    name=name,
+                    value=value,
+                    column=column,
+                )
 
     def decode_effect(self, effect: str):
         """Decode an effect of this song's format: command, nibbles, and its ``name`` and ``value``.

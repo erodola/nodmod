@@ -91,10 +91,10 @@ def test_resize_pattern_still_takes_the_old_keyword(cls) -> None:
 
 import numpy as np  # noqa: E402
 
-from nodmod import DIGISong, ITSong, OKTSong, SFXSong, STPSong, XMSong  # noqa: E402
+from nodmod import DIGISong, ITSong, OKTSong, SFXSong, STPSong, ULTSong, XMSong  # noqa: E402
 
 _LOOP_FORMATS = [MODSong, MTMSong, DIGISong, OKTSong, SFXSong, STPSong, S3MSong, STMSong, STXSong, Composer669Song,
-                 FARSong, PTMSong, ITSong, XMSong]
+                 FARSong, PTMSong, ULTSong, ITSong, XMSong]
 
 
 def _looped(cls):

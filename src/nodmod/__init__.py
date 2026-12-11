@@ -27,6 +27,7 @@ from .sfxsong import SFXSong
 from .ptmsong import PTMSong
 from .farsong import FARSong
 from .stpsong import STPNote, STPSample, STPSong
+from .ultsong import ULTNote, ULTSong
 
 __all__ = [
     'as_pcm', 'CellView', 'Composer669Song', 'decode_effect', 'decode_mod_effect', 'detect_format', 'DIGISong',
@@ -35,7 +36,7 @@ __all__ = [
     'ITSample', 'ITSong', 'load_song', 'merge_xy', 'MODNote', 'MODSong', 'MTMSong', 'Note', 'OKTSong', 'Pattern',
     'pcm_to_floats', 'pcm_to_numpy', 'PlaybackRowView', 'probe_file', 'ProbeResult', 'PTMSong', 'RowView', 'S3MNote',
     'S3MSample', 'S3MSong', 'Sample', 'SampleView', 'SFXSong', 'Song', 'SongDifference', 'SongView', 'split_xy', 'STMSong',
-    'STPNote', 'STPSample', 'STPSong', 'STXSong', 'XMNote', 'XMSample', 'XMSong',
+    'STPNote', 'STPSample', 'STPSong', 'STXSong', 'ULTNote', 'ULTSong', 'XMNote', 'XMSample', 'XMSong',
 ]
 
 __version__ = '1.1.8'

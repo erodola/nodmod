@@ -151,7 +151,7 @@ def compare_xm_songs(a: XMSong, b: XMSong) -> None:
 
 
 def compare_scream_tracker_songs(a, b) -> None:
-    """STM, STX, 669, PTM and FAR (S3M's cells and samples without S3M's header): sequence, cells, samples."""
+    """STM, STX, 669, PTM, FAR and ULT (S3M's samples without S3M's header): sequence, cells, samples."""
     name = type(a).__name__
     assert_true(type(a) is type(b), f"{name} class mismatch")
     assert_true(a.pattern_seq == b.pattern_seq, f"{name} pattern_seq mismatch")
@@ -163,8 +163,8 @@ def compare_scream_tracker_songs(a, b) -> None:
         for c in range(pa.n_channels):
             for r in range(pa.n_rows):
                 na, nb = pa.data[c][r], pb.data[c][r]
-                assert_true((na.instrument_idx, na.period, na.effect, na.volume)
-                            == (nb.instrument_idx, nb.period, nb.effect, nb.volume),
+                fields = ('instrument_idx', 'period', 'effect', 'volume', 'effect2')   # ULT: effect2, no volume
+                assert_true([getattr(na, f, None) for f in fields] == [getattr(nb, f, None) for f in fields],
                             f"{name} pattern {p} row {r} channel {c} mismatch")
     assert_true(len(a.samples) == len(b.samples), f"{name} sample count mismatch")
     for i, (sa, sb) in enumerate(zip(a.samples, b.samples), start=1):

@@ -40,13 +40,15 @@ _EFFECT_HELPER_ARGS = """
         - ``'free_channel'``: write it on the same row of the first channel to
           the right (then to the left) whose effect column is free. Only for
           global effects, which work from any channel; others raise ``ValueError``.
+        - ``'second_column'``: write it into the cell's second effect column
+          (``effect2``; ULT) when that one is free, else ``ValueError``.
 
         The helpers return the channel written to, or ``None`` when the effect
         went into the volume column.
         """
 
 
-_IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel')
+_IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel', 'second_column')
 
 
 # IT volume-column tone portamento: speeds for gx (x = index).
@@ -133,6 +135,9 @@ class _EffectHelpersMixin:
             if policy == 'volume_column':
                 self._write_in_volume_column(sequence_idx, channel, row, name, value, new)
                 return None
+            if policy == 'second_column':
+                self._write_in_second_column(sequence_idx, channel, row, new)
+                return channel
             channel = self._free_effect_channel(sequence_idx, channel, row, new)
         else:
             current_kind = self._global_effect_kind(current)
@@ -143,6 +148,16 @@ class _EffectHelpersMixin:
                 )
         self.set_effect(sequence_idx, channel, row, new)
         return channel
+
+    def _write_in_second_column(self, sequence_idx: int, channel: int, row: int, new: str) -> None:
+        note = self.get_note_raw(sequence_idx, row, channel)
+        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
+        if 'effect2' not in self._EFFECT_COLUMNS:
+            raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} cells have "
+                             f"one effect column; not writing {new}.")
+        if note.effect2 and note.effect2 != new:
+            raise ValueError(f"{where} already holds {note.effect} and {note.effect2}; not writing {new}.")
+        self.set_effect2(sequence_idx, channel, row, new)
 
     def _free_effect_channel(self, sequence_idx: int, channel: int, row: int, new: str) -> int:
         """The nearest channel (right first) whose effect column is free on this row, for a global effect."""
@@ -234,8 +249,8 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
-        """Set the tempo in BPM (32-255): ``Fxx`` in MOD/XM, ``Txx`` in S3M/IT. Alias: ``set_bpm``."""
-        self._check_range("tempo", bpm, 32, 255)
+        """Set the tempo in BPM (32-255; ULT 48-255): ``Fxx`` in MOD/XM, ``Txx`` in S3M/IT. Alias: ``set_bpm``."""
+        self._check_range("tempo", bpm, self._MIN_TEMPO_COMMAND, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'tempo', bpm, if_occupied=if_occupied)
 
     @_effect_helper

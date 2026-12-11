@@ -78,6 +78,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'far'
     if data[:4] == b'STP3':
         return 'stp'
+    if data[:14] == b'MAS_UTrack_V00':
+        return 'ult'
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
     # a whole header first; a damaged one only if no other format claims the file.
     ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
@@ -131,6 +133,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'far'
     if lower.endswith('.stp'):
         return 'stp'
+    if lower.endswith('.ult'):
+        return 'ult'
     return None
 
 
@@ -526,6 +530,27 @@ def _probe_stp(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'stp', True, STPSong.__name__, (), (), metadata)
 
 
+def _probe_ult(path: str, data: bytes) -> ProbeResult:
+    from .ultsong import ULTSong, _sample_header_size, ult_header_problem
+    problem = ult_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'ult', False, None, (), (f"Not an UltraTracker module: {problem}.",), {})
+    version = data[14] - 0x30
+    at = 48 + data[47] * 32
+    n_samples = data[at]
+    at += 1 + n_samples * _sample_header_size(version)
+    orders = data[at:at + 256]
+    metadata = {
+        'version': version,
+        'songname': data[15:47].split(b'\x00', 1)[0].decode('latin-1').rstrip(' '),
+        'n_channels': data[at + 256] + 1,
+        'n_patterns': data[at + 257] + 1,
+        'n_orders': sum(1 for order in orders.split(b'\xff', 1)[0] if order != 0xFE),
+        'n_samples': n_samples,
+    }
+    return ProbeResult(path, 'ult', True, ULTSong.__name__, (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -579,6 +604,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_far(resolved, data)
     if detected == 'stp':
         return _probe_stp(resolved, data)
+    if detected == 'ult':
+        return _probe_ult(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,
