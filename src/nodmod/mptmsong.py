@@ -19,6 +19,7 @@ import warnings
 from dataclasses import dataclass, field
 
 from . import _ssb
+from ._sequences import _MultiSequenceMixin, sequence_attribute
 from .itsong import ITSong, _VOLUME_COLUMN
 from .effects import _unnamed_effect_command
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
@@ -189,7 +190,7 @@ class MPTMSequence:
     initial_tempo: int | float = 125
 
 
-class MPTMSong(ITSong):
+class MPTMSong(_MultiSequenceMixin, ITSong):
     """OpenMPT song (``.mptm``).
 
     Everything :class:`ITSong` offers, plus what OpenMPT adds:
@@ -228,6 +229,8 @@ class MPTMSong(ITSong):
     _MAX_ORDERS = 4000
     _ORDER_SKIP = ORDER_SKIP_MPTM
     _ORDER_END = ORDER_END_MPTM
+    _SEQUENCE_CLASS = MPTMSequence
+    _MAX_SEQUENCES = _MAX_SEQUENCES
     _INITIAL_TEMPO_MIN = 32
     MAX_TEMPO = 1000
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*'
@@ -257,99 +260,23 @@ class MPTMSong(ITSong):
         self._n_samples_loaded = 0
 
     # ------------------------------------------------------------------
-    # sequences
+    # sequences (see _MultiSequenceMixin)
 
-    def _seq(self) -> MPTMSequence:
-        sequences = self.__dict__.get('sequences')
-        if not sequences:
-            self.__dict__['sequences'] = sequences = [MPTMSequence()]
-            self.__dict__['_current_sequence'] = 0
-        return sequences[self._current_sequence]
+    def _new_sequence(self, name: str) -> MPTMSequence:
+        current = self._seq()
+        return MPTMSequence(name=name, initial_speed=current.initial_speed, initial_tempo=current.initial_tempo)
 
-    @property
-    def current_sequence(self) -> int:
-        """Index in :attr:`sequences` of the order list the song plays and edits."""
-        self._seq()
-        return self._current_sequence
+    def _clear_sequence(self, seq: MPTMSequence) -> None:
+        seq.order_list_raw, seq.pattern_seq, seq.restart_position = [], [], 0
 
-    @current_sequence.setter
-    def current_sequence(self, index: int) -> None:
-        self._check_sequence(index)
-        self._current_sequence = index
-        self._on_mutation()
+    def _sequence_fields(self, seq: MPTMSequence) -> dict:
+        return dataclasses.asdict(seq) | {'order_list_raw': self._sequence_orders(seq)}
 
-    def select_sequence(self, index: int) -> None:
-        """Make ``sequences[index]`` the order list the song plays and edits."""
-        self.current_sequence = index
-
-    def _check_sequence(self, index: int) -> None:
-        if isinstance(index, bool) or not isinstance(index, int):
-            raise TypeError(f"A sequence index must be an int (got {index!r}).")
-        if not 0 <= index < len(self.sequences):
-            raise IndexError(f"Invalid sequence {index} (expected 0-{len(self.sequences) - 1}).")
-
-    def add_sequence(self, name: str = '', *, copy_of: int | None = None) -> int:
-        """Append an order list and return its index (the selected one stays selected).
-
-        :param copy_of: Index of a sequence to copy (orders, speed, tempo and
-            restart position); None: an empty order list starting like the selected one.
-        """
-        self._seq()
-        if len(self.sequences) >= _MAX_SEQUENCES:
-            raise ValueError(f"MPTM songs hold at most {_MAX_SEQUENCES} sequences.")
-        self._check_name(name)
-        if copy_of is not None:
-            self._check_sequence(copy_of)
-            new = dataclasses.replace(self.sequences[copy_of], name=name,
-                                      order_list_raw=list(self.sequences[copy_of].order_list_raw),
-                                      pattern_seq=list(self.sequences[copy_of].pattern_seq))
-        else:
-            current = self._seq()
-            new = MPTMSequence(name=name, initial_speed=current.initial_speed, initial_tempo=current.initial_tempo)
-        self.sequences.append(new)
-        self._on_mutation()
-        return len(self.sequences) - 1
-
-    def remove_sequence(self, index: int) -> None:
-        """Delete an order list (not the last one); later ones move down by one.
-
-        If it was the selected one, the sequence after it (else the one before) is selected, as in OpenMPT.
-        """
-        self._check_sequence(index)
-        if len(self.sequences) == 1:
-            raise ValueError("Cannot remove the last sequence.")
-        del self.sequences[index]
-        if self._current_sequence > index or self._current_sequence == len(self.sequences):
-            self._current_sequence -= 1
-        self._on_mutation()
-
-    def set_sequence_name(self, index: int, name: str) -> None:
-        """Rename an order list."""
-        self._check_sequence(index)
-        self._check_name(name)
-        self.sequences[index].name = name
-
-    @staticmethod
-    def _check_name(name: str) -> None:
-        if not isinstance(name, str):
-            raise TypeError(f"A sequence name must be a string (got {name!r}).")
-
-    def _current_attribute(name: str, doc: str):
-        def get(self):
-            return getattr(self._seq(), name)
-
-        def set_(self, value):
-            setattr(self._seq(), name, value)
-        return property(get, set_, doc=doc)
-
-    pattern_seq = _current_attribute('pattern_seq', "The selected sequence's played orders.")
-    order_list_raw = _current_attribute('order_list_raw', "The selected sequence's stored orders (with +++ and ---).")
-    initial_speed = _current_attribute('initial_speed', "Ticks per row at the start of the selected sequence.")
-    initial_tempo = _current_attribute('initial_tempo', "Tempo (BPM, 32-1000, may be fractional) at the start "
+    initial_speed = sequence_attribute('initial_speed', "Ticks per row at the start of the selected sequence.")
+    initial_tempo = sequence_attribute('initial_tempo', "Tempo (BPM, 32-1000, may be fractional) at the start "
                                                         "of the selected sequence.")
-    restart_position = _current_attribute('restart_position', "The order the selected sequence loops back to "
+    restart_position = sequence_attribute('restart_position', "The order the selected sequence loops back to "
                                                               "(see :meth:`set_restart_position`).")
-    del _current_attribute
 
     def get_restart_position(self, raw: bool = False) -> int:
         """Return the order the selected sequence restarts from when it loops.
@@ -611,14 +538,6 @@ class MPTMSong(ITSong):
         _keep_pc(pat, lambda row, ch: row < pat.n_rows and ch < pat.n_channels)
         return new
 
-    def remove_all_patterns(self, sequence_only: bool) -> None:
-        """Clear the selected sequence's orders; with ``sequence_only=False`` remove every pattern too, and with
-        them every sequence's orders."""
-        super().remove_all_patterns(sequence_only)
-        if not sequence_only:
-            for seq in self.sequences:
-                seq.order_list_raw, seq.pattern_seq, seq.restart_position = [], [], 0
-
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         super()._swap_channel_settings(ch1, ch2)
         swap = {ch1: ch2, ch2: ch1}
@@ -627,29 +546,8 @@ class MPTMSong(ITSong):
             if events:
                 pat._mptm_pc = {(row, swap.get(ch, ch)): ev for (row, ch), ev in events.items()}
 
-    def remove_unused_patterns(self) -> dict[int, int]:
-        """Remove the patterns no order of any sequence names and renumber the rest; return ``{old: new}``."""
-        n = len(self.patterns)
-        refs = {v for seq in self.sequences for v in seq.order_list_raw + seq.pattern_seq if v < ORDER_SKIP_MPTM}
-        used = sorted(p for p in refs if 0 <= p < n) or list(range(min(n, 1)))
-        mapping = {old: new for new, old in enumerate(used)}
-        if len(used) == n:
-            return mapping
-        self.patterns = [self.patterns[old] for old in used]
-        for seq in self.sequences:
-            seq.pattern_seq = [mapping.get(p, p) for p in seq.pattern_seq]
-            seq.order_list_raw = [mapping.get(v, v) if v < ORDER_SKIP_MPTM else v for v in seq.order_list_raw]
-        if self.pattern_names:
-            self.pattern_names = [self.pattern_names[old] if old < len(self.pattern_names) else '' for old in used]
-        self._on_mutation()
-        return mapping
-
     def _diff_fields(self) -> dict:
         fields = super()._diff_fields()
-        fields.pop('sequences', None)
-        fields['sequences'] = [dataclasses.asdict(seq) | {'order_list_raw': self._sequence_orders(seq)}
-                               for seq in self.sequences]
-        fields['current_sequence'] = self.current_sequence
         fields['pattern_extras'] = [(getattr(p, '_mptm_rpb', 0), getattr(p, '_mptm_rpm', 0),
                                      getattr(p, '_mptm_swing', []), sorted(getattr(p, '_mptm_pc', {}).items()))
                                     for p in self.patterns]
