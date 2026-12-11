@@ -79,6 +79,10 @@ class TimingSetup:
         pattern loop (always in ``'s3m'``). OpenMPT does this for formats it plays
         with MOD or S3M rules but which are not MOD (MTM, DIGI, STP), not for those
         it plays with IT's (PTM).
+    :param loop_skips_delayed_row: A pattern loop jumping back from a row with a row delay
+        continues one row after the loop start, as in FastTracker 2 and ProTracker (always
+        in ``'mod'``, ``'xm'`` and ``'mtm'``). OpenMPT does this in every format but IT and S3M,
+        so also for IMF, which it otherwise plays with IT's rules.
     """
 
     family: str
@@ -93,6 +97,7 @@ class TimingSetup:
     tempo_slide_per_tick: bool = True
     hex_break: bool = False
     reset_loops_on_jump: bool = False
+    loop_skips_delayed_row: bool = False
 
 
 class PlayedRow(NamedTuple):
@@ -356,7 +361,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
             break_to_row = True
         elif do_loop:
             next_order, next_row = order_idx, loop_target
-            if row_delay is not None and mod_like:
+            if row_delay is not None and (mod_like or setup.loop_skips_delayed_row):
                 next_row += 1                    # FT2/ProTracker skip the loop's first row after a row delay
             if loop_target >= n_rows:
                 next_order, next_row = order_idx + 1, 0

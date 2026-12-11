@@ -159,10 +159,11 @@ _EFFECT_COMMANDS = {
     'far': '0123456789ABCDEF',  # Farandole: a command and one hex digit, written X0Y
     'stp': '0123456789ABCDEF',  # Soundtracker Pro II: a command byte and a parameter byte, four hex digits
     'ult': '0123456789ABCDEF',  # UltraTracker: ProTracker's letters, in two effect columns per cell
+    'imf': '123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',  # Imago Orpheus: commands 1-0x23, in two effect columns per cell
 }
 _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
                       'okt': '', 'sfx': '', 'ptm': 'E', 'far': '', 'stp': ('4E',),
-                      'ult': 'E'}
+                      'ult': 'E', 'imf': 'X'}
 
 
 # Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
@@ -174,12 +175,12 @@ def _check_format(fmt: str) -> str:
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
         raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', "
-                         "'digi', 'okt', 'sfx', 'ptm', 'far', 'stp' or 'ult').")
+                         "'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult' or 'imf').")
     return key
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'`` or ``'ult'``).
+    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'`` or ``'imf'``).
 
     Effects are a command character and two hex digits, except in Soundtracker
     Pro II (``'stp'``): four hex digits, a command byte and a parameter byte
@@ -188,7 +189,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
     nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
-    Extended commands are ``Exy`` in MOD, ``Exy`` and ``Xxy`` in XM, ``Sxy`` in S3M and IT.
+    Extended commands are ``Exy`` in MOD, ``Exy`` and ``Xxy`` in XM, ``Sxy`` in S3M and IT, ``Xxy`` in IMF.
     Commands past the format's last letter (see ``_unnamed_effect_command``) decode
     with that character as the command.
 
@@ -507,6 +508,47 @@ _ULT_CODES: dict[str, str] = {
     'note_delay': 'ED{:X}',
 }
 
+# Imago Orpheus: its own command numbers 1-0x23, written 1-9 and A-Z.
+_IMF_CODES: dict[str, str] = {
+    'speed': '1{:02X}',
+    'tempo': '2{:02X}',                   # 32-255; 20x / 21x slide it down / up
+    'tone_portamento': '3{:02X}',
+    'tone_portamento_volume_slide': '4{:02X}',
+    'vibrato': '5{:02X}',
+    'vibrato_volume_slide': '6{:02X}',
+    'fine_vibrato': '7{:02X}',
+    'tremolo': '8{:02X}',
+    'arpeggio': '9{:02X}',
+    'panning': 'A{:02X}',                 # 0-255
+    'panning_slide': 'B{:02X}',           # x = left, y = right
+    'volume': 'C{:02X}',                  # 0-64
+    'volume_slide': 'D{:02X}',            # x = up, y = down
+    'fine_volume_slide_up': 'E{:X}0',
+    'fine_volume_slide_down': 'E0{:X}',
+    'portamento_up': 'I{:02X}',
+    'portamento_down': 'J{:02X}',
+    'fine_portamento_up': 'K{:X}0',
+    'extra_fine_portamento_up': 'K0{:X}',
+    'fine_portamento_down': 'L{:X}0',
+    'extra_fine_portamento_down': 'L0{:X}',
+    'sample_offset': 'O{:02X}',
+    'key_off': 'Q{:02X}',
+    'retrigger_volume_slide': 'R{:02X}',  # x = volume change, y = interval
+    'retrigger': 'R0{:X}',
+    'tremor': 'S{:02X}',
+    'position_jump': 'T{:02X}',
+    'pattern_break': 'U{:02X}',           # hexadecimal row
+    'global_volume': 'V{:02X}',           # 0-64
+    'global_volume_slide': 'W{:02X}',
+    'glissando': 'X3{:X}',
+    'vibrato_waveform': 'X5{:X}',
+    'tremolo_waveform': 'X8{:X}',
+    'pattern_loop': 'XA{:X}',
+    'pattern_delay': 'XB{:X}',
+    'note_cut': 'XC{:X}',
+    'note_delay': 'XD{:X}',
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -522,6 +564,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'far': _FAR_CODES,
     'stp': _STP_CODES,
     'ult': _ULT_CODES,
+    'imf': _IMF_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -558,6 +601,10 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
             'play_loop_once': '19{:02X}', 'fine_volume_slide_down_up': '1D{:02X}', 'delayed_fade': '20{:02X}',
             'cia_tempo': 'F{:03X}'},
     'ult': {},
+    'imf': {'tempo_slide_down': '20{:X}', 'tempo_slide_up': '21{:X}', 'pitch_finetune': 'F{:02X}',
+            'note_slide_up': 'G{:02X}', 'note_slide_down': 'H{:02X}', 'filter_cutoff': 'M{:02X}',
+            'filter_slide_resonance': 'N{:02X}', 'fine_sample_offset': 'P{:02X}', 'set_filter': 'X1{:X}',
+            'ignore_envelope': 'XE{:X}', 'invert_loop': 'XF{:X}', 'chorus_send': 'Y{:02X}', 'reverb_send': 'Z{:02X}'},
 }
 
 

@@ -592,15 +592,15 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_panning_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
-        """Slide the panning right (positive) or left (negative), -15..15 (XM and IT ``Pxy``).
+        """Slide the panning right (positive) or left (negative), -15..15 (XM and IT ``Pxy``, IMF ``Bxy``).
 
         XM and IT use opposite nibbles for the two directions; this writes the
         right one for the song's format.
         """
         self._check_range("panning slide", slide, -15, 15)
         right, left = (slide, 0) if slide >= 0 else (0, -slide)
-        if self._effect_format == 'it':
-            value = left << 4 | right   # IT: Px0 = left, P0y = right
+        if self._effect_format in ('it', 'imf'):
+            value = left << 4 | right   # IT: Px0 = left, P0y = right (IMF Bxy too)
         else:
             value = right << 4 | left   # XM: Px0 = right, P0y = left
         return self._write_named_effect(sequence_idx, channel, row, 'panning_slide', value, if_occupied=if_occupied)

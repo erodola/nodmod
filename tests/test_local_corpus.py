@@ -28,7 +28,7 @@ from nodmod.s3msong import _ScreamTrackerSong   # S3M, STM, STX, 669, PTM, FAR a
 from .test_helpers import assert_true, compare_it_songs, compare_mod_songs, compare_s3m_songs, compare_scream_tracker_songs, compare_xm_songs
 
 CORPUS_DIR = os.environ.get("NODMOD_CORPUS_DIR", "")
-EXTENSIONS = {".mod", ".xm", ".s3m", ".it", ".stm", ".stx", ".mtm", ".669", ".digi", ".okt", ".okta", ".sfx", ".sfx2", ".mms", ".ptm", ".far", ".stp", ".ult"}
+EXTENSIONS = {".mod", ".xm", ".s3m", ".it", ".stm", ".stx", ".mtm", ".669", ".digi", ".okt", ".okta", ".sfx", ".sfx2", ".mms", ".ptm", ".far", ".stp", ".ult", ".imf"}
 TIMEOUT_S = float(os.environ.get("NODMOD_CORPUS_TIMEOUT", "30"))
 
 

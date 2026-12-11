@@ -19,6 +19,7 @@ from .ptmsong import PTMSong
 from .farsong import FARSong
 from .stpsong import STPSong
 from .ultsong import ULTSong
+from .imfsong import IMFSong
 from .xmsong import XMSong
 
 __all__ = ["load_song"]
@@ -69,6 +70,8 @@ def load_song(path: str, *, verbose: bool = False):
         song = STPSong()
     elif detected == "ult":
         song = ULTSong()
+    elif detected == "imf":
+        song = IMFSong()
     else:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
 

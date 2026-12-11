@@ -80,6 +80,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'stp'
     if data[:14] == b'MAS_UTrack_V00':
         return 'ult'
+    if len(data) >= 64 and data[60:64] == b'IM10':
+        return 'imf'
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
     # a whole header first; a damaged one only if no other format claims the file.
     ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
@@ -135,6 +137,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'stp'
     if lower.endswith('.ult'):
         return 'ult'
+    if lower.endswith('.imf'):
+        return 'imf'
     return None
 
 
@@ -551,6 +555,24 @@ def _probe_ult(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'ult', True, ULTSong.__name__, (), (), metadata)
 
 
+def _probe_imf(path: str, data: bytes) -> ProbeResult:
+    from .imfsong import IMFSong, _channel_count, imf_header_problem
+    problem = imf_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'imf', False, None, (), (f"Not an Imago Orpheus module: {problem}.",), {})
+    n_orders, n_patterns, n_instruments = struct.unpack_from('<3H', data, 32)
+    metadata = {
+        'songname': data[:31].split(b'\x00', 1)[0].decode('latin-1'),
+        'n_channels': _channel_count([data[64 + 16 * ch + 15] for ch in range(32)]),
+        'n_patterns': n_patterns,
+        'n_orders': sum(1 for order in data[576:576 + n_orders] if order != 0xFF),
+        'n_instruments': n_instruments,
+        'default_speed': data[48],
+        'default_tempo': data[49],
+    }
+    return ProbeResult(path, 'imf', True, IMFSong.__name__, (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -606,6 +628,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_stp(resolved, data)
     if detected == 'ult':
         return _probe_ult(resolved, data)
+    if detected == 'imf':
+        return _probe_imf(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,
