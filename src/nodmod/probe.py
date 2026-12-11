@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import struct
 from dataclasses import dataclass
@@ -59,11 +60,19 @@ def _looks_like_mod_tag(tag: bytes) -> bool:
             or (text[:3] == 'TDZ' and text[3].isdigit()))
 
 
+def _is_mptm(data: bytes) -> bool:
+    """An IT file OpenMPT extended (MPTM): its version is 0x889-0xFFF and the last 4 bytes point to OpenMPT's data."""
+    if len(data) < 0xC4 or not 0x888 < struct.unpack_from('<H', data, 0x28)[0] <= 0xFFF:
+        return False
+    ptr = struct.unpack_from('<I', data, len(data) - 4)[0]
+    return 0x100 <= ptr < len(data) and data[ptr:ptr + 3] == b'228'
+
+
 def _detect_format_from_data(path: str, data: bytes) -> str | None:
     if data.startswith(b'Extended Module: '):
         return 'xm'
     if data.startswith(b'IMPM'):
-        return 'it'
+        return 'mptm' if _is_mptm(data) else 'it'
     if len(data) >= 48 and data[44:48] == b'SCRM':
         return 's3m'
     # Signatures at the start of the file come before the MOD tag at byte 1080, which
@@ -115,6 +124,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 's3m'
     if lower.endswith('.it'):
         return 'it'
+    if lower.endswith('.mptm'):
+        return 'mptm'
     if lower.endswith('.stm'):
         return 'stm'
     if lower.endswith('.stx'):
@@ -320,6 +331,18 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
         errors=tuple(errors),
         metadata=metadata,
     )
+
+
+def _probe_mptm(path: str, data: bytes) -> ProbeResult:
+    result = _probe_it(path, data)
+    errors = list(result.errors)
+    if not _is_mptm(data):
+        errors.append("Not an MPTM file: no OpenMPT data at the end of the file.")
+    elif 0x88A < struct.unpack_from('<H', data, 0x28)[0] <= 0x88D:
+        errors.append("MPTM files of OpenMPT 1.17.02.46-48 (an older order-list layout) are unsupported.")
+    supported = not errors
+    return dataclasses.replace(result, detected_format='mptm', supported=supported,
+                               loader='MPTMSong' if supported else None, errors=tuple(errors))
 
 
 def _probe_it(path: str, data: bytes) -> ProbeResult:
@@ -606,6 +629,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_s3m(resolved, data)
     if detected == 'it':
         return _probe_it(resolved, data)
+    if detected == 'mptm':
+        return _probe_mptm(resolved, data)
     if detected == 'stm':
         return _probe_stm(resolved, data)
     if detected == 'stx':

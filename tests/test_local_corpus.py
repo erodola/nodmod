@@ -22,13 +22,13 @@ from pathlib import Path
 
 import pytest
 
-from nodmod import ITSong, S3MSong, Song, XMSong, load_song
+from nodmod import ITSong, MPTMSong, S3MSong, Song, XMSong, load_song
 from nodmod.modsong import _ProTrackerSong   # MOD, MTM, DIGI, OKT, SFX and STP
 from nodmod.s3msong import _ScreamTrackerSong   # S3M, STM, STX, 669, PTM, FAR and ULT
 from .test_helpers import assert_true, compare_it_songs, compare_mod_songs, compare_s3m_songs, compare_scream_tracker_songs, compare_xm_songs
 
 CORPUS_DIR = os.environ.get("NODMOD_CORPUS_DIR", "")
-EXTENSIONS = {".mod", ".xm", ".s3m", ".it", ".stm", ".stx", ".mtm", ".669", ".digi", ".okt", ".okta", ".sfx", ".sfx2", ".mms", ".ptm", ".far", ".stp", ".ult", ".imf"}
+EXTENSIONS = {".mod", ".xm", ".s3m", ".it", ".stm", ".stx", ".mtm", ".669", ".digi", ".okt", ".okta", ".sfx", ".sfx2", ".mms", ".ptm", ".far", ".stp", ".ult", ".imf", ".mptm"}
 TIMEOUT_S = float(os.environ.get("NODMOD_CORPUS_TIMEOUT", "30"))
 
 
@@ -126,6 +126,7 @@ def test_corpus_duration_matches_openmpt(path: Path, monkeypatch) -> None:
         pytest.skip("openmpt123 is not installed")
     monkeypatch.setattr(Song, "get_tick_duration", staticmethod(_openmpt_tick))
     monkeypatch.setattr(Song, "_SLIDE_TEMPO_PER_TICK", False)
+    monkeypatch.setattr(MPTMSong, "_MIX_RATE", 48000)      # modern-tempo ticks in whole samples too
     duration = _with_timeout(_load(path).get_song_duration, "get_song_duration()")
     assert_true(abs(duration - reference) < 0.0015, f"duration {duration:.3f} s, openmpt123 reports {reference:.3f} s")
 

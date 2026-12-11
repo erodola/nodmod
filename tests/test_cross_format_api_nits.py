@@ -91,10 +91,10 @@ def test_resize_pattern_still_takes_the_old_keyword(cls) -> None:
 
 import numpy as np  # noqa: E402
 
-from nodmod import DIGISong, IMFSong, ITSong, OKTSong, SFXSong, STPSong, ULTSong, XMSong  # noqa: E402
+from nodmod import DIGISong, IMFSong, ITSong, MPTMSong, OKTSong, SFXSong, STPSong, ULTSong, XMSong  # noqa: E402
 
 _LOOP_FORMATS = [MODSong, MTMSong, DIGISong, OKTSong, SFXSong, STPSong, S3MSong, STMSong, STXSong, Composer669Song,
-                 FARSong, PTMSong, ULTSong, ITSong, XMSong, IMFSong]
+                 FARSong, PTMSong, ULTSong, ITSong, XMSong, IMFSong, MPTMSong]
 
 
 def _looped(cls):
@@ -104,7 +104,7 @@ def _looped(cls):
         inst = song.new_instrument()
         song.load_sample_from_raw(inst, bytes(16), 1)
         return song, lambda start, length: song.set_sample_loop(inst, 1, start, length)
-    if cls is ITSong:
+    if cls in (ITSong, MPTMSong):
         idx = song.load_sample_from_raw(bytes(16), 1)
     else:
         song.set_sample_pcm(1, bytes(16))

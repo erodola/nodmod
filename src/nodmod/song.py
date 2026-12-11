@@ -46,7 +46,8 @@ ORDER_SKIP_MARKER = 0xFE  # S3M/IT "+++": an order entry that is skipped when pl
 ORDER_END_MARKER = 0xFF   # S3M/IT "---": the end of the song
 
 
-def _rebuild_order_list(raw: list[int], seq: list[int]) -> list[int]:
+def _rebuild_order_list(raw: list[int], seq: list[int], skip: int = ORDER_SKIP_MARKER,
+                        end_marker: int = ORDER_END_MARKER) -> list[int]:
     """Return the S3M/IT order list to store for the order list ``seq``.
 
     ``raw`` is the order list as loaded, with ``+++`` and ``---`` entries, and
@@ -58,15 +59,15 @@ def _rebuild_order_list(raw: list[int], seq: list[int]) -> list[int]:
     skip those). ``Bxx`` jumps count ``+++`` entries, so keeping them keeps the
     jumps on target.
     """
-    end = raw.index(ORDER_END_MARKER) if ORDER_END_MARKER in raw else len(raw)
+    end = raw.index(end_marker) if end_marker in raw else len(raw)
     head, tail = raw[:end], raw[end:]
-    old = [order for order in head if order != ORDER_SKIP_MARKER]
+    old = [order for order in head if order != skip]
     if old == list(seq):
         return list(raw)
     # skips[i]: the +++ entries before old[i]; skips[-1]: those after the last order.
     skips: list[list[int]] = [[]]
     for order in head:
-        if order == ORDER_SKIP_MARKER:
+        if order == skip:
             skips[-1].append(order)
         else:
             skips.append([])
@@ -256,7 +257,7 @@ class Song(_EffectHelpersMixin, ABC):
 
     def _diff_fields(self) -> dict[str, Any]:
         """The song fields ``diff()`` compares (formats add derived ones)."""
-        return _diff.song_fields(self, ORDER_END_MARKER)
+        return _diff.song_fields(self, self._ORDER_END)
 
     def _view_restart_position(self) -> int | None:
         """The order a finished song loops back to, or None if the format has none."""
@@ -288,7 +289,7 @@ class Song(_EffectHelpersMixin, ABC):
         """Called after an edit of ``pattern_seq``: S3M and IT apply it to their stored order list."""
         raw = getattr(self, 'order_list_raw', None)
         if raw is not None:
-            self.order_list_raw = _rebuild_order_list(raw, self.pattern_seq)
+            self.order_list_raw = _rebuild_order_list(raw, self.pattern_seq, self._ORDER_SKIP, self._ORDER_END)
 
     def _iter_pattern_entries(self, sequence_only: bool) -> list[tuple[int, int]]:
         """Build deterministic traversal entries as (sequence_idx, pattern_idx)."""
@@ -990,6 +991,9 @@ class Song(_EffectHelpersMixin, ABC):
     # Every call that adds an order or a pattern checks them, so a song never outgrows its file.
     _MAX_ORDERS: int | None = None
     _MAX_PATTERNS: int | None = None
+    # The raw order list's "+++" and "---" values (S3M, IT; MPTM stores 16-bit orders).
+    _ORDER_SKIP = ORDER_SKIP_MARKER
+    _ORDER_END = ORDER_END_MARKER
 
     def _format_label(self) -> str:
         """The format's name in error messages."""
@@ -1479,7 +1483,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
         n = len(self.patterns)
         raw = getattr(self, 'order_list_raw', None)
-        refs = list(self.pattern_seq) + [v for v in (raw or []) if v < ORDER_SKIP_MARKER]
+        refs = list(self.pattern_seq) + [v for v in (raw or []) if v < self._ORDER_SKIP]
         used = sorted({p for p in refs if 0 <= p < n}) or list(range(min(n, 1)))
         mapping = {old: new for new, old in enumerate(used)}
         if len(used) == n:
@@ -1487,7 +1491,7 @@ class Song(_EffectHelpersMixin, ABC):
         self.patterns = [self.patterns[old] for old in used]
         self.pattern_seq = [mapping.get(p, p) for p in self.pattern_seq]  # missing patterns stay missing
         if raw is not None:
-            self.order_list_raw = [mapping.get(v, v) if v < ORDER_SKIP_MARKER else v for v in raw]
+            self.order_list_raw = [mapping.get(v, v) if v < self._ORDER_SKIP else v for v in raw]
         names = getattr(self, 'pattern_names', None)  # IT pattern names, one per pattern
         if names:
             self.pattern_names = [names[old] if old < len(names) else '' for old in used]

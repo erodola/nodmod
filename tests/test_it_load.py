@@ -556,3 +556,35 @@ def test_compressed_samples_are_decoded_when_first_read(tmp_path) -> None:
     load_song(path, verbose=False).save(out)
     back = load_song(out, verbose=False).get_sample(1)
     assert_true(list(back.waveform) == left and list(back.waveform_right) == right, "saved")
+
+
+def test_names_after_an_embedded_midi_config_are_read(tmp_path) -> None:
+    """Pattern and channel names follow the 4896-byte MIDI configuration (they were read from inside it)."""
+    pnam = b"PNAM" + struct.pack("<I", 32) + b"intro".ljust(32, b"\x00")
+    cnam = b"CNAM" + struct.pack("<I", 20) + b"bass".ljust(20, b"\x00")
+    data = build_it(special=0x08, extra_after_tables=bytes(4896) + pnam + cnam)
+    song = load_song(write(tmp_path, data), verbose=False)
+    assert song.pattern_names[0] == "intro" and song.channel_names[0] == "bass"
+    assert song.midi_config == bytes(4896)
+    out = tmp_path / "again.it"
+    song.save(str(out))
+    again = load_song(str(out))
+    assert again.pattern_names[0] == "intro" and again.channel_names[0] == "bass"
+
+
+def test_opl_samples_are_kept(tmp_path) -> None:
+    """OpenMPT's OPL (FM) samples keep their 12-byte patch through a save; they have no waveform."""
+    patch = bytes(range(1, 13))
+    data = build_it(samples=[(sample_header(cvt=0x40, length=12, name=b"fm"), patch)])
+    song = load_song(write(tmp_path, data), verbose=False)
+    assert song.samples[0]._opl_patch == patch and len(song.samples[0].waveform) == 0
+    first, second = tmp_path / "a.it", tmp_path / "b.it"
+    song.save(str(first))
+    saved = first.read_bytes()
+    n_orders = struct.unpack_from("<H", saved, 0x20)[0]
+    header = struct.unpack_from("<I", saved, 0xC0 + n_orders)[0]
+    assert saved[header + 0x2E] == 0x40 and struct.unpack_from("<I", saved, header + 0x30)[0] == 12
+    data_ptr = struct.unpack_from("<I", saved, header + 0x48)[0]
+    assert saved[data_ptr:data_ptr + 12] == patch
+    load_song(str(first)).save(str(second))
+    assert second.read_bytes() == saved
