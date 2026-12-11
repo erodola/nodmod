@@ -495,8 +495,8 @@ class Song(_EffectHelpersMixin, ABC):
             return
         for sample_idx, sample in enumerate(sample_slots, start=1):
             length = sample._frame_count() if hasattr(sample, '_frame_count') else len(getattr(sample, 'waveform', []))
-            if not include_empty and length == 0:
-                continue
+            if not include_empty and length == 0 and getattr(sample, 'opl_patch', None) is None:
+                continue                     # an FM (OPL) sample has no frames but is not empty
             yield SampleView(
                 sample_idx=sample_idx,
                 name=getattr(sample, 'name', ''),

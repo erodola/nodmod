@@ -99,6 +99,12 @@ def _effect_helper(method):
     return wrapper
 
 
+def _kinds_overlap(a: str, b: str) -> bool:
+    """Whether two different global-effect kinds set the same thing: one sets everything the other's command
+    sets (ULT ``F00``, kind ``'F'``, sets both the speed and the tempo: ``'F:speed'``, ``'F:tempo'``)."""
+    return a == b.split(':')[0] or b == a.split(':')[0]
+
+
 class _EffectHelpersMixin:
     """Named effect helpers, mixed into ``Song`` (which provides the cell access they use)."""
 
@@ -132,6 +138,8 @@ class _EffectHelpersMixin:
         new_kind = self._global_effect_kind(new)
         same_kind = bool(new_kind) and self._global_effect_kind(current) == new_kind
         others = [getattr(note, column) for column in self._EFFECT_COLUMNS[1:]]   # ULT, IMF: effect2
+        if new in others:
+            return channel                   # the cell's second column already holds it: nothing to write
         if new_kind and policy in ('replace', 'free_channel') and not same_kind:
             for column, effect in zip(self._EFFECT_COLUMNS[1:], others):
                 if effect and self._global_effect_kind(effect) == new_kind:
@@ -147,7 +155,7 @@ class _EffectHelpersMixin:
             if policy == 'raise':
                 raise ValueError(f"{where} already holds {occupant}; not writing {new} (if_occupied='raise').")
             if policy == 'volume_column':
-                self._write_in_volume_column(sequence_idx, channel, row, name, value, new)
+                self._write_in_volume_column(sequence_idx, channel, row, name, value, new, occupant)
                 return None
             if policy == 'second_column':
                 self._write_in_second_column(sequence_idx, channel, row, new)
@@ -160,6 +168,13 @@ class _EffectHelpersMixin:
                     f"{where} holds {current}, which affects the whole song; writing {new} there would remove it. "
                     "Use a free channel (if_occupied='free_channel'), or clear the cell with set_effect(..., '') first."
                 )
+            for effect in others:
+                kind = self._global_effect_kind(effect)
+                if new_kind and kind and kind != new_kind and _kinds_overlap(kind, new_kind):
+                    raise ValueError(
+                        f"{where} holds {effect} in its second effect column, which sets what {new} would set "
+                        "too. Use a free channel (if_occupied='free_channel'), or clear it with set_effect2(..., '') "
+                        "first.")
         self.set_effect(sequence_idx, channel, row, new)
         return channel
 
@@ -217,11 +232,11 @@ class _EffectHelpersMixin:
         return None
 
     def _write_in_volume_column(self, sequence_idx: int, channel: int, row: int, name: str, value: int,
-                                new: str) -> None:
+                                new: str, occupant: str) -> None:
         note = self.get_note_raw(sequence_idx, row, channel)
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         if not hasattr(note, 'vol_cmd'):
-            raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} has no "
+            raise ValueError(f"{where} already holds {occupant}, and {self.file_extension.upper()} has no "
                              f"volume column that can play {new}.")
         if note.vol_cmd:
             raise ValueError(f"{where} already holds {note.effect} and a volume-column command; not writing {new}.")

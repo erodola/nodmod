@@ -645,3 +645,22 @@ def test_shrinking_the_channel_count_drops_the_names_past_it(tmp_path) -> None:
     song.save(str(tmp_path / "c.it"))
     again = load_song(str(tmp_path / "c.it"))
     assert again.n_channels == 20 and song.diff(again) == []
+
+
+def test_copying_an_instrument_checks_the_keyboard_limit_first() -> None:
+    """Its samples would be numbered past 255 (#181): nothing is copied."""
+    src = ITSong()
+    inst = src.new_instrument("x", src.load_sample_from_raw(bytes(4), 1))
+    dst = ITSong()
+    for _ in range(255):
+        dst.add_sample(ITSample())
+    with pytest.raises(ValueError, match="1-255"):
+        dst.copy_instrument_from(src, inst)
+    assert len(dst.samples) == 255 and not dst.instruments
+
+
+def test_iter_samples_keeps_fm_samples(tmp_path) -> None:
+    patch = bytes(range(1, 13))
+    data = build_it(samples=[(sample_header(cvt=0x40, length=12, name=b"fm"), patch)])
+    song = load_song(write(tmp_path, data), verbose=False)
+    assert [v.sample_idx for v in song.iter_samples(include_empty=False)] == [1]

@@ -858,6 +858,8 @@ class MPTMSong(ITSong):
             restart = item.get(b'r')
             if restart is not None and _ssb.uint(restart) < length:
                 seq.restart_position = _ssb.uint(restart)
+            elif not seq.order_list_raw:
+                seq.restart_position = 0         # an empty sequence has nothing to restart into
             tempo, speed = _ssb.uint(item.get(b't')), _ssb.uint(item.get(b's'))
             if tempo > 0:
                 seq.initial_tempo = _tempo_value(tempo)
@@ -1041,6 +1043,23 @@ class MPTMSong(ITSong):
                           stacklevel=_user_stacklevel())
         return bytes(out)
 
+    def _build_file(self) -> bytes:
+        # A file whose MPTM block starts before offset 0x100 is read as IT (by OpenMPT too): a small song is
+        # padded with zero bytes after the header, where readers take nonzero bytes as mix-plugin data.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            data = super()._build_file()
+        ssb_at = struct.unpack_from('<I', data, len(data) - 4)[0]
+        if ssb_at >= 0x100:
+            for warning in caught:
+                warnings.warn(warning.message, stacklevel=_user_stacklevel())
+            return data
+        self._save_padding = 0x100 - ssb_at
+        try:
+            return super()._build_file()
+        finally:
+            del self._save_padding
+
     def _has_extension_tail(self) -> bool:
         return True                      # the song properties and the "228" block
 
@@ -1058,8 +1077,6 @@ class MPTMSong(ITSong):
                               stacklevel=_user_stacklevel())
         out += self._stpm_bytes()
         ssb_at = position + len(out)
-        if ssb_at < 0x100:               # OpenMPT reads a file whose block starts earlier as IT
-            raise ValueError("Internal error: the MPTM data would start before offset 0x100.")
         out += _ssb.write(self._mptm_block(n_instruments, keep_instrument_data))
         out += struct.pack('<I', ssb_at)
         return bytes(out)

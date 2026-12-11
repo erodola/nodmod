@@ -351,3 +351,51 @@ def test_sample_and_instrument_limits_are_checked_on_the_edit() -> None:
         song.add_instrument(ITInstrument())
     with pytest.raises(ValueError, match='MPTM pattern row count'):
         song.resize_pattern(0, 2000)
+
+
+# Re-audit follow-ups (#181).
+
+@pytest.mark.parametrize('rows', [1, 2])
+def test_a_minimal_song_is_padded_so_its_block_starts_at_0x100(tmp_path, rows) -> None:
+    import struct
+    song = MPTMSong()
+    song.n_channels = 1
+    song.resize_pattern(0, rows)
+    song.set_note(0, 0, 0, 0, 'C-5')
+    again = _roundtrip(song, tmp_path)
+    data = (tmp_path / 'song.mptm').read_bytes()
+    assert struct.unpack_from('<I', data, len(data) - 4)[0] >= 0x100
+    assert detect_format(str(tmp_path / 'song.mptm')) == 'mptm' and again.n_channels == 1
+
+
+def test_a_selected_sequence_number_past_255_is_ignored(tmp_path, monkeypatch) -> None:
+    from nodmod import _ssb
+    import nodmod.mptmsong as mptmsong
+    original = mptmsong.MPTMSong._mptm_block
+
+    def selected_300(self, *args):
+        top = original(self, *args)
+        for i, (key, value) in enumerate(top.entries):
+            if key == b'mptSeqC':
+                block, _ = _ssb.read(value)
+                block.entries = [(k, (300).to_bytes(2, 'little') if k == b'c' else v) for k, v in block.entries]
+                top.entries[i] = (key, _ssb.write(block))
+        return top
+
+    song = MPTMSong()
+    song.add_sequence()
+    monkeypatch.setattr(mptmsong.MPTMSong, '_mptm_block', selected_300)
+    song.save(str(tmp_path / 'c.mptm'))
+    monkeypatch.undo()
+    assert probe_file(str(tmp_path / 'c.mptm')).supported
+    assert load_song(str(tmp_path / 'c.mptm')).current_sequence == 0
+
+
+def test_an_empty_sequence_keeps_restart_position_0(tmp_path) -> None:
+    song = MPTMSong()
+    song.add_pattern()
+    song.set_sequence([0, 1])
+    song.set_restart_position(1)
+    song.add_sequence('empty')
+    again = _roundtrip(song, tmp_path)
+    assert [s.restart_position for s in again.sequences] == [1, 0]

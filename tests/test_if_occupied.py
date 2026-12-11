@@ -164,3 +164,28 @@ def test_the_second_effect_column_counts(cls, tempo, other) -> None:
 def test_set_effect2_needs_a_second_column() -> None:
     with pytest.raises(NotImplementedError, match="one effect column"):
         MODSong().set_effect2(0, 0, 0, 'F06')
+
+
+@pytest.mark.parametrize("cls, tempo", [("ULTSong", "F96"), ("IMFSong", "2FA")])
+def test_an_effect_already_in_the_second_column_is_not_written_again(cls, tempo) -> None:
+    """#181: no duplicate in both columns, and errors name what the cell holds."""
+    import nodmod
+    song = getattr(nodmod, cls)()
+    song.set_effect2(0, 0, 0, tempo)
+    song.set_tempo(0, 0, 0, int(tempo[1:], 16), if_occupied='raise')
+    cell = song.get_note_raw(0, 0, 0)
+    assert (cell.effect, cell.effect2) == ('', tempo)
+    with pytest.raises(ValueError, match=f"already holds {tempo},"):
+        song.set_volume(0, 0, 0, 0x20, if_occupied='volume_column')
+
+
+def test_ult_f00_in_the_second_column_is_not_overridden() -> None:
+    """``F00`` sets the speed and the tempo: a tempo next to it is refused, as over it (#181)."""
+    from nodmod import ULTSong
+    song = ULTSong()
+    song.set_effect2(0, 0, 0, 'F00')
+    with pytest.raises(ValueError, match="second effect column"):
+        song.set_tempo(0, 0, 0, 200)
+    song.set_effect2(0, 0, 0, 'F06')                 # a speed: a tempo can sit next to it
+    song.set_tempo(0, 0, 0, 200)
+    assert song.get_note_raw(0, 0, 0).effect == 'FC8'

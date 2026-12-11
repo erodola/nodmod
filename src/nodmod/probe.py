@@ -373,7 +373,8 @@ def _mptm_sequence_metadata(data: bytes) -> dict[str, object]:
     if raw is None:
         return out
     block, _ = _ssb.read(raw)
-    entry = block.get(bytes([_ssb.uint(block.get(b'c'))]))
+    current = _ssb.uint(block.get(b'c'))
+    entry = block.get(bytes([current])) if current < 256 else None   # sequence keys are one byte
     if entry is None:
         return out
     item, _ = _ssb.read(entry)

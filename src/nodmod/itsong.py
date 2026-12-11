@@ -1149,6 +1149,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Copy an instrument and the samples it plays from another IT song; return its index here."""
         self._check_same_format(src, 'copy_instrument_from')
         inst = copy.deepcopy(src.get_instrument(instrument_idx))
+        used = {smp for _, smp in inst.keyboard if smp and smp <= len(src.samples)}
+        if used:                             # checked before any sample is copied
+            self._check_keyboard_sample(len(self.samples) + len(used))
         new_index: dict[int, int] = {}
         for note, (play_note, smp) in enumerate(inst.keyboard):
             if smp and smp <= len(src.samples):
@@ -1617,7 +1620,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             if any(names) or (force and names):
                 chunk = b''.join(self._encode_text(name, size) for name in names)
                 extras += tag + struct.pack('<I', len(chunk)) + chunk
-        extras += self._header_extra_bytes()
+        extras += self._header_extra_bytes() + bytes(self._save_padding)
 
         tables_pos = _HEADER_SIZE + len(orders)
         pos = tables_pos + 4 * (n_ins + n_smp + n_pat) + len(extras)
@@ -2177,6 +2180,8 @@ class ITSong(InstrumentMemoryMixin, Song):
     def _ignores_unmapped_cells(self) -> bool:
         """True if a cell whose instrument maps its note to no sample is skipped (see :meth:`_cell_is_ignored`)."""
         return True
+
+    _save_padding = 0   # zero bytes after the header's extra data (MPTM: so its block starts at 0x100 or later)
 
     def _has_extension_tail(self) -> bool:
         """True if :meth:`_extension_tail` writes something."""
