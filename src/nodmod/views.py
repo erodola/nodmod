@@ -30,6 +30,7 @@ class CellView:
     vol_cmd: str | None = None
     vol_val: int | None = None
     volume: int | None = None
+    effect2: str | None = None   # the second effect column (ULT, IMF); None in formats without one
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ class EffectView:
     extended_cmd: str | None
     name: str | None = None
     value: int | None = None
+    column: str = 'effect'      # 'effect2': the cell's second effect column (ULT, IMF)
 
 
 @dataclass(frozen=True)

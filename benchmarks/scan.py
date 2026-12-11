@@ -26,7 +26,7 @@ import warnings
 from nodmod import load_song
 
 EXTENSIONS = ('.mod', '.xm', '.s3m', '.it', '.stm', '.stx', '.mtm', '.669', '.digi', '.okt', '.okta',
-              '.sfx', '.sfx2', '.mms', '.ptm', '.far', '.stp')
+              '.sfx', '.sfx2', '.mms', '.ptm', '.far', '.stp', '.ult', '.imf', '.mptm')
 _FORMAT_OF = {'.okta': 'okt', '.sfx2': 'sfx', '.mms': 'sfx'}   # other extensions name their format
 
 
@@ -56,7 +56,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('folders', nargs='+')
     parser.add_argument('--repeat', type=int, default=1, help="scan each file N times, keep the fastest")
-    parser.add_argument('--profile', metavar='FORMAT', help="profile one format (mod, xm, s3m, it, stm, stx, mtm, 669, digi, okt, sfx, ptm, far, stp)")
+    parser.add_argument('--profile', metavar='FORMAT',
+                        help="profile one format (mod, xm, s3m, it, stm, stx, mtm, 669, digi, okt, sfx, ptm, far, "
+                             "stp, ult, imf, mptm)")
     args = parser.parse_args()
     warnings.simplefilter('ignore')
     modules = find_modules(args.folders)

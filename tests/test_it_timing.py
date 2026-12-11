@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from nodmod import ITSong
+from nodmod import ITSong, load_song
 from .test_helpers import assert_true
 
 TICK = 2.5 / 125  # one tick at the default tempo 125
@@ -218,3 +218,44 @@ def test_transpose_note_covers_the_it_range() -> None:
     assert_true(ITSong.transpose_note('fade', 3) == 'fade', "note fade has no pitch")
     with pytest.raises(ValueError):
         ITSong.transpose_note('B-9', 1)
+
+
+def _with_missing_patterns(orders, effects, n_patterns):
+    song = ITSong()
+    while len(song.patterns) < n_patterns:
+        song.add_pattern()
+    for pat, row, channel, effect in effects:
+        song.set_effect(pat, channel, row, effect)
+    song.order_list_raw = list(orders)     # 5 names a pattern the song does not have
+    song.pattern_seq = list(orders)
+    return song
+
+
+def test_order_entries_without_a_pattern_are_skipped_as_openmpt_does() -> None:
+    """Values from openmpt123 --info. The song starts at its first pattern; entries skipped later count as
+    visited, and reaching one again ends the song (a Bxx into them ends it here, though rows are unplayed)."""
+    a = _with_missing_patterns([5, 5, 0, 5], [(0, 10, 0, 'C3C')], 1)
+    assert abs(a.get_song_duration() - 1.8) < 1e-9          # rows 0-10, then 60-63 after the wrap: 15 rows
+    b = _with_missing_patterns([0, 5, 5, 1], [(0, 3, 0, 'C00'), (1, 3, 0, 'B01'), (1, 3, 1, 'C20')], 2)
+    assert abs(b.get_song_duration() - 0.96) < 1e-9         # 4 rows of each pattern
+
+
+def test_placeholder_patterns_play_as_patterns_the_file_does_not_have(tmp_path) -> None:
+    """S3M (and the other formats with placeholders): orders naming patterns past the stored ones are stepped
+    over as in IT above, also after a reload, where the placeholders are not stored (#176; openmpt123)."""
+    from nodmod import S3MSong
+
+    def song(orders, effects, n_patterns):
+        s = S3MSong()
+        while len(s.patterns) < n_patterns:
+            s.add_pattern()
+        for pat, row, channel, effect in effects:
+            s.set_effect(pat, channel, row, effect)
+        s.order_list_raw = list(orders)
+        s.pattern_seq = list(orders)
+        s.save(str(tmp_path / 'song.s3m'))
+        return load_song(str(tmp_path / 'song.s3m'))
+
+    assert abs(song([5, 5, 0, 5], [(0, 10, 0, 'C60')], 1).get_song_duration() - 1.8) < 1e-9
+    b = song([0, 5, 5, 1], [(0, 3, 0, 'C00'), (1, 3, 0, 'B01'), (1, 3, 1, 'C20')], 2)
+    assert abs(b.get_song_duration() - 0.96) < 1e-9

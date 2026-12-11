@@ -40,13 +40,15 @@ _EFFECT_HELPER_ARGS = """
         - ``'free_channel'``: write it on the same row of the first channel to
           the right (then to the left) whose effect column is free. Only for
           global effects, which work from any channel; others raise ``ValueError``.
+        - ``'second_column'``: write it into the cell's second effect column
+          (``effect2``; ULT and IMF) when that one is free, else ``ValueError``.
 
         The helpers return the channel written to, or ``None`` when the effect
         went into the volume column.
         """
 
 
-_IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel')
+_IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel', 'second_column')
 
 
 # IT volume-column tone portamento: speeds for gx (x = index).
@@ -97,6 +99,12 @@ def _effect_helper(method):
     return wrapper
 
 
+def _kinds_overlap(a: str, b: str) -> bool:
+    """Whether two different global-effect kinds set the same thing: one sets everything the other's command
+    sets (ULT ``F00``, kind ``'F'``, sets both the speed and the tempo: ``'F:speed'``, ``'F:tempo'``)."""
+    return a == b.split(':')[0] or b == a.split(':')[0]
+
+
 class _EffectHelpersMixin:
     """Named effect helpers, mixed into ``Song`` (which provides the cell access they use)."""
 
@@ -123,16 +131,35 @@ class _EffectHelpersMixin:
         tempo over an old one) is allowed.
         """
         new = format_named_effect(self._effect_format, name, value)
-        current = self.get_note_raw(sequence_idx, row, channel).effect
+        note = self.get_note_raw(sequence_idx, row, channel)
+        current = note.effect
         policy = if_occupied
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
-        same_kind = bool(self._global_effect_kind(new)) and self._global_effect_kind(current) == self._global_effect_kind(new)
-        if current and current != new and policy != 'replace' and not (policy == 'free_channel' and same_kind):
+        new_kind = self._global_effect_kind(new)
+        same_kind = bool(new_kind) and self._global_effect_kind(current) == new_kind
+        others = [getattr(note, column) for column in self._EFFECT_COLUMNS[1:]]   # ULT, IMF: effect2
+        if new in others:
+            return channel                   # the cell's second column already holds it: nothing to write
+        if new_kind and policy in ('replace', 'free_channel') and not same_kind:
+            for column, effect in zip(self._EFFECT_COLUMNS[1:], others):
+                if effect and self._global_effect_kind(effect) == new_kind:
+                    # The same kind of global effect in the second column: replaced where it is, not left
+                    # to compete with the new one.
+                    self.set_effect2(sequence_idx, channel, row, new)
+                    return channel
+        # A cell is occupied when any of its effect columns holds something else.
+        occupant = current or next((effect for effect in others if effect and effect != new), '')
+        if policy == 'second_column' and not current:
+            occupant = ''                    # the first column is free
+        if occupant and occupant != new and policy != 'replace' and not (policy == 'free_channel' and same_kind):
             if policy == 'raise':
-                raise ValueError(f"{where} already holds {current}; not writing {new} (if_occupied='raise').")
+                raise ValueError(f"{where} already holds {occupant}; not writing {new} (if_occupied='raise').")
             if policy == 'volume_column':
-                self._write_in_volume_column(sequence_idx, channel, row, name, value, new)
+                self._write_in_volume_column(sequence_idx, channel, row, name, value, new, occupant)
                 return None
+            if policy == 'second_column':
+                self._write_in_second_column(sequence_idx, channel, row, new)
+                return channel
             channel = self._free_effect_channel(sequence_idx, channel, row, new)
         else:
             current_kind = self._global_effect_kind(current)
@@ -141,8 +168,25 @@ class _EffectHelpersMixin:
                     f"{where} holds {current}, which affects the whole song; writing {new} there would remove it. "
                     "Use a free channel (if_occupied='free_channel'), or clear the cell with set_effect(..., '') first."
                 )
+            for effect in others:
+                kind = self._global_effect_kind(effect)
+                if new_kind and kind and kind != new_kind and _kinds_overlap(kind, new_kind):
+                    raise ValueError(
+                        f"{where} holds {effect} in its second effect column, which sets what {new} would set "
+                        "too. Use a free channel (if_occupied='free_channel'), or clear it with set_effect2(..., '') "
+                        "first.")
         self.set_effect(sequence_idx, channel, row, new)
         return channel
+
+    def _write_in_second_column(self, sequence_idx: int, channel: int, row: int, new: str) -> None:
+        note = self.get_note_raw(sequence_idx, row, channel)
+        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
+        if 'effect2' not in self._EFFECT_COLUMNS:
+            raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} cells have "
+                             f"one effect column; not writing {new}.")
+        if note.effect2 and note.effect2 != new:
+            raise ValueError(f"{where} already holds {note.effect} and {note.effect2}; not writing {new}.")
+        self.set_effect2(sequence_idx, channel, row, new)
 
     def _free_effect_channel(self, sequence_idx: int, channel: int, row: int, new: str) -> int:
         """The nearest channel (right first) whose effect column is free on this row, for a global effect."""
@@ -151,7 +195,8 @@ class _EffectHelpersMixin:
                              "(if_occupied='free_channel' is for speed, tempo, jumps, breaks and global volume).")
         n = self.n_channels
         for other in list(range(channel + 1, n)) + list(range(channel - 1, -1, -1)):
-            if not self.get_note_raw(sequence_idx, row, other).effect and self._channel_plays_effects(other):
+            cell = self.get_note_raw(sequence_idx, row, other)
+            if not any(getattr(cell, column) for column in self._EFFECT_COLUMNS) and self._channel_plays_effects(other):
                 return other
         raise ValueError(f"Sequence position {sequence_idx}, row {row} has no channel with a free effect column for {new}.")
 
@@ -168,30 +213,30 @@ class _EffectHelpersMixin:
         if name == 'volume' and value <= 64:
             return 'volume', value
         if name == 'volume_slide' and (hi == 0 or lo == 0) and (fmt == 'xm' or (hi, lo) != (0x0F, 0x0F)):
-            if fmt == 'it' and (hi == 0x0F or lo == 0x0F) and value not in (0x0F, 0xF0):
+            if fmt in ('it', 'mptm') and (hi == 0x0F or lo == 0x0F) and value not in (0x0F, 0xF0):
                 return None  # IT DxF / DFx are fine slides
             return ('volume_slide_up', hi) if hi else ('volume_slide_down', lo)
         if name in ('fine_volume_slide_up', 'fine_volume_slide_down'):
             return name, value
         if name == 'panning_slide' and fmt == 'xm' and (hi == 0 or lo == 0):
             return ('panning_slide_right', hi) if hi else ('panning_slide_left', lo)
-        if name in ('portamento_up', 'portamento_down') and fmt == 'it' and value % 4 == 0:
+        if name in ('portamento_up', 'portamento_down') and fmt in ('it', 'mptm') and value % 4 == 0:
             return name, value // 4  # IT's volume-column portamento moves 4 times as far
         if name == 'tone_portamento':
             if fmt == 'xm' and lo == 0:
                 return 'tone_portamento', hi  # FT2: speed x * 16
-            if fmt == 'it' and value in _IT_VOLUME_TONE_PORTAMENTO:
+            if fmt in ('it', 'mptm') and value in _IT_VOLUME_TONE_PORTAMENTO:
                 return 'tone_portamento', _IT_VOLUME_TONE_PORTAMENTO.index(value)
         if name == 'vibrato' and hi == 0:
             return 'vibrato_depth', lo  # the speed is the last one used, as in 40y / H0y
         return None
 
     def _write_in_volume_column(self, sequence_idx: int, channel: int, row: int, name: str, value: int,
-                                new: str) -> None:
+                                new: str, occupant: str) -> None:
         note = self.get_note_raw(sequence_idx, row, channel)
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         if not hasattr(note, 'vol_cmd'):
-            raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} has no "
+            raise ValueError(f"{where} already holds {occupant}, and {self.file_extension.upper()} has no "
                              f"volume column that can play {new}.")
         if note.vol_cmd:
             raise ValueError(f"{where} already holds {note.effect} and a volume-column command; not writing {new}.")
@@ -234,8 +279,8 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
-        """Set the tempo in BPM (32-255): ``Fxx`` in MOD/XM, ``Txx`` in S3M/IT. Alias: ``set_bpm``."""
-        self._check_range("tempo", bpm, 32, 255)
+        """Set the tempo in BPM (32-255; ULT 48-255): ``Fxx`` in MOD/XM, ``Txx`` in S3M/IT. Alias: ``set_bpm``."""
+        self._check_range("tempo", bpm, self._MIN_TEMPO_COMMAND, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'tempo', bpm, if_occupied=if_occupied)
 
     @_effect_helper
@@ -368,6 +413,10 @@ class _EffectHelpersMixin:
         'panning_slide_left': ('l', {'xm': 15}),
         'panning_slide_right': ('r', {'xm': 15}),
     }
+    for _letter, _limits in VOLUME_COLUMN_COMMANDS.values():
+        if 'it' in _limits:
+            _limits['mptm'] = _limits['it']            # MPTM's volume column is IT's (plus offset)
+    del _letter, _limits
 
     @_effect_helper
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
@@ -564,7 +613,7 @@ class _EffectHelpersMixin:
     def set_global_volume(self, sequence_idx: int, channel: int, row: int, volume: int,
                           *, if_occupied: str = 'replace'):
         """Set the song's global volume: 0-64 in XM (``Gxx``) and S3M (``Vxx``), 0-128 in IT (``Vxx``)."""
-        self._check_range("global volume", volume, 0, 128 if self._effect_format == 'it' else 64)
+        self._check_range("global volume", volume, 0, 128 if self._effect_format in ('it', 'mptm') else 64)
         return self._write_named_effect(sequence_idx, channel, row, 'global_volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
@@ -577,15 +626,15 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_panning_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
-        """Slide the panning right (positive) or left (negative), -15..15 (XM and IT ``Pxy``).
+        """Slide the panning right (positive) or left (negative), -15..15 (XM and IT ``Pxy``, IMF ``Bxy``).
 
         XM and IT use opposite nibbles for the two directions; this writes the
         right one for the song's format.
         """
         self._check_range("panning slide", slide, -15, 15)
         right, left = (slide, 0) if slide >= 0 else (0, -slide)
-        if self._effect_format == 'it':
-            value = left << 4 | right   # IT: Px0 = left, P0y = right
+        if self._effect_format in ('it', 'mptm', 'imf'):
+            value = left << 4 | right   # IT: Px0 = left, P0y = right (IMF Bxy too)
         else:
             value = right << 4 | left   # XM: Px0 = right, P0y = left
         return self._write_named_effect(sequence_idx, channel, row, 'panning_slide', value, if_occupied=if_occupied)
@@ -624,7 +673,7 @@ class _EffectHelpersMixin:
         """Turn reverb on or off for the channel (S3M/IT ``S99``/``S98``).
 
         This is a ModPlug extension: it only has an audible effect in players
-        with a reverb processor enabled, such as OpenMPT with reverb switched on.
+        that have a reverb processor and have it switched on.
         """
         return self._write_named_effect(sequence_idx, channel, row, 'reverb', 9 if on else 8, if_occupied=if_occupied)
 

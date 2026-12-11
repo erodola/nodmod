@@ -1,4 +1,4 @@
-"""Scream Tracker 2 (STM) modules: load, edit, save, and time them as OpenMPT plays them.
+"""Scream Tracker 2 (STM) modules: load, edit, save, and time them.
 
 STM is Scream Tracker 3's predecessor: 4 channels, 31 8-bit samples, up to 64
 patterns of 64 rows, and S3M's effect letters ``A`` to ``J``. ``STMSong`` shares
@@ -13,7 +13,7 @@ table, header fields and file layout are S3M's own). What differs:
   byte, and ``Axy``, as two decimal digits: cells keep the stored byte, and
   ``set_speed`` / ``set_default_speed`` write it the way the file's version reads it.
 - ``Bxx`` does not jump at once: it sets the order that follows when the
-  pattern ends (at the first ``Cxx`` break, or after row 63), as OpenMPT plays it.
+  pattern ends (at the first ``Cxx`` break, or after row 63).
 - No effect memory and no fine slides.
 """
 
@@ -39,9 +39,9 @@ _NO_LOOP_END = 0xFFFF
 
 
 def stm_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a Scream Tracker 2 module OpenMPT plays, or None if it is one.
+    """Why ``data`` is not a valid Scream Tracker 2 module, or None if it is one.
 
-    The checks are OpenMPT's: STM has few fixed bytes, so all of them count.
+    STM has no signature and few fixed bytes, so all of them are checked.
     """
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 48-byte header"
@@ -87,7 +87,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     _S3M_LOOP_RULES = False   # see _ScreamTrackerSong.validate_sample_loop
 
     def _played_rate(self, smp, sample_idx: int) -> int:
-        """OpenMPT plays an STM rate as stored (0 as 8363 Hz), without S3M's 1024 Hz floor."""
+        """An STM rate plays as stored (0 as 8363 Hz), without S3M's 1024 Hz floor."""
         return self._stored_rate(smp, sample_idx) or 8363
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNO'   # K-O can be entered in Scream Tracker 2 but do nothing
     _UNNAMED_EFFECTS = False
@@ -225,9 +225,9 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     # Timing --------------------------------------------------------------------
 
     def _timing_setup(self) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT loads and plays STM files.
+        """Describe the song for the playback simulation (Scream Tracker 2 rules).
 
-        OpenMPT turns ``Bxx`` into a jump on the pattern's first ``Cxx`` row (or
+        ``Bxx`` becomes a jump on the pattern's first ``Cxx`` row (or
         row 63, on a channel with no effect there, else on an earlier row), merges
         ``Bxx`` + ``C00`` into the jump, reads ``Cxx`` rows as ``(x * 16) * 10 + y``
         (wrapping at 256) and drops ``A00``. The song ends at the first end

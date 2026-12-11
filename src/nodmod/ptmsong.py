@@ -1,4 +1,4 @@
-"""PolyTracker modules (``.ptm``): load, edit, save, and time them as OpenMPT plays them.
+"""PolyTracker modules (``.ptm``): load, edit, save, and time them.
 
 PolyTracker (1994, PC) has 1-32 channels, up to 255 samples (8- or 16-bit, with
 forward or ping-pong loops) and up to 128 patterns of 64 rows. ``PTMSong``
@@ -15,9 +15,9 @@ API; what differs:
   (sample offset from the end, played backwards).
 - Notes run from ``C-0`` to ``B-9``; ``off`` is a note cut. A sample's rate
   (``c2spd``, PolyTracker's "C4 speed") is the rate ``C-4`` plays it at.
-- Loops are forward or ping-pong (:meth:`PTMSong.set_sample_loop`). OpenMPT plays
-  a loop one frame shorter than the end PolyTracker stores; ``repeat_len`` is the
-  loop it plays, and nodmod stores a new loop's end one frame later to match.
+- Loops are forward or ping-pong (:meth:`PTMSong.set_sample_loop`). A loop
+  plays one frame shorter than the end PolyTracker stores; ``repeat_len`` is the
+  loop that plays, and nodmod stores a new loop's end one frame later to match.
 - The song starts at speed 6 and tempo 125 (the file stores no others: see
   :meth:`PTMSong.set_default_speed`), with each channel's panning from the header.
 - There is no restart position: the song restarts at the first order.
@@ -54,7 +54,7 @@ _EMPTY_CELL = ('', 0, -1, '')
 
 
 def ptm_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a PTM module OpenMPT loads, or None if it is one (OpenMPT's checks)."""
+    """Why ``data`` is not a valid PTM module (None if it is)."""
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 608-byte header"
     if data[44:48] != b'PTMF':
@@ -85,7 +85,7 @@ def _note_name(value: int) -> str:
 
 
 def _decode_entry(flags: int, fields: bytes) -> tuple[str, int, int, str]:
-    """``(note, sample, volume, effect)`` of one stored cell, as OpenMPT reads it."""
+    """``(note, sample, volume, effect)`` of one stored cell."""
     pos = 0
     period, instrument, volume, effect = '', 0, -1, ''
     if flags & 0x20:
@@ -113,7 +113,7 @@ def _read_pattern(data: bytes, pos: int, n_channels: int):
     """Read a packed pattern at ``pos``: ``(cells, entries, end)``.
 
     ``cells`` maps ``(row, channel)`` to the decoded cell, ``entries`` to the
-    stored bytes of that cell (a later entry for the same cell wins, as in OpenMPT).
+    stored bytes of that cell (a later entry for the same cell wins).
     """
     cells: dict[tuple[int, int], tuple[str, int, int, str]] = {}
     entries: dict[tuple[int, int], bytes] = {}
@@ -165,7 +165,7 @@ def _encode_pcm(waveform, wide: bool) -> bytes:
 
 
 def _played_loop(flags: int, length: int, loop_start: int, loop_end: int) -> tuple[int, int, int]:
-    """``(repeat_point, repeat_len, loop_type)`` OpenMPT plays for a sample header's values (in bytes)."""
+    """``(repeat_point, repeat_len, loop_type)`` played for a sample header's values (in bytes)."""
     if not flags & _SMP_LOOP:
         return 0, 0, Sample.LOOP_NONE
     if loop_end > loop_start:
@@ -314,7 +314,7 @@ class PTMSong(_ScreamTrackerSong):
         self.channel_panning[channel] = panning >> 4
 
     def get_default_channel_panning(self, channel: int) -> int:
-        """A channel's starting panning, 0-255, as OpenMPT plays it."""
+        """A channel's starting panning, 0-255."""
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
         return (self.channel_panning[channel] & 0x0F) * 16 + 4
@@ -389,8 +389,7 @@ class PTMSong(_ScreamTrackerSong):
         """
         kind = normalize_loop_type(loop_type)
         smp = self.get_sample(sample_idx)
-        if any(isinstance(v, bool) or not isinstance(v, int) for v in (start, length)):
-            raise TypeError(f"Invalid loop ({start!r}, {length!r}): start and length are ints.")
+        self._check_loop_ints(start, length)
         if start < 0 or length < 0 or start + length > len(smp.waveform):
             raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
         if kind == Sample.LOOP_NONE or length == 0:
@@ -423,9 +422,9 @@ class PTMSong(_ScreamTrackerSong):
     # Timing --------------------------------------------------------------------------
 
     def _timing_setup(self) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT loads and plays PTM files.
+        """Describe the song for the playback simulation.
 
-        OpenMPT's generic rules (as for MTM and DigiBooster): ``Bxx``, ``Dxx``
+        The generic playback rules (as for MTM and DigiBooster): ``Bxx``, ``Dxx``
         (a decimal row), ``E6x`` loops, ``EEx`` delays, and ``Fxx`` speed / tempo.
         The song ends at the order list's first 255 (a jump can go past it); 254
         entries and orders naming a pattern the file does not store are skipped.

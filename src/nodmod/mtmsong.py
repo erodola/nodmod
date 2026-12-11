@@ -1,4 +1,4 @@
-"""MultiTracker (MTM) modules: load, edit, save, and time them as OpenMPT plays them.
+"""MultiTracker (MTM) modules: load, edit, save, and time them.
 
 MTM is a multi-channel ProTracker variant: up to 32 channels, 63 samples (8- or
 16-bit), patterns of 1-64 rows and ProTracker's effects (``0xy``-``Fxx``). ``MTMSong``
@@ -6,21 +6,20 @@ shares MOD's cells, samples and editing API (not ``MODSong`` itself: MOD's forma
 tag, Soundtracker support, restart position and period tables are MOD's own).
 What differs:
 
-- Notes are numbered from ``C#3`` to ``D#8`` (OpenMPT's octave numbers, as in MOD).
+- Notes are numbered from ``C#3`` to ``D#8`` (octave numbers as in MOD).
 - MultiTracker does not play ``8xx`` panning (it has ``E8x``), ``E0x``, ``E3x``,
   ``E4x``, ``E6x`` pattern loops, ``E7x`` or ``EFx``: they load and save, and the
-  timing ignores them, as OpenMPT does.
+  timing ignores them.
 - Each channel has a default panning (``channel_panning``, 0-15).
 - In MultiTracker, ``Fxx`` speed commands reset the tempo to 125 and tempo
-  commands reset the speed to 6. OpenMPT plays a file that way when it has both
-  kinds and never on the same row (other players of the time did not), and so
-  does nodmod's timing.
+  commands reset the speed to 6. The timing plays a file that way when it has
+  both kinds and never on the same row (other players of the time did not reset).
 - The song message (``message``) is kept, in lines of up to 39 characters.
 - Patterns are stored as shared tracks; saving stores each distinct track once.
   Every pattern has the same number of rows (``rows_per_pattern``, 64 in files
   MultiTracker writes; :meth:`MTMSong.set_rows_per_pattern` changes it).
-- Samples are 8-bit, or 16-bit (``array('h')`` waveforms), as OpenMPT reads
-  the sample attribute's bit 0. Cells name samples 1-63; sample headers past
+- Samples are 8-bit, or 16-bit (``array('h')`` waveforms), as bit 0 of
+  the sample attribute says. Cells name samples 1-63; sample headers past
   the 63rd (which no cell can play) are kept as they are.
 """
 
@@ -73,7 +72,7 @@ def mtm_header_problem(data: bytes) -> str | None:
 
 @functools.lru_cache(maxsize=4096)
 def _played_command(effect: str) -> tuple[str, int] | None:
-    """The command OpenMPT keeps for an MTM effect text, as ``('F', 6)`` (None: no command)."""
+    """The command played for an MTM effect text, as ``('F', 6)`` (None: no command)."""
     parsed = Song._timing_effect(effect) if effect else None
     if parsed:
         command, param = parsed
@@ -127,7 +126,7 @@ class MTMSong(_ProTrackerSong):
 
     _FORMAT_NAME = 'MTM'   # in error messages
 
-    # OpenMPT plays MTM notes from MOD's period table with the NTSC clock: C-5 at 8363 Hz,
+    # MTM notes play from MOD's period table with the NTSC clock: C-5 at 8363 Hz,
     # not MOD's 8287 (sample rates, WAV import/export and durations use these).
     _PERIOD_CLOCK = 7159090.5
     _C5_RATE = 8363
@@ -197,7 +196,7 @@ class MTMSong(_ProTrackerSong):
         pan[ch1], pan[ch2] = pan[ch2], pan[ch1]
 
     def get_default_channel_panning(self, channel: int) -> int:
-        """A channel's starting panning, 0-255, as OpenMPT plays it."""
+        """A channel's starting panning, 0-255."""
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
         return (self.channel_panning[channel] & 0x0F) * 16 + 8
@@ -223,7 +222,7 @@ class MTMSong(_ProTrackerSong):
         """Give every pattern ``n_rows`` rows (1-64), cutting rows off the end or adding empty ones.
 
         MTM files store one row count for all patterns; MultiTracker itself
-        writes 64, and OpenMPT plays other counts.
+        writes 64, but other counts play as stored.
         """
         self._check_range("rows per pattern", n_rows, 1, 64)
         for pat in self.patterns:
@@ -254,8 +253,8 @@ class MTMSong(_ProTrackerSong):
     def _multitracker_reset(self) -> bool:
         """Whether speed commands also set tempo 125 and tempo commands speed 6 (see the module docstring).
 
-        OpenMPT plays a file that way when it has speed and tempo commands but
-        never both on one row.
+        A file plays that way when it has speed and tempo commands but never
+        both on one row.
         """
         has_speed = has_tempo = same_row = False
         for pat in self.patterns:
@@ -308,8 +307,8 @@ class MTMSong(_ProTrackerSong):
 
         The rule is on when :meth:`_multitracker_reset` is True: the row's first
         ``Fxx`` decides (a speed adds ``F7D``, tempo 125; a tempo adds ``F06``),
-        on the row's first channel without a played effect, as OpenMPT writes it
-        when loading. None when the row has no ``Fxx`` or no such channel.
+        on the row's first channel without a played effect. None when the row
+        has no ``Fxx`` or no such channel.
         """
         first_kind = free = None
         for channel in range(pat.n_channels):
@@ -355,13 +354,13 @@ class MTMSong(_ProTrackerSong):
         return notes
 
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT loads and plays MTM files.
+        """Describe the song for the playback simulation.
 
         ProTracker's rules without its break-on-delayed-row and ``Bxx``-after-``Dxx``
         quirks; the commands MultiTracker does not play are ignored. When the
         song has speed and tempo commands but never both on one row, a speed
         command also sets tempo 125 and a tempo command speed 6 (written on the
-        row's first channel without an effect, as OpenMPT does when loading).
+        row's first channel without an effect).
         """
         multitracker_reset = self._multitracker_reset()
 
@@ -461,7 +460,7 @@ class MTMSong(_ProTrackerSong):
 
         self._extra_samples = []
         for idx, (length, wide) in enumerate(lengths):
-            # OpenMPT reads the samples one after another, and none of a sample of 2 bytes or less.
+            # The samples follow one another; none of a sample of 2 bytes or less is read.
             width = 2 if wide else 1
             kept = _frames_to_load(length // width, len(data) - pos, width)
             if kept < length // width:
@@ -484,7 +483,7 @@ class MTMSong(_ProTrackerSong):
             print('done.')
 
     def _read_sample_header(self, data: bytes, pos: int, smp: Sample) -> tuple[int, bool]:
-        """Read one sample header into ``smp``; return the bytes of data OpenMPT reads for it, and if it is 16-bit."""
+        """Read one sample header into ``smp``; return the bytes of data read for it, and if it is 16-bit."""
         name, length, loop_start, loop_end, finetune, volume, attribute = \
             struct.unpack_from('<22sIIIbBB', data, pos)
         smp.name = name.split(b'\x00', 1)[0].decode('latin-1')
@@ -496,7 +495,7 @@ class MTMSong(_ProTrackerSong):
         wide = bool(attribute & 0x01)
         if length <= 2:
             return 0, wide
-        end = min(max(loop_end, 1) - 1, length)    # OpenMPT plays the loop one byte short of loop_end
+        end = min(max(loop_end, 1) - 1, length)    # the loop plays one byte short of loop_end
         start = loop_start
         if start + 4 >= end:
             start = end = 0
@@ -586,7 +585,7 @@ class MTMSong(_ProTrackerSong):
                      and bool(getattr(smp, '_mtm_attribute', 0) & 0x01) == wide)
         if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and unchanged:
             loop_start, loop_end = loop[:2]
-            length = stored         # a 16-bit sample of odd length: OpenMPT reads one byte less
+            length = stored         # a 16-bit sample of odd length: one byte less is read
         elif smp.repeat_len > 2 and smp.repeat_point + smp.repeat_len <= frames:
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width + 1
         else:

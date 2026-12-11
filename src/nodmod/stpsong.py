@@ -1,4 +1,4 @@
-"""Soundtracker Pro II modules (``.stp``): load, edit, save, and time them as OpenMPT plays them.
+"""Soundtracker Pro II modules (``.stp``): load, edit, save, and time them.
 
 Soundtracker Pro II (Amiga, 1990s) writes modules signed ``STP3`` in three
 versions (0, 1 and 2). ``STPSong`` shares MOD's cells, samples and editing API
@@ -15,9 +15,9 @@ versions (0, 1 and 2). ``STPSong`` shares MOD's cells, samples and editing API
 - The header holds the starting speed (with its fraction) and a CIA timer
   value for the tempo (``443250 / timer`` BPM; 3546 is 125 BPM).
 - A fractional speed plays as an extra tick on some rows (every fourth, every
-  other or three in four, for 1-3 quarters): OpenMPT's loader puts the extra
-  tick on the first channel without a command it plays, scanning the patterns
-  in the order the file stores them, so the fraction carries from one stored
+  other or three in four, for 1-3 quarters). The extra tick goes on the first
+  channel without a played command, and the fraction is followed through the
+  patterns in the order the file stores them, so it carries from one stored
   pattern to the next.
 - Version 1 and 2 files store each pattern with its own rows (1-4096) and
   channels; version 0 files give every pattern the header's row count and 4
@@ -52,20 +52,20 @@ _HEADER_SIZE = 204
 _SAMPLE_HEADER_SIZE = 20
 _CIA_FACTOR = 125 * 3546                  # tempo = _CIA_FACTOR / CIA timer value
 _DEFAULT_TIMER = 3546                     # 125 BPM
-_MAX_SAMPLE_INDEX = 4000                  # OpenMPT refuses sample numbers from here
-_MAX_CHUNK_CHANNELS = 127                 # OpenMPT refuses patterns with more channels
-_MAX_ROWS = 4096                          # OpenMPT plays patterns of 1-4096 rows
-_PATTERN_CHUNKS = 128                     # versions 1-2: OpenMPT reads at most 128 patterns
+_MAX_SAMPLE_INDEX = 4000                  # sample numbers from here are invalid
+_MAX_CHUNK_CHANNELS = 127                 # patterns with more channels are invalid
+_MAX_ROWS = 4096                          # patterns play with 1-4096 rows
+_PATTERN_CHUNKS = 128                     # versions 1-2: at most 128 patterns are read
 _END = 0xFFFF                             # ends the pattern and script lists
 _DRUMPAD_SIZE = 34
 _DEFAULT_DRUMPAD = bytes(range(1, 18)) + bytes([0x1B]) * 17
 _V01_SAMPLE_STRUCT = 82                   # path[31], flags, name[30], header[20]
-_NOTE_OFFSET = 24                         # stored note n plays OpenMPT's note n + 24 (n = 24: C-4)
+_NOTE_OFFSET = 24                         # stored note n plays note index n + 24 (n = 24: C-4)
 _MAX_NOTE = 95                            # B-9
 
 
 def stp_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a Soundtracker Pro II module OpenMPT loads, or None if it is one (OpenMPT's checks)."""
+    """Why ``data`` is not a valid Soundtracker Pro II module (None if it is)."""
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 204-byte header"
     if data[:4] != _MAGIC:
@@ -86,7 +86,7 @@ def stp_header_problem(data: bytes) -> str | None:
 
 
 def cia_tempo(timer: int) -> float:
-    """The tempo (BPM) of a CIA timer value, as OpenMPT keeps it (4 decimals)."""
+    """The tempo (BPM) of a CIA timer value, rounded to 4 decimals."""
     return math.floor(_CIA_FACTOR / timer * 10000 + 0.5) / 10000
 
 
@@ -103,7 +103,7 @@ def _decode_cell(raw: bytes) -> tuple[str, int, str]:
 
 
 def _command_plays(command: int, param: int) -> bool:
-    """Whether OpenMPT loads this command into the effect column (the loader's fine delays go elsewhere)."""
+    """Whether this command plays from the effect column (a fractional speed's extra tick goes elsewhere)."""
     if command & 0xF0 == 0xF0:
         return bool((command & 0x0F) << 8 | param)
     if command in (0x00, 0x01, 0x02):
@@ -117,12 +117,12 @@ def _command_plays(command: int, param: int) -> bool:
 
 
 def _timing_command(command: int, param: int) -> tuple[str, int] | None:
-    """The command OpenMPT plays that matters for timing, as the 'mtm' family reads it, or None."""
+    """The played command that matters for timing, as the 'mtm' family reads it, or None."""
     if command & 0xF0 == 0xF0:
         timer = (command & 0x0F) << 8 | param
         return ('F', min(255, math.floor(cia_tempo(timer) + 0.5))) if timer else None
     if command == 0x0F:
-        return 'F', param >> 4                  # speed (0 does nothing); the fraction is the loader's
+        return 'F', param >> 4                  # speed (0 does nothing); the fraction adds extra ticks
     if command == 0x4F:
         return 'F', param                       # speed below 0x20, tempo from it
     if command == 0x12:
@@ -139,7 +139,7 @@ def _effect_bytes(effect: str) -> tuple[int, int]:
 
 
 def _read_c_string(chunk: bytes, at: int, limit: int) -> tuple[bytes, int]:
-    """A NUL-terminated string of at most ``limit`` bytes and the position after it (OpenMPT's ReadNullString)."""
+    """A NUL-terminated string of at most ``limit`` bytes (cut there without a NUL) and the position after it."""
     end = chunk.find(b'\x00', at, at + limit)
     if end < 0:
         end = min(at + limit, len(chunk))
@@ -148,7 +148,7 @@ def _read_c_string(chunk: bytes, at: int, limit: int) -> tuple[bytes, int]:
 
 
 def _finetune(byte: int) -> int:
-    """The finetune a stored byte plays (OpenMPT: ``int8(byte << 3)``, in 128ths), in 16ths of a semitone."""
+    """The finetune a stored byte plays, in 16ths of a semitone: its low 5 bits, signed."""
     return ((byte & 0x1F) ^ 0x10) - 0x10
 
 
@@ -252,7 +252,7 @@ class STPSong(_ProTrackerSong):
 
     @property
     def default_speed(self) -> int:
-        """Ticks per row the song starts with: the header's speed (OpenMPT plays 0 as 6)."""
+        """Ticks per row the song starts with: the header's speed (0 plays as 6)."""
         return self._speed or 6
 
     @property
@@ -280,7 +280,7 @@ class STPSong(_ProTrackerSong):
     def set_default_speed(self, speed: int, *, fraction: int | None = None) -> None:
         """Set the speed the song starts with (1-65535 ticks per row) and, optionally, its fraction.
 
-        :param fraction: Quarter ticks to add (0-3): OpenMPT plays them as one more
+        :param fraction: Quarter ticks to add (0-3): they play as one more
             tick on every fourth row (1), every other row (2) or three rows in four (3).
             ``None`` keeps the current one.
         """
@@ -459,8 +459,8 @@ class STPSong(_ProTrackerSong):
     def remove_unused_patterns(self) -> dict[int, int]:
         """See :meth:`Song.remove_unused_patterns`. The patterns keep their order in the file, which
         fractional speeds depend on; a removed pattern that sets the fraction (``0Fxy``,
-        ``4F00``-``4F1F``) stays in the file under a number no order can name (256 and up), as
-        OpenMPT's loader still reads its fraction, so the song plays the same."""
+        ``4F00``-``4F1F``) stays in the file under a number no order can name (256 and up): the
+        fraction is still read from it, so the song plays the same."""
         old_patterns, old_order = list(self.patterns), self._save_order()
         mapping = super().remove_unused_patterns()
         if len(mapping) == len(old_patterns):
@@ -475,7 +475,7 @@ class STPSong(_ProTrackerSong):
             if entry[0] == 'raw' and entry[1] >= 256:
                 chunks.append(entry)
                 continue
-            if entry[0] == 'raw' and entry[1] in mapping:            # a second copy OpenMPT does not play
+            if entry[0] == 'raw' and entry[1] in mapping:            # a second copy, never played
                 chunks.append(('raw', mapping[entry[1]], *entry[2:]))
                 continue
             if entry[0] == 'pat':
@@ -491,7 +491,7 @@ class STPSong(_ProTrackerSong):
 
     @staticmethod
     def _sets_fraction(body: bytes, n_rows: int, n_ch: int) -> bool:
-        """Whether stored cells change the speed fraction OpenMPT's loader carries (``0Fxy``, ``4F00``-``4F1F``)."""
+        """Whether stored cells change the speed fraction carried between patterns (``0Fxy``, ``4F00``-``4F1F``)."""
         for at in range(0, n_rows * n_ch * 4, 4):
             command, param = body[at + 2], body[at + 3]
             if command == 0x0F or (command == 0x4F and param < 0x20):
@@ -617,21 +617,25 @@ class STPSong(_ProTrackerSong):
                              "(use keep_tuning=True).")
 
     def copy_sample_from(self, src: Song, src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
-        """See :meth:`MODSong.copy_sample_from` (version 0 and 1 files refuse a sample with a finetune)."""
+        """See :meth:`MODSong.copy_sample_from`. Names and paths the file cannot store are refused (version 0
+        and 1 files: names up to 30 characters and paths up to 31, and no finetune; version 2: names up to 30
+        and paths up to 256, without NULs)."""
         self._check_same_format(src, 'copy_sample_from')
         src._check_sample_idx(src_sample_idx, 'source ')
-        if self.version < 2 and src.get_sample(src_sample_idx).finetune:
+        smp = src.get_sample(src_sample_idx)
+        if self.version < 2 and smp.finetune:
             raise ValueError(f"Source sample {src_sample_idx} has a finetune; version {self.version} files "
                              "store none.")
+        self._check_sample_text(smp)                     # refuse now, not later in save()
         return super().copy_sample_from(src, src_sample_idx, dst_sample_idx)
 
     # Timing --------------------------------------------------------------------------
 
     def _fine_delays(self) -> dict[int, dict[int, int]]:
-        """For each stored pattern (by ``id``), the rows OpenMPT's loader adds a tick to and the channel it uses.
+        """For each stored pattern (by ``id``), the rows that get an extra tick and the channel it goes on.
 
         The speed fraction starts at the header's and changes with ``0Fxy`` and
-        ``4F00``-``4F1F`` as the loader reads the patterns in file order.
+        ``4F00``-``4F1F``, following the patterns in file order.
         """
         frac = self._speed_frac & 0xFF
         out: dict[int, dict[int, int]] = {}
@@ -669,10 +673,10 @@ class STPSong(_ProTrackerSong):
         return out
 
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT loads and plays STP files.
+        """Describe the song for the playback simulation.
 
-        OpenMPT's generic rules, with breaks to a row in hex and the loader's
-        extra ticks for fractional speeds (``S61``). Orders naming a pattern
+        The generic playback rules, with breaks to a row in hex and the
+        extra ticks of fractional speeds (``S61``). Orders naming a pattern
         the file does not store are skipped.
         """
         delays = self._fine_delays()
@@ -721,7 +725,7 @@ class STPSong(_ProTrackerSong):
         pos = _HEADER_SIZE
 
         def fail(why: str):
-            raise NotImplementedError(f"Not a Soundtracker Pro II module OpenMPT loads: {why}.")
+            raise NotImplementedError(f"Not a valid Soundtracker Pro II module: {why}.")
 
         self.samples = [STPSample() for _ in range(self.SAMPLES)]
         self._sample_order = []
@@ -790,8 +794,8 @@ class STPSong(_ProTrackerSong):
                     fail(f"pattern {p_idx} has {ch} channels")
                 size = n_rows * ch * 4
                 if pos + 6 + size > len(data):
-                    self.load_warnings.append(f"The file ends inside pattern {p_idx}; OpenMPT stops reading "
-                                              "patterns there.")
+                    self.load_warnings.append(f"The file ends inside pattern {p_idx}; it and the ones after it "
+                                              "are not loaded.")
                     break
                 body = bytes(data[pos + 6:pos + 6 + size])
                 pos += 6 + size
@@ -926,7 +930,7 @@ class STPSong(_ProTrackerSong):
 
     @staticmethod
     def _played_loop(length: int, loop_start: int, loop_length: int) -> tuple[int, int]:
-        """``(repeat_point, repeat_len)`` OpenMPT plays from a stored loop (in bytes), ``(0, 0)`` for none."""
+        """``(repeat_point, repeat_len)`` played from a stored loop (in bytes), ``(0, 0)`` for none."""
         if length <= 0:
             return 0, 0
         start, end = loop_start, loop_start + loop_length
@@ -943,6 +947,20 @@ class STPSong(_ProTrackerSong):
     def _sample_fields(smp: STPSample) -> tuple:
         return (smp.name, smp.filename, smp.volume, smp.finetune, smp.repeat_point, smp.repeat_len,
                 bytes(array.array('b', smp.waveform)))
+
+    def _check_sample_text(self, smp: STPSample, idx: int | None = None) -> tuple[bytes, bytes]:
+        """The encoded ``(name, path)``, or a ``ValueError`` when the file's version cannot store them."""
+        where = '' if idx is None else f"Sample {idx}: "
+        name = _encode_latin1(smp.name, 'Sample name')
+        path = _encode_latin1(smp.filename, 'Sample path')
+        if self.version < 2:
+            if len(name) > 30 or len(path) > 31:
+                raise ValueError(f"{where}version {self.version} files store names of up to 30 "
+                                 "characters and paths of up to 31.")
+        # names are read up to 31 bytes and paths up to 257: the closing NUL must fall inside them
+        elif b'\x00' in name or b'\x00' in path or len(name) > 30 or len(path) > 256:
+            raise ValueError(f"{where}names have at most 30 characters and paths 256, without NULs.")
+        return name, path
 
     def _sample_entry(self, smp: STPSample, idx: int) -> tuple[bytes, bytes]:
         """``(stored header entry, data)`` of one sample: the loaded bytes while nothing changed."""
@@ -972,12 +990,8 @@ class STPSong(_ProTrackerSong):
             struct.pack_into('>II', header, 6, smp.repeat_point if smp.repeat_len else 0, smp.repeat_len)
         if self.version == 2 and (not chunk or _finetune(header[18]) != smp.finetune):
             header[18] = smp.finetune & 0xFF
-        name = _encode_latin1(smp.name, 'Sample name')
-        path = _encode_latin1(smp.filename, 'Sample path')
+        name, path = self._check_sample_text(smp, idx)
         if self.version < 2:
-            if len(name) > 30 or len(path) > 31:
-                raise ValueError(f"Sample {idx}: version {self.version} files store names of up to 30 "
-                                 "characters and paths of up to 31.")
             flags = chunk[31:32] if len(chunk) > 31 else b'\x00'
             names_kept = chunk and old.name == smp.name and old.filename == smp.filename
             front = chunk[:62] if names_kept else path.ljust(31, b'\x00') + flags + name.ljust(30, b'\x00')
@@ -987,9 +1001,6 @@ class STPSong(_ProTrackerSong):
                 raise ValueError(f"Sample {idx}'s header does not fit the file's {size}-byte sample headers.")
             entry = struct.pack('>H', idx) + body_chunk
         else:
-            # OpenMPT reads at most 31 and 257 bytes: the closing NUL must fall inside them
-            if b'\x00' in name or b'\x00' in path or len(name) > 30 or len(path) > 256:
-                raise ValueError(f"Sample {idx}: names have at most 30 characters and paths 256, without NULs.")
             if chunk and old.name == smp.name and old.filename == smp.filename:
                 front = chunk[:at]
             else:
@@ -1102,7 +1113,7 @@ class STPSong(_ProTrackerSong):
                     body = self._encode_pattern(pat, p_idx, n_ch)
                 patterns += struct.pack('>HHH', p_idx, n_rows, n_ch) + body
             if len(order) < _PATTERN_CHUNKS:
-                patterns += struct.pack('>H', _END)    # OpenMPT reads no end marker after the 128th
+                patterns += struct.pack('>H', _END)    # none after the 128th: reading stops there
 
         entries = []
         # Loaded entries keep their place while their slot still holds them (samples moved or emptied

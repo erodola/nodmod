@@ -196,7 +196,7 @@ class ITNote(Note):
     ``'cut'`` (note cut) and ``'fade'`` (note fade).
 
     The volume column uses ``vol_cmd``/``vol_val`` like :class:`XMNote`, with the
-    IT command letters (as shown by OpenMPT):
+    usual one-letter names of the IT volume commands:
 
         'v' - Set volume (0-64)
         'p' - Set panning (0-64)
@@ -626,6 +626,9 @@ class ITSample(Sample):
         self.is_16bit = False
         self.is_stereo = False
         self.waveform_right: array.array | None = None
+        # An FM (OPL) instrument, an OpenMPT extension: its 12-byte patch, kept as stored (it has no PCM); None for PCM samples.
+        # Setting PCM data (set_sample_pcm, replace_sample with audio) clears it.
+        self.opl_patch: bytes | None = None
         # How the sample was stored in the loaded file (informational).
         self.was_compressed = False
         self._flags: int = 0          # raw IT sample flags byte as loaded
@@ -633,8 +636,8 @@ class ITSample(Sample):
 
     @property
     def has_data(self) -> bool:
-        """Return True if the sample slot holds PCM data."""
-        return self._frame_count() > 0
+        """Return True if the sample slot holds PCM data, or an FM (OPL) patch."""
+        return self._frame_count() > 0 or getattr(self, 'opl_patch', None) is not None
 
     # Compressed sample data is decoded when first read (see Sample.waveform).
     @property

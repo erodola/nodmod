@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import struct
 from dataclasses import dataclass
 
+from . import _ssb
 from . import soundtracker as _stk
 
 __all__ = ['ProbeResult', 'detect_format', 'probe_file']
@@ -59,16 +61,25 @@ def _looks_like_mod_tag(tag: bytes) -> bool:
             or (text[:3] == 'TDZ' and text[3].isdigit()))
 
 
+def _is_mptm(data: bytes) -> bool:
+    """An IT file OpenMPT extended (MPTM): its version is 0x889-0xFFF and the last 4 bytes point to OpenMPT's data."""
+    if len(data) < 0xC4 or not 0x888 < struct.unpack_from('<H', data, 0x28)[0] <= 0xFFF:
+        return False
+    ptr = struct.unpack_from('<I', data, len(data) - 4)[0]
+    return 0x100 <= ptr < len(data) and data[ptr:ptr + 3] == b'228'
+
+
 def _detect_format_from_data(path: str, data: bytes) -> str | None:
     if data.startswith(b'Extended Module: '):
         return 'xm'
     if data.startswith(b'IMPM'):
-        return 'it'
+        return 'mptm' if _is_mptm(data) else 'it'
     if len(data) >= 48 and data[44:48] == b'SCRM':
         return 's3m'
     # Signatures at the start of the file come before the MOD tag at byte 1080, which
     # these formats can hold by chance (in a sample name, say).
-    if data[:3] == b'MTM' and len(data) >= 66:
+    mtm_signature = data[:3] == b'MTM' and len(data) >= 66
+    if mtm_signature and _mtm_header_problem(data) is None:
         return 'mtm'
     if data[:20] == b'DIGI Booster module\x00':
         return 'digi'
@@ -78,26 +89,36 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'far'
     if data[:4] == b'STP3':
         return 'stp'
+    if data[:14] == b'MAS_UTrack_V00':
+        return 'ult'
+    imf_signature = len(data) >= 64 and data[60:64] == b'IM10'
+    if imf_signature and _imf_header_problem(data) is None:
+        return 'imf'
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
     # a whole header first; a damaged one only if no other format claims the file.
     ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
     if ptm_signature and _ptm_header_problem(data) is None:
         return 'ptm'
     if _sfx_signature(data) and _stm_header_problem(data) is not None:
-        return 'sfx'  # SoundFX: a signature at byte 60 or 124 (OpenMPT tries Scream Tracker 2 first)
+        return 'sfx'  # SoundFX: a signature at byte 60 or 124 (a valid Scream Tracker 2 header wins)
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
     if stx_signature and _stx_header_problem(data) is None:
         return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
-    if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]):
+    if _stm_header_problem(data) is None:
+        return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values (checked before the MOD tag)
+    c669 = data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None
+    if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]) and not (c669 and _mod_probe_refuses(data)):
         return 'mod'
     if stx_signature:
         return 'stx'  # a damaged one: probe_file and load say why
-    if _stm_header_problem(data) is None:
-        return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
-    if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
+    if c669:
         return '669'  # Composer 669: a weak signature, so the whole header is checked
     if ptm_signature:
         return 'ptm'  # a damaged one: probe_file and load say why
+    if mtm_signature:
+        return 'mtm'  # a damaged one
+    if imf_signature:
+        return 'imf'  # a damaged one
     lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
@@ -111,6 +132,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 's3m'
     if lower.endswith('.it'):
         return 'it'
+    if lower.endswith('.mptm'):
+        return 'mptm'
     if lower.endswith('.stm'):
         return 'stm'
     if lower.endswith('.stx'):
@@ -131,11 +154,15 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'far'
     if lower.endswith('.stp'):
         return 'stp'
+    if lower.endswith('.ult'):
+        return 'ult'
+    if lower.endswith('.imf'):
+        return 'imf'
     return None
 
 
 def _sfx_signature(data: bytes) -> bool:
-    """Whether a SoundFX header (``SONG`` at byte 60 or ``SO31`` at 124) is valid, as OpenMPT probes it."""
+    """Whether a SoundFX header (``SONG`` at byte 60 or ``SO31`` at 124) is valid."""
     from .sfxsong import sfx_header_problem
     return (data[60:64] == b'SONG' or data[124:128] == b'SO31') and sfx_header_problem(data) is None
 
@@ -314,6 +341,54 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
     )
 
 
+def _probe_mptm(path: str, data: bytes) -> ProbeResult:
+    result = _probe_it(path, data)
+    errors = list(result.errors)
+    if not _is_mptm(data):
+        errors.append("Not an MPTM file: no OpenMPT data at the end of the file.")
+    elif 0x88A < struct.unpack_from('<H', data, 0x28)[0] <= 0x88D:
+        errors.append("MPTM files of OpenMPT 1.17.02.46-48 (an older order-list layout) are unsupported.")
+    supported = not errors
+    metadata = dict(result.metadata)
+    warnings = list(result.warnings)
+    if _is_mptm(data):
+        try:
+            metadata.update(_mptm_sequence_metadata(data))
+        except _ssb.SsbError as exc:
+            warnings.append(f"OpenMPT's order lists cannot be read ({exc}); the IT header's values are given.")
+    return dataclasses.replace(result, detected_format='mptm', supported=supported,
+                               loader='MPTMSong' if supported else None, errors=tuple(errors),
+                               warnings=tuple(warnings), metadata=metadata)
+
+
+def _mptm_sequence_metadata(data: bytes) -> dict[str, object]:
+    """The selected sequence's order count, speed and tempo, from OpenMPT's block at the end of an MPTM file
+    (the IT header holds at most 256 orders and a tempo of 255)."""
+    top, _ = _ssb.read(data, struct.unpack_from('<I', data, len(data) - 4)[0])
+    out: dict[str, object] = {}
+    legacy = top.get(b'2')
+    if legacy is not None and len(legacy) >= 2:
+        out['order_count'] = min(struct.unpack_from('<H', legacy)[0], (len(legacy) - 2) // 2)
+    raw = top.get(b'mptSeqC')
+    if raw is None:
+        return out
+    block, _ = _ssb.read(raw)
+    current = _ssb.uint(block.get(b'c'))
+    entry = block.get(bytes([current])) if current < 256 else None   # sequence keys are one byte
+    if entry is None:
+        return out
+    item, _ = _ssb.read(entry)
+    orders = item.get(b'a')
+    if b'l' in item:
+        out['order_count'] = min(_ssb.uint(item.get(b'l')), len(orders) // 2 if orders is not None else 0)
+    tempo, speed = _ssb.uint(item.get(b't')), _ssb.uint(item.get(b's'))
+    if tempo > 0:                        # 1/10000 BPM
+        out['initial_tempo'] = tempo // 10000 if tempo % 10000 == 0 else tempo / 10000
+    if speed > 0:
+        out['initial_speed'] = speed
+    return out
+
+
 def _probe_it(path: str, data: bytes) -> ProbeResult:
     warnings: list[str] = []
     errors: list[str] = []
@@ -409,6 +484,27 @@ def _probe_stx(path: str, data: bytes) -> ProbeResult:
         'n_channels': 4,
     }
     return ProbeResult(path, 'stx', True, 'STXSong', (), (), metadata)
+
+
+def _mtm_header_problem(data: bytes) -> str | None:
+    from .mtmsong import mtm_header_problem
+    return mtm_header_problem(data)
+
+
+def _imf_header_problem(data: bytes) -> str | None:
+    from .imfsong import imf_header_problem
+    return imf_header_problem(data)
+
+
+def _mod_probe_refuses(data: bytes) -> bool:
+    """True if the file is not a plausible MOD despite its tag: too many implausible bytes in the 31 sample
+    headers (volume above 64, finetune above 15, loop start past the sample), more than 40 (1 for Inconexia's
+    ``M\\0\\0\\0`` / ``8\\0\\0\\0`` tags)."""
+    score = 0
+    for i in range(31):
+        length, finetune, volume, loop_start = struct.unpack_from('>HBBH', data, 20 + 30 * i + 22)
+        score += (volume > 64) + (finetune > 15) + (loop_start > length * 2)
+    return score > (1 if data[1080:1084] in (b'M\x00\x00\x00', b'8\x00\x00\x00') else 40)
 
 
 def _ptm_header_problem(data: bytes) -> str | None:
@@ -526,6 +622,45 @@ def _probe_stp(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'stp', True, STPSong.__name__, (), (), metadata)
 
 
+def _probe_ult(path: str, data: bytes) -> ProbeResult:
+    from .ultsong import ULTSong, _sample_header_size, ult_header_problem
+    problem = ult_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'ult', False, None, (), (f"Not an UltraTracker module: {problem}.",), {})
+    version = data[14] - 0x30
+    at = 48 + data[47] * 32
+    n_samples = data[at]
+    at += 1 + n_samples * _sample_header_size(version)
+    orders = data[at:at + 256]
+    metadata = {
+        'version': version,
+        'songname': data[15:47].split(b'\x00', 1)[0].decode('latin-1').rstrip(' '),
+        'n_channels': data[at + 256] + 1,
+        'n_patterns': data[at + 257] + 1,
+        'n_orders': sum(1 for order in orders.split(b'\xff', 1)[0] if order != 0xFE),
+        'n_samples': n_samples,
+    }
+    return ProbeResult(path, 'ult', True, ULTSong.__name__, (), (), metadata)
+
+
+def _probe_imf(path: str, data: bytes) -> ProbeResult:
+    from .imfsong import IMFSong, _channel_count, imf_header_problem
+    problem = imf_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'imf', False, None, (), (f"Not an Imago Orpheus module: {problem}.",), {})
+    n_orders, n_patterns, n_instruments = struct.unpack_from('<3H', data, 32)
+    metadata = {
+        'songname': data[:31].split(b'\x00', 1)[0].decode('latin-1'),
+        'n_channels': _channel_count([data[64 + 16 * ch + 15] for ch in range(32)]),
+        'n_patterns': n_patterns,
+        'n_orders': sum(1 for order in data[576:576 + n_orders] if order != 0xFF),
+        'n_instruments': n_instruments,
+        'default_speed': data[48],
+        'default_tempo': data[49],
+    }
+    return ProbeResult(path, 'imf', True, IMFSong.__name__, (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -559,6 +694,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_s3m(resolved, data)
     if detected == 'it':
         return _probe_it(resolved, data)
+    if detected == 'mptm':
+        return _probe_mptm(resolved, data)
     if detected == 'stm':
         return _probe_stm(resolved, data)
     if detected == 'stx':
@@ -579,6 +716,10 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_far(resolved, data)
     if detected == 'stp':
         return _probe_stp(resolved, data)
+    if detected == 'ult':
+        return _probe_ult(resolved, data)
+    if detected == 'imf':
+        return _probe_imf(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

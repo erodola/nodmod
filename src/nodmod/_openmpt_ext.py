@@ -7,8 +7,7 @@ author, ...). OpenMPT reads them from the end of that data, so a file saved
 without them can play differently. nodmod does not model these properties: it
 keeps the bytes as stored and writes them back after the saved file's data.
 
-Layouts (all little-endian), as OpenMPT's ``SaveExtendedInstrumentProperties`` /
-``SaveExtendedSongProperties`` write them:
+Layouts (all little-endian), as OpenMPT writes them:
 
 - ``XTPM``, then entries ``code (4 bytes), size (uint16), size bytes per instrument``;
 - ``STPM``, then entries ``code (4 bytes), size (uint16), size bytes``.

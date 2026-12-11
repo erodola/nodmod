@@ -27,15 +27,18 @@ from .sfxsong import SFXSong
 from .ptmsong import PTMSong
 from .farsong import FARSong
 from .stpsong import STPNote, STPSample, STPSong
+from .ultsong import ULTNote, ULTSong
+from .imfsong import IMFEnvelope, IMFInstrument, IMFNote, IMFSample, IMFSong
+from .mptmsong import MPTMSequence, MPTMSong
 
 __all__ = [
     'as_pcm', 'CellView', 'Composer669Song', 'decode_effect', 'decode_mod_effect', 'detect_format', 'DIGISong',
     'EFFECT_CODES', 'EffectInfo', 'EffectView', 'encode_mod_effect', 'EnvelopePoint', 'FARSong', 'floats_to_pcm',
-    'format_named_effect', 'Instrument', 'is_speed_effect', 'is_tempo_effect', 'ITEnvelope', 'ITInstrument', 'ITNote',
-    'ITSample', 'ITSong', 'load_song', 'merge_xy', 'MODNote', 'MODSong', 'MTMSong', 'Note', 'OKTSong', 'Pattern',
+    'format_named_effect', 'IMFEnvelope', 'IMFInstrument', 'IMFNote', 'IMFSample', 'IMFSong', 'Instrument', 'is_speed_effect', 'is_tempo_effect', 'ITEnvelope', 'ITInstrument', 'ITNote',
+    'ITSample', 'ITSong', 'load_song', 'merge_xy', 'MODNote', 'MPTMSequence', 'MPTMSong', 'MODSong', 'MTMSong', 'Note', 'OKTSong', 'Pattern',
     'pcm_to_floats', 'pcm_to_numpy', 'PlaybackRowView', 'probe_file', 'ProbeResult', 'PTMSong', 'RowView', 'S3MNote',
     'S3MSample', 'S3MSong', 'Sample', 'SampleView', 'SFXSong', 'Song', 'SongDifference', 'SongView', 'split_xy', 'STMSong',
-    'STPNote', 'STPSample', 'STPSong', 'STXSong', 'XMNote', 'XMSample', 'XMSong',
+    'STPNote', 'STPSample', 'STPSong', 'STXSong', 'ULTNote', 'ULTSong', 'XMNote', 'XMSample', 'XMSong',
 ]
 
 __version__ = '1.1.8'

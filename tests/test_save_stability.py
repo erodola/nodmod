@@ -44,3 +44,36 @@ def test_resaving_nodmod_output_keeps_every_byte(name: str, tmp_path) -> None:
         raise AssertionError(f"{name}: bytes differ from offset {offset} (sizes {len(a)} / {len(b)}): "
                              f"{a[offset:offset + 16].hex()} vs {b[offset:offset + 16].hex()}")
     assert_true(len(a) > 0, "something was written")
+
+
+def _generated(cls):
+    """A small song of the format: one named sample and two notes, written through the API."""
+    song = cls()
+    pcm = bytes(range(0, 128, 4))
+    if cls.__name__ in ("XMSong", "IMFSong"):
+        sample = song.new_instrument()
+        song.load_sample_from_raw(sample, pcm, 1)
+    elif cls.__name__ in ("ITSong", "MPTMSong"):
+        sample = song.load_sample_from_raw(pcm, 1)
+    else:
+        song.set_sample_pcm(1, pcm)
+        sample = 1
+    song.set_sample_name(*((sample, 1) if cls.__name__ in ("XMSong", "IMFSong") else (sample,)), "smp")
+    song.set_note(0, 0, 0, sample, "C-5")
+    song.set_note(0, 1, 4, sample, "E-5")
+    return song
+
+
+@pytest.mark.parametrize("cls_name", ["MODSong", "XMSong", "S3MSong", "ITSong", "MPTMSong", "STMSong", "STXSong",
+                                      "MTMSong", "Composer669Song", "DIGISong", "OKTSong", "SFXSong", "PTMSong",
+                                      "FARSong", "STPSong", "ULTSong", "IMFSong"])
+def test_resaving_a_generated_song_keeps_every_byte(cls_name: str, tmp_path) -> None:
+    """Every format: a song written through the API saves, reloads unchanged and saves the same bytes (#176)."""
+    import nodmod
+    song = _generated(getattr(nodmod, cls_name))
+    first, second = tmp_path / f"first.{song.file_extension}", tmp_path / f"second.{song.file_extension}"
+    song.save(str(first))
+    again = load_song(str(first))
+    assert type(again) is type(song) and song.diff(again) == []
+    again.save(str(second))
+    assert first.read_bytes() == second.read_bytes()

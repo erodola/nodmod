@@ -39,7 +39,7 @@ class XMSong(InstrumentMemoryMixin, Song):
     instruments by index, and the instrument determines which sample(s) to play.
     """
 
-    # Channels: FastTracker 2 plays up to 32; OpenMPT writes and plays XM files with up to 127.
+    # Channels: FastTracker 2 plays up to 32; newer trackers write and play XM files with up to 127.
     MAX_CHANNELS = 127
     FT2_CHANNELS = 32
     _MAX_ORDERS = 256
@@ -105,8 +105,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         # XM header fields (needed for file re-saving)
         self.tracker_name = ""     # Name of tracker that created the file
         # Padding byte after the song and tracker names: FT2 pads with spaces, some
-        # trackers with zeros. Players identify trackers by this field (OpenMPT
-        # switches playback quirks for e.g. Skale Tracker), so loaded files keep theirs.
+        # trackers with zeros. Players identify trackers by this field (and switch
+        # playback quirks for e.g. Skale Tracker), so loaded files keep theirs.
         self._name_padding = {'songname': 0x20, 'tracker_name': 0x20}
         self._name_fields: dict[str, bytes] = {}   # the header's name fields as loaded (see _name_field)
         self.song_restart = 0      # Pattern position to restart from when song loops
@@ -375,7 +375,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         # Number of channels (2 bytes)
         if self.n_channels > self.FT2_CHANNELS:
             warnings.warn(f"This XM has {self.n_channels} channels: FastTracker 2 plays only {self.FT2_CHANNELS} "
-                          "(OpenMPT and most modern players play them all).", UserWarning, stacklevel=2)
+                          "(most modern players play them all).", UserWarning, stacklevel=2)
         data += self.n_channels.to_bytes(2, byteorder='little')
         
         # Number of patterns (2 bytes)
@@ -704,7 +704,7 @@ class XMSong(InstrumentMemoryMixin, Song):
     def _name_field(self, kind: str) -> bytes:
         """The 20 header bytes of ``songname`` or ``tracker_name``: as loaded while the text is the same.
 
-        OpenMPT reads the exact bytes (zero bytes inside the song name, say) to
+        Players read the exact bytes (zero bytes inside the song name, say) to
         tell which tracker made a file, which decides some playback rules.
         """
         text = getattr(self, kind)
@@ -777,7 +777,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             n_channels = int.from_bytes(data[68:70], byteorder='little', signed=False)
             if not 1 <= n_channels <= self.MAX_CHANNELS:
                 raise NotImplementedError(
-                    f"Invalid XM channel count {n_channels} (nodmod supports 1-{self.MAX_CHANNELS}, as OpenMPT).")
+                    f"Invalid XM channel count {n_channels} (expected 1-{self.MAX_CHANNELS}).")
             self.n_channels = n_channels
 
             # number of instruments (note : some instruments may be empty)
@@ -828,7 +828,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                     octave = (note_val - 1) // 12 + 1
                     period_ = f"{self.PERIOD_SEQ[note_idx]}{octave}"
                 elif note_val == 97:
-                    period_ = 'off'  # note off, "==" in OpenMPT
+                    period_ = 'off'  # note off (key off)
                 else:
                     # Invalid note values (98-127) - warn and ignore
                     if verbose:
@@ -972,21 +972,21 @@ class XMSong(InstrumentMemoryMixin, Song):
                 if pattern_data[cur_pat_idx + 4] != 0:
                     raise NotImplementedError("Unsupported packing type (expected 0).")
 
-                # A row count of 0 means 64 (FT2 and OpenMPT read it so).
+                # A row count of 0 means 64 (FT2 reads it so).
                 n_rows = int.from_bytes(pattern_data[cur_pat_idx+5:cur_pat_idx+7], byteorder='little', signed=False) or 64
                 # each pattern has a different size in bytes due to packing
                 pattern_data_size = int.from_bytes(pattern_data[cur_pat_idx+7:cur_pat_idx+9], byteorder='little', signed=False)
 
                 # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
                 cells: dict[int, dict[int, XMNote]] = {}
-                chunk_start = cur_pat_idx + header_len  # longer headers: skip the extra bytes, as OpenMPT does
+                chunk_start = cur_pat_idx + header_len  # longer headers: skip the extra bytes (the header stores its own length)
                 chunk_end = chunk_start + pattern_data_size
                 if chunk_end > len(pattern_data):
                     self.load_warnings.append(f"The file ends inside pattern {p}; the rest of it is empty.")
                 chunk = pattern_data[chunk_start:chunk_end]
                 chunk_len = len(chunk)
                 pos = 0  # where the next cell starts
-                # A cell is at most 5 bytes; bytes past the packed size read as 0, as in FT2 and OpenMPT.
+                # A cell is at most 5 bytes; bytes past the packed size read as 0, as in FT2.
                 next_byte = iter(bytes(chunk) + bytes(5)).__next__
 
                 # Cells are stored row by row: every channel of row 0, then row 1, ...
@@ -1707,6 +1707,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         :param start: First looped sample frame.
         :param length: Number of looped frames (negative values become 0).
         :param loop_type: 0 no loop, 1 forward, 2 ping-pong, or a name like 'forward'/'pingpong'/'bidi'/'none'."""
+        self._check_loop_ints(start, length)
         loop_type = normalize_loop_type(loop_type)
         smp = self.get_sample(inst_idx, sample_idx)
         smp.repeat_point = max(0, start)
@@ -2354,11 +2355,11 @@ class XMSong(InstrumentMemoryMixin, Song):
                            restart=self.song_restart)
 
     def _empty_order_list_is_empty(self) -> bool:
-        """Whether an empty order list plays nothing, as OpenMPT decides from the saved header.
+        """Whether an empty order list plays nothing, decided from the saved header.
 
-        FastTracker 2 plays pattern 0 when the order list is empty, and so does
-        OpenMPT, except for files it attributes to a tracker that allows an
-        empty song: OpenMPT itself, and FT2 clones or newer ModPlug versions
+        FastTracker 2 plays pattern 0 when the order list is empty, and so do
+        other players, except for files from a tracker that allows an empty
+        song: OpenMPT (by its tracker name), and FT2 clones or newer ModPlug versions
         recognised by their FT2 header (a song name padded with zero bytes
         unlike PlayerPRO's, a restart position, or the extended filter range
         flag). nodmod always saves an XM 1.04 header of 276 bytes.

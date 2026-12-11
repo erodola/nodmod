@@ -1,10 +1,9 @@
 """Playback order and row timing shared by every format.
 
-One walk through the order list, row by row, following the rules OpenMPT
-uses to measure a song's length (``CSoundFile::GetLength`` in
-``soundlib/snd_fx.cpp``), with the differences between ProTracker (MOD),
-FastTracker 2 (XM), Scream Tracker 3 (S3M) and Impulse Tracker (IT) that
-OpenMPT emulates. Each format describes its song with a :class:`TimingSetup`;
+One walk through the order list, row by row, following the trackers' rules
+for the play position and the row timing, with the differences between
+ProTracker (MOD), FastTracker 2 (XM), Scream Tracker 3 (S3M) and Impulse
+Tracker (IT). Each format describes its song with a :class:`TimingSetup`;
 :func:`simulate` yields the rows that play, with their start and end times.
 
 Only effects that move the play position or change the timing matter here:
@@ -22,9 +21,9 @@ fine row delay     (none)      ``S6x``     ``x`` extra ticks per repeat
 =================  ==========  ==========  =====================================
 
 Playback ends when a row comes round a second time with the same pattern
-loop counters: that is where a song loops, and how OpenMPT defines its
-length. When the order list runs out, playback continues at the restart
-position, so a song that never jumps back ends there.
+loop counters: that is where a song loops, so its length ends there. When
+the order list runs out, playback continues at the restart position, so a
+song that never jumps back ends there.
 """
 
 from __future__ import annotations
@@ -37,7 +36,7 @@ ORDER_SKIP = -1
 # Order-list entry that ends the song (Scream/Impulse Tracker's "---", Scream Tracker 2's 99).
 ORDER_END = -2
 
-# Ticks per second factor: a tick lasts 2.5 / tempo seconds (OpenMPT's classic tempo mode).
+# Ticks per second factor: a tick lasts 2.5 / tempo seconds (the classic rule: 125 BPM is 50 ticks per second).
 _TICK_SECONDS_AT_TEMPO_1 = 2.5
 
 
@@ -47,16 +46,19 @@ class TimingSetup:
 
     :param family: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'`` or ``'mtm'``: whose rules apply
         (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks, for MTM and DigiBooster).
-        For ``'stm'`` the commands are the ones OpenMPT plays after loading
-        the file: ``A`` (speed in the high nibble, tick length from the whole
-        byte), ``B`` (position jump) and ``C`` (break, row in hex).
+        For ``'stm'`` the commands are the file's, converted to how they play
+        (see ``STMSong._timing_setup``): ``A`` (speed in the high nibble, tick
+        length from the whole byte), ``B`` (position jump) and ``C`` (break,
+        row in hex).
     :param orders: The order list. Entries are pattern indices,
         :data:`ORDER_SKIP` or :data:`ORDER_END`; an index without a stored
         pattern is skipped too. Playback reaching an :data:`ORDER_END` entry or
         the list's end continues at ``restart``; a jump past an
-        :data:`ORDER_END` entry plays the orders there, as OpenMPT does.
+        :data:`ORDER_END` entry plays the orders there.
     :param patterns: Stored patterns by index; ``None`` marks an index the
-        file does not store.
+        file does not store. Trailing ``None`` entries play as indices past the
+        list (the pattern count ends at the last stored pattern); one before a stored pattern as a
+        pattern that failed to load.
     :param commands: ``commands(pattern, row)`` returns the row's effects as
         ``(channel, letter, param)`` in channel order, without the cells the
         tracker ignores. ``letter`` is the effect letter (uppercase) and
@@ -70,15 +72,30 @@ class TimingSetup:
     :param tick_duration: Seconds per tick at a given tempo (the song's ``get_tick_duration``).
     :param tempo_slide_per_tick: S3M/IT ``T0x``/``T1x``: change the tempo tick by
         tick, as in playback (True), or time the whole row at the tempo reached at
-        its end, as OpenMPT's reported song length does (False).
+        its end, like the song length ``openmpt123 --info`` reports (False).
     :param hex_break: ``'mod'``/``'xm'``/``'mtm'``: a ``D`` break's parameter is the
         row itself, not two decimal digits (Soundtracker Pro II). In these families
-        an ``S6x`` adds ``x`` ticks to the row (OpenMPT's loader writes them for STP's
+        an ``S6x`` adds ``x`` ticks to the row (STP's timing commands use it for its
         fractional speeds).
     :param reset_loops_on_jump: A break or jump to another order ends every running
-        pattern loop (always in ``'s3m'``). OpenMPT does this for formats it plays
-        with MOD or S3M rules but which are not MOD (MTM, DIGI, STP), not for those
-        it plays with IT's (PTM).
+        pattern loop (always in ``'s3m'``). Formats that play with MOD or S3M rules
+        but are not MOD (MTM, DIGI, STP) do this; those that play with IT's (PTM) do not.
+    :param loop_skips_delayed_row: A pattern loop jumping back from a row with a row delay
+        continues one row after the loop start, as in FastTracker 2 and ProTracker (always
+        in ``'mod'``, ``'xm'`` and ``'mtm'``). Every format but IT and S3M does this,
+        so IMF does too, although it otherwise plays with IT's rules.
+    :param max_tempo: The highest tempo a ``T`` command sets or slides to (default 255;
+        MPTM's ``#`` parameter extension reaches 1000). The tempo can also be fractional.
+    :param loop_rules: Pattern-loop rules, for formats whose files choose them
+        (MPTM): ``(loop_target_reset, exclusive_loops, jump_during_loop, loop_cancels_jump)``.
+        ``loop_target_reset``: a finished loop moves its start to the next row;
+        ``exclusive_loops``: a loop does not start while another channel's loop runs;
+        ``jump_during_loop``: a ``Bxx`` jump is taken on a row whose loop jumps back;
+        ``loop_cancels_jump``: a loop command cancels a ``Bxx`` to its left. None: the family's rules.
+    :param row_seconds: When given, ``row_seconds(pattern, row, speed, tick_tempos)``
+        returns how long a played row lasts (``tick_tempos`` holds the tempo of each of its
+        ticks), replacing ``tick_duration`` (MPTM's alternative and modern tempo modes).
+        It is called once per played row, in playback order.
     """
 
     family: str
@@ -93,6 +110,10 @@ class TimingSetup:
     tempo_slide_per_tick: bool = True
     hex_break: bool = False
     reset_loops_on_jump: bool = False
+    loop_skips_delayed_row: bool = False
+    max_tempo: int | None = None
+    loop_rules: tuple[bool, bool, bool, bool] | None = None
+    row_seconds: Callable[[int, int, int, list], float] | None = None
 
 
 class PlayedRow(NamedTuple):
@@ -119,14 +140,14 @@ _ST2_TEMPO_FACTOR = (140, 50, 25, 15, 10, 7, 6, 4, 3, 3, 2, 2, 2, 2, 1, 1)
 
 
 def st2_tempo(param: int) -> float:
-    """The tempo (BPM) Scream Tracker 2's ``Axy`` byte gives, as OpenMPT computes it (``ConvertST2Tempo``).
+    """The tempo (BPM) Scream Tracker 2's ``Axy`` byte gives.
 
     ST2 ties the tick length to the speed: it divides its mixing rate, 23863 Hz,
     by ``50`` minus a factor of ``x`` times ``y``. ``A60`` is about 125 BPM.
     """
     rate = 23863
     divisor = 50 - ((_ST2_TEMPO_FACTOR[param >> 4] * (param & 0x0F)) >> 4)
-    # In OpenMPT the rate is unsigned, so a negative divisor gives 0 samples, then 65536.
+    # The tick length is unsigned 16-bit: a divisor of 0 or less gives 0 samples, which wraps to 65536.
     samples_per_tick = rate // divisor if divisor > 0 else 0
     if samples_per_tick <= 0:
         samples_per_tick += 65536
@@ -162,11 +183,25 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
     mod_like = family in ('mod', 'xm', 'mtm')  # ProTracker-style E-commands
     orders = list(setup.orders)
     while orders and orders[-1] == ORDER_END:
-        orders.pop()                       # OpenMPT drops trailing end markers when loading
+        orders.pop()                       # trailing end markers are dropped: the list ends there anyway
     patterns = setup.patterns
     min_tempo, max_tempo = (1, 255) if mod_like else (32, 255)
+    if setup.max_tempo is not None:
+        max_tempo = setup.max_tempo
+    if setup.loop_rules is None:
+        loop_target_reset = family in ('it', 's3m')
+        exclusive_loops = family == 'mtm'
+        jump_during_loop = loop_cancels_jump = family == 'it'
+    else:
+        loop_target_reset, exclusive_loops, jump_during_loop, loop_cancels_jump = setup.loop_rules
     if family == 'stm':
         min_tempo, max_tempo = 0, 1 << 30   # Scream Tracker 2 tempos are not limited
+
+    # The pattern count: placeholders past the last stored pattern (``None`` at the end) are past it,
+    # like indices past the list; a ``None`` before a stored pattern is a pattern that failed to load.
+    n_stored = len(patterns)
+    while n_stored and patterns[n_stored - 1] is None:
+        n_stored -= 1
 
     def playable(order_idx: int) -> bool:
         pat_idx = orders[order_idx]
@@ -196,17 +231,37 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
     elapsed = 0.0
     steps = 0
     order_idx, row = 0, 0
+    while not playable(order_idx):     # the song starts at its first pattern; the entries before it are not visited
+        order_idx += 1
     jumped = False
     ignore_row = False             # ProTracker: the target of a break on a delayed row is skipped
 
     while True:
-        # Find the next order that plays. Skipped entries keep a pending break row.
-        seen_orders: set[int] = set()
+        # Find the next order that plays. Skipped entries keep a pending
+        # break row. An entry without a pattern counts as visited once playback stepped onto it, and
+        # stepping onto it again ends the song.
+        guard = 0
         while order_idx >= len(orders) or not playable(order_idx):
-            if order_idx in seen_orders:
+            guard += 1
+            if guard > 4 * len(orders) + 8:
                 return
-            seen_orders.add(order_idx)
-            order_idx = restart if order_idx >= len(orders) or orders[order_idx] == ORDER_END else order_idx + 1
+            while order_idx >= len(orders) or not 0 <= orders[order_idx] < n_stored:
+                if order_idx >= len(orders) or orders[order_idx] == ORDER_END:
+                    if order_idx == restart:
+                        break
+                    order_idx = restart
+                else:
+                    order_idx += 1
+                if order_idx < len(orders) and not playable(order_idx):
+                    skipped = (order_idx, 0, ignore_row, loops_key)
+                    if skipped in visited:
+                        return
+                    visited.add(skipped)
+            if order_idx < len(orders) and playable(order_idx):
+                break
+            if order_idx == restart:
+                return
+            order_idx += 1
         pat_idx = orders[order_idx]
         pat = patterns[pat_idx]
         n_rows = pat.n_rows
@@ -249,7 +304,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                 elif letter == 'E' and param >> 4 == 0xE:
                     row_delay = param & 0x0F          # the rightmost EEx wins
                 elif letter == 'S' and param >> 4 == 0x6:
-                    fine_delay += param & 0x0F        # STP fractional speed (written by OpenMPT's loader)
+                    fine_delay += param & 0x0F        # STP fractional speed (written by STP's timing commands)
                     continue
             elif letter == 'A':
                 if family == 'stm':
@@ -294,12 +349,14 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                     tempo_cmds.append(('set', param))
                     continue
                 if param:
-                    tempo_memory[channel] = param
+                    # the memory keeps only the low byte of an MPTM tempo past 255 (Txx with #xx)
+                    tempo_memory[channel] = param & 0xFF if type(param) is int and param > 0xFF else param
                 else:
                     param = tempo_memory[channel]
                 tempo_cmds.append(('set', param) if param >= min_tempo else ('slide', param))
             elif (mod_like and letter == 'E' and param >> 4 == 0x6) or (not mod_like and letter == 'S' and param >> 4 == 0xB):
-                target = _pattern_loop(family, channel, row, param & 0x0F, loop_start, loop_count)
+                target = _pattern_loop(family, channel, row, param & 0x0F, loop_start, loop_count,
+                                       loop_target_reset, exclusive_loops)
                 loops_key = tuple(loop_count) if any(loop_count) else ()
                 if target is None:
                     continue
@@ -307,13 +364,20 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                 if family == 'xm' and break_row is not None:
                     break_row = target               # FT2: E6x overrides a Dxx to its left
                 loop_target = target
-                if family == 'it':
+                if loop_cancels_jump:
                     jump_order = None                # IT: SBx overrides a Bxx to its left
 
         ticks_per_repeat = speed + fine_delay
         n_ticks = ticks_per_repeat * (1 + (row_delay or 0))
         start = elapsed
-        if not tempo_cmds:
+        if setup.row_seconds is not None:
+            tick_tempos = (_row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds, min_tempo, max_tempo,
+                                       setup.tempo_slide_per_tick) if tempo_cmds else [tempo] * n_ticks)
+            row_tempo = tick_tempos[0] if tick_tempos else tempo
+            if tick_tempos:
+                tempo = tick_tempos[-1]
+            elapsed += setup.row_seconds(pat, row, speed, tick_tempos)
+        elif not tempo_cmds:
             # No tempo command: every tick at the current tempo (what _row_tempos returns), one addition each.
             row_tempo = tempo
             seconds = seconds_at.get(tempo)
@@ -339,10 +403,10 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
             repeats.append(1 + (row_delay or 0))
         yield PlayedRow(order_idx, seq_of_order.get(order_idx), pat_idx, row, start, elapsed, speed, row_tempo, jumped)
 
-        # Decide where to go next (OpenMPT's HandleNextRow).
+        # Decide where to go next: a jump, break or pattern loop target, or the next row.
         do_jump, do_break, do_loop = jump_order is not None, break_row is not None, loop_target is not None
         break_to_row = False
-        if (do_jump or do_break) and (not do_loop or family == 'xm' or (family == 'it' and do_jump)):
+        if (do_jump or do_break) and (not do_loop or family == 'xm' or (jump_during_loop and do_jump)):
             if not do_jump:
                 jump_order = order_idx + 1
             if not do_break:
@@ -356,7 +420,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
             break_to_row = True
         elif do_loop:
             next_order, next_row = order_idx, loop_target
-            if row_delay is not None and mod_like:
+            if row_delay is not None and (mod_like or setup.loop_skips_delayed_row):
                 next_row += 1                    # FT2/ProTracker skip the loop's first row after a row delay
             if loop_target >= n_rows:
                 next_order, next_row = order_idx + 1, 0
@@ -372,14 +436,15 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
 
 
 def _pattern_loop(family: str, channel: int, row: int, x: int,
-                  loop_start: list[int], loop_count: list[int]) -> int | None:
+                  loop_start: list[int], loop_count: list[int],
+                  target_reset: bool, exclusive: bool) -> int | None:
     """Apply a pattern-loop command; return the row to loop back to, or None.
 
     ST3 keeps one loop for all channels; the other trackers keep one per
     channel. When a loop finishes, IT and ST3 start the next loop on the row
-    after it (unless a new loop start is set). In the ``'mtm'`` family (as in
-    OpenMPT for formats other than MOD, S3M, XM and IT), a loop does not start
-    while another channel's loop is running.
+    after it (unless a new loop start is set). In the ``'mtm'`` family (the rule of
+    formats other than MOD, S3M, XM and IT), a loop does not start while
+    another channel's loop is running.
     """
     slot = 0 if family == 's3m' else channel
     if x == 0:
@@ -388,11 +453,11 @@ def _pattern_loop(family: str, channel: int, row: int, x: int,
     if loop_count[slot]:
         loop_count[slot] -= 1
         if not loop_count[slot]:
-            if family in ('it', 's3m'):
+            if target_reset:
                 loop_start[slot] = row + 1
             return None
     else:
-        if family == 'mtm' and any(count for ch, count in enumerate(loop_count) if ch != slot):
+        if exclusive and any(count for ch, count in enumerate(loop_count) if ch != slot):
             return None
         loop_count[slot] = x
     return loop_start[slot]
@@ -412,7 +477,7 @@ def _row_tempos(tempo: int, n_ticks: int, ticks_per_repeat: int, tempo_cmds: lis
         return min(max_tempo, max(min_tempo, t))
 
     if not per_tick:
-        # OpenMPT's length estimate: commands in channel order, each slide applied
+        # The length estimate of ``openmpt123 --info``: commands in channel order, each slide applied
         # once per non-first tick, and the whole row timed at the final tempo.
         slide_ticks = n_ticks - n_ticks // ticks_per_repeat
         for kind, value in tempo_cmds:

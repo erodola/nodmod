@@ -34,7 +34,7 @@ def _unnamed_effect_command(char: str) -> int | None:
 def _played_effect_letter(effect: str) -> str:
     """Return the command letter S3M/IT players act on for ``effect`` (upper case).
 
-    OpenMPT reads an S3M/IT command byte ``c`` as the character ``c | 0x40``,
+    An S3M/IT command byte ``c`` plays as the character ``c | 0x40``,
     so a command past Z such as 0x42 plays as ``B``; commands that do not land
     on an uppercase letter do nothing.
     """
@@ -149,6 +149,7 @@ _EFFECT_COMMANDS = {
     'xm': '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     's3m': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     'it': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    'mptm': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*',  # IT's, then MPTM's own: #, \\, :, + and *
     'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
     'mtm': '0123456789ABCDEF',
     '669': 'ABCDEFGHIJKLMNOP',  # I-P are stored but do nothing; the parameter is one hex digit
@@ -158,9 +159,12 @@ _EFFECT_COMMANDS = {
     'ptm': '0123456789ABCDEFGHIJKLMN',  # PolyTracker: ProTracker's 0-F, then its own commands 0x10-0x17
     'far': '0123456789ABCDEF',  # Farandole: a command and one hex digit, written X0Y
     'stp': '0123456789ABCDEF',  # Soundtracker Pro II: a command byte and a parameter byte, four hex digits
+    'ult': '0123456789ABCDEF',  # UltraTracker: ProTracker's letters, in two effect columns per cell
+    'imf': '123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',  # Imago Orpheus: commands 1-0x23, in two effect columns per cell
 }
-_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
-                      'okt': '', 'sfx': '', 'ptm': 'E', 'far': '', 'stp': ('4E',)}
+_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'mptm': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
+                      'okt': '', 'sfx': '', 'ptm': 'E', 'far': '', 'stp': ('4E',),
+                      'ult': 'E', 'imf': 'X'}
 
 
 # Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
@@ -171,13 +175,13 @@ def _check_format(fmt: str) -> str:
     key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
-        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', "
-                         "'digi', 'okt', 'sfx', 'ptm', 'far' or 'stp').")
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'stx', 'mtm', "
+                         "'669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult' or 'imf').")
     return key
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'`` or ``'stp'``).
+    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'mptm'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'`` or ``'imf'``).
 
     Effects are a command character and two hex digits, except in Soundtracker
     Pro II (``'stp'``): four hex digits, a command byte and a parameter byte
@@ -186,7 +190,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
     nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
-    Extended commands are ``Exy`` in MOD, ``Exy`` and ``Xxy`` in XM, ``Sxy`` in S3M and IT.
+    Extended commands are ``Exy`` in MOD, ``Exy`` and ``Xxy`` in XM, ``Sxy`` in S3M and IT, ``Xxy`` in IMF.
     Commands past the format's last letter (see ``_unnamed_effect_command``) decode
     with that character as the command.
 
@@ -200,7 +204,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
         return _decode_stp_effect(effect, raw)
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
-    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm', 'far')
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm', 'far', 'ult')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -240,23 +244,28 @@ def _decode_stp_effect(effect: str, raw: str) -> EffectInfo:
 
 def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT/STM,
-    ``4F01``-``4F1F`` and ``0Fxy`` (``x`` from 1) in STP."""
+    ``4F01``-``4F1F`` and ``0Fxy`` (``x`` from 1) in STP, ``F00``-``F2F`` in ULT."""
     info = decode_effect(effect, fmt)
     if info.name == 'fractional_speed':                  # STP 0Fxy: speed x (0 keeps it)
         return info.x >= 1
+    if info.name == 'speed' and info.value == 0 and _check_format(fmt) == 'ult':
+        return True                                      # UltraTracker F00: speed 6 and tempo 125
     return info.name == 'speed' and info.value >= 1
 
 
 def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the tempo (BPM): ``F20``-``FFF`` in MOD/XM, ``T20``-``TFF`` in S3M/IT,
-    ``4F20``-``4FFF`` and ``F001``-``FFFF`` (a CIA timer value) in STP.
+    ``4F20``-``4FFF`` and ``F001``-``FFFF`` (a CIA timer value) in STP, ``F30``-``FFF`` in ULT.
 
     S3M/IT tempo slides (``T0x``, ``T1x``) are not counted. STM ``Axx`` sets the
-    speed and, with it, the tick length (so the tempo): it counts as both.
+    speed and, with it, the tick length (so the tempo): it counts as both, and
+    so does ULT ``F00`` (speed 6 and tempo 125).
     """
     info = decode_effect(effect, fmt)
     if _check_format(fmt) == 'stm':
         return info.name == 'speed' and info.value >= 1
+    if info.name == 'speed' and info.value == 0 and _check_format(fmt) == 'ult':
+        return True
     if info.name == 'cia_tempo':                         # STP Fxyz: a CIA timer value (F000 does nothing)
         return info.value != 0
     return info.name == 'tempo' and info.value >= 0x20   # 669 and Oktalyzer have no tempo command
@@ -444,7 +453,7 @@ _PTM_CODES: dict[str, str] = {
     'fine_vibrato': 'I{:02X}',
 }
 
-# Farandole Composer: a command and one hex digit (written X0Y). OpenMPT plays 1x / 2x as fine
+# Farandole Composer: a command and one hex digit (written X0Y). 1x / 2x play as fine
 # pitch slides (in Hz), Bx as panning and Fx as the speed; the others are named in _EXTRA_NAMES.
 _FAR_CODES: dict[str, str] = {
     'fine_portamento_up': '10{:X}',
@@ -454,7 +463,7 @@ _FAR_CODES: dict[str, str] = {
 }
 
 # Soundtracker Pro II: a command byte and a parameter byte. The helpers write the commands that
-# OpenMPT plays as ProTracker's; STP's own (auto slides, loop sequences, ...) are named in _EXTRA_NAMES.
+# play as ProTracker's; STP's own (auto slides, loop sequences, ...) are named in _EXTRA_NAMES.
 _STP_CODES: dict[str, str] = {
     'arpeggio': '00{:02X}',
     'portamento_up': '01{:02X}',
@@ -477,11 +486,81 @@ _STP_CODES: dict[str, str] = {
     'tempo': '4F{:02X}',                  # 32-255
 }
 
+# UltraTracker: ProTracker's letters. ``Fxx`` sets the speed up to ``F2F``
+# and the tempo from ``F30``; ``Bxx`` is panning, ``Cxx`` a volume of 0-255; ``9xx`` starts the
+# sample at ``xx * 1024``. ``0xy`` plays from version 3 (UltraTracker 1.5), ``7xy`` and ``E8x``
+# from version 4 (1.6).
+_ULT_CODES: dict[str, str] = {
+    'arpeggio': '0{:02X}',
+    'portamento_up': '1{:02X}',
+    'portamento_down': '2{:02X}',
+    'tone_portamento': '3{:02X}',
+    'vibrato': '4{:02X}',
+    'tremolo': '7{:02X}',
+    'sample_offset': '9{:02X}',           # in steps of 1024 samples
+    'volume_slide': 'A{:02X}',            # x = up (y is then ignored), else y = down
+    'panning': 'B0{:X}',                  # 4-bit position (0-255 input >> 4)
+    'volume': 'C{:02X}',                  # 0-255
+    'pattern_break': 'D{:02X}',           # row written as two decimal digits
+    'speed': 'F{:02X}',                   # 1-47
+    'tempo': 'F{:02X}',                   # 48-255
+    'fine_portamento_up': 'E1{:X}',
+    'fine_portamento_down': 'E2{:X}',
+    'fine_pattern_delay': 'E8{:X}',       # x more ticks on this row
+    'retrigger': 'E9{:X}',
+    'fine_volume_slide_up': 'EA{:X}',
+    'fine_volume_slide_down': 'EB{:X}',
+    'note_cut': 'EC{:X}',
+    'note_delay': 'ED{:X}',
+}
+
+# Imago Orpheus: its own command numbers 1-0x23, written 1-9 and A-Z.
+_IMF_CODES: dict[str, str] = {
+    'speed': '1{:02X}',
+    'tempo': '2{:02X}',                   # 32-255; 20x / 21x slide it down / up
+    'tone_portamento': '3{:02X}',
+    'tone_portamento_volume_slide': '4{:02X}',
+    'vibrato': '5{:02X}',
+    'vibrato_volume_slide': '6{:02X}',
+    'fine_vibrato': '7{:02X}',
+    'tremolo': '8{:02X}',
+    'arpeggio': '9{:02X}',
+    'panning': 'A{:02X}',                 # 0-255
+    'panning_slide': 'B{:02X}',           # x = left, y = right
+    'volume': 'C{:02X}',                  # 0-64
+    'volume_slide': 'D{:02X}',            # x = up, y = down
+    'fine_volume_slide_up': 'E{:X}0',
+    'fine_volume_slide_down': 'E0{:X}',
+    'portamento_up': 'I{:02X}',
+    'portamento_down': 'J{:02X}',
+    'fine_portamento_up': 'K{:X}0',
+    'extra_fine_portamento_up': 'K0{:X}',
+    'fine_portamento_down': 'L{:X}0',
+    'extra_fine_portamento_down': 'L0{:X}',
+    'sample_offset': 'O{:02X}',
+    'key_off': 'Q{:02X}',
+    'retrigger_volume_slide': 'R{:02X}',  # x = volume change, y = interval
+    'retrigger': 'R0{:X}',
+    'tremor': 'S{:02X}',
+    'position_jump': 'T{:02X}',
+    'pattern_break': 'U{:02X}',           # hexadecimal row
+    'global_volume': 'V{:02X}',           # 0-64
+    'global_volume_slide': 'W{:02X}',
+    'glissando': 'X3{:X}',
+    'vibrato_waveform': 'X5{:X}',
+    'tremolo_waveform': 'X8{:X}',
+    'pattern_loop': 'XA{:X}',
+    'pattern_delay': 'XB{:X}',
+    'note_cut': 'XC{:X}',
+    'note_delay': 'XD{:X}',
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
     's3m': _S3M_CODES,
     'it': _IT_CODES,
+    'mptm': dict(_IT_CODES),
     'stm': _STM_CODES,
     'mtm': _MTM_CODES,
     '669': _669_CODES,
@@ -491,6 +570,8 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'ptm': _PTM_CODES,
     'far': _FAR_CODES,
     'stp': _STP_CODES,
+    'ult': _ULT_CODES,
+    'imf': _IMF_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -501,6 +582,9 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
     's3m': {'amiga_filter': 'S0{:X}', 'stereo_control': 'SA{:X}', 'fine_panning': 'X{:02X}',
             'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
     'it': {'amiga_filter': 'S0{:X}', 'coarse_panning': 'S8{:X}', 'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
+    'mptm': {'amiga_filter': 'S0{:X}', 'coarse_panning': 'S8{:X}', 'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}',
+             'parameter_extension': '#{:02X}', 'smooth_midi_macro': '\\{:02X}', 'delay_cut': ':{:02X}',
+             'channel_finetune': '+{:02X}', 'smooth_channel_finetune': '*{:02X}'},
     'stm': {},
     'mtm': {},
     '669': {'frequency_adjust': 'D{:02X}', 'balance_slide': 'G{:02X}'},
@@ -526,6 +610,11 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
             'start_loop_sequence': '16{:02X}', 'play_loop': '17{:02X}', 'play_loop_sequence_once': '18{:02X}',
             'play_loop_once': '19{:02X}', 'fine_volume_slide_down_up': '1D{:02X}', 'delayed_fade': '20{:02X}',
             'cia_tempo': 'F{:03X}'},
+    'ult': {},
+    'imf': {'tempo_slide_down': '20{:X}', 'tempo_slide_up': '21{:X}', 'pitch_finetune': 'F{:02X}',
+            'note_slide_up': 'G{:02X}', 'note_slide_down': 'H{:02X}', 'filter_cutoff': 'M{:02X}',
+            'filter_slide_resonance': 'N{:02X}', 'fine_sample_offset': 'P{:02X}', 'set_filter': 'X1{:X}',
+            'ignore_envelope': 'XE{:X}', 'invert_loop': 'XF{:X}', 'chorus_send': 'Y{:02X}', 'reverb_send': 'Z{:02X}'},
 }
 
 
@@ -572,6 +661,8 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         return _template_meaning(raw, key)
     cmd, arg = raw[0], int(raw[1:], 16)
     x, y = arg >> 4, arg & 0x0F
+    if key == 'ult' and cmd == 'F':
+        return ('speed' if arg < 0x30 else 'tempo'), arg   # UltraTracker: F20-F2F are speeds too
     if key in _SHARED_SPEED_TEMPO and cmd == EFFECT_CODES[key]['speed'][0]:
         return ('speed' if arg < 0x20 else 'tempo'), arg
     if key == 'okt' and cmd == 'V':
@@ -580,7 +671,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         if arg >= 0x80:
             return None, None
     if key == 'digi' and raw == 'E40':
-        return 'stop_sample', 0                   # DigiBooster: stop playing the sample (OpenMPT: a note cut)
+        return 'stop_sample', 0                   # DigiBooster: stop playing the sample (plays as a note cut)
     if key == 'sfx' and cmd == '2' and (arg == 0 or (x and y)):
         return None, None                         # 200 does nothing; 2xy plays as 2x0 (unnamed: x and y would not write back)
     if key == 'okt' and cmd == 'S' and arg >= 0x20:
@@ -591,7 +682,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         if x == 0xF and y:
             return 'fine_volume_slide_down', y    # DFy (PTM AFy)
         return 'volume_slide', arg                # D0F and DF0 are normal slides by 15
-    if key in ('s3m', 'it') and cmd == 'S' and x == 9:
+    if key in ('s3m', 'it', 'mptm') and cmd == 'S' and x == 9:
         if y in (0, 1):
             return 'surround', y
         if y in (8, 9):
@@ -612,7 +703,7 @@ def _template_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
 
 
 # Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
-_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi', 'ptm'})
+_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi', 'ptm', 'ult'})
 
 
 # How errors name effects whose table name is not the helper's name.

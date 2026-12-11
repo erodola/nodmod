@@ -9,6 +9,7 @@ import array
 import copy
 import dataclasses
 import functools
+import numbers
 import os
 import shutil
 import subprocess
@@ -45,7 +46,8 @@ ORDER_SKIP_MARKER = 0xFE  # S3M/IT "+++": an order entry that is skipped when pl
 ORDER_END_MARKER = 0xFF   # S3M/IT "---": the end of the song
 
 
-def _rebuild_order_list(raw: list[int], seq: list[int]) -> list[int]:
+def _rebuild_order_list(raw: list[int], seq: list[int], skip: int = ORDER_SKIP_MARKER,
+                        end_marker: int = ORDER_END_MARKER) -> list[int]:
     """Return the S3M/IT order list to store for the order list ``seq``.
 
     ``raw`` is the order list as loaded, with ``+++`` and ``---`` entries, and
@@ -57,15 +59,15 @@ def _rebuild_order_list(raw: list[int], seq: list[int]) -> list[int]:
     skip those). ``Bxx`` jumps count ``+++`` entries, so keeping them keeps the
     jumps on target.
     """
-    end = raw.index(ORDER_END_MARKER) if ORDER_END_MARKER in raw else len(raw)
+    end = raw.index(end_marker) if end_marker in raw else len(raw)
     head, tail = raw[:end], raw[end:]
-    old = [order for order in head if order != ORDER_SKIP_MARKER]
+    old = [order for order in head if order != skip]
     if old == list(seq):
         return list(raw)
     # skips[i]: the +++ entries before old[i]; skips[-1]: those after the last order.
     skips: list[list[int]] = [[]]
     for order in head:
-        if order == ORDER_SKIP_MARKER:
+        if order == skip:
             skips[-1].append(order)
         else:
             skips.append([])
@@ -85,25 +87,26 @@ def _rebuild_order_list(raw: list[int], seq: list[int]) -> list[int]:
     return out + tail
 
 
-_OPENMPT_UNCUT_FRAMES = 0x40000
+# Samples up to this many frames keep their stored length even when the file ends early.
+_MAX_TRUNCATED_SAMPLE_FRAMES = 0x40000
 
 
 def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int) -> int:
-    """How many of a sample's ``frames`` OpenMPT loads when ``bytes_left`` bytes of the file follow its start.
+    """How many of a sample's ``frames`` are loaded when ``bytes_left`` bytes of the file follow its start.
 
     Samples of up to 0x40000 frames keep their length, and a part past the end
     of the file is silent (ProTracker modules rely on this). Longer ones keep
     only the frames the file holds, so that a damaged length cannot claim
-    gigabytes (OpenMPT's ``SampleIO::ReadSample``).
+    gigabytes.
     """
-    if frames <= _OPENMPT_UNCUT_FRAMES:
+    if frames <= _MAX_TRUNCATED_SAMPLE_FRAMES:
         return frames
     return min(frames, -(-max(bytes_left, 0) // bytes_per_frame))
 
 
 def _cut_sample_text(what: str, frames: int, kept: int) -> str:
     return (f"{what} claims {frames} frames, but the file ends after {kept}; "
-            "only those are loaded, as OpenMPT does.")
+            "only those are loaded.")
 
 
 class _InvalidNote(ValueError, KeyError):
@@ -159,6 +162,9 @@ class Song(_EffectHelpersMixin, ABC):
     # effect helpers refuse to replace them with a different command. Entries
     # are command letters or two-character prefixes (``E6`` = ``E6x``).
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E0', 'E6', 'EE'})  # MOD
+    # The cell attributes holding effects: ULT and IMF cells have a second effect column, ``effect2``.
+    _EFFECT_COLUMNS: tuple[str, ...] = ('effect',)
+    _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
 
     def __init__(self):
         """Initialize shared song metadata, pattern storage, and sequence state."""
@@ -206,7 +212,8 @@ class Song(_EffectHelpersMixin, ABC):
             default_tempo=self.default_tempo,
             restart_position=self._view_restart_position(),
             tracker=self._tracker_text(),
-            n_samples=sum(1 for smp in self._all_samples() if smp._frame_count() > 0),
+            n_samples=sum(1 for smp in self._all_samples()
+                          if smp._frame_count() > 0 or getattr(smp, 'opl_patch', None) is not None),
             n_instruments=len(getattr(self, 'instruments', [])),
             n_used_samples=len(self.get_used_samples()),
             n_used_instruments=len(used_instruments),
@@ -252,7 +259,7 @@ class Song(_EffectHelpersMixin, ABC):
 
     def _diff_fields(self) -> dict[str, Any]:
         """The song fields ``diff()`` compares (formats add derived ones)."""
-        return _diff.song_fields(self, ORDER_END_MARKER)
+        return _diff.song_fields(self, self._ORDER_END)
 
     def _view_restart_position(self) -> int | None:
         """The order a finished song loops back to, or None if the format has none."""
@@ -284,7 +291,7 @@ class Song(_EffectHelpersMixin, ABC):
         """Called after an edit of ``pattern_seq``: S3M and IT apply it to their stored order list."""
         raw = getattr(self, 'order_list_raw', None)
         if raw is not None:
-            self.order_list_raw = _rebuild_order_list(raw, self.pattern_seq)
+            self.order_list_raw = _rebuild_order_list(raw, self.pattern_seq, self._ORDER_SKIP, self._ORDER_END)
 
     def _iter_pattern_entries(self, sequence_only: bool) -> list[tuple[int, int]]:
         """Build deterministic traversal entries as (sequence_idx, pattern_idx)."""
@@ -326,6 +333,7 @@ class Song(_EffectHelpersMixin, ABC):
             vol_cmd=vol_cmd,
             vol_val=vol_val,
             volume=volume,
+            effect2=getattr(note, 'effect2', None),
         )
 
     def iter_cells(self, *, sequence_only: bool = True):
@@ -425,46 +433,51 @@ class Song(_EffectHelpersMixin, ABC):
         ``nodmod.decode_effect``): command, argument, nibbles and, for extended
         commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``, and what
         it does: ``name`` (as in ``EFFECT_CODES``, e.g. ``'vibrato'``) and ``value``.
-        Effects the format cannot store have ``None`` fields.
+        Effects the format cannot store have ``None`` fields. In formats with
+        two effect columns (ULT, IMF), a cell gives one snapshot per column, the
+        second with ``column='effect2'``.
         """
+        columns = self._EFFECT_COLUMNS
         for cell in self.iter_cells(sequence_only=sequence_only):
-            raw = cell.effect
-            if not include_empty and raw == '':
-                continue
+            for column in columns:
+                raw = getattr(cell, column) or ''
+                if not include_empty and raw == '':
+                    continue
 
-            command = None
-            arg = None
-            x = None
-            y = None
-            extended_cmd = None
-            name = value = None
-            if decoded and raw != '':
-                try:
-                    info = decode_effect(raw, self._effect_format)
-                except (TypeError, ValueError):
-                    info = None
-                if info is not None:
-                    command = info.command
-                    arg = info.arg
-                    x = info.x
-                    y = info.y
-                    extended_cmd = info.extended_cmd
-                    name, value = info.name, info.value
+                command = None
+                arg = None
+                x = None
+                y = None
+                extended_cmd = None
+                name = value = None
+                if decoded and raw != '':
+                    try:
+                        info = decode_effect(raw, self._effect_format)
+                    except (TypeError, ValueError):
+                        info = None
+                    if info is not None:
+                        command = info.command
+                        arg = info.arg
+                        x = info.x
+                        y = info.y
+                        extended_cmd = info.extended_cmd
+                        name, value = info.name, info.value
 
-            yield EffectView(
-                sequence_idx=cell.sequence_idx,
-                pattern_idx=cell.pattern_idx,
-                row=cell.row,
-                channel=cell.channel,
-                raw=raw,
-                command=command,
-                arg=arg,
-                x=x,
-                y=y,
-                extended_cmd=extended_cmd,
-                name=name,
-                value=value,
-            )
+                yield EffectView(
+                    sequence_idx=cell.sequence_idx,
+                    pattern_idx=cell.pattern_idx,
+                    row=cell.row,
+                    channel=cell.channel,
+                    raw=raw,
+                    command=command,
+                    arg=arg,
+                    x=x,
+                    y=y,
+                    extended_cmd=extended_cmd,
+                    name=name,
+                    value=value,
+                    column=column,
+                )
 
     def decode_effect(self, effect: str):
         """Decode an effect of this song's format: command, nibbles, and its ``name`` and ``value``.
@@ -482,8 +495,8 @@ class Song(_EffectHelpersMixin, ABC):
             return
         for sample_idx, sample in enumerate(sample_slots, start=1):
             length = sample._frame_count() if hasattr(sample, '_frame_count') else len(getattr(sample, 'waveform', []))
-            if not include_empty and length == 0:
-                continue
+            if not include_empty and length == 0 and getattr(sample, 'opl_patch', None) is None:
+                continue                     # an FM (OPL) sample has no frames but is not empty
             yield SampleView(
                 sample_idx=sample_idx,
                 name=getattr(sample, 'name', ''),
@@ -531,6 +544,13 @@ class Song(_EffectHelpersMixin, ABC):
                 continue
             for channel in range(pat.n_channels):
                 yield pat.data[channel][row]
+
+    @staticmethod
+    def _cell_effects(note_or_effect) -> list[str]:
+        """The effect texts of a cell (each of its columns) or of one effect."""
+        if hasattr(note_or_effect, 'effect2'):
+            return [Song._effect_text(note_or_effect.effect), Song._effect_text(note_or_effect.effect2)]
+        return [Song._effect_text(note_or_effect)]
 
     @staticmethod
     def _effect_text(note_or_effect) -> str:
@@ -616,7 +636,7 @@ class Song(_EffectHelpersMixin, ABC):
         :return: The duration of a single tick in seconds.
         """
 
-        return 2.5 / bpm  # See the 'Classic' tempo mode at https://wiki.openmpt.org/Manual:_Song_Properties
+        return 2.5 / bpm  # the classic tracker rule: 125 BPM is 50 ticks per second (the Amiga's VBlank rate)
 
     def _read_module(self, fname: str) -> bytes:
         """The bytes of the file to load: those :func:`load_song` already read, or the file's (#92)."""
@@ -755,9 +775,9 @@ class Song(_EffectHelpersMixin, ABC):
             print("done.")
 
     # S3M/IT tempo slides (T0x/T1x) change the tempo tick by tick, as in real
-    # playback. OpenMPT's *reported* song length instead charges every tick of a
-    # row at the tempo reached at the end of the row; False reproduces that
-    # estimate (used by the corpus checks against ``openmpt123 --info``).
+    # playback. The song length ``openmpt123 --info`` reports instead charges
+    # every tick of a row at the tempo reached at the end of the row; False
+    # reproduces that estimate (used by the corpus checks against it).
     _SLIDE_TEMPO_PER_TICK = True
 
     def _timing_setup(self) -> TimingSetup:
@@ -804,8 +824,8 @@ class Song(_EffectHelpersMixin, ABC):
         """Yield the rows that play, in order, with source coordinates and timing.
 
         Follows the order list, jumps, breaks, pattern loops and row delays the
-        way the format's tracker does (as emulated by OpenMPT; see
-        :mod:`nodmod.playback`), and stops where the song starts repeating.
+        way the format's tracker does (see :mod:`nodmod.playback`), and stops
+        where the song starts repeating.
         ``speed`` and ``tempo`` are the values at the start of each row.
         ``profile`` and ``exact`` are accepted for compatibility and ignored.
 
@@ -980,10 +1000,21 @@ class Song(_EffectHelpersMixin, ABC):
     # Every call that adds an order or a pattern checks them, so a song never outgrows its file.
     _MAX_ORDERS: int | None = None
     _MAX_PATTERNS: int | None = None
+    # The raw order list's "+++" and "---" values (S3M, IT; MPTM stores 16-bit orders).
+    _ORDER_SKIP = ORDER_SKIP_MARKER
+    _ORDER_END = ORDER_END_MARKER
 
     def _format_label(self) -> str:
         """The format's name in error messages."""
         return getattr(self, '_FORMAT_NAME', None) or self.file_extension.upper()
+
+    @staticmethod
+    def _check_loop_ints(start, length) -> None:
+        """Raise TypeError unless a loop's start and length are integers (``True`` / ``False`` are not 1 / 0)."""
+        for value in (start, length):
+            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+                raise TypeError(f"Invalid loop ({start!r}, {length!r}): start and length are integers, not "
+                                f"{type(value).__name__}.")
 
     def _check_order_count(self, n_orders: int) -> None:
         """Raise ValueError if the order list would hold ``n_orders`` entries, more than the format stores."""
@@ -1461,7 +1492,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
         n = len(self.patterns)
         raw = getattr(self, 'order_list_raw', None)
-        refs = list(self.pattern_seq) + [v for v in (raw or []) if v < ORDER_SKIP_MARKER]
+        refs = list(self.pattern_seq) + [v for v in (raw or []) if v < self._ORDER_SKIP]
         used = sorted({p for p in refs if 0 <= p < n}) or list(range(min(n, 1)))
         mapping = {old: new for new, old in enumerate(used)}
         if len(used) == n:
@@ -1469,7 +1500,7 @@ class Song(_EffectHelpersMixin, ABC):
         self.patterns = [self.patterns[old] for old in used]
         self.pattern_seq = [mapping.get(p, p) for p in self.pattern_seq]  # missing patterns stay missing
         if raw is not None:
-            self.order_list_raw = [mapping.get(v, v) if v < ORDER_SKIP_MARKER else v for v in raw]
+            self.order_list_raw = [mapping.get(v, v) if v < self._ORDER_SKIP else v for v in raw]
         names = getattr(self, 'pattern_names', None)  # IT pattern names, one per pattern
         if names:
             self.pattern_names = [names[old] if old < len(names) else '' for old in used]
@@ -1638,13 +1669,17 @@ class Song(_EffectHelpersMixin, ABC):
         """Return a function that sets the scaled starting tempo, or note why it cannot be set in ``errors``."""
         tempo = self.initial_tempo or 125
         new = _scaling.scaled(tempo, factor)
-        lo = self._INITIAL_TEMPO_MIN
-        if not lo <= new <= 255:
-            errors.append(f"the starting tempo {tempo} would become {new} (expected {lo}-255)")
+        lo, hi = self._INITIAL_TEMPO_MIN, getattr(self, 'MAX_TEMPO', 255)
+        if not lo <= new <= hi:
+            errors.append(f"the starting tempo {tempo} would become {new} (expected {lo}-{hi})")
             return None
         return lambda: setattr(self, 'initial_tempo', new)
 
     _INITIAL_TEMPO_MIN = 32
+
+    def _tempo_extension_cells(self, pat, channel: int, row: int) -> list:
+        """The cells after a tempo command that extend its value (MPTM's ``#xx``); none in other formats."""
+        return []
 
     def scale_volume(self, factor: float, *, sample=None, instrument=None, channel: int | None = None) -> list[str]:
         """Make one sample, instrument or channel louder or quieter by ``factor`` (0.5: half the volume).
@@ -1726,6 +1761,26 @@ class Song(_EffectHelpersMixin, ABC):
         """Write an effect using canonical coordinate order (sequence, row, channel)."""
         self.set_effect(sequence_idx, channel, row, effect)
 
+    def set_effect2(self, sequence_idx: int, channel: int, row: int, effect: str = '') -> None:
+        """Write the cell's second effect column (``''`` clears it), in formats whose cells have one (ULT, IMF).
+        Does not touch anything else.
+
+        :raises NotImplementedError: The format's cells have one effect column.
+        :raises ValueError: The format cannot store ``effect``.
+        """
+        if 'effect2' not in self._EFFECT_COLUMNS:
+            raise NotImplementedError(f"{self._format_label()} cells have one effect column (use set_effect).")
+        for what, value in (("channel", channel), ("row", row)):
+            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+                raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+        effect = self._canonical_effect(effect)
+        self.get_note_raw(sequence_idx, row, channel).effect2 = effect
+        self._on_mutation()
+
+    def set_effect2_rc(self, sequence_idx: int, row: int, channel: int, effect: str = '') -> None:
+        """Write the second effect column using canonical coordinate order (sequence, row, channel)."""
+        self.set_effect2(sequence_idx, channel, row, effect)
+
     # ------------------------------------------------------------------
     # What a cell can hold. Each format sets these; set_note / set_effect check
     # their arguments with them, so a bad value fails where it is written rather
@@ -1773,6 +1828,8 @@ class Song(_EffectHelpersMixin, ABC):
         raise ValueError(f"Invalid {self.file_extension.upper()} note {period!r}: expected a note from C-{lo} to "
                          f"B-{hi} such as 'C-{(lo + hi + 1) // 2}'{specials}, or '' for none.")
 
+    _EFFECT_COMMANDS_TEXT = ''   # how errors list the effect commands when they are not one range of letters
+
     def _canonical_effect(self, effect: str) -> str:
         """Return an effect as cells store it (``'f06'`` -> ``'F06'``), or raise ValueError if the format cannot store it."""
         if not isinstance(effect, str):
@@ -1789,9 +1846,9 @@ class Song(_EffectHelpersMixin, ABC):
         text = (text[0] if unnamed else text[0].upper()) + text[1:].upper()
         command_ok = text[0] in self._EFFECT_LETTERS or (unnamed and self._UNNAMED_EFFECTS)
         if len(text) != 3 or not command_ok or any(c not in '0123456789ABCDEF' for c in text[1:]):
-            first, last = self._EFFECT_LETTERS[0], self._EFFECT_LETTERS[-1]
+            commands = self._EFFECT_COMMANDS_TEXT or f"{self._EFFECT_LETTERS[0]}-{self._EFFECT_LETTERS[-1]}"
             raise ValueError(f"Invalid {self.file_extension.upper()} effect {effect!r}: expected a command "
-                             f"{first}-{last} and two hex digits, e.g. {self._EFFECT_EXAMPLE!r}, or '' for none.")
+                             f"{commands} and two hex digits, e.g. {self._EFFECT_EXAMPLE!r}, or '' for none.")
         return text
 
     def _check_cell_instrument(self, instrument_idx: int) -> None:
