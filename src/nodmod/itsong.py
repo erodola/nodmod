@@ -29,8 +29,8 @@ _MIDI_CONFIG_SIZE = 4896
 _HISTORY_ENTRY_SIZE = 8
 _PATTERN_NAME_SIZE = 32
 _CHANNEL_NAME_SIZE = 20
-_NOTE_FADE_BYTE = 0xF6  # any value 120-252 means note fade; OpenMPT writes this one
-# Longest sample OpenMPT loads (in sample frames); longer lengths are cut to it. Protects
+_NOTE_FADE_BYTE = 0xF6  # any value 120-252 means note fade; saving writes this one
+# Longest sample loaded (in sample frames); longer lengths are cut to it. Protects
 # against corrupt headers claiming gigabytes of (silent, missing) data.
 _MAX_SAMPLE_LENGTH = 0x10000000
 
@@ -52,7 +52,7 @@ _CVT_BIG_ENDIAN = 0x02
 _CVT_DELTA = 0x04
 _CVT_PTM8TO16 = 0x08
 _CVT_ADPCM = 0xFF
-_CVT_OPL = 0x40          # OpenMPT: the sample is an OPL (FM synth) patch of 12 bytes
+_CVT_OPL = 0x40          # OpenMPT extension: the sample is an OPL (FM synth) patch of 12 bytes
 _OPL_PATCH_SIZE = 12
 
 # (command letter, first raw value, last raw value, value offset) for the volume column.
@@ -124,7 +124,7 @@ def _decompress_it_channel(
 ) -> tuple[array.array, int]:
     """Decode one channel of an IT 2.14 / 2.15 compressed sample.
 
-    Mirrors OpenMPT's ``ITDecompression``: the data is a sequence of blocks,
+    The data is a sequence of blocks,
     each prefixed by its 16-bit compressed size and holding up to 0x8000 bytes
     of decoded audio. Values are variable-width delta codes (twice integrated
     for IT 2.15). Truncated or malformed blocks leave the rest of the block silent.
@@ -248,12 +248,12 @@ class ITSong(InstrumentMemoryMixin, Song):
     Patterns have a variable row count. IT files always have 64 channel slots;
     ``n_channels`` is the number of channels the patterns use. Order entries
     that refer to a pattern that is not stored are kept in ``pattern_seq`` and
-    skipped during traversal (OpenMPT skips them when playing).
+    skipped during traversal, as they are when playing.
 
     Loading and saving are supported, including IT 2.14/2.15 compressed and
     stereo samples (samples are always saved uncompressed). Playback timing
-    follows Impulse Tracker's rules as OpenMPT implements them (see
-    :mod:`nodmod.playback` and :meth:`_timing_setup`); song lengths match OpenMPT's.
+    follows Impulse Tracker's rules (see :mod:`nodmod.playback` and
+    :meth:`_timing_setup`).
     """
 
     _MAX_PATTERNS = 0xFE   # order values 254 and 255 are +++ and ---
@@ -700,7 +700,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.channel_volume[channel] = volume
 
     def set_channel_name(self, channel: int, name: str) -> None:
-        """Name a channel (at most 20 characters; shown by OpenMPT)."""
+        """Name a channel (at most 20 characters; stored in the file's ``CNAM`` block)."""
         self._check_channel(channel)
         if len(name) > 20:
             raise ValueError(f"Channel name {name!r} is longer than 20 characters.")
@@ -1016,8 +1016,8 @@ class ITSong(InstrumentMemoryMixin, Song):
     def get_sample_duration(self, sample_idx: int, period: str | None = "C-5") -> float:
         """Return how long a sample plays, in seconds, at the note ``period``.
 
-        ``C-5`` (also ``None``) plays it at its C5 speed (:meth:`get_sample_rate`), as
-        OpenMPT plays it: a speed of 0 as 8363 Hz, and speeds under 256 Hz at 256 Hz.
+        ``C-5`` (also ``None``) plays it at its C5 speed (:meth:`get_sample_rate`):
+        a speed of 0 plays as 8363 Hz, and speeds under 256 Hz at 256 Hz.
         Other notes are scaled by equal temperament. Loops are not counted.
         Players cap very high pitches, so extreme notes play longer than this.
 
@@ -1606,7 +1606,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         if self.midi_config is not None:
             extras += self.midi_config
         # IT has no channel count field: readers use the highest channel with notes,
-        # or the number of channel names if that is larger (OpenMPT). Empty trailing
+        # or the number of channel names if that is larger. Empty trailing
         # channels are kept by writing a name (possibly empty) for every channel.
         channel_names = list(self.channel_names)
         keep_channel_count = self.n_channels > self._highest_used_channel() + 1
@@ -1696,7 +1696,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         header[0x40:0x80] = bytes(self.channel_panning[:64])   # the header holds 64 channels
         header[0x80:0xC0] = bytes(self.channel_volume[:64])
 
-        body += self._extension_tail(n_ins, pos)   # after the last sample and pattern data, where OpenMPT reads it
+        body += self._extension_tail(n_ins, pos)   # after the last sample and pattern data, where readers look for it
 
         tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
         return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
@@ -1717,7 +1717,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         instruments = self.instruments if self.uses_instruments and self._ignores_unmapped_cells() else []
 
         def parse(effect: str) -> tuple[str, int] | None:
-            # The letter OpenMPT acts on (lowercase: none).
+            # The letter the command plays as (lowercase: none).
             parsed = self._timing_effect(_played_effect_letter(effect) + effect[1:], upper=False)
             return parsed if parsed and parsed[0] in 'ABCST' else None  # the letters that affect timing
 
@@ -1774,9 +1774,8 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         In instrument mode a cell whose instrument maps its note (or, without a
         note, the channel's last note) to no sample is skipped entirely,
-        effects included, unless the instrument sends to a MIDI channel. OpenMPT
-        emulates this (test cases NoMap.it, NoMapEffects.it). The note memory
-        starts at C-0; note off, cut and fade clear it.
+        effects included, unless the instrument sends to a MIDI channel. The
+        note memory starts at C-0; note off, cut and fade clear it.
         """
         if cell.period in ('off', 'cut', 'fade'):
             last_note[channel] = None
@@ -1835,7 +1834,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         # (start, end) of every block read, to detect data nodmod does not understand.
         self._blocks: list[tuple[int, int]] = [(0, offset)]
 
-        # Edit history: only trusted if it ends before the first data block (as OpenMPT does).
+        # Edit history: only trusted if it ends before the first data block (else its count is bogus).
         pointers = [p for p in instrument_offsets + sample_offsets + pattern_offsets if p]
         if self.special & 0x01 and message_offset:
             pointers.append(message_offset)
@@ -1891,10 +1890,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.samples = [self._load_sample(data, ptr, idx, name) for idx, ptr in enumerate(sample_offsets, start=1)]
 
         # Order entries may refer to patterns that are not stored. They stay in pattern_seq
-        # and are skipped during traversal, as OpenMPT skips them when playing.
+        # and are skipped during traversal, as they are when playing.
         decoded = [self._load_pattern_cells(data, ptr, idx) for idx, ptr in enumerate(pattern_offsets)]
         # The channel count is not stored: use the highest channel with notes, or the
-        # number of channel names if that is larger, as OpenMPT does.
+        # number of channel names if that is larger.
         used_channels = max((max(cells, default=-1) + 1 for _, cells in decoded), default=0)
         self._n_channels = max(1, used_channels, min(named_channels, self.MAX_CHANNELS))
         # The grid of each pattern is built when it is first used (see Pattern._from_cells).
@@ -1963,7 +1962,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         if value == 254:
             return 'cut'
         if value == 253:
-            return ''  # OpenMPT treats 253 as "no note" in IT files
+            return ''  # 253 means "no note" in IT files
         return 'fade'
 
     @staticmethod
@@ -1999,7 +1998,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         inst.keyboard = keyboard
 
         if old_format:
-            # IT 1.x layout (converted the way OpenMPT does).
+            # IT 1.x layout, converted to the IT 2.x fields (volume envelope only, coarser fadeout).
             flags, vls, vle, sls, sle = raw[0x11:0x16]
             fadeout, inst.new_note_action, dnc, inst._tracker_version, inst._num_samples = struct.unpack_from(
                 '<HBBHB', raw, 0x18
@@ -2057,7 +2056,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate, smp.vibrato_type = raw[0x4C:0x50]
         if length > _MAX_SAMPLE_LENGTH:
             self.load_warnings.append(
-                f"Sample {sample_idx} claims {length} frames; cut to {_MAX_SAMPLE_LENGTH} as OpenMPT does."
+                f"Sample {sample_idx} claims {length} frames; cut to the maximum of {_MAX_SAMPLE_LENGTH}."
             )
             length = _MAX_SAMPLE_LENGTH
         smp.panning = dfp & 0x7F
@@ -2075,21 +2074,21 @@ class ITSong(InstrumentMemoryMixin, Song):
             smp.sustain_loop_type = Sample.LOOP_PINGPONG if flags & _SMP_BIDI_SUSTAIN else Sample.LOOP_FORWARD
 
         smp.is_16bit = bool(flags & _SMP_16BIT)
-        # Old IT versions left the stereo flag set on mono samples (OpenMPT checks this too).
+        # Old IT versions left the stereo flag set on mono samples: it counts only from IT 2.14.
         smp.is_stereo = bool(flags & _SMP_STEREO) and self.created_with >= 0x214
         typecode = 'h' if smp.is_16bit else 'b'
         smp.waveform = array.array(typecode)
         if not (flags & _SMP_DATA) or length == 0:
             return smp
         if cvt == _CVT_OPL:
-            # An OpenMPT FM instrument: kept as stored, it has no PCM.
+            # An OPL (FM synth) instrument, an OpenMPT extension: kept as stored, it has no PCM.
             smp.opl_patch = bytes(data[data_ptr:data_ptr + _OPL_PATCH_SIZE]).ljust(_OPL_PATCH_SIZE, b'\x00')
             self._blocks.append((data_ptr, min(len(data), data_ptr + _OPL_PATCH_SIZE)))
             return smp
 
         n_channels = 2 if smp.is_stereo else 1
         if flags & _SMP_COMPRESSED:
-            # A compressed frame takes at least one bit per channel (OpenMPT's limit).
+            # A compressed frame takes at least one bit per channel, which bounds the frames the file can hold.
             kept = min(length, max(len(data) - data_ptr, 0) * (8 // n_channels))
         else:
             kept = _frames_to_load(length, len(data) - data_ptr, n_channels * (2 if smp.is_16bit else 1))
@@ -2196,8 +2195,8 @@ class ITSong(InstrumentMemoryMixin, Song):
     def _read_openmpt_extensions(self, data: bytes, data_blocks: list[tuple[int, int]]) -> None:
         """Keep OpenMPT's extension data (``XTPM`` / ``STPM``), which follows the sample and pattern data.
 
-        OpenMPT reads it from the end of the last sample header, sample data or
-        pattern (see ``_openmpt_ext``); nodmod writes it back after the saved
+        It starts at the end of the last sample header, sample data or pattern
+        (see ``_openmpt_ext``); nodmod writes it back after the saved
         file's data. Other bytes there are reported in ``load_warnings``.
         """
         self._openmpt_ext = None

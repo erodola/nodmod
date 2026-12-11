@@ -3,9 +3,9 @@
 The first Amiga trackers (Ultimate Soundtracker and the Soundtrackers that
 followed it) wrote MODs with 15 samples and no format tag, so a file can only
 be recognized by checking that its header makes sense. Their versions also
-gave some effects different meanings. Both are decided here as OpenMPT decides
-them (``Load_stk.cpp``), so nodmod reads these files, and times them, as
-OpenMPT plays them.
+gave some effects different meanings. Both are decided here by heuristics on
+the header, the samples and the effects, so nodmod reads and times these files
+by the rules of the Soundtracker that probably wrote them.
 
 Layout: 20-byte title, 15 sample headers of 30 bytes, song length, a byte that
 Ultimate Soundtracker 1.8 and later read as the tempo (120 = the default),
@@ -18,7 +18,7 @@ HEADER_SIZE = 600
 PATTERN_SIZE = 64 * 4 * 4
 DEFAULT_TEMPO_BYTE = 0x78  # 120: no tempo change (VBlank timing at 125 BPM)
 
-# Versions, oldest first (OpenMPT's STVersions); the index is what the heuristics compare.
+# Versions, oldest first; the index is what the heuristics compare.
 VERSIONS = (
     "Ultimate Soundtracker 1.0-1.21",
     "Ultimate Soundtracker 1.8-2.0",
@@ -37,7 +37,7 @@ _NEAR_PERIODS = frozenset(p + d for p in _PERIODS for d in (-1, 0, 1))  # some f
 
 
 def _bogus(byte: int) -> bool:
-    """A control or 8-bit character (OpenMPT reads names as signed chars)."""
+    """A control or 8-bit character: unlikely in a Soundtracker name, so it counts against the file."""
     return byte != 0 and (byte < 32 or byte >= 128)
 
 
@@ -80,7 +80,12 @@ def sample_header(data: bytes, index: int) -> tuple[bytes, int, int, int, int, i
 
 
 def looks_like_soundtracker(data: bytes) -> bool:
-    """Return True if ``data`` passes OpenMPT's checks for a 15-sample Soundtracker module."""
+    """Return True if ``data`` passes the plausibility checks for a 15-sample Soundtracker module.
+
+    The title and sample names must be mostly text; volumes, sample lengths, the
+    song length, the tempo byte and the pattern numbers must be in range; some
+    sample must be audible; and the first pattern must hold few unlikely cells.
+    """
     if len(data) < HEADER_SIZE + PATTERN_SIZE:
         return False
     invalid_title = sum(_bogus(b) for b in data[:20])
@@ -115,7 +120,7 @@ def pattern_count(data: bytes, total_sample_bytes: int) -> int | None:
     """Number of stored patterns, or None if the file is too short to be a module.
 
     Patterns named only by orders past the song length ("hidden" ones) count
-    unless the first of them looks like sample data, as OpenMPT decides.
+    unless the first of them looks like sample data.
     """
     song_length, orders = data[470], data[472:600]
     n_patterns = max(orders) + 1
@@ -133,14 +138,14 @@ def pattern_count(data: bytes, total_sample_bytes: int) -> int | None:
 
 
 def guess_version(data: bytes, n_patterns: int) -> tuple[int, bool]:
-    """Guess which Soundtracker wrote the file from its samples and effects, as OpenMPT does.
+    """Guess which Soundtracker wrote the file from its samples and effects.
 
     :return: ``(version index into VERSIONS, uses_auto_slides)``. ``uses_auto_slides``:
         ``Exy`` cells are the auto volume slides of later Soundtrackers.
     :raises ValueError: The played patterns hold too much garbage to be a module.
     """
     version = UST1_00
-    disk_names_absent = True  # OpenMPT's hasDiskNames, set False by an "st-xx:" sample name
+    disk_names_absent = True  # no sample name starts with a sample-disk prefix ("st-xx:")
     for index in range(15):
         name, length, _, _, loop_start, _ = sample_header(data, index)
         if name[:3] in (b'st-', b'ST-') and name[5:6] == b':':

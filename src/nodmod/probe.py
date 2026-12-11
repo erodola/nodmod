@@ -100,12 +100,12 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     if ptm_signature and _ptm_header_problem(data) is None:
         return 'ptm'
     if _sfx_signature(data) and _stm_header_problem(data) is not None:
-        return 'sfx'  # SoundFX: a signature at byte 60 or 124 (OpenMPT tries Scream Tracker 2 first)
+        return 'sfx'  # SoundFX: a signature at byte 60 or 124 (a valid Scream Tracker 2 header wins)
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
     if stx_signature and _stx_header_problem(data) is None:
         return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
     if _stm_header_problem(data) is None:
-        return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values (OpenMPT tries it before MOD)
+        return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values (checked before the MOD tag)
     c669 = data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None
     if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]) and not (c669 and _mod_probe_refuses(data)):
         return 'mod'
@@ -162,7 +162,7 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
 
 
 def _sfx_signature(data: bytes) -> bool:
-    """Whether a SoundFX header (``SONG`` at byte 60 or ``SO31`` at 124) is valid, as OpenMPT probes it."""
+    """Whether a SoundFX header (``SONG`` at byte 60 or ``SO31`` at 124) is valid."""
     from .sfxsong import sfx_header_problem
     return (data[60:64] == b'SONG' or data[124:128] == b'SO31') and sfx_header_problem(data) is None
 
@@ -496,7 +496,7 @@ def _imf_header_problem(data: bytes) -> str | None:
 
 
 def _mod_probe_refuses(data: bytes) -> bool:
-    """True if OpenMPT's MOD probe refuses the file despite its tag: too many implausible bytes in the 31 sample
+    """True if the file is not a plausible MOD despite its tag: too many implausible bytes in the 31 sample
     headers (volume above 64, finetune above 15, loop start past the sample), more than 40 (1 for Inconexia's
     ``M\\0\\0\\0`` / ``8\\0\\0\\0`` tags)."""
     score = 0

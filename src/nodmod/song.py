@@ -87,25 +87,26 @@ def _rebuild_order_list(raw: list[int], seq: list[int], skip: int = ORDER_SKIP_M
     return out + tail
 
 
-_OPENMPT_UNCUT_FRAMES = 0x40000
+# Samples up to this many frames keep their stored length even when the file ends early.
+_MAX_TRUNCATED_SAMPLE_FRAMES = 0x40000
 
 
 def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int) -> int:
-    """How many of a sample's ``frames`` OpenMPT loads when ``bytes_left`` bytes of the file follow its start.
+    """How many of a sample's ``frames`` are loaded when ``bytes_left`` bytes of the file follow its start.
 
     Samples of up to 0x40000 frames keep their length, and a part past the end
     of the file is silent (ProTracker modules rely on this). Longer ones keep
     only the frames the file holds, so that a damaged length cannot claim
-    gigabytes (OpenMPT's ``SampleIO::ReadSample``).
+    gigabytes.
     """
-    if frames <= _OPENMPT_UNCUT_FRAMES:
+    if frames <= _MAX_TRUNCATED_SAMPLE_FRAMES:
         return frames
     return min(frames, -(-max(bytes_left, 0) // bytes_per_frame))
 
 
 def _cut_sample_text(what: str, frames: int, kept: int) -> str:
     return (f"{what} claims {frames} frames, but the file ends after {kept}; "
-            "only those are loaded, as OpenMPT does.")
+            "only those are loaded.")
 
 
 class _InvalidNote(ValueError, KeyError):
@@ -161,7 +162,7 @@ class Song(_EffectHelpersMixin, ABC):
     # effect helpers refuse to replace them with a different command. Entries
     # are command letters or two-character prefixes (``E6`` = ``E6x``).
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E0', 'E6', 'EE'})  # MOD
-    # The cell attributes holding effects: ULT cells have a second effect column, ``effect2``.
+    # The cell attributes holding effects: ULT and IMF cells have a second effect column, ``effect2``.
     _EFFECT_COLUMNS: tuple[str, ...] = ('effect',)
     _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
 
@@ -433,7 +434,7 @@ class Song(_EffectHelpersMixin, ABC):
         commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``, and what
         it does: ``name`` (as in ``EFFECT_CODES``, e.g. ``'vibrato'``) and ``value``.
         Effects the format cannot store have ``None`` fields. In formats with
-        two effect columns (ULT), a cell gives one snapshot per column, the
+        two effect columns (ULT, IMF), a cell gives one snapshot per column, the
         second with ``column='effect2'``.
         """
         columns = self._EFFECT_COLUMNS
@@ -635,7 +636,7 @@ class Song(_EffectHelpersMixin, ABC):
         :return: The duration of a single tick in seconds.
         """
 
-        return 2.5 / bpm  # See the 'Classic' tempo mode at https://wiki.openmpt.org/Manual:_Song_Properties
+        return 2.5 / bpm  # the classic tracker rule: 125 BPM is 50 ticks per second (the Amiga's VBlank rate)
 
     def _read_module(self, fname: str) -> bytes:
         """The bytes of the file to load: those :func:`load_song` already read, or the file's (#92)."""
@@ -774,9 +775,9 @@ class Song(_EffectHelpersMixin, ABC):
             print("done.")
 
     # S3M/IT tempo slides (T0x/T1x) change the tempo tick by tick, as in real
-    # playback. OpenMPT's *reported* song length instead charges every tick of a
-    # row at the tempo reached at the end of the row; False reproduces that
-    # estimate (used by the corpus checks against ``openmpt123 --info``).
+    # playback. The song length ``openmpt123 --info`` reports instead charges
+    # every tick of a row at the tempo reached at the end of the row; False
+    # reproduces that estimate (used by the corpus checks against it).
     _SLIDE_TEMPO_PER_TICK = True
 
     def _timing_setup(self) -> TimingSetup:
@@ -823,8 +824,8 @@ class Song(_EffectHelpersMixin, ABC):
         """Yield the rows that play, in order, with source coordinates and timing.
 
         Follows the order list, jumps, breaks, pattern loops and row delays the
-        way the format's tracker does (as emulated by OpenMPT; see
-        :mod:`nodmod.playback`), and stops where the song starts repeating.
+        way the format's tracker does (see :mod:`nodmod.playback`), and stops
+        where the song starts repeating.
         ``speed`` and ``tempo`` are the values at the start of each row.
         ``profile`` and ``exact`` are accepted for compatibility and ignored.
 

@@ -1,4 +1,4 @@
-"""DigiBooster 1.x modules (``.digi``): load, edit, save, and time them as OpenMPT plays them.
+"""DigiBooster 1.x modules (``.digi``): load, edit, save, and time them.
 
 DigiBooster (Amiga, 1995) writes ProTracker-style modules with 1-8 channels, 31
 8-bit samples of up to 4 GB and up to 256 patterns of 64 rows, optionally packed.
@@ -7,9 +7,9 @@ MOD's format tag, Soundtracker support and restart position are MOD's own). What
 
 - ``E3x`` plays the sample backwards (``E30`` stops at its start), ``E40`` stops
   the sample, ``E8x`` sets the high byte of the next ``9xx`` sample offset, and
-  ``8xx`` (DigiBooster's "robot" effect) does nothing in OpenMPT.
+  ``8xx`` (DigiBooster's "robot" effect) is not played.
 - ProTracker's break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks do not
-  apply: OpenMPT keeps them for MOD files.
+  apply: they belong to MOD files only.
 - There is no restart position; the song restarts at order 0.
 - ``pack_patterns`` decides whether saving packs patterns (DigiBooster's own choice is kept).
 """
@@ -34,7 +34,7 @@ _ROWS = 64
 
 
 def digi_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a DigiBooster 1.x module OpenMPT loads, or None if it is one."""
+    """Why ``data`` is not a valid DigiBooster 1.x module, or None if it is one."""
     if data[:4] == b'DBM0':
         return "it is a DigiBooster Pro (DBM) module, which nodmod does not support"
     if len(data) < _HEADER_SIZE:
@@ -113,7 +113,7 @@ class DIGISong(_ProTrackerSong):
     # Timing --------------------------------------------------------------------
 
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
-        """Describe the song for the playback simulation, as OpenMPT plays DigiBooster files.
+        """Describe the song for the playback simulation (DigiBooster rules).
 
         ProTracker's rules without its MOD-only quirks (break on a delayed row,
         ``Bxx`` after ``Dxx``); orders naming a pattern the file does not store are skipped.

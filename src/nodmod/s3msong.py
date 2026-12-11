@@ -107,7 +107,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         skip those orders, so a placeholder counts as unstored (skipped by
         playback, not saved) until something is written into it, or until a
         pattern is stored after it: the file then has to store it too, and
-        players play it as an empty 64-row pattern (as OpenMPT does).
+        players play it as an empty 64-row pattern.
         """
         count = len(self.patterns)
         while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
@@ -427,7 +427,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     _RATE_NOTE = 'C-4'   # the note get_sample_rate() refers to (STM/STX: C-2, 669: C-5)
 
     def _played_rate(self, smp: S3MSample, sample_idx: int) -> int:
-        """The rate the reference note plays a sample at, as OpenMPT plays S3M (and STX):
+        """The rate the reference note plays a sample at in S3M (and STX):
         a rate of 0 as 8363 Hz, and rates under 1024 Hz at 1024 Hz."""
         rate = self._stored_rate(smp, sample_idx)
         return 8363 if rate == 0 else max(rate, 1024)
@@ -443,7 +443,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
         The default is the note :meth:`get_sample_rate` refers to (``C-4`` in S3M,
         ``C-2`` in STM and STX, ``C-5`` in 669), which plays the sample at that
-        rate as OpenMPT plays it: a rate of 0 as 8363 Hz, and in S3M and STX rates
+        rate: a rate of 0 plays as 8363 Hz, and in S3M and STX rates
         under 1024 Hz at 1024 Hz (669 always plays at 8363 Hz). Other notes are
         scaled by equal temperament. Loops are not counted. Players cap very high
         pitches, so extreme notes play longer than this.
@@ -455,7 +455,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return self._sample_seconds(smp, f"Sample {sample_idx}", self._played_rate(smp, sample_idx),
                                     period, self._RATE_NOTE)
 
-    # Loops: a loop is on when its length is above 0. S3M and STX players (OpenMPT) do not play
+    # Loops: a loop is on when its length is above 0. S3M and STX players do not play
     # a loop that ends before frame 2, and play one starting past the end of the sample on its
     # last frame; STM and 669 play the first, and save the second as no loop.
     _S3M_LOOP_RULES = True
@@ -553,9 +553,9 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         if note_value == 254:
             return 'off'
         if note_value >= 0xF0:
-            return ''  # other values from 0xF0 up mean no note (OpenMPT)
+            return ''  # other values from 0xF0 up mean no note
         # Octave in the high nibble, semitone in the low one. Semitones 12-15 carry
-        # into the next octave, as OpenMPT reads them; the top is B-9.
+        # into the next octave; the top is B-9.
         index = min((note_value >> 4) * 12 + (note_value & 0x0F), 119)
         return f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"
 
@@ -787,7 +787,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         command, value = Song._letter_effect(note_or_effect)
         return value if command == 'A' and value else None
 
-    # Tracker IDs in the high nibble of the "created with" field (as OpenMPT reads them).
+    # Tracker IDs in the high nibble of the "created with" field.
     _TRACKERS = {1: "Scream Tracker", 2: "Imago Orpheus", 3: "Impulse Tracker", 4: "Schism Tracker",
                  5: "OpenMPT", 6: "BeRoTracker", 7: "CreamTracker"}
 
@@ -1177,7 +1177,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
     def _tracker_rules(self) -> tuple[bool, bool]:
         """Return ``(made_with_st3, st3_channel_rules)`` from the header fields.
 
-        Follows OpenMPT's fingerprinting of the program that saved the file.
+        The program that saved the file is told apart by its header fingerprint.
         ``st3_channel_rules`` is False for files from Impulse Tracker, Schism
         Tracker, Imago Orpheus and ModPlug Tracker, which play the effects of
         disabled channels; Scream Tracker 3 (and the others) ignore them.
@@ -1215,7 +1215,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         parsed_effects: dict[str, tuple[str, int] | None] = {}
 
         def parse(effect: str) -> tuple[str, int] | None:
-            # The letter OpenMPT acts on: commands past Z act as `command | 0x40` (lowercase: none).
+            # The letter the command plays as: commands past Z act as `command | 0x40` (lowercase: none).
             parsed = self._timing_effect(_played_effect_letter(effect) + effect[1:], upper=False)
             return parsed if parsed and parsed[0] in 'ABCST' else None  # the letters that affect timing
 
@@ -1370,7 +1370,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
                 )
             # The pattern starts with its packed length, which trackers write
             # inconsistently (with or without the two length bytes, or wrong).
-            # Like Scream Tracker and OpenMPT, ignore it and read until 64 rows end.
+            # Like Scream Tracker, ignore it and read until 64 rows end.
             # Only the stored cells are decoded; the grid is built when first used (see Pattern._from_cells).
             cells: dict[int, dict[int, S3MNote]] = {}
             self._decode_pattern_data(cells, memoryview(data)[pat_offset + 2:])  # no copy

@@ -1,4 +1,4 @@
-"""Scream Tracker Music Interface Kit (STX) modules: load, edit, save, and time them as OpenMPT plays them.
+"""Scream Tracker Music Interface Kit (STX) modules: load, edit, save, and time them.
 
 STX is Scream Tracker 2 music in Scream Tracker 3's file layout, written by
 STM2STX for the Music Interface Kit: 4 channels, up to 64 patterns of 64 rows,
@@ -31,7 +31,12 @@ _MAX_PATTERN_BYTES = 0x840
 
 
 def stx_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not an STX module OpenMPT loads, or None if it is one (OpenMPT's checks)."""
+    """Why ``data`` is not a valid STX module, or None if it is one.
+
+    Checks the ``SCRM`` signature, the pattern size, the global volume, the
+    pattern, sample and order counts, the header's fixed fields, the tracker
+    name and that the file holds its tables.
+    """
     if len(data) < _HEADER_SIZE or data[60:64] != b'SCRM':
         return "it has no SCRM signature at byte 60"
     (pattern_size, unknown1, pat_table, smp_table, chn_table, unknown2, global_volume, _, unknown3,
@@ -59,14 +64,14 @@ def _paragraphs(n_bytes: int) -> int:
 
 
 def _read_u16(data: bytes, pos: int) -> int:
-    """A little-endian word, or 0 past the end of the data (as OpenMPT's FileReader reads)."""
+    """A little-endian word, or 0 past the end of the data (a cut file reads as zeros)."""
     return struct.unpack_from('<H', data, pos)[0] if pos + 2 <= len(data) else 0
 
 class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
     """A Scream Tracker Music Interface Kit module (``.stx``). See the module docstring."""
 
     _FORMAT_NAME = 'STX'   # in error messages
-    _played_rate = _ScreamTrackerSong._played_rate   # OpenMPT plays STX rates as S3M ones (1024 Hz floor)
+    _played_rate = _ScreamTrackerSong._played_rate   # STX rates play as S3M ones (1024 Hz floor)
     _S3M_LOOP_RULES = True                 # and STX loops as S3M ones
 
     MAX_SAMPLES = 96
@@ -141,7 +146,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
 
         self._pattern_format = 1
         for p_idx, ptr in enumerate(pattern_ptrs):
-            if ptr << 4 > len(data):      # OpenMPT refuses such files too
+            if ptr << 4 > len(data):      # a pattern past the end: not a usable file
                 raise NotImplementedError(f"Not an STX module: pattern {p_idx} starts past the end of the file.")
         if pattern_ptrs and self._pattern_size_raw != _NEW_PATTERN_SIZE:
             if _read_u16(data, pattern_ptrs[0] << 4) == self._pattern_size_raw:
@@ -184,7 +189,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
         return cell.period, cell.instrument_idx, cell.volume, cell.effect
 
     def _read_stx_pattern(self, data: bytes, start: int, pat: Pattern, p_idx: int) -> None:
-        """Decode one packed pattern as OpenMPT reads it (channels past 3 are ignored)."""
+        """Decode one packed pattern (channels past 3 are ignored)."""
         pos = start
         if self._pattern_format == 0:
             if _read_u16(data, pos) > _MAX_PATTERN_BYTES:
@@ -222,7 +227,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             if info & 0x80:
                 command, param = data[pos:pos + 2]
                 pos += 2
-                command &= 0x0F                   # OpenMPT reads the low four bits
+                command &= 0x0F                   # only the low four bits name the command
                 cell.effect = f"{self._EFFECT_LETTERS[command - 1]}{param:02X}" if command else ''
         pat._stx_raw = (bytes(data[start:pos]),
                         tuple(self._cell_key(c) for column in pat.data for c in column))

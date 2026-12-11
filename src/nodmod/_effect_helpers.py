@@ -41,7 +41,7 @@ _EFFECT_HELPER_ARGS = """
           the right (then to the left) whose effect column is free. Only for
           global effects, which work from any channel; others raise ``ValueError``.
         - ``'second_column'``: write it into the cell's second effect column
-          (``effect2``; ULT) when that one is free, else ``ValueError``.
+          (``effect2``; ULT and IMF) when that one is free, else ``ValueError``.
 
         The helpers return the channel written to, or ``None`` when the effect
         went into the volume column.
@@ -658,7 +658,7 @@ class _EffectHelpersMixin:
         """Turn reverb on or off for the channel (S3M/IT ``S99``/``S98``).
 
         This is a ModPlug extension: it only has an audible effect in players
-        with a reverb processor enabled, such as OpenMPT with reverb switched on.
+        that have a reverb processor and have it switched on.
         """
         return self._write_named_effect(sequence_idx, channel, row, 'reverb', 9 if on else 8, if_occupied=if_occupied)
 

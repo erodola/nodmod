@@ -34,7 +34,7 @@ def _unnamed_effect_command(char: str) -> int | None:
 def _played_effect_letter(effect: str) -> str:
     """Return the command letter S3M/IT players act on for ``effect`` (upper case).
 
-    OpenMPT reads an S3M/IT command byte ``c`` as the character ``c | 0x40``,
+    An S3M/IT command byte ``c`` plays as the character ``c | 0x40``,
     so a command past Z such as 0x42 plays as ``B``; commands that do not land
     on an uppercase letter do nothing.
     """
@@ -149,7 +149,7 @@ _EFFECT_COMMANDS = {
     'xm': '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     's3m': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     'it': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-    'mptm': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*',  # IT's, then OpenMPT's own: #, \\, :, + and *
+    'mptm': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*',  # IT's, then MPTM's own: #, \\, :, + and *
     'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
     'mtm': '0123456789ABCDEF',
     '669': 'ABCDEFGHIJKLMNOP',  # I-P are stored but do nothing; the parameter is one hex digit
@@ -453,7 +453,7 @@ _PTM_CODES: dict[str, str] = {
     'fine_vibrato': 'I{:02X}',
 }
 
-# Farandole Composer: a command and one hex digit (written X0Y). OpenMPT plays 1x / 2x as fine
+# Farandole Composer: a command and one hex digit (written X0Y). 1x / 2x play as fine
 # pitch slides (in Hz), Bx as panning and Fx as the speed; the others are named in _EXTRA_NAMES.
 _FAR_CODES: dict[str, str] = {
     'fine_portamento_up': '10{:X}',
@@ -463,7 +463,7 @@ _FAR_CODES: dict[str, str] = {
 }
 
 # Soundtracker Pro II: a command byte and a parameter byte. The helpers write the commands that
-# OpenMPT plays as ProTracker's; STP's own (auto slides, loop sequences, ...) are named in _EXTRA_NAMES.
+# play as ProTracker's; STP's own (auto slides, loop sequences, ...) are named in _EXTRA_NAMES.
 _STP_CODES: dict[str, str] = {
     'arpeggio': '00{:02X}',
     'portamento_up': '01{:02X}',
@@ -486,7 +486,7 @@ _STP_CODES: dict[str, str] = {
     'tempo': '4F{:02X}',                  # 32-255
 }
 
-# UltraTracker: ProTracker's letters, as OpenMPT plays them. ``Fxx`` sets the speed up to ``F2F``
+# UltraTracker: ProTracker's letters. ``Fxx`` sets the speed up to ``F2F``
 # and the tempo from ``F30``; ``Bxx`` is panning, ``Cxx`` a volume of 0-255; ``9xx`` starts the
 # sample at ``xx * 1024``. ``0xy`` plays from version 3 (UltraTracker 1.5), ``7xy`` and ``E8x``
 # from version 4 (1.6).
@@ -671,7 +671,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         if arg >= 0x80:
             return None, None
     if key == 'digi' and raw == 'E40':
-        return 'stop_sample', 0                   # DigiBooster: stop playing the sample (OpenMPT: a note cut)
+        return 'stop_sample', 0                   # DigiBooster: stop playing the sample (plays as a note cut)
     if key == 'sfx' and cmd == '2' and (arg == 0 or (x and y)):
         return None, None                         # 200 does nothing; 2xy plays as 2x0 (unnamed: x and y would not write back)
     if key == 'okt' and cmd == 'S' and arg >= 0x20:

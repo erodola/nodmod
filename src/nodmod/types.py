@@ -196,7 +196,7 @@ class ITNote(Note):
     ``'cut'`` (note cut) and ``'fade'`` (note fade).
 
     The volume column uses ``vol_cmd``/``vol_val`` like :class:`XMNote`, with the
-    IT command letters (as shown by OpenMPT):
+    usual one-letter names of the IT volume commands:
 
         'v' - Set volume (0-64)
         'p' - Set panning (0-64)
@@ -626,7 +626,7 @@ class ITSample(Sample):
         self.is_16bit = False
         self.is_stereo = False
         self.waveform_right: array.array | None = None
-        # An OpenMPT FM (OPL) instrument: its 12-byte patch, kept as stored (it has no PCM); None for PCM samples.
+        # An FM (OPL) instrument, an OpenMPT extension: its 12-byte patch, kept as stored (it has no PCM); None for PCM samples.
         # Setting PCM data (set_sample_pcm, replace_sample with audio) clears it.
         self.opl_patch: bytes | None = None
         # How the sample was stored in the loaded file (informational).

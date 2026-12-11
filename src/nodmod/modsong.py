@@ -25,7 +25,7 @@ _UNPARSED = object()  # cache-miss marker
 _PAL_CLOCK = 7093789.2  # Hz, classic Amiga PAL clock used by ProTracker-style MOD timing and period math.
 _NTSC_SR = 8287  # Hz, reference C-5 playback rate from the standard MOD period table.
 
-# OpenMPT period table for Tuning 0, Normal
+# Amiga period table at finetune 0, C-2 to B-8 (ProTracker's three octaves, periods 856-113, are C-4 to B-6)
 _PERIOD_TABLE = {
     3424: 'C-2', 3232: 'C#2', 3048: 'D-2', 2880: 'D#2', 2712: 'E-2', 2560: 'F-2', 2416: 'F#2', 2280: 'G-2',
     2152: 'G#2', 2032: 'A-2', 1920: 'A#2', 1812: 'B-2',
@@ -605,8 +605,8 @@ class MODSong(_ProTrackerSong):
         super().__init__()
         self._restart_position_raw = 127
         self._magic = "M.K."  # format tag read from the file; decides the old-timing heuristic
-        # 15-sample Soundtracker modules (no tag): the version OpenMPT's heuristics
-        # guess, and whether Exy cells are auto volume slides. None for 31-sample MODs.
+        # 15-sample Soundtracker modules (no tag): the version the heuristics in
+        # nodmod.soundtracker guess, and whether Exy cells are auto volume slides. None for 31-sample MODs.
         self._stk_version: int | None = None
         self._stk_auto_slides = False
         self._stk_order_tail = b''  # orders past the song length, kept for saving
@@ -637,8 +637,8 @@ class MODSong(_ProTrackerSong):
         """Append empty channels to every pattern (up to 32).
 
         A song with other than 4 channels is saved with the tag that names its
-        count (``6CHN``, ``8CHN``, ``16CH``, ...): FastTracker 2 and OpenMPT play
-        those, ProTracker only plays 4-channel modules.
+        count (``6CHN``, ``8CHN``, ``16CH``, ...): FastTracker 2 and most modern
+        players play those, ProTracker only plays 4-channel modules.
         """
         if count > 0:
             self._refuse_soundtracker("add_channel")
@@ -714,7 +714,7 @@ class MODSong(_ProTrackerSong):
         return self._played_restart()
 
     def _played_restart(self) -> int:
-        """The order playback restarts at, as OpenMPT reads the header byte."""
+        """The order playback restarts at, from the header byte (0 when it is out of range or not a restart position)."""
         if self._stk_version is not None:
             return 0  # Soundtracker's byte is a tempo
         restart = self._restart_position_raw
@@ -829,8 +829,8 @@ class MODSong(_ProTrackerSong):
             for p in range(song_length):
                 self.pattern_seq[p] = orders[p]
 
-            # The file stores patterns 0 to the highest one the order table names. Like
-            # OpenMPT, count all 128 entries (entries past the song length can name
+            # The file stores patterns 0 to the highest one the order table names.
+            # Count all 128 entries (entries past the song length can name
             # "hidden" patterns), unless the file size fits only the patterns the song uses.
             used_patterns = max(self.pattern_seq, default=0) + 1
             listed_patterns = max((x for x in orders if x < 128), default=0) + 1
@@ -895,7 +895,7 @@ class MODSong(_ProTrackerSong):
 
                 self.samples[i] = smp
 
-            # Data after the last sample (some files have a few stray bytes) is ignored, as in OpenMPT.
+            # Data after the last sample (some files have a few stray bytes) is ignored.
 
             # ----------------------------
             # Load pattern data
@@ -925,7 +925,7 @@ class MODSong(_ProTrackerSong):
             if any(b & 0xE0 for b in region[0::4]):
                 self.load_warnings.append(
                     "Some cells set the unused top bits of the sample number (damaged data?); "
-                    "they are ignored, as OpenMPT does, and not saved.")
+                    "no tracker reads them, so they are ignored and not saved.")
 
         if metadata_from_filename:
             self.artist, self.songname = Song.artist_songname_from_filename(fname)
@@ -999,7 +999,7 @@ class MODSong(_ProTrackerSong):
 
     @property
     def soundtracker_version(self) -> str | None:
-        """For a 15-sample module, the Soundtracker version that probably wrote it (as OpenMPT guesses), else None.
+        """For a 15-sample module, the Soundtracker version that probably wrote it (guessed from its samples and effects), else None.
 
         The version decides what some effects mean (see ``nodmod.soundtracker.played_effect``):
         Ultimate Soundtracker knows only ``1xy`` arpeggio and ``2xy`` pitch bend, and later
@@ -1040,7 +1040,7 @@ class MODSong(_ProTrackerSong):
                         effect = _stk.played_effect(note.effect, self._stk_version, self._stk_auto_slides)
                         note.effect = '' if effect in ('F00',) else effect
         for smp in self.samples:
-            smp.finetune = 0  # Soundtracker has no finetune; OpenMPT ignores the byte
+            smp.finetune = 0  # Soundtracker has no finetune: the byte does not play
             if smp.repeat_len > 2 and 0 < smp.repeat_point < len(smp.waveform):
                 smp.waveform = smp.waveform[smp.repeat_point:]
                 smp.repeat_point = 0
@@ -1261,7 +1261,7 @@ class MODSong(_ProTrackerSong):
         continues at the restart position when the file sets a usable one.
 
         :param vblank: Time ``Fxx`` >= 0x20 as speed (old Amiga VBlank timing)
-            rather than tempo. None decides as OpenMPT does: see
+            rather than tempo. None guesses from the module: see
             :meth:`_uses_vblank_timing`.
         """
         if vblank is None:
@@ -1282,7 +1282,7 @@ class MODSong(_ProTrackerSong):
                 return None
             command, param = parsed
             if startrekker and command == 'E':
-                return None  # StarTrekker has no Exy commands (OpenMPT ignores its macros)
+                return None  # StarTrekker has no Exy commands (its Exy are synth macros, which do not play)
             if startrekker and command == 'F':
                 param = min(param, 0x1F)  # StarTrekker caps the speed at 31
             if noisetracker and command == 'D':
@@ -1307,13 +1307,13 @@ class MODSong(_ProTrackerSong):
         return TimingSetup(family='mod', orders=list(self.pattern_seq), patterns=self.patterns,
                            commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=tempo, restart=restart, vblank=vblank)
 
-    # Tags whose trackers had VBlank timing only (OpenMPT plays every Fxx as a speed).
+    # Tags whose trackers had VBlank timing only (every Fxx plays as a speed).
     _NOISETRACKER_TAGS = frozenset({'N.T.', 'M&K!', 'FEST'})
 
     _STARTREKKER_TAGS = frozenset({'FLT4', 'FLT8', 'EXO4', 'EXO8'})
 
     def _is_noisetracker(self) -> bool:
-        """Whether the module plays by NoiseTracker's rules (``Dxx`` breaks to row 0), as OpenMPT decides.
+        """Whether the module plays by NoiseTracker's rules (``Dxx`` breaks to row 0).
 
         True for NoiseTracker's tags, and for an ``M.K.`` module that uses only
         what NoiseTracker could write: notes in the Amiga range, no ``7xx``-``9xx``,
@@ -1346,7 +1346,7 @@ class MODSong(_ProTrackerSong):
         return True
 
     def _uses_vblank_timing(self) -> bool:
-        """Guess whether the module was written for VBlank timing, as OpenMPT does.
+        """Guess whether the module was written for VBlank timing.
 
         Old Amiga players had no tempo: every ``Fxx`` set the speed. A
         ProTracker module (``M.K.`` / ``M!K!``) is played that way when it has
@@ -1404,7 +1404,7 @@ class MODSong(_ProTrackerSong):
         :return: The sample number.
         """
         # Bit 4 of the first byte and the high nibble of the third (0-31). The first byte's
-        # top 3 bits are read by no tracker (OpenMPT ignores them too); only damaged files set them.
+        # top 3 bits are read by no tracker; only damaged files set them.
         return (note[0] & 0x10) | (note[2] >> 4)
 
     @staticmethod
@@ -1431,7 +1431,7 @@ class MODSong(_ProTrackerSong):
             return ""
         if period_raw in MODSong.PERIOD_TABLE:
             return MODSong.PERIOD_TABLE[period_raw]
-        # A period not in the table plays as the nearest note, as OpenMPT reads it
+        # A period not in the table plays as the nearest note
         # (a tie goes to the higher note). Saving writes that note's period.
         periods = MODSong._SORTED_PERIODS  # high to low
         for i, table_period in enumerate(periods):
