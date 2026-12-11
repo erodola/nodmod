@@ -2,8 +2,8 @@
 
 UltraTracker (1993-1995, PC, for the Gravis UltraSound) has 1-32 channels, up
 to 255 samples (8- or 16-bit, with forward or ping-pong loops) and up to 256
-patterns of 64 rows. ``ULTSong`` shares S3M's samples (with rates) and its
-editing API; what differs:
+patterns of 64 rows (orders name patterns 0-253). ``ULTSong`` shares S3M's
+samples (with rates) and its editing API; what differs:
 
 - Each cell has two effect columns: ``effect`` and ``effect2``, both in
   ProTracker's letters (``F06``, ``A0F``). :meth:`ULTSong.set_effect2` and
@@ -33,9 +33,11 @@ from __future__ import annotations
 import array
 import copy
 import functools
+import numbers
 import struct
 import sys
 
+from . import _wav
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong
@@ -82,6 +84,21 @@ def ult_header_problem(data: bytes) -> str | None:
     if n_channels > 32:
         return f"{n_channels} channels (nodmod: 1-32)"
     return None
+
+
+def _f_value(text: str) -> int | None:
+    """The parameter of an ``Fxx`` effect, or None for another effect."""
+    if len(text) == 3 and text[0] == 'F' and all(c in _HEX for c in text[1:]):
+        return int(text[1:], 16)
+    return None
+
+
+def _f_kind(text: str) -> str | None:
+    """``'speed'`` for ``F00``-``F2F`` (``F00``: speed 6 and tempo 125), ``'tempo'`` for ``F30``-``FFF``, else None."""
+    value = _f_value(text)
+    if value is None:
+        return None
+    return 'speed' if value < 0x30 else 'tempo'
 
 
 def _note_name(value: int) -> str:
@@ -406,7 +423,7 @@ class ULTSong(_ScreamTrackerSong):
     MAX_SAMPLES = 255
     MAX_PATTERNS = 256
     MAX_ORDERS = 256
-    _MAX_PATTERNS = MAX_PATTERNS
+    _MAX_PATTERNS = 0xFE    # patterns orders can name (0-253; 254 skips an order, 255 ends the list)
     _MAX_ORDERS = MAX_ORDERS
     _MAX_SAMPLE_NAME = 32
     _MAX_SAMPLE_RATE = 0xFFFF
@@ -493,6 +510,9 @@ class ULTSong(_ScreamTrackerSong):
         for pat in self.patterns:
             pat.data.pop(channel)
             pat.n_channels -= 1
+            tracks = getattr(pat, '_ult_tracks', None)
+            if tracks is not None and channel < len(tracks):
+                del tracks[channel]   # the stored tracks follow their channels
         self._n_channels -= 1
         del self.channel_panning[channel]
         self.channel_panning.append(0)
@@ -513,6 +533,11 @@ class ULTSong(_ScreamTrackerSong):
             self.remove_channel(self.n_channels - 1)
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        for pat in self.patterns:     # the stored tracks follow their channels
+            tracks = getattr(pat, '_ult_tracks', None)
+            if tracks is not None:
+                tracks.extend([None] * (max(ch1, ch2) + 1 - len(tracks)))
+                tracks[ch1], tracks[ch2] = tracks[ch2], tracks[ch1]
         if self.version < 3:
             return   # these files pan channels by position
         pan = self.channel_panning
@@ -523,6 +548,7 @@ class ULTSong(_ScreamTrackerSong):
 
         Version 1 and 2 files store no panning (channels pan left and right in turn).
         """
+        self._check_int_index("channel", channel)
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
         self._check_range("panning", panning, 0, 255)
@@ -532,6 +558,7 @@ class ULTSong(_ScreamTrackerSong):
 
     def get_default_channel_panning(self, channel: int) -> int:
         """A channel's starting panning, 0-255, as OpenMPT plays it."""
+        self._check_int_index("channel", channel)
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
         if self.version < 3:
@@ -543,7 +570,14 @@ class ULTSong(_ScreamTrackerSong):
     def _new_pattern(self) -> Pattern:
         return Pattern._from_cells(self.ROWS, self.n_channels, ULTNote, {})
 
+    @staticmethod
+    def _check_int_index(what: str, value) -> None:
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+
     def _cell(self, sequence_idx: int, channel: int, row: int) -> ULTNote:
+        self._check_int_index("channel", channel)
+        self._check_int_index("row", row)
         pat = self._get_sequence_pattern(sequence_idx)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
@@ -597,11 +631,11 @@ class ULTSong(_ScreamTrackerSong):
         self._on_mutation()
 
     def _global_effect_kind(self, effect) -> str:
-        kind = super()._global_effect_kind(effect)
-        if kind == 'F':
-            text = self._effect_text(effect)
-            return 'F:speed' if int(text[1:], 16) < 0x30 else 'F:tempo'
-        return kind
+        """``Fxx`` is ``'F:speed'`` up to ``F2F`` and ``'F:tempo'`` from ``F30``; ``F00`` (both) is ``'F'``."""
+        value = _f_value(self._effect_text(effect).strip().upper())
+        if value is not None:
+            return 'F' if value == 0 else 'F:speed' if value < 0x30 else 'F:tempo'
+        return super()._global_effect_kind(effect)
 
     @staticmethod
     def get_bpm(note_or_effect) -> int | None:
@@ -648,14 +682,90 @@ class ULTSong(_ScreamTrackerSong):
 
     # Speed and tempo ---------------------------------------------------------------
     # ULT files store no starting speed or tempo: a song starts at speed 6, tempo 125,
-    # and ``Fxx`` effects on its first row set others (as in MOD).
+    # and ``Fxx`` effects on its first row set others (as in MOD, but ``F20``-``F2F``
+    # set the speed too, and a cell has two effect columns).
 
     default_speed = _ProTrackerSong.default_speed
     default_tempo = _ProTrackerSong.default_tempo
-    set_default_speed = _ProTrackerSong.set_default_speed
-    set_default_tempo = _ProTrackerSong.set_default_tempo
-    _set_first_row_f = _ProTrackerSong._set_first_row_f
-    _scaled_initial_tempo = _ProTrackerSong._scaled_initial_tempo
+
+    def set_default_speed(self, speed: int) -> None:
+        """Make the song start at ``speed`` ticks per row (1-47) with an ``Fxx`` on its first row.
+
+        See :meth:`set_default_tempo`; an ``F00`` there (speed 6 and tempo 125) counts as a speed.
+        """
+        self._set_first_row_f(speed, 1, self._MAX_SPEED, "speed")
+
+    def set_default_tempo(self, bpm: int) -> None:
+        """Make the song start at ``bpm`` (48-255) with an ``Fxx`` on its first row.
+
+        The file stores no starting speed or tempo, so this writes the effect on
+        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
+        the tempo there (in either effect column), or uses the first channel whose
+        two effect columns are empty. That pattern sets the tempo again each time
+        it is played.
+
+        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds an effect.
+        """
+        self._set_first_row_f(bpm, self._MIN_TEMPO_COMMAND, 255, "tempo")
+
+    def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+            raise ValueError(f"Invalid ULT {what} {value!r} (expected {lo}-{hi}).")
+        pat = self._get_sequence_pattern(0)
+        cells = [pat.data[ch][0] for ch in range(pat.n_channels)]
+        same_kind = [(cell, where) for cell in cells for where in self._EFFECT_COLUMNS
+                     if _f_kind(getattr(cell, where)) == what]
+        free = [(cell, 'effect') for cell in cells if not cell.effect and not cell.effect2]
+        if not same_kind and not free:
+            raise ValueError(f"Row 0 of the first pattern has an effect on every channel; "
+                             f"free one to set the starting {what}.")
+        cell, where = same_kind[-1] if same_kind else free[0]  # with several, the rightmost acts last
+        setattr(cell, where, f"F{value:02X}")
+        self._on_mutation()
+
+    def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
+        """The starting tempo for ``scale_tempo``: as in MOD, with ULT's ``F30``-``FFF`` in either column.
+
+        An ``F00`` played on a row without a tempo sets the tempo back to 125,
+        which does not scale: it is reported in ``errors`` (except on the first
+        row, where the scaled starting tempo is written).
+        """
+        new = _scaling.scaled(125, factor)
+        if new == 125 or not self.pattern_seq:
+            return None
+        first = self._get_sequence_pattern(0)
+        n_stored = self._stored_pattern_count()
+        for p_idx in sorted(set(self.pattern_seq)):
+            if p_idx >= n_stored:
+                continue   # not stored: played as nothing
+            pat = self.patterns[p_idx]
+            grid =_loaded_pattern(*self._track_layout(pat), self.version, False)
+            for row in range(1 if pat is first else 0, 64):
+                kinds = [grid[ch][row] for ch in range(len(grid))]
+                if ('SPEED', 0) in kinds and all(kind != 'TEMPO' for kind, _ in kinds):
+                    errors.append(f"pattern {p_idx} row {row} channel {kinds.index(('SPEED', 0))}: F00 sets the "
+                                  "tempo back to 125, which does not scale (write F06 and a tempo instead)")
+        row0 = [first.data[ch][0] for ch in range(first.n_channels)]
+        if any(_f_kind(getattr(cell, where)) == 'tempo' for cell in row0 for where in self._EFFECT_COLUMNS):
+            return None  # the first row sets the tempo: scaled with the other commands
+        lo = self._MIN_TEMPO_COMMAND
+        if not lo <= new <= 255:
+            errors.append(f"the starting tempo 125 would become {new} (expected {lo}-255)")
+            return None
+        if any(not cell.effect and not cell.effect2 for cell in row0):
+            return lambda: self._set_first_row_f(new, lo, 255, "tempo")
+        free = next(((row, ch) for row in range(1, first.n_rows) for ch in range(first.n_channels)
+                     if not first.data[ch][row].effect and not first.data[ch][row].effect2), None)
+        if free is None:
+            errors.append("the first pattern has no free effect column for the starting tempo")
+            return None
+        row, ch = free
+        notes.append(f"row 0 of the first pattern has an effect on every channel: the starting tempo ({new}) "
+                     f"is set on row {row} (channel {ch}), so the rows before it keep tempo 125")
+
+        def write() -> None:
+            first.data[ch][row].effect = f"F{new:02X}"
+        return write
 
     @property
     def initial_speed(self) -> int:
@@ -682,6 +792,8 @@ class ULTSong(_ScreamTrackerSong):
     def _played_rate(self, smp: S3MSample, sample_idx: int) -> int:
         """The rate ``C-4`` plays a sample at: its rate, transposed by its finetune (OpenMPT)."""
         rate = 8363 if self.version < 4 else self._stored_rate(smp, sample_idx)
+        if rate == 0:
+            return 8363   # OpenMPT plays a rate of 0 at 8363 Hz (the finetune transposes nothing)
         finetune = getattr(smp, 'finetune', 0)
         return round(rate * 2 * 2 ** (finetune / (12 * 32768))) // 2 if finetune else rate
 
@@ -709,6 +821,8 @@ class ULTSong(_ScreamTrackerSong):
 
         The sample plays at full volume (255); its name has at most 32 characters.
         """
+        if isinstance(sample_width, bool):
+            raise TypeError(f"Invalid sample width {sample_width!r} (expected 1 or 2).")
         if self.version < 4 and c2spd != 8363:
             raise ValueError(f"Version {self.version} ULT files play every sample at 8363 Hz (version 4 stores rates).")
         idx = super().load_sample_from_raw(raw, sample_width, c2spd, name, sample_idx)
@@ -732,6 +846,60 @@ class ULTSong(_ScreamTrackerSong):
     def _as_ult_sample(self, smp: S3MSample) -> None:
         smp.volume = 255
         smp.finetune = getattr(smp, 'finetune', 0)
+        self._sample_changed(smp)
+
+    _SAMPLE_TUNING_FIELDS = ('c2spd', 'finetune')
+
+    def _sample_from_wav(self, path: str) -> S3MSample:
+        scratch = ULTSong()
+        scratch.version = self.version   # version 1-3 songs resample the WAV to 8363 Hz
+        return scratch.get_sample(scratch.load_sample(path, 1))
+
+    def _check_replacement_sample(self, new: S3MSample, keep_tuning: bool) -> None:
+        if getattr(new, 'is_stereo', False):
+            raise ValueError("ULT samples are mono; mix the sample down first.")
+        super()._check_replacement_sample(new, keep_tuning)
+        if not keep_tuning and self.version < 4 and new.c2spd not in (0, 8363):   # resampled to 8363 Hz
+            self._check_sample_frames(-(-len(new.waveform) * 8363 // new.c2spd), new.is_16bit)
+
+    def _replace_sample_data(self, target, source, keep_loop, keep_tuning, load_wav) -> None:
+        if isinstance(source, S3MSample) and not keep_tuning and (
+                not hasattr(source, 'finetune') or (self.version < 4 and source.c2spd != 8363)):
+            self._check_replacement_sample(source, keep_tuning)
+            source = copy.deepcopy(source)
+            source.finetune = getattr(source, 'finetune', 0)   # S3M samples have none
+            self._play_at_8363(source)
+        super()._replace_sample_data(target, source, keep_loop, keep_tuning, load_wav)
+
+    def copy_sample_from(self, src: Song, src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
+        """Copy a sample from another ULT song (see :meth:`Song.copy_sample_from`).
+
+        Version 1-3 songs play every sample at 8363 Hz: a sample at another rate is
+        resampled to 8363 Hz, so it keeps its pitch.
+        """
+        self._check_same_format(src, 'copy_sample_from')
+        src._check_sample_idx(src_sample_idx, 'source ')
+        smp = src.get_sample(src_sample_idx)
+        if self.version < 4 and smp.c2spd not in (0, 8363):
+            self._check_sample_frames(-(-len(smp.waveform) * 8363 // smp.c2spd), smp.is_16bit)
+        idx = super().copy_sample_from(src, src_sample_idx, dst_sample_idx)
+        self._play_at_8363(self.get_sample(idx))
+        return idx
+
+    def _play_at_8363(self, smp: S3MSample) -> None:
+        """In a version 1-3 song, which plays every sample at 8363 Hz, resample a sample at another rate to it."""
+        rate = smp.c2spd
+        if self.version >= 4 or rate == 8363:
+            return
+        if rate > 0 and len(smp.waveform):
+            audio = _wav.resample(_wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, rate), 8363)
+            smp.waveform = array.array('h' if smp.is_16bit else 'b', audio.samples)
+            n = len(smp.waveform)
+            if smp.repeat_len:
+                start = min(n, round(smp.repeat_point * 8363 / rate))
+                length = min(n - start, round(smp.repeat_len * 8363 / rate))
+                smp.repeat_point, smp.repeat_len = (start, length) if length else (0, 0)
+        smp.c2spd = 8363   # a rate of 0 plays at 8363 Hz
         self._sample_changed(smp)
 
     def _pcm_set(self, target: S3MSample) -> None:
@@ -799,7 +967,10 @@ class ULTSong(_ScreamTrackerSong):
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             grid = grids.get(id(pat))
             if grid is None:
-                grid = grids[id(pat)] = _loaded_pattern(*layouts[id(pat)], version, fix_speed_zero)
+                layout = layouts.get(id(pat))
+                if layout is None:
+                    return []   # a placeholder for a pattern the file does not store: nothing to play
+                grid = grids[id(pat)] = _loaded_pattern(*layout, version, fix_speed_zero)
             return _timing_commands(grid, row)
 
         orders = []
@@ -874,7 +1045,8 @@ class ULTSong(_ScreamTrackerSong):
         self._panning_raw = b''
         if version >= 3:
             self._panning_raw = bytes(data[pos:pos + n_channels])
-            self.channel_panning[:n_channels] = list(self._panning_raw)
+            # A table cut by the end of the file reads as zeros, as OpenMPT reads it.
+            self.channel_panning[:n_channels] = list(self._panning_raw.ljust(n_channels, b'\x00'))
             pos += n_channels
 
         # Tracks: each channel's rows in every pattern, channel by channel.
@@ -924,11 +1096,13 @@ class ULTSong(_ScreamTrackerSong):
             smp.instrument_type = 1 if frames else 0
             width = 2 if wide else 1
             kept = _frames_to_load(frames, len(data) - pos, width)
-            if kept < frames:
+            cut = kept < frames
+            if cut:
                 self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", frames, kept))
             body = bytes(data[pos:pos + kept * width])
             pos += frames * width
             if len(body) < kept * width:
+                cut = True
                 self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; "
                                           "the missing part is silent.")
                 body += bytes(kept * width - len(body))
@@ -941,7 +1115,8 @@ class ULTSong(_ScreamTrackerSong):
                 smp.loop_type = Sample.LOOP_PINGPONG if flags & _SMP_PINGPONG else Sample.LOOP_FORWARD
             else:
                 smp.repeat_point, smp.repeat_len, smp.loop_type = 0, 0, Sample.LOOP_NONE
-            smp._ult_fields = self._sample_fields(smp)
+            # A cut sample's header is written anew: the stored one claims the frames that were lost.
+            smp._ult_fields = None if cut else self._sample_fields(smp)
         self._trailer = bytes(data[pos:])
         self._update_n_actual_samples()
         self._on_mutation()
@@ -957,12 +1132,16 @@ class ULTSong(_ScreamTrackerSong):
                 len(smp.waveform), smp.repeat_point, smp.repeat_len, ULTSong._loop_type(smp))
 
     def _orders_for_save(self) -> list[int]:
-        """The 256 stored order entries: the loaded ones while the sequence is unchanged."""
+        """The 256 stored order entries: the loaded ones while the sequence is unchanged.
+
+        An empty order list is stored as 256 end markers (OpenMPT then plays nothing).
+        """
         seq = list(self.pattern_seq)
-        if not 1 <= len(seq) <= self.MAX_ORDERS:
-            raise ValueError(f"A ULT order list holds 1-{self.MAX_ORDERS} orders (got {len(seq)}).")
-        if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
-            raise ValueError("ULT orders name patterns 0-255.")
+        if len(seq) > self.MAX_ORDERS:
+            raise ValueError(f"A ULT order list holds at most {self.MAX_ORDERS} orders (got {len(seq)}).")
+        if any(not 0 <= p < self._MAX_PATTERNS for p in seq):
+            raise ValueError(f"ULT orders name patterns 0-{self._MAX_PATTERNS - 1} (254 and 255 skip an order and "
+                             "end the list).")
         raw = list(self._order_raw)
         if len(raw) == 256 and self._normalized_order_list(raw) == seq:
             return raw   # unchanged: keep skip markers and the entries past the end
@@ -1042,6 +1221,8 @@ class ULTSong(_ScreamTrackerSong):
         if kind != Sample.LOOP_NONE:
             flags |= _SMP_LOOP | (_SMP_PINGPONG if kind == Sample.LOOP_PINGPONG else 0)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
+        if size_start + frames > 0xFFFFFFFF:
+            size_start = 0   # past the 32-bit addresses (OpenMPT reads only the end minus the start)
         struct.pack_into('<4I', header, 44, loop_start, loop_end, size_start, size_start + frames)
         self._check_range(f"Sample {idx} volume", smp.volume, 0, 255)
         header[60], header[61] = smp.volume, flags
@@ -1071,6 +1252,8 @@ class ULTSong(_ScreamTrackerSong):
             print(f'Saving to {fname}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
+        if isinstance(self.version, bool) or not isinstance(self.version, int):
+            raise TypeError(f"Invalid ULT version {self.version!r} (expected an int, 1-4).")
         if not 1 <= self.version <= 4:
             raise ValueError(f"Invalid ULT version {self.version} (1-4).")
         orders = self._orders_for_save()
@@ -1106,7 +1289,8 @@ class ULTSong(_ScreamTrackerSong):
         out.append(len(message) // _LINE)
         out += message
 
-        used = [idx for idx, smp in enumerate(self.samples, start=1) if len(smp.waveform) or smp.name]
+        empty = self._sample_fields(_new_sample())
+        used = [idx for idx, smp in enumerate(self.samples, start=1) if self._sample_fields(smp) != empty]
         n_samples = max([self._n_sample_headers] + used)
         out.append(n_samples)
         bodies = []

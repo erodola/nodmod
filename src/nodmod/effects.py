@@ -244,23 +244,28 @@ def _decode_stp_effect(effect: str, raw: str) -> EffectInfo:
 
 def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT/STM,
-    ``4F01``-``4F1F`` and ``0Fxy`` (``x`` from 1) in STP."""
+    ``4F01``-``4F1F`` and ``0Fxy`` (``x`` from 1) in STP, ``F00``-``F2F`` in ULT."""
     info = decode_effect(effect, fmt)
     if info.name == 'fractional_speed':                  # STP 0Fxy: speed x (0 keeps it)
         return info.x >= 1
+    if info.name == 'speed' and info.value == 0 and _check_format(fmt) == 'ult':
+        return True                                      # UltraTracker F00: speed 6 and tempo 125
     return info.name == 'speed' and info.value >= 1
 
 
 def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the tempo (BPM): ``F20``-``FFF`` in MOD/XM, ``T20``-``TFF`` in S3M/IT,
-    ``4F20``-``4FFF`` and ``F001``-``FFFF`` (a CIA timer value) in STP.
+    ``4F20``-``4FFF`` and ``F001``-``FFFF`` (a CIA timer value) in STP, ``F30``-``FFF`` in ULT.
 
     S3M/IT tempo slides (``T0x``, ``T1x``) are not counted. STM ``Axx`` sets the
-    speed and, with it, the tick length (so the tempo): it counts as both.
+    speed and, with it, the tick length (so the tempo): it counts as both, and
+    so does ULT ``F00`` (speed 6 and tempo 125).
     """
     info = decode_effect(effect, fmt)
     if _check_format(fmt) == 'stm':
         return info.name == 'speed' and info.value >= 1
+    if info.name == 'speed' and info.value == 0 and _check_format(fmt) == 'ult':
+        return True
     if info.name == 'cia_tempo':                         # STP Fxyz: a CIA timer value (F000 does nothing)
         return info.value != 0
     return info.name == 'tempo' and info.value >= 0x20   # 669 and Oktalyzer have no tempo command

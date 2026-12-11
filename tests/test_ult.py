@@ -280,3 +280,270 @@ def test_damaged_files_load_what_they_hold(tmp_path) -> None:
     path = str(tmp_path / 'resaved.ult')
     song.save(path)
     assert load_song(path).diff(song) == []
+
+
+# v1.1.9 audit (#178) -------------------------------------------------------------
+
+def _row0(song: ULTSong) -> list[str]:
+    return [repr(song.patterns[0].data[ch][0]) for ch in range(song.n_channels)]
+
+
+def test_first_row_speed_and_tempo_split_at_f30() -> None:
+    song = ULTSong()
+    song.set_default_speed(32)                                # F20-F2F are speeds
+    assert song.patterns[0].data[0][0].effect == 'F20' and song.default_speed == 32
+    with pytest.raises(ValueError, match="48-255"):
+        song.set_default_tempo(35)
+    with pytest.raises(ValueError, match="1-47"):
+        song.set_default_speed(48)
+    song = ULTSong()
+    song.set_note(0, 0, 0, 0, '', 'F25')
+    song.set_default_tempo(140)                               # F25 (speed 37) stays
+    assert _row0(song)[:2] == ['--- -- F25 ---', '--- -- F8C ---']
+    assert (song.default_speed, song.default_tempo) == (37, 140)
+    song.set_note(0, 2, 0, 0, '', 'C40', 'F96')               # the rightmost tempo, here in the second column
+    song.set_default_tempo(160)
+    assert _row0(song)[1:3] == ['--- -- F8C ---', '--- -- C40 FA0']
+    song = ULTSong()
+    song.set_note(0, 0, 0, 0, '', '', 'C40')                  # a cell with an effect in either column is not free
+    song.set_default_tempo(150)
+    assert _row0(song)[:2] == ['--- -- --- C40', '--- -- F96 ---']
+    song = ULTSong()
+    song.set_note(0, 0, 0, 0, '', 'F00')                      # F00 sets the speed: replaced
+    song.set_default_speed(8)
+    assert _row0(song)[0] == '--- -- F08 ---'
+
+
+def test_scale_tempo_starting_tempo_reads_both_columns() -> None:
+    with pytest.raises(ValueError, match="would become 38 \\(expected 48-255\\)"):
+        ULTSong().scale_tempo(0.3)
+    song = ULTSong()
+    song.set_note(0, 0, 0, 0, '', 'F04', 'FA0')
+    song.scale_tempo(1.2)                                     # the first row's tempo is scaled, none is added
+    assert _row0(song)[:2] == ['--- -- F04 FC0', '--- -- --- ---']
+    song = ULTSong()
+    song.scale_tempo(1.2)
+    assert _row0(song)[0] == '--- -- F96 ---' and song.get_song_duration() == pytest.approx(64 * 6 * 2.5 / 150)
+
+
+def test_global_effect_kind_splits_f_at_f30() -> None:
+    song = ULTSong()
+    song.set_speed(0, 0, 0, 37)                               # F25
+    with pytest.raises(ValueError, match="holds F25"):
+        song.set_tempo(0, 0, 0, 120)
+    song.set_speed(0, 0, 0, 6)                                # a speed over a speed
+    assert song.patterns[0].data[0][0].effect == 'F06'
+    song.set_tempo(0, 1, 0, 150)
+    song.set_tempo(0, 1, 0, 160)
+    assert song.patterns[0].data[1][0].effect == 'FA0'
+    song.set_effect(0, 2, 0, 'F00')                           # speed 6 and tempo 125: neither replaces it
+    for call in (lambda: song.set_speed(0, 2, 0, 3), lambda: song.set_tempo(0, 2, 0, 150)):
+        with pytest.raises(ValueError, match="holds F00"):
+            call()
+    assert song.set_tempo(0, 2, 0, 150, if_occupied='free_channel') == 3
+    assert song.patterns[0].data[2][0].effect == 'F00'
+
+
+def test_f00_counts_as_speed_and_tempo(tmp_path) -> None:
+    from nodmod import is_speed_effect, is_tempo_effect
+    assert is_speed_effect('F00', 'ult') and is_tempo_effect('F00', 'ult')
+    assert is_speed_effect('F2F', 'ult') and not is_tempo_effect('F2F', 'ult') and is_tempo_effect('F30', 'ult')
+    assert not is_speed_effect('F00', 'mod') and not is_tempo_effect('F00', 'mod')
+    song = ULTSong()
+    song.set_note(0, 0, 0, 0, '', 'F96')
+    song.set_note(0, 0, 10, 0, '', 'F00')                     # tempo 125 again: it does not scale
+    assert song.get_song_duration() == pytest.approx(10 * 6 * 2.5 / 150 + 54 * 6 * 0.02)   # openmpt123: 7.48 s
+    with pytest.raises(ValueError, match="pattern 0 row 10 channel 0: F00 sets the tempo back to 125"):
+        song.scale_tempo(2)
+    assert song.patterns[0].data[0][0].effect == 'F96'        # nothing changed
+    song.set_note(0, 1, 10, 0, '', 'FC8')                     # with a tempo on its row, F00 keeps it (openmpt123: 5.05 s)
+    assert song.get_song_duration() == pytest.approx(10 * 6 * 2.5 / 150 + 54 * 6 * 2.5 / 200)
+    song.scale_tempo(1.25)
+    assert [song.patterns[0].data[ch][row].effect for ch, row in ((0, 0), (1, 10))] == ['FBC', 'FFA']
+    song = ULTSong()
+    song.set_note(0, 0, 0, 0, '', 'F00')                      # on the first row, the starting tempo goes next to it
+    song.scale_tempo(1.2)
+    assert _row0(song)[:2] == ['--- -- F00 ---', '--- -- F96 ---']
+    path = str(tmp_path / 'f00.ult')
+    song.save(path)
+    assert load_song(path).get_song_duration() == pytest.approx(64 * 6 * 2.5 / 150)   # openmpt123: 6.40 s
+
+
+def test_orders_name_patterns_0_to_253(tmp_path) -> None:
+    song = ULTSong()
+    while len(song.patterns) < 254:
+        song.add_pattern()
+    with pytest.raises(ValueError, match="at most 254 patterns"):
+        song.add_pattern()
+    song.set_sequence([0, 253])
+    path = str(tmp_path / 'many.ult')
+    song.save(path)
+    assert load_song(path).pattern_seq == [0, 253]
+    data = _build(patterns=256)                               # a file can store 256; orders cannot name the last two
+    loaded = load_song(_write(tmp_path, data))
+    assert len(loaded.patterns) == 256
+    loaded.save(path)
+    assert open(path, 'rb').read() == data
+    loaded.set_sequence([0, 254])
+    with pytest.raises(ValueError, match="ULT orders name patterns 0-253"):
+        loaded.save(path)
+
+
+def test_cut_panning_table_reads_zeros(tmp_path) -> None:
+    data = _build(channels=4, panning=[1, 2])[:48 + 1 + 256 + 2 + 2]   # the file ends after two panning bytes
+    song = load_song(_write(tmp_path, data))
+    assert len(song.channel_panning) == 32
+    assert [song.get_default_channel_panning(ch) for ch in range(4)] == [24, 40, 8, 8]
+    song.remove_channel(0)
+    assert len(song.channel_panning) == 32
+
+
+def test_cut_sample_header_is_written_anew(tmp_path) -> None:
+    data = _build(samples=[_sample(frames=10_000_000)], data=bytes(100))
+    song = load_song(_write(tmp_path, data))
+    assert len(song.get_sample(1).waveform) == 100
+    song.load_sample_from_raw(bytes(50), 1, sample_idx=2)
+    path = str(tmp_path / 'resaved.ult')
+    song.save(path)
+    loaded = load_song(path)
+    assert [len(loaded.get_sample(idx).waveform) for idx in (1, 2)] == [100, 50] and loaded.diff(song) == []
+
+
+def test_rate_0_plays_at_8363(tmp_path) -> None:
+    data = _build(samples=[_sample(frames=8363, rate=0, finetune=1000)], data=bytes(8363))
+    song = load_song(_write(tmp_path, data))
+    assert song.get_sample(1).c2spd == 0 and song.get_sample_duration(1) == pytest.approx(1.0)
+
+
+def test_placeholder_pattern_plays_no_commands(tmp_path) -> None:
+    song = load_song(_write(tmp_path, _build(orders=(0, 3))))
+    assert song.pattern_seq == [0, 3] and song.get_effective_row_count(1) == 64
+
+
+def _wav_file(tmp_path, rate: int, frames: int = 100) -> str:
+    import wave
+    path = str(tmp_path / f'{rate}.wav')
+    with wave.open(path, 'wb') as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(struct.pack(f'<{frames}h', *range(frames)))
+    return path
+
+
+@pytest.mark.parametrize("version", [2, 4])
+def test_replace_and_copy_sample_keep_the_8363_hz_rule(tmp_path, version) -> None:
+    v4 = ULTSong()
+    v4.load_sample_from_raw(bytes(100), 1, 16000)
+    v4.set_sample_loop(1, 10, 50)
+    song = ULTSong()
+    song.version = version
+    song.load_sample_from_raw(bytes(10), 1)
+    song.set_sample_finetune(1, 500)
+    song.replace_sample(1, _wav_file(tmp_path, 44100))       # version 1-3: resampled to 8363 Hz
+    smp = song.get_sample(1)
+    expected_rate, expected_frames = (8363, 19) if version < 4 else (44100, 100)
+    assert (smp.c2spd, len(smp.waveform), smp.finetune) == (expected_rate, expected_frames, 0)
+    song.replace_sample(1, v4.get_sample(1), keep_loop=False)
+    expected_rate, expected_frames, loop = (8363, 52, (5, 26)) if version < 4 else (16000, 100, (10, 50))
+    assert (smp.c2spd, len(smp.waveform), (smp.repeat_point, smp.repeat_len)) == (expected_rate, expected_frames, loop)
+    idx = song.copy_sample_from(v4, 1)
+    copied = song.get_sample(idx)
+    assert (copied.c2spd, len(copied.waveform)) == (expected_rate, expected_frames)
+    assert (len(v4.get_sample(1).waveform), v4.get_sample(1).c2spd) == (100, 16000)       # the source is untouched
+    path = str(tmp_path / 'replaced.ult')
+    song.save(path)
+    assert load_song(path).diff(song) == []
+
+
+def test_replace_sample_takes_the_finetune_and_refuses_stereo() -> None:
+    import array
+    from nodmod.types import S3MSample
+    song = ULTSong()
+    song.load_sample_from_raw(bytes(10), 1)
+    song.set_sample_finetune(1, 500)
+    other = ULTSong()
+    other.load_sample_from_raw(bytes(20), 1)
+    other.set_sample_finetune(1, -100)
+    song.replace_sample(1, other.get_sample(1), keep_tuning=True)
+    assert song.get_sample(1).finetune == 500
+    song.replace_sample(1, other.get_sample(1))
+    assert song.get_sample(1).finetune == -100
+    s3m = S3MSample()                                         # an S3M sample has no finetune: 0
+    s3m.waveform = array.array('b', bytes(30))
+    song.replace_sample(1, s3m)
+    assert (song.get_sample(1).finetune, len(song.get_sample(1).waveform)) == (0, 30)
+    s3m.is_stereo, s3m.waveform_right = True, array.array('b', bytes(30))
+    with pytest.raises(ValueError, match="mono"):
+        song.replace_sample(1, s3m)
+
+
+def test_empty_slot_with_edited_settings_is_saved(tmp_path) -> None:
+    song = ULTSong()
+    song.set_sample_volume(3, 100)
+    song.set_sample_finetune(3, 7)
+    song.get_sample(3).filename = 'X.WAV'
+    path = str(tmp_path / 'slot.ult')
+    song.save(path)
+    loaded = load_song(path)
+    assert loaded.diff(song) == [] and loaded.get_sample(3).volume == 100
+
+
+def test_stored_tracks_follow_their_channels(tmp_path) -> None:
+    """Removing or swapping channels keeps each track's stored events (they decide where lost commands go)."""
+    busy_row_0 = _track(_event(effect='C40'), rows=1)
+    pair = _track(_event(effect='F91', effect2='F04'), _event(effect='F91', effect2='F04'), rows=2)   # two events
+    data = _build(channels=3, tracks={(0, 0): busy_row_0, (1, 0): busy_row_0, (2, 0): pair})
+    expected = 4 * 0.02 + 63 * 4 * 2.5 / 0x91                 # row 1 starts an event: its tempo moves to channel 0
+    song = load_song(_write(tmp_path, data))
+    assert song.get_song_duration() == pytest.approx(expected)
+    swapped = song.copy()
+    swapped.swap_channels(1, 2)
+    assert swapped.get_song_duration() == pytest.approx(expected)
+    song.remove_channel(1)
+    assert song.get_song_duration() == pytest.approx(expected)
+    path = str(tmp_path / 'removed.ult')
+    song.save(path)
+    assert load_song(path).get_song_duration() == pytest.approx(expected)
+    stale = _track(_event(97), rows=1)                        # note byte 97 plays nothing
+    song = load_song(_write(tmp_path, _build(channels=2, tracks={(1, 0): stale})))
+    song.remove_channel(1)
+    song.add_channel()
+    song.save(path)
+    assert bytes([97, 0, 0, 0, 0]) not in open(path, 'rb').read()
+
+
+def test_sample_addresses_past_32_bits(tmp_path) -> None:
+    data = _build(samples=[_sample(frames=10, start=0xFFFFFFF0)], data=bytes(10))
+    song = load_song(_write(tmp_path, data))
+    song.set_sample_pcm(1, bytes(100), sample_width=1)
+    song.load_sample_from_raw(bytes(30), 1, sample_idx=2)
+    path = str(tmp_path / 'wrapped.ult')
+    song.save(path)
+    loaded = load_song(path)
+    assert [len(loaded.get_sample(idx).waveform) for idx in (1, 2)] == [100, 30] and loaded.diff(song) == []
+
+
+def test_bools_are_not_ints(tmp_path) -> None:
+    song = ULTSong()
+    for call in (lambda: song.set_default_channel_panning(True, 128), lambda: song.get_default_channel_panning(True),
+                 lambda: song.set_effect2(0, True, 0, 'F06'), lambda: song.set_effect2(0, 0, False, 'F06'),
+                 lambda: song.load_sample_from_raw(bytes(4), True)):
+        with pytest.raises(TypeError):
+            call()
+    song.version = True
+    with pytest.raises(TypeError, match="version"):
+        song.save(str(tmp_path / 'bool.ult'))
+
+
+def test_empty_order_list_saves(tmp_path) -> None:
+    data = _build(orders=())
+    song = load_song(_write(tmp_path, data))
+    assert song.pattern_seq == [] and song.get_song_duration() == 0
+    path = str(tmp_path / 'no_orders.ult')
+    song.save(path)
+    assert open(path, 'rb').read() == data
+    song = ULTSong()
+    song.set_sequence([])
+    song.save(path)
+    assert load_song(path).pattern_seq == []

@@ -146,7 +146,7 @@ def test_no_call_adds_an_order_past_the_limit(cls, limit, op) -> None:
 
 
 @pytest.mark.parametrize("cls, limit", [(STMSong, 64), (MODSong, 128), (Composer669Song, 128), (PTMSong, 128),
-                                         (FARSong, 254), (ULTSong, 256), (IMFSong, 255),
+                                         (FARSong, 254), (ULTSong, 254), (IMFSong, 255),
                                          (MPTMSong, 4000)],
                          ids=lambda v: getattr(v, '__name__', str(v)))
 def test_no_call_adds_a_pattern_past_the_limit(cls, limit) -> None:
