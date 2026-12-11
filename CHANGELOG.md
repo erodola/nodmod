@@ -18,6 +18,15 @@ All notable changes to this project will be documented in this file.
 - `set_sample_loop` (and MOD's `set_sample_loop_bytes`, IT's `set_sample_sustain_loop`) raises `TypeError` for loop points that are not integers in every format, as PTM did: `True` / `False` were taken as 1 / 0, and a float was stored as it was. Integers of other types, such as NumPy's, are accepted everywhere; PTM refused them (#172).
 - `STPSong.copy_sample_from` into a version 0 or 1 song refuses a sample whose name is longer than 30 characters or whose path is longer than 31, as those files store them, instead of `save()` failing later; version 2 samples can hold longer ones (#173, #175 by @Beehtrix).
 - `pyproject.toml`'s description and `benchmarks/scan.py` name UltraTracker, Imago Orpheus and OpenMPT.
+- MPTM and IT audit fixes (#177):
+  - MPTM: each sequence keeps its own restart position through a save (`get_restart_position` / `set_restart_position` act on the selected one); a sequence's out-of-range speed or tempo is clamped on load, with a warning, instead of making `save()` fail.
+  - MPTM tempo swing is fitted to the rows per beat as OpenMPT loads it (missing factors are 1, extra ones dropped, the rest normalized), in memory as well as on save, so a song times the same before and after a reload; clearing a pattern's time signature clears its swing.
+  - MPTM `scale_tempo` scales tempos above 255 (up to 1000), `Txx` commands extended by `#xx` and every sequence's starting tempo.
+  - MPTM effects decode with their own format, `'mptm'` (`decode_effect(..., 'mptm')`): OpenMPT's `#`, `\`, `:`, `+` and `*` have names; errors list them and name MPTM in place of IT.
+  - MPTM pattern edits (clearing, resizing, shifting and copying rows, channels and patterns, a smaller `n_channels`) move, copy or remove the parameter-control notes in the cells they change; `remove_all_patterns(sequence_only=False)` empties every sequence, not only the selected one.
+  - MPTM: a song with no patterns and no samples keeps its properties (tempo mode and the like) through a save; `add_sample` and `add_instrument` stop at 3999 samples and 255 instruments; `probe_file` reads the order count, speed and tempo from OpenMPT's data, past the IT header's 256 orders and 255 BPM. A damaged OpenMPT block raises a load warning instead of `IndexError`.
+  - IT: a smaller `n_channels` drops the channel names past it (they made the channel count grow back on reload); keyboard maps refuse samples above 255, which IT cannot store; a MIDI configuration the header announces is read only if it fits before the first data, as OpenMPT reads it.
+  - IT: OpenMPT's FM (OPL) samples hold their patch in `ITSample.opl_patch`, which `diff()` compares; `set_sample_pcm` clears it, `replace_sample` takes it from an FM sample, and `has_data` and `view().n_samples` count FM samples.
 
 ## [1.1.8] - 2026-12-10
 

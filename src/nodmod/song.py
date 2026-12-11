@@ -211,7 +211,8 @@ class Song(_EffectHelpersMixin, ABC):
             default_tempo=self.default_tempo,
             restart_position=self._view_restart_position(),
             tracker=self._tracker_text(),
-            n_samples=sum(1 for smp in self._all_samples() if smp._frame_count() > 0),
+            n_samples=sum(1 for smp in self._all_samples()
+                          if smp._frame_count() > 0 or getattr(smp, 'opl_patch', None) is not None),
             n_instruments=len(getattr(self, 'instruments', [])),
             n_used_samples=len(self.get_used_samples()),
             n_used_instruments=len(used_instruments),
@@ -1660,13 +1661,17 @@ class Song(_EffectHelpersMixin, ABC):
         """Return a function that sets the scaled starting tempo, or note why it cannot be set in ``errors``."""
         tempo = self.initial_tempo or 125
         new = _scaling.scaled(tempo, factor)
-        lo = self._INITIAL_TEMPO_MIN
-        if not lo <= new <= 255:
-            errors.append(f"the starting tempo {tempo} would become {new} (expected {lo}-255)")
+        lo, hi = self._INITIAL_TEMPO_MIN, getattr(self, 'MAX_TEMPO', 255)
+        if not lo <= new <= hi:
+            errors.append(f"the starting tempo {tempo} would become {new} (expected {lo}-{hi})")
             return None
         return lambda: setattr(self, 'initial_tempo', new)
 
     _INITIAL_TEMPO_MIN = 32
+
+    def _tempo_extension_cells(self, pat, channel: int, row: int) -> list:
+        """The cells after a tempo command that extend its value (MPTM's ``#xx``); none in other formats."""
+        return []
 
     def scale_volume(self, factor: float, *, sample=None, instrument=None, channel: int | None = None) -> list[str]:
         """Make one sample, instrument or channel louder or quieter by ``factor`` (0.5: half the volume).
@@ -1795,6 +1800,8 @@ class Song(_EffectHelpersMixin, ABC):
         raise ValueError(f"Invalid {self.file_extension.upper()} note {period!r}: expected a note from C-{lo} to "
                          f"B-{hi} such as 'C-{(lo + hi + 1) // 2}'{specials}, or '' for none.")
 
+    _EFFECT_COMMANDS_TEXT = ''   # how errors list the effect commands when they are not one range of letters
+
     def _canonical_effect(self, effect: str) -> str:
         """Return an effect as cells store it (``'f06'`` -> ``'F06'``), or raise ValueError if the format cannot store it."""
         if not isinstance(effect, str):
@@ -1811,9 +1818,9 @@ class Song(_EffectHelpersMixin, ABC):
         text = (text[0] if unnamed else text[0].upper()) + text[1:].upper()
         command_ok = text[0] in self._EFFECT_LETTERS or (unnamed and self._UNNAMED_EFFECTS)
         if len(text) != 3 or not command_ok or any(c not in '0123456789ABCDEF' for c in text[1:]):
-            first, last = self._EFFECT_LETTERS[0], self._EFFECT_LETTERS[-1]
+            commands = self._EFFECT_COMMANDS_TEXT or f"{self._EFFECT_LETTERS[0]}-{self._EFFECT_LETTERS[-1]}"
             raise ValueError(f"Invalid {self.file_extension.upper()} effect {effect!r}: expected a command "
-                             f"{first}-{last} and two hex digits, e.g. {self._EFFECT_EXAMPLE!r}, or '' for none.")
+                             f"{commands} and two hex digits, e.g. {self._EFFECT_EXAMPLE!r}, or '' for none.")
         return text
 
     def _check_cell_instrument(self, instrument_idx: int) -> None:

@@ -123,11 +123,22 @@ def _encode_swing(factors: list[int]) -> bytes:
     return struct.pack(f'<H{len(factors)}I', len(factors), *factors)
 
 
+def _stable_swing(factors: list[int]) -> list[int]:
+    """Normalized until normalizing again keeps them (OpenMPT normalizes on every load)."""
+    for _ in range(64):
+        normalized = _normalized_swing(factors)
+        if normalized == factors:
+            break
+        factors = normalized
+    return factors
+
+
 def _fitted_swing(factors: list[int], rows_per_beat: int) -> list[int]:
-    """Swing as OpenMPT plays it: one factor per row of a beat (missing factors are 0)."""
+    """Swing as OpenMPT loads and plays it: one factor per row of a beat (missing ones are 1, extra ones
+    dropped), normalized again to average 1."""
     if not factors:
         return []
-    return (list(factors) + [0] * rows_per_beat)[:rows_per_beat]
+    return _stable_swing((list(factors) + [SWING_UNITY] * rows_per_beat)[:rows_per_beat])
 
 
 def _tempo_value(raw: int) -> int | float:
@@ -137,6 +148,25 @@ def _tempo_value(raw: int) -> int | float:
 
 def _tempo_raw(tempo: int | float) -> int:
     return round(tempo * _TEMPO_FRACTION)
+
+
+def _pc(pat) -> dict:
+    """A pattern's parameter-control events: ``{(row, channel): event}``."""
+    return getattr(pat, '_mptm_pc', None) or {}
+
+
+def _set_pc(pat, events: dict) -> None:
+    if events:
+        pat._mptm_pc = events
+    else:
+        pat.__dict__.pop('_mptm_pc', None)
+
+
+def _keep_pc(pat, keep) -> None:
+    """Keep the events at the ``(row, channel)`` positions ``keep(row, channel)`` accepts."""
+    events = _pc(pat)
+    if events:
+        _set_pc(pat, {key: ev for key, ev in events.items() if keep(*key)})
 
 
 @dataclass
@@ -318,8 +348,37 @@ class MPTMSong(ITSong):
     initial_speed = _current_attribute('initial_speed', "Ticks per row at the start of the selected sequence.")
     initial_tempo = _current_attribute('initial_tempo', "Tempo (BPM, 32-1000, may be fractional) at the start "
                                                         "of the selected sequence.")
-    restart_position = _current_attribute('restart_position', "The order the selected sequence loops back to.")
+    restart_position = _current_attribute('restart_position', "The order the selected sequence loops back to "
+                                                              "(see :meth:`set_restart_position`).")
     del _current_attribute
+
+    def get_restart_position(self, raw: bool = False) -> int:
+        """Return the order the selected sequence restarts from when it loops.
+
+        A stored position past the end of the order list restarts at 0, which this returns;
+        ``raw=True`` returns the stored position instead (as in MOD and XM).
+        """
+        return self.restart_position if raw else self._view_restart_position()
+
+    def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
+        """Set the order the selected sequence restarts from (``None``: order 0).
+
+        :param raw: Accepted for the same call as ``MODSong.set_restart_position``.
+        :raises TypeError: The position is not an int (or None).
+        :raises IndexError: The position is outside the order list.
+        """
+        if position is None:
+            position = 0
+        if not isinstance(position, int) or isinstance(position, bool):
+            raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
+        if position < 0 or position >= max(len(self.pattern_seq), 1):
+            raise IndexError(f"Invalid restart position {position} (expected 0-{max(len(self.pattern_seq), 1) - 1}).")
+        self.restart_position = position
+        self._on_mutation()
+
+    def _view_restart_position(self) -> int:
+        restart = self.restart_position
+        return restart if 0 <= restart < len(self.pattern_seq) else 0
 
     # IT's row highlights are the time signature.
     @property
@@ -345,9 +404,11 @@ class MPTMSong(ITSong):
         """File extension used when saving MPTM songs."""
         return 'mptm'
 
+    _EFFECT_COMMANDS_TEXT = "A-Z, #, \\, :, + or *"
+
     @property
     def _effect_format(self) -> str:
-        return 'it'    # the effect letters are IT's (decode_effect, set_effect_named)
+        return 'mptm'  # IT's effect letters and OpenMPT's own (decode_effect(..., 'mptm'))
 
     def _tracker_text(self) -> str:
         saved_with = self._saved_with()
@@ -373,11 +434,13 @@ class MPTMSong(ITSong):
         """Set the song's rows per beat and per measure (1-65536)."""
         self._check_signature(rows_per_beat, rows_per_measure)
         self.rows_per_beat, self.rows_per_measure = rows_per_beat, rows_per_measure
+        self.tempo_swing = _fitted_swing(self.tempo_swing, rows_per_beat)
 
     def set_tempo_swing(self, factors: list[int]) -> None:
-        """Set the song's tempo swing: one factor per row of a beat (``SWING_UNITY`` = 1; normalized as OpenMPT
-        does, to average 1). An empty list: no swing. Used in modern tempo mode."""
-        self.tempo_swing = self._checked_swing(factors)
+        """Set the song's tempo swing: one factor per row of a beat (``SWING_UNITY`` = 1). Missing factors are 1,
+        extra ones are dropped, and the factors are normalized to average 1, as OpenMPT does; changing the
+        rows per beat fits them again. An empty list: no swing. Used in modern tempo mode."""
+        self.tempo_swing = _fitted_swing(self._checked_swing(factors), self.rows_per_beat)
 
     @staticmethod
     def _check_signature(rows_per_beat: int, rows_per_measure: int) -> None:
@@ -395,11 +458,6 @@ class MPTMSong(ITSong):
                 raise ValueError(f"Invalid swing factor {f!r} (expected a positive int, {SWING_UNITY} = 1).")
         if len(factors) > 0xFFFF:
             raise ValueError("Too many swing factors.")
-        for _ in range(64):              # until OpenMPT's normalization (applied on every load) keeps them
-            normalized = _normalized_swing(factors)
-            if normalized == factors:
-                break
-            factors = normalized
         return factors
 
     def _check_pattern_idx(self, pattern_idx: int) -> Pattern:
@@ -421,23 +479,69 @@ class MPTMSong(ITSong):
         pat = self._check_pattern_idx(pattern_idx)
         if rows_per_beat is None:
             pat._mptm_rpb = pat._mptm_rpm = 0
+            pat._mptm_swing = []             # a pattern's swing needs its own time signature
             return
         if rows_per_measure is None:
             rows_per_measure = rows_per_beat * 4
         self._check_signature(rows_per_beat, rows_per_measure)
         pat._mptm_rpb, pat._mptm_rpm = rows_per_beat, rows_per_measure
+        pat._mptm_swing = _fitted_swing(getattr(pat, '_mptm_swing', []), rows_per_beat)
 
     def get_pattern_tempo_swing(self, pattern_idx: int) -> list[int]:
         """A pattern's own tempo swing factors (empty: the song's swing applies)."""
         return list(getattr(self._check_pattern_idx(pattern_idx), '_mptm_swing', []))
 
     def set_pattern_tempo_swing(self, pattern_idx: int, factors: list[int]) -> None:
-        """Give a pattern its own tempo swing (it needs its own time signature; empty: none)."""
+        """Give a pattern its own tempo swing (it needs its own time signature; empty: none), fitted to its rows
+        per beat as :meth:`set_tempo_swing` does."""
         pat = self._check_pattern_idx(pattern_idx)
         factors = self._checked_swing(factors)
         if factors and not getattr(pat, '_mptm_rpb', 0):
             raise ValueError("Give the pattern its own time signature first (set_pattern_time_signature).")
-        pat._mptm_swing = factors
+        pat._mptm_swing = _fitted_swing(factors, pat._mptm_rpb) if factors else []
+
+    # ------------------------------------------------------------------
+    # tempo scaling: every sequence's starting tempo, and ``#xx`` extensions
+
+    def _tempo_extension_cells(self, pat, channel: int, row: int) -> list:
+        cells = []
+        column = pat.data[channel]
+        for r in range(row + 1, pat.n_rows):
+            if not column[r].effect.startswith('#'):
+                break
+            cells.append(column[r])
+        return cells
+
+    def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
+        """Scale the starting tempo of every sequence (they share the patterns the commands are in)."""
+        from . import scaling as _scaling
+        new = []
+        for i, seq in enumerate(self.sequences):
+            tempo = _scaling.scaled(seq.initial_tempo, factor)
+            if not 32 <= tempo <= self.MAX_TEMPO:
+                errors.append(f"sequence {i}'s starting tempo {seq.initial_tempo} would become {tempo} "
+                              f"(expected 32-{self.MAX_TEMPO})")
+            new.append(tempo)
+        if len(new) != len(self.sequences) or any(not 32 <= t <= self.MAX_TEMPO for t in new):
+            return None
+
+        def apply() -> None:
+            for seq, tempo in zip(self.sequences, new):
+                seq.initial_tempo = tempo
+        return apply
+
+    # ------------------------------------------------------------------
+    # limits checked on the edit
+
+    def add_sample(self, sample) -> int:
+        if len(self.samples) >= self.MAX_SAMPLES:
+            raise ValueError(f"MPTM songs hold at most {self.MAX_SAMPLES} samples.")
+        return super().add_sample(sample)
+
+    def add_instrument(self, instrument) -> int:
+        if len(self.instruments) >= self.MAX_INSTRUMENTS:
+            raise ValueError(f"MPTM songs hold at most {self.MAX_INSTRUMENTS} instruments.")
+        return super().add_instrument(instrument)
 
     # ------------------------------------------------------------------
     # channels: PC events move with their channel
@@ -448,6 +552,73 @@ class MPTMSong(ITSong):
             events = getattr(pat, '_mptm_pc', None)
             if events:
                 pat._mptm_pc = {(row, ch - (ch > channel)): ev for (row, ch), ev in events.items() if ch != channel}
+
+    @staticmethod
+    def _resize_pattern_channels(pat, n_channels: int) -> None:
+        ITSong._resize_pattern_channels(pat, n_channels)
+        _keep_pc(pat, lambda row, ch: ch < n_channels)
+
+    # ------------------------------------------------------------------
+    # pattern edits: PC events are cleared, moved and copied with the cells they are in
+
+    def clear_pattern(self, sequence_idx: int) -> None:
+        super().clear_pattern(sequence_idx)
+        _set_pc(self._get_sequence_pattern(sequence_idx), {})
+
+    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
+        super().resize_pattern(sequence_idx, n_rows)
+        _keep_pc(self._get_sequence_pattern(sequence_idx), lambda row, ch: row < n_rows)
+
+    def clear_channel(self, channel: int) -> None:
+        super().clear_channel(channel)
+        for pat in self.patterns:
+            _keep_pc(pat, lambda row, ch: ch != channel)
+
+    def clear_note(self, sequence_idx: int, channel: int, row: int):
+        super().clear_note(sequence_idx, channel, row)
+        _keep_pc(self._get_sequence_pattern(sequence_idx), lambda r, ch: (r, ch) != (row, channel))
+
+    def clear_row(self, sequence_idx: int, row: int):
+        super().clear_row(sequence_idx, row)
+        _keep_pc(self._get_sequence_pattern(sequence_idx), lambda r, ch: r != row)
+
+    def copy_row(self, src_sequence_idx: int, src_row: int, dst_sequence_idx: int, dst_row: int):
+        src_pat = self._get_sequence_pattern(src_sequence_idx)
+        moved = {ch: ev for (row, ch), ev in _pc(src_pat).items() if row == src_row}
+        super().copy_row(src_sequence_idx, src_row, dst_sequence_idx, dst_row)
+        dst_pat = self._get_sequence_pattern(dst_sequence_idx)
+        events = {key: ev for key, ev in _pc(dst_pat).items() if key[0] != dst_row}
+        events.update({(dst_row, ch): ev for ch, ev in moved.items() if ch < dst_pat.n_channels})
+        _set_pc(dst_pat, events)
+
+    def shift_pattern(self, sequence_idx: int, delta_rows: int):
+        super().shift_pattern(sequence_idx, delta_rows)
+        pat = self._get_sequence_pattern(sequence_idx)
+        _set_pc(pat, {(row + delta_rows, ch): ev for (row, ch), ev in _pc(pat).items()
+                      if 0 <= row + delta_rows < pat.n_rows})
+
+    def copy_channel_data(self, src_sequence_idx: int, src_channel: int, dst_sequence_idx: int, dst_channel: int):
+        src_pat = self._get_sequence_pattern(src_sequence_idx)
+        moved = {row: ev for (row, ch), ev in _pc(src_pat).items() if ch == src_channel}
+        super().copy_channel_data(src_sequence_idx, src_channel, dst_sequence_idx, dst_channel)
+        dst_pat = self._get_sequence_pattern(dst_sequence_idx)
+        events = {key: ev for key, ev in _pc(dst_pat).items() if key[1] != dst_channel}
+        events.update({(row, dst_channel): ev for row, ev in moved.items() if row < dst_pat.n_rows})
+        _set_pc(dst_pat, events)
+
+    def copy_pattern_from(self, src_song, src_pattern_idx: int) -> int:
+        new = super().copy_pattern_from(src_song, src_pattern_idx)
+        pat = self.patterns[new]
+        _keep_pc(pat, lambda row, ch: row < pat.n_rows and ch < pat.n_channels)
+        return new
+
+    def remove_all_patterns(self, sequence_only: bool) -> None:
+        """Clear the selected sequence's orders; with ``sequence_only=False`` remove every pattern too, and with
+        them every sequence's orders."""
+        super().remove_all_patterns(sequence_only)
+        if not sequence_only:
+            for seq in self.sequences:
+                seq.order_list_raw, seq.pattern_seq, seq.restart_position = [], [], 0
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         super()._swap_channel_settings(ch1, ch2)
@@ -585,7 +756,8 @@ class MPTMSong(ITSong):
             self.rows_per_beat = number(_RPB)
         if number(_RPM) is not None:
             self.rows_per_measure = number(_RPM)
-        self.tempo_swing = _decode_swing(props[_SWING]) if _SWING in props and len(props[_SWING]) > 2 else []
+        swing = _decode_swing(props[_SWING]) if _SWING in props and len(props[_SWING]) > 2 else []
+        self.tempo_swing = _fitted_swing(swing, self.rows_per_beat)      # as OpenMPT fits it on load
         author = props.get(_AUTHOR)
         if author is not None:
             self.artist = author.split(b'\x00', 1)[0].decode('utf-8', errors='replace').rstrip(' ')
@@ -673,7 +845,10 @@ class MPTMSong(ITSong):
             except _ssb.SsbError:
                 continue
             encoding = 'utf-8' if _ssb.uint(item.get(b'u')) else 'cp1252'
-            seq.name = _ssb.text(item.get(b'n')).split(b'\x00', 1)[0].decode(encoding, errors='replace')
+            try:
+                seq.name = _ssb.text(item.get(b'n')).split(b'\x00', 1)[0].decode(encoding, errors='replace')
+            except _ssb.SsbError:
+                self.load_warnings.append(f"Sequence {i}'s name cannot be read; it is left empty.")
             length = min(_ssb.uint(item.get(b'l')), self._MAX_ORDERS)
             orders = item.get(b'a')
             if orders is not None:
@@ -684,10 +859,17 @@ class MPTMSong(ITSong):
             restart = item.get(b'r')
             if restart is not None and _ssb.uint(restart) < length:
                 seq.restart_position = _ssb.uint(restart)
-            if _ssb.uint(item.get(b't')) > 0:
-                seq.initial_tempo = _tempo_value(_ssb.uint(item.get(b't')))
-            if _ssb.uint(item.get(b's')) > 0:
-                seq.initial_speed = _ssb.uint(item.get(b's'))
+            tempo, speed = _ssb.uint(item.get(b't')), _ssb.uint(item.get(b's'))
+            if tempo > 0:
+                seq.initial_tempo = _tempo_value(tempo)
+                if not 32 <= seq.initial_tempo <= self.MAX_TEMPO:
+                    self.load_warnings.append(f"Sequence {i}'s tempo {seq.initial_tempo} is out of range; "
+                                              f"it is set to {min(max(seq.initial_tempo, 32), self.MAX_TEMPO)}.")
+                    seq.initial_tempo = min(max(seq.initial_tempo, 32), self.MAX_TEMPO)
+            if speed > 0:
+                if speed > 255:
+                    self.load_warnings.append(f"Sequence {i}'s speed {speed} is out of range; it is set to 255.")
+                seq.initial_speed = min(speed, 255)
         return current
 
     def _read_pattern_extras(self, raw: bytes) -> None:
@@ -820,7 +1002,8 @@ class MPTMSong(ITSong):
                                 if n_channels > 64 else None),
             _TEMPO_MODE: bytes([_TEMPO_MODES.index(self.tempo_mode)]) if self.tempo_mode != 'classic' else None,
             _RESTART: struct.pack('<H', seq.restart_position) if seq.restart_position else None,
-            _SWING: _encode_swing(self.tempo_swing) if self.tempo_swing else None,
+            _SWING: (_encode_swing(_fitted_swing(self.tempo_swing, self.rows_per_beat))
+                     if _fitted_swing(self.tempo_swing, self.rows_per_beat) else None),
             _AUTHOR: self.artist.encode('utf-8') if self.artist else None,
         }
         loaded = {code for code, _ in self._stpm}
@@ -876,6 +1059,8 @@ class MPTMSong(ITSong):
                               stacklevel=_user_stacklevel())
         out += self._stpm_bytes()
         ssb_at = position + len(out)
+        if ssb_at < 0x100:               # OpenMPT reads a file whose block starts earlier as IT
+            raise ValueError("Internal error: the MPTM data would start before offset 0x100.")
         out += _ssb.write(self._mptm_block(n_instruments, keep_instrument_data))
         out += struct.pack('<I', ssb_at)
         return bytes(out)
@@ -903,7 +1088,8 @@ class MPTMSong(ITSong):
             item.entries += [(b'u', b'\x01'), (b'n', _ssb.write_text(seq.name.encode('utf-8'))),
                              (b'l', struct.pack('<H', len(orders))),
                              (b'a', struct.pack(f'<{len(orders)}H', *orders))]
-            if seq.restart_position > 0:
+            # A sequence without one gets the song-wide restart position, the selected sequence's.
+            if seq.restart_position > 0 or self._seq().restart_position > 0:
                 item.entries.append((b'r', struct.pack('<H', seq.restart_position)))
             item.entries += [(b't', struct.pack('<I', _tempo_raw(seq.initial_tempo))),
                              (b's', struct.pack('<I', seq.initial_speed))]
@@ -927,7 +1113,7 @@ class MPTMSong(ITSong):
             rpb, rpm = getattr(pat, '_mptm_rpb', 0), getattr(pat, '_mptm_rpm', 0)
             if rpb or rpm:
                 item.entries += [(b'RPB.', struct.pack('<I', rpb)), (b'RPM.', struct.pack('<I', rpm))]
-            swing = getattr(pat, '_mptm_swing', [])
+            swing = _fitted_swing(getattr(pat, '_mptm_swing', []), getattr(pat, '_mptm_rpb', 0))
             if swing:
                 item.entries.append((b'SWNG', _encode_swing(swing)))
             block.entries.append((struct.pack('<H', idx), _ssb.write(item)))
@@ -1061,7 +1247,7 @@ class MPTMSong(ITSong):
         def row_seconds(pat: Pattern, row: int, speed: int, tick_tempos: list) -> float:
             rpb = getattr(pat, '_mptm_rpb', 0)
             if rpb or getattr(pat, '_mptm_rpm', 0):
-                swing = getattr(pat, '_mptm_swing', None) or song_swing
+                swing = _fitted_swing(getattr(pat, '_mptm_swing', None), rpb) or song_swing
             else:
                 rpb, swing = song_rpb, song_swing
             rpb = max(rpb, 1)

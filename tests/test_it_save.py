@@ -184,10 +184,10 @@ def _song_with_note(**kw) -> ITSong:
 
 
 @pytest.mark.parametrize("song,message", [
-    (_song_with_note(effect="A1"), "Invalid IT effect"),
-    (_song_with_note(effect="AXY"), "Invalid IT effect parameter"),
-    (_song_with_note(vol_cmd="v", vol_val=65), "Invalid IT volume-column value"),
-    (_song_with_note(vol_cmd="z", vol_val=1), "Invalid IT volume-column command"),
+    (_song_with_note(effect="A1"), "Invalid effect"),
+    (_song_with_note(effect="AXY"), "Invalid effect parameter"),
+    (_song_with_note(vol_cmd="v", vol_val=65), "Invalid volume-column value"),
+    (_song_with_note(vol_cmd="z", vol_val=1), "Invalid volume-column command"),
     (_song_with_note(period="H-5"), "Invalid IT note"),
     (_song_with_note(instrument_idx=300), "Invalid IT instrument index"),
 ])

@@ -149,6 +149,7 @@ _EFFECT_COMMANDS = {
     'xm': '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     's3m': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     'it': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    'mptm': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*',  # IT's, then OpenMPT's own: #, \\, :, + and *
     'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
     'mtm': '0123456789ABCDEF',
     '669': 'ABCDEFGHIJKLMNOP',  # I-P are stored but do nothing; the parameter is one hex digit
@@ -161,7 +162,7 @@ _EFFECT_COMMANDS = {
     'ult': '0123456789ABCDEF',  # UltraTracker: ProTracker's letters, in two effect columns per cell
     'imf': '123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',  # Imago Orpheus: commands 1-0x23, in two effect columns per cell
 }
-_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
+_EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'mptm': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
                       'okt': '', 'sfx': '', 'ptm': 'E', 'far': '', 'stp': ('4E',),
                       'ult': 'E', 'imf': 'X'}
 
@@ -174,13 +175,13 @@ def _check_format(fmt: str) -> str:
     key = fmt.lower().lstrip('.') if isinstance(fmt, str) else fmt
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
-        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', "
-                         "'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult' or 'imf').")
+        raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'stx', 'mtm', "
+                         "'669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult' or 'imf').")
     return key
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'`` or ``'imf'``).
+    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'mptm'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'`` or ``'imf'``).
 
     Effects are a command character and two hex digits, except in Soundtracker
     Pro II (``'stp'``): four hex digits, a command byte and a parameter byte
@@ -554,6 +555,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'xm': _XM_CODES,
     's3m': _S3M_CODES,
     'it': _IT_CODES,
+    'mptm': dict(_IT_CODES),
     'stm': _STM_CODES,
     'mtm': _MTM_CODES,
     '669': _669_CODES,
@@ -575,6 +577,9 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
     's3m': {'amiga_filter': 'S0{:X}', 'stereo_control': 'SA{:X}', 'fine_panning': 'X{:02X}',
             'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
     'it': {'amiga_filter': 'S0{:X}', 'coarse_panning': 'S8{:X}', 'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}'},
+    'mptm': {'amiga_filter': 'S0{:X}', 'coarse_panning': 'S8{:X}', 'tempo_slide_down': 'T0{:X}', 'tempo_slide_up': 'T1{:X}',
+             'parameter_extension': '#{:02X}', 'smooth_midi_macro': '\\{:02X}', 'delay_cut': ':{:02X}',
+             'channel_finetune': '+{:02X}', 'smooth_channel_finetune': '*{:02X}'},
     'stm': {},
     'mtm': {},
     '669': {'frequency_adjust': 'D{:02X}', 'balance_slide': 'G{:02X}'},
@@ -672,7 +677,7 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         if x == 0xF and y:
             return 'fine_volume_slide_down', y    # DFy (PTM AFy)
         return 'volume_slide', arg                # D0F and DF0 are normal slides by 15
-    if key in ('s3m', 'it') and cmd == 'S' and x == 9:
+    if key in ('s3m', 'it', 'mptm') and cmd == 'S' and x == 9:
         if y in (0, 1):
             return 'surround', y
         if y in (8, 9):

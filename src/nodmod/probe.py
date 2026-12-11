@@ -7,6 +7,7 @@ import os
 import struct
 from dataclasses import dataclass
 
+from . import _ssb
 from . import soundtracker as _stk
 
 __all__ = ['ProbeResult', 'detect_format', 'probe_file']
@@ -341,8 +342,43 @@ def _probe_mptm(path: str, data: bytes) -> ProbeResult:
     elif 0x88A < struct.unpack_from('<H', data, 0x28)[0] <= 0x88D:
         errors.append("MPTM files of OpenMPT 1.17.02.46-48 (an older order-list layout) are unsupported.")
     supported = not errors
+    metadata = dict(result.metadata)
+    warnings = list(result.warnings)
+    if _is_mptm(data):
+        try:
+            metadata.update(_mptm_sequence_metadata(data))
+        except _ssb.SsbError as exc:
+            warnings.append(f"OpenMPT's order lists cannot be read ({exc}); the IT header's values are given.")
     return dataclasses.replace(result, detected_format='mptm', supported=supported,
-                               loader='MPTMSong' if supported else None, errors=tuple(errors))
+                               loader='MPTMSong' if supported else None, errors=tuple(errors),
+                               warnings=tuple(warnings), metadata=metadata)
+
+
+def _mptm_sequence_metadata(data: bytes) -> dict[str, object]:
+    """The selected sequence's order count, speed and tempo, from OpenMPT's block at the end of an MPTM file
+    (the IT header holds at most 256 orders and a tempo of 255)."""
+    top, _ = _ssb.read(data, struct.unpack_from('<I', data, len(data) - 4)[0])
+    out: dict[str, object] = {}
+    legacy = top.get(b'2')
+    if legacy is not None and len(legacy) >= 2:
+        out['order_count'] = min(struct.unpack_from('<H', legacy)[0], (len(legacy) - 2) // 2)
+    raw = top.get(b'mptSeqC')
+    if raw is None:
+        return out
+    block, _ = _ssb.read(raw)
+    entry = block.get(bytes([_ssb.uint(block.get(b'c'))]))
+    if entry is None:
+        return out
+    item, _ = _ssb.read(entry)
+    orders = item.get(b'a')
+    if b'l' in item:
+        out['order_count'] = min(_ssb.uint(item.get(b'l')), len(orders) // 2 if orders is not None else 0)
+    tempo, speed = _ssb.uint(item.get(b't')), _ssb.uint(item.get(b's'))
+    if tempo > 0:                        # 1/10000 BPM
+        out['initial_tempo'] = tempo // 10000 if tempo % 10000 == 0 else tempo / 10000
+    if speed > 0:
+        out['initial_speed'] = speed
+    return out
 
 
 def _probe_it(path: str, data: bytes) -> ProbeResult:

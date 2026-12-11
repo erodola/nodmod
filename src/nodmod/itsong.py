@@ -83,9 +83,9 @@ def _encode_volume_column(cmd: str, value: int, table=_VOLUME_COLUMN) -> int:
     for letter, lo, hi, base in table:
         if letter == cmd:
             if not 0 <= value <= hi - base:
-                raise ValueError(f"Invalid IT volume-column value {cmd}{value} (expected 0-{hi - base}).")
+                raise ValueError(f"Invalid volume-column value {cmd}{value} (expected 0-{hi - base}).")
             return base + value
-    raise ValueError(f"Invalid IT volume-column command {cmd!r}.")
+    raise ValueError(f"Invalid volume-column command {cmd!r}.")
 
 
 # 32-bit unsigned array type, and bit masks for 0-17 bits (IT sample decompression).
@@ -233,7 +233,7 @@ _NOTE_INDEX = {f"{name}{octave}": index * 1 + 12 * octave
 def _without_opl(smp: ITSample) -> ITSample:
     """A shallow copy of ``smp`` without its OPL patch (to encode the rest of its header)."""
     plain = copy.copy(smp)
-    plain._opl_patch = None
+    plain.opl_patch = None
     return plain
 
 
@@ -312,6 +312,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         self._n_channels = n
         for pat in self.patterns:
             self._resize_pattern_channels(pat, n)
+        if len(self.channel_names) > n:      # names count as channels when the file is read
+            del self.channel_names[n:]
+            while self.channel_names and not self.channel_names[-1]:
+                self.channel_names.pop()     # as a reload gives them
         self._on_mutation()
 
     @property
@@ -410,7 +414,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         :return: The new pattern index.
         """
         if n_rows < self.MIN_ROWS or n_rows > self.MAX_ROWS:
-            raise ValueError(f"Invalid IT pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
+            raise ValueError(f"Invalid {self.file_extension.upper()} pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
         if self._MAX_PATTERNS == 0xFE and len(self.patterns) >= 0xFE:
             raise ValueError("IT songs can play patterns 0-253 (order values 254 and 255 are +++ and ---).")
         self._check_new_pattern()
@@ -595,7 +599,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         Rows are cut from, or empty rows added to, the end of the pattern.
         """
         if n_rows < self.MIN_ROWS or n_rows > self.MAX_ROWS:
-            raise ValueError(f"Invalid IT pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
+            raise ValueError(f"Invalid {self.file_extension.upper()} pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
         pat = self._get_sequence_pattern(sequence_idx)
         for column in pat.data:
             del column[n_rows:]
@@ -795,6 +799,9 @@ class ITSong(InstrumentMemoryMixin, Song):
                     note.instrument_idx for pat in self.patterns for column in pat.data for note in column
                 )
             if create_instruments:
+                if len(self.samples) > 255:
+                    raise ValueError("Cannot create one instrument per sample: an instrument's note map "
+                                     f"can name samples 1-255 (the song has {len(self.samples)}).")
                 for sample_idx, sample in enumerate(self.samples, start=1):
                     inst = ITInstrument()
                     inst.name = sample.name
@@ -888,8 +895,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         ``fname`` is a path, an ``os.PathLike`` or a binary file object.
         """
         smp = self.get_sample(sample_idx)
-        if not smp.has_data:
-            raise ValueError(f"Sample {sample_idx} has no waveform data.")
+        if not len(smp.waveform):
+            raise ValueError(f"Sample {sample_idx} has no waveform data"
+                             + (" (it is an FM instrument)." if smp.opl_patch is not None else "."))
         channels = [smp.waveform] + ([smp.waveform_right] if smp.is_stereo and smp.waveform_right is not None else [])
         pcm = array.array(smp.waveform.typecode, [0] * (len(smp.waveform) * len(channels)))
         for offset, channel in enumerate(channels):
@@ -924,7 +932,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         Name, volume, tuning and everything that uses the sample stay; the loop
         stays too, cut to the new length.
         """
-        self._set_pcm(self.get_sample(sample_idx), pcm, sample_width)
+        smp = self.get_sample(sample_idx)
+        self._set_pcm(smp, pcm, sample_width)
+        smp.opl_patch = None                 # PCM now: no longer an FM instrument
 
     def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
@@ -936,12 +946,29 @@ class ITSong(InstrumentMemoryMixin, Song):
             WAV's rate, so the new audio plays at its own pitch.
         """
         target = self.get_sample(sample_idx)
+        if isinstance(source, ITSample) and source.opl_patch is not None and not len(source.waveform):
+            # An FM (OPL) instrument: it takes the patch instead of audio.
+            if type(source) is not type(target):
+                raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
+            target.waveform = array.array(target.waveform.typecode if len(target.waveform) else 'b')
+            target.waveform_right, target.is_stereo = None, False
+            target.opl_patch = source.opl_patch
+            if not keep_tuning:
+                for field in self._SAMPLE_TUNING_FIELDS:
+                    setattr(target, field, getattr(source, field))
+            if not keep_loop:
+                for field in ('repeat_point', 'repeat_len', 'sustain_loop_start', 'sustain_loop_len'):
+                    setattr(target, field, getattr(source, field))
+                target.loop_type, target.sustain_loop_type = source.loop_type, source.sustain_loop_type
+            self._on_mutation()
+            return
 
         def load(path: str) -> ITSample:
             scratch = ITSong()
             return scratch.get_sample(scratch.load_sample(path))
 
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+        target.opl_patch = None              # audio now: no longer an FM instrument
 
     def duplicate_sample(self, sample_idx: int) -> int:
         """Append a copy of a sample and return the copy's 1-based index."""
@@ -1067,6 +1094,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         inst.name = name
         if sample_idx is not None:
             self.get_sample(sample_idx)
+            self._check_keyboard_sample(sample_idx)
             inst.keyboard = [(note, sample_idx) for note in range(120)]
         return self.add_instrument(inst)
 
@@ -1188,6 +1216,12 @@ class ITSong(InstrumentMemoryMixin, Song):
         inst.random_volume, inst.random_panning = volume, panning
 
     @staticmethod
+    def _check_keyboard_sample(sample_idx: int) -> None:
+        """An instrument's note map stores one byte per note: it can name samples 1-255."""
+        if sample_idx > 255:
+            raise ValueError(f"An instrument's note map can name samples 1-255 (got {sample_idx}).")
+
+    @staticmethod
     def _note_arg(note: str | int) -> int:
         """Return an IT note number (0-119) from ``'C-5'``-style text or a number."""
         if isinstance(note, int) and not isinstance(note, bool):
@@ -1207,6 +1241,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         note_number = self._note_arg(note)
         if sample_idx:
             self.get_sample(sample_idx)
+            self._check_keyboard_sample(sample_idx)
         played = note_number if play_note is None else self._note_arg(play_note)
         inst.keyboard[note_number] = (played, sample_idx)
         self._on_mutation()
@@ -1353,17 +1388,17 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Convert effect text such as ``A06`` into ``(command, parameter)`` bytes."""
         text = effect.strip().upper()
         if len(text) != 3:
-            raise ValueError(f"Invalid IT effect {effect!r} (expected a letter and two hex digits, e.g. 'A06').")
+            raise ValueError(f"Invalid effect {effect!r} (expected a letter and two hex digits, e.g. 'A06').")
         if ord(text[0]) > _UNNAMED_EFFECT_BASE:
             command = ord(text[0]) - _UNNAMED_EFFECT_BASE  # a command past Z, kept from the file
         else:
             command = ord(text[0]) - ord('A') + 1
         if not 1 <= command <= 255:
-            raise ValueError(f"Invalid IT effect command in {effect!r}.")
+            raise ValueError(f"Invalid effect command in {effect!r}.")
         try:
             param = int(text[1:], 16)
         except ValueError:
-            raise ValueError(f"Invalid IT effect parameter in {effect!r}.") from None
+            raise ValueError(f"Invalid effect parameter in {effect!r}.") from None
         return command, param
 
     def _encode_pattern(self, pat: Pattern) -> bytes:
@@ -1453,6 +1488,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         struct.pack_into('<H', out, 0x3E, inst.midi_bank)
         if len(inst.keyboard) != 120:
             raise ValueError(f"IT keyboard maps must have 120 entries (got {len(inst.keyboard)}).")
+        if any(not 0 <= sample_idx <= 255 for _, sample_idx in inst.keyboard):
+            raise ValueError(f"Instrument {inst.name!r}: a note map can name samples 1-255.")
         for i, (note, sample_idx) in enumerate(inst.keyboard):
             out[0x40 + 2 * i], out[0x41 + 2 * i] = note, sample_idx
         out[0x130:0x182] = self._encode_envelope(inst.volume_envelope)
@@ -1463,7 +1500,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def _encode_sample_header(self, smp: ITSample, data_ptr: int) -> bytes:
         """Encode a sample header (always describing uncompressed signed PCM, or an OpenMPT OPL patch)."""
-        if self._opl_patch(smp) is not None:
+        if self._stored_opl_patch(smp) is not None:
             out = bytearray(self._encode_sample_header(_without_opl(smp), 0))
             out[0x12] = smp._flags | _SMP_DATA
             out[0x2E] = _CVT_OPL
@@ -1503,15 +1540,15 @@ class ITSong(InstrumentMemoryMixin, Song):
         return bytes(out)
 
     @staticmethod
-    def _opl_patch(smp: ITSample) -> bytes | None:
-        """The OPL patch of a sample loaded as one, while it has no PCM, else None."""
-        patch = getattr(smp, '_opl_patch', None)
+    def _stored_opl_patch(smp: ITSample) -> bytes | None:
+        """The OPL patch of a sample, while it has no PCM, else None."""
+        patch = getattr(smp, 'opl_patch', None)
         return patch if patch is not None and not len(smp.waveform) else None
 
     @staticmethod
     def _encode_sample_data(smp: ITSample) -> bytes:
         """Encode sample PCM as little-endian signed data (left then right for stereo)."""
-        patch = ITSong._opl_patch(smp)
+        patch = ITSong._stored_opl_patch(smp)
         if patch is not None:
             return patch
         expected = 'h' if smp.is_16bit else 'b'
@@ -1534,6 +1571,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Serialize the whole song into IT file bytes."""
         orders = self._build_order_list_for_save()
         n_ins, n_smp, n_pat = len(self.instruments), len(self.samples), len(self.patterns)
+        # Readers find OpenMPT's extension data after the last sample or pattern data: a song with neither
+        # stores an empty pattern to mark where it is (it loads back as an unused empty pattern).
+        anchor_pattern = not self.patterns and not self.samples and self._has_extension_tail()
+        n_pat += anchor_pattern
         if n_pat > 0xFFFF or n_ins > 0xFFFF or n_smp > 0xFFFF:
             raise ValueError("Too many IT patterns, instruments, or samples.")
 
@@ -1613,7 +1654,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         pattern_ptrs = []
         for pat_idx, pat in enumerate(self.patterns):
             if pat.n_rows < self.MIN_ROWS or pat.n_rows > self.MAX_ROWS:
-                raise ValueError(f"Invalid IT pattern row count {pat.n_rows} in pattern {pat_idx}.")
+                raise ValueError(f"Invalid {self.file_extension.upper()} pattern row count {pat.n_rows} in pattern {pat_idx}.")
             try:
                 packed = self._encode_pattern(pat)
             except ValueError as exc:
@@ -1631,6 +1672,11 @@ class ITSong(InstrumentMemoryMixin, Song):
             packed = self._encode_pattern(self.patterns[0])
             pattern_ptrs[0] = pos
             block = struct.pack('<HH4x', len(packed), self.patterns[0].n_rows) + packed
+            body += block
+            pos += len(block)
+        if anchor_pattern:
+            pattern_ptrs.append(pos)
+            block = struct.pack('<HH4x', self.ROWS, self.ROWS) + bytes(self.ROWS)
             body += block
             pos += len(block)
 
@@ -1807,10 +1853,14 @@ class ITSong(InstrumentMemoryMixin, Song):
                 offset = history_end
 
         self.midi_config = None
-        if (self.flags & 0x80 or self.special & 0x08) and offset + _MIDI_CONFIG_SIZE <= len(data):
-            self.midi_config = bytes(data[offset:offset + _MIDI_CONFIG_SIZE])
-            self._blocks.append((offset, offset + _MIDI_CONFIG_SIZE))
-            offset += _MIDI_CONFIG_SIZE      # pattern and channel names follow it
+        if self.flags & 0x80 or self.special & 0x08:
+            if offset + _MIDI_CONFIG_SIZE <= min(len(data), min_ptr):
+                self.midi_config = bytes(data[offset:offset + _MIDI_CONFIG_SIZE])
+                self._blocks.append((offset, offset + _MIDI_CONFIG_SIZE))
+                offset += _MIDI_CONFIG_SIZE      # pattern and channel names follow it
+            else:
+                self.load_warnings.append("The header announces a MIDI configuration, but the file has no room "
+                                          "for one before its data; it is ignored and not saved.")
 
         self.pattern_names = []
         self.channel_names = []
@@ -2033,7 +2083,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             return smp
         if cvt == _CVT_OPL:
             # An OpenMPT FM instrument: kept as stored, it has no PCM.
-            smp._opl_patch = bytes(data[data_ptr:data_ptr + _OPL_PATCH_SIZE]).ljust(_OPL_PATCH_SIZE, b'\x00')
+            smp.opl_patch = bytes(data[data_ptr:data_ptr + _OPL_PATCH_SIZE]).ljust(_OPL_PATCH_SIZE, b'\x00')
             self._blocks.append((data_ptr, min(len(data), data_ptr + _OPL_PATCH_SIZE)))
             return smp
 

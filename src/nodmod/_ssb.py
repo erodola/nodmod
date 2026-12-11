@@ -39,6 +39,12 @@ def _adaptive(data: bytes, pos: int, bits: int) -> tuple[int, int]:
     return value, pos + 1 + extra
 
 
+def _byte(data: bytes, pos: int) -> int:
+    if pos >= len(data):
+        raise SsbError("the block ends in its header")
+    return data[pos]
+
+
 def _write_adaptive64(value: int, size: int = 0) -> bytes:
     """An adaptive 64-bit integer, in ``size`` bytes (1, 2, 4 or 8; 0: the fewest)."""
     for n, limit, tag in ((1, 0x40, 0), (2, 0x4000, 1), (4, 0x40000000, 2), (8, 1 << 62, 3)):
@@ -93,21 +99,17 @@ def read(data: bytes, pos: int = 0) -> tuple[Block, int]:
     if data[pos:pos + 3] != _START:
         raise SsbError("no serialized block (228) here")
     pos += 3
-    if pos >= len(data):
-        raise SsbError("the block ends in its header")
-    id_len = data[pos]
+    id_len = _byte(data, pos)
     ident = bytes(data[pos + 1:pos + 1 + id_len])
     pos += 1 + id_len
-    if pos >= len(data):
-        raise SsbError("the block ends in its header")
-    header = data[pos]
+    header = _byte(data, pos)
     pos += 1
     id_bytes: int | None = 4 if header & 3 == 3 else header & 3   # None: variable-length ids
     header_size, pos = _adaptive(data, pos, 32)
     flags = 0
     if header_size >= 2:
-        if data[pos] == 0:
-            flags = data[pos + 1]
+        if _byte(data, pos) == 0:
+            flags = _byte(data, pos + 1)
         pos += header_size
     elif header_size:
         pos += header_size
@@ -115,9 +117,9 @@ def read(data: bytes, pos: int = 0) -> tuple[Block, int]:
     if header & 0x10:
         version, pos = _adaptive(data, pos, 64)
     if header & 0x20:
-        pos += 1 + data[pos]
+        pos += 1 + _byte(data, pos)
     if flags & 1:
-        n = data[pos]
+        n = _byte(data, pos)
         pos += 1
         id_bytes = None if n & 1 else n >> 1
     fixed_size = 0
@@ -146,6 +148,8 @@ def read(data: bytes, pos: int = 0) -> tuple[Block, int]:
             n, p = _adaptive(data, p, 16)
         else:
             n = id_bytes
+        if p + n > len(data):
+            raise SsbError("the map ends past the data")
         key = bytes(data[p:p + n])
         p += n
         rpos = size = None
@@ -158,6 +162,8 @@ def read(data: bytes, pos: int = 0) -> tuple[Block, int]:
         if has_desc:
             length, p = _adaptive(data, p, 16)
             p += length * (2 if header & 0x40 else 1)
+            if p > len(data):
+                raise SsbError("the map ends past the data")
         if rpos is None:
             rpos = entries[-1][1] + entries[-1][2] - start if entries else end_of_header
         if size is None:
@@ -166,7 +172,7 @@ def read(data: bytes, pos: int = 0) -> tuple[Block, int]:
     map_end = p
     block = Block(ident, version=version)
     for key, at, size in entries:
-        if at + size > len(data):
+        if at < start or at + size > len(data):
             raise SsbError(f"entry {key!r} ends past the data")
         block.entries.append((key, bytes(data[at:at + size])))
     end = max([map_end] + [at + size for _, at, size in entries])
@@ -203,11 +209,16 @@ def uint(raw: bytes | None, default: int = 0) -> int:
 
 
 def text(raw: bytes | None) -> bytes:
-    """A string entry: a 32-bit word ``length << 4 | 12`` (fewer bytes for short ones), then the bytes."""
+    """A string entry: a 32-bit word ``length << 4 | 12`` (fewer bytes for short ones), then the bytes.
+
+    :raises SsbError: The entry ends inside its length word.
+    """
     if not raw:
         return b''
     first = raw[0]
     n_size = (first & 12) >> 2
+    if len(raw) < 1 + min(3, n_size):
+        raise SsbError("a text entry ends inside its length")
     word = first
     for i in range(min(3, n_size)):
         word |= raw[1 + i] << (8 * (i + 1))

@@ -6,7 +6,7 @@ import struct
 
 import pytest
 
-from nodmod import ITNote, ITSong, Sample, detect_format, load_song, probe_file
+from nodmod import ITNote, ITSample, ITSong, Sample, detect_format, load_song, probe_file
 from nodmod.itsong import _decompress_it_channel
 from .test_helpers import assert_true
 
@@ -577,7 +577,7 @@ def test_opl_samples_are_kept(tmp_path) -> None:
     patch = bytes(range(1, 13))
     data = build_it(samples=[(sample_header(cvt=0x40, length=12, name=b"fm"), patch)])
     song = load_song(write(tmp_path, data), verbose=False)
-    assert song.samples[0]._opl_patch == patch and len(song.samples[0].waveform) == 0
+    assert song.samples[0].opl_patch == patch and len(song.samples[0].waveform) == 0
     first, second = tmp_path / "a.it", tmp_path / "b.it"
     song.save(str(first))
     saved = first.read_bytes()
@@ -588,3 +588,60 @@ def test_opl_samples_are_kept(tmp_path) -> None:
     assert saved[data_ptr:data_ptr + 12] == patch
     load_song(str(first)).save(str(second))
     assert second.read_bytes() == saved
+
+
+def test_a_midi_config_that_does_not_fit_before_the_data_is_ignored(tmp_path) -> None:
+    """The header flags a MIDI configuration, but the sample data starts first (#177)."""
+    pnam = b"PNAM" + struct.pack("<I", 32) + b"intro".ljust(32, b"\x00")
+    data = build_it(special=0x08, extra_after_tables=pnam, samples=[(sample_header(length=4), b"\x01\x02\x03\x04")])
+    song = load_song(write(tmp_path, data), verbose=False)
+    assert song.midi_config is None and song.pattern_names[0] == "intro"
+    assert list(song.samples[0].waveform) == [1, 2, 3, 4]
+    assert any("MIDI configuration" in w for w in song.load_warnings)
+
+
+def test_opl_samples_compare_replace_and_count(tmp_path) -> None:
+    """``opl_patch`` is compared by ``diff()``, cleared by new PCM and taken by ``replace_sample`` (#177)."""
+    patch = bytes(range(1, 13))
+    data = build_it(samples=[(sample_header(cvt=0x40, length=12, name=b"fm"), patch)])
+    song = load_song(write(tmp_path, data), verbose=False)
+    other = load_song(write(tmp_path, data), verbose=False)
+    other.samples[0].opl_patch = bytes(12)
+    assert [d.field for d in song.diff(other)] == ["opl_patch[0]"]
+    assert song.samples[0].has_data and song.view().n_samples == 1
+    with pytest.raises(ValueError, match="FM instrument"):
+        song.save_sample(1, str(tmp_path / "fm.wav"))
+    pcm = ITSong()
+    pcm.add_sample(type(song.samples[0])())
+    pcm.set_sample_pcm(1, b"\x01\x02\x03")
+    pcm.replace_sample(1, song.samples[0])
+    assert pcm.samples[0].opl_patch == patch and len(pcm.samples[0].waveform) == 0
+    pcm.set_sample_pcm(1, b"\x01\x02")
+    assert pcm.samples[0].opl_patch is None
+
+
+def test_keyboard_samples_above_255_are_refused() -> None:
+    """An IT keyboard map stores a sample number in one byte (#177)."""
+    song = ITSong()
+    for _ in range(256):
+        song.add_sample(ITSample())
+    with pytest.raises(ValueError):
+        song.new_instrument("x", 256)
+    with pytest.raises(ValueError):
+        song.set_instrument_mode(True, create_instruments=True)
+    song.new_instrument("x", 1)
+    with pytest.raises(ValueError):
+        song.set_sample_for_note(1, "C-5", 256)
+
+
+def test_shrinking_the_channel_count_drops_the_names_past_it(tmp_path) -> None:
+    """Channel names count as channels when the file is read (#177)."""
+    song = ITSong()
+    song.n_channels = 64
+    song.set_channel_name(1, "b")
+    song.set_channel_name(60, "lead")
+    song.n_channels = 20
+    assert song.channel_names == ["", "b"]
+    song.save(str(tmp_path / "c.it"))
+    again = load_song(str(tmp_path / "c.it"))
+    assert again.n_channels == 20 and song.diff(again) == []

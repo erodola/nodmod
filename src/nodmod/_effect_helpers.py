@@ -183,19 +183,19 @@ class _EffectHelpersMixin:
         if name == 'volume' and value <= 64:
             return 'volume', value
         if name == 'volume_slide' and (hi == 0 or lo == 0) and (fmt == 'xm' or (hi, lo) != (0x0F, 0x0F)):
-            if fmt == 'it' and (hi == 0x0F or lo == 0x0F) and value not in (0x0F, 0xF0):
+            if fmt in ('it', 'mptm') and (hi == 0x0F or lo == 0x0F) and value not in (0x0F, 0xF0):
                 return None  # IT DxF / DFx are fine slides
             return ('volume_slide_up', hi) if hi else ('volume_slide_down', lo)
         if name in ('fine_volume_slide_up', 'fine_volume_slide_down'):
             return name, value
         if name == 'panning_slide' and fmt == 'xm' and (hi == 0 or lo == 0):
             return ('panning_slide_right', hi) if hi else ('panning_slide_left', lo)
-        if name in ('portamento_up', 'portamento_down') and fmt == 'it' and value % 4 == 0:
+        if name in ('portamento_up', 'portamento_down') and fmt in ('it', 'mptm') and value % 4 == 0:
             return name, value // 4  # IT's volume-column portamento moves 4 times as far
         if name == 'tone_portamento':
             if fmt == 'xm' and lo == 0:
                 return 'tone_portamento', hi  # FT2: speed x * 16
-            if fmt == 'it' and value in _IT_VOLUME_TONE_PORTAMENTO:
+            if fmt in ('it', 'mptm') and value in _IT_VOLUME_TONE_PORTAMENTO:
                 return 'tone_portamento', _IT_VOLUME_TONE_PORTAMENTO.index(value)
         if name == 'vibrato' and hi == 0:
             return 'vibrato_depth', lo  # the speed is the last one used, as in 40y / H0y
@@ -383,6 +383,10 @@ class _EffectHelpersMixin:
         'panning_slide_left': ('l', {'xm': 15}),
         'panning_slide_right': ('r', {'xm': 15}),
     }
+    for _letter, _limits in VOLUME_COLUMN_COMMANDS.values():
+        if 'it' in _limits:
+            _limits['mptm'] = _limits['it']            # MPTM's volume column is IT's (plus offset)
+    del _letter, _limits
 
     @_effect_helper
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
@@ -579,7 +583,7 @@ class _EffectHelpersMixin:
     def set_global_volume(self, sequence_idx: int, channel: int, row: int, volume: int,
                           *, if_occupied: str = 'replace'):
         """Set the song's global volume: 0-64 in XM (``Gxx``) and S3M (``Vxx``), 0-128 in IT (``Vxx``)."""
-        self._check_range("global volume", volume, 0, 128 if self._effect_format == 'it' else 64)
+        self._check_range("global volume", volume, 0, 128 if self._effect_format in ('it', 'mptm') else 64)
         return self._write_named_effect(sequence_idx, channel, row, 'global_volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
@@ -599,7 +603,7 @@ class _EffectHelpersMixin:
         """
         self._check_range("panning slide", slide, -15, 15)
         right, left = (slide, 0) if slide >= 0 else (0, -slide)
-        if self._effect_format in ('it', 'imf'):
+        if self._effect_format in ('it', 'mptm', 'imf'):
             value = left << 4 | right   # IT: Px0 = left, P0y = right (IMF Bxy too)
         else:
             value = right << 4 | left   # XM: Px0 = right, P0y = left

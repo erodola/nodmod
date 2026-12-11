@@ -105,6 +105,23 @@ def scale_tempo(song, factor: float) -> list[str]:
                     info = _decode(effect, fmt)
                     if info is None or info.name not in ('tempo', 'tempo_slide_up', 'tempo_slide_down'):
                         continue
+                    extension = song._tempo_extension_cells(pat, ch, row) if attr == 'effect' else []
+                    if extension:
+                        # MPTM: ``Txx`` then ``#yy`` in the next row is the tempo 0xXXYY.
+                        where = f"pattern {p_idx} row {row} channel {ch}"
+                        value = (int(effect[1:3], 16) << 8) | int(extension[0].effect[1:3], 16)
+                        new = scaled(value, factor)
+                        if len(extension) > 1 or value < lowest:
+                            errors.append(f"{where}: tempo {effect} with {len(extension)} parameter "
+                                          "extension(s) cannot be scaled")
+                        elif not lowest <= new <= song.MAX_TEMPO:
+                            errors.append(f"{where}: tempo {value} would become {new} (tempo commands take "
+                                          f"{lowest}-{song.MAX_TEMPO})")
+                        elif new <= 255:
+                            edits += [(note, attr, format_named_effect(fmt, 'tempo', new)), (extension[0], 'effect', '')]
+                        else:
+                            edits += [(note, attr, f"T{new >> 8:02X}"), (extension[0], 'effect', f"#{new & 0xFF:02X}")]
+                        continue
                     if info.name == 'tempo':
                         new = scaled(info.value, factor)
                         if not lowest <= new <= 255:

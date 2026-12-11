@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from nodmod import MPTMSequence, MPTMSong, detect_format, load_song, probe_file
+from nodmod import ITInstrument, ITSample, MPTMSequence, MPTMSong, detect_format, load_song, probe_file
 from nodmod.mptmsong import ORDER_END_MPTM, ORDER_SKIP_MPTM, SWING_UNITY
 
 
@@ -184,3 +184,170 @@ def test_song_properties_are_found_in_a_song_without_data(tmp_path) -> None:
     song.set_default_tempo(500)
     again = _roundtrip(song, tmp_path)
     assert again.tempo_mode == 'alternative' and again.initial_tempo == 500
+
+
+# Audit fixes (#177). Durations were checked against openmpt123.
+
+def test_each_sequence_keeps_its_restart_position(tmp_path) -> None:
+    song = MPTMSong()
+    song.add_pattern()
+    song.set_sequence([0, 1])
+    song.add_sequence(copy_of=0)
+    song.set_restart_position(1)
+    assert song.get_restart_position() == 1 and song.view().restart_position == 1
+    with pytest.raises(IndexError):
+        song.set_restart_position(2)
+    again = _roundtrip(song, tmp_path)
+    assert [s.restart_position for s in again.sequences] == [1, 0]
+
+
+def test_swing_is_fitted_to_the_rows_per_beat(tmp_path) -> None:
+    """Missing factors are 1, extra ones dropped, and the rest normalized again, as OpenMPT loads them."""
+    u = SWING_UNITY
+    song = MPTMSong()
+    song.set_tempo_mode('modern')
+    song.set_default_tempo(120)
+    song.set_tempo_swing([u // 2, 3 * u // 2])
+    assert len(song.tempo_swing) == song.rows_per_beat == 4
+    assert abs(song.get_song_duration() - 8.0) < 1e-9
+    assert abs(_roundtrip(song, tmp_path).get_song_duration() - 8.0) < 1e-9
+    song = MPTMSong()
+    song.set_tempo_mode('modern')
+    song.set_default_tempo(120)
+    song.set_pattern_time_signature(0, 3, 12)
+    song.set_pattern_tempo_swing(0, [u // 2, 3 * u // 2, u, u // 3, 2 * u, u])
+    assert len(song.get_pattern_tempo_swing(0)) == 3
+    assert abs(song.get_song_duration() - 10.5833) < 1e-4
+    assert abs(_roundtrip(song, tmp_path).get_song_duration() - 10.5833) < 1e-4
+    song.set_pattern_time_signature(0, None)                 # the pattern's swing goes with it
+    assert song.get_pattern_tempo_swing(0) == []
+    _roundtrip(song, tmp_path)
+
+
+def test_scale_tempo_covers_extensions_and_every_sequence() -> None:
+    song = MPTMSong()
+    song.set_default_tempo(300)
+    song.scale_tempo(1.1)
+    assert song.initial_tempo == 330                          # above 255: MPTM's limit is 1000
+    song = MPTMSong()
+    song.set_effect(0, 0, 0, 'T01')
+    song.set_effect(0, 0, 1, '#F4')                           # tempo 500
+    song.scale_tempo(2.0)
+    assert (song.get_note_raw(0, 0, 0).effect, song.get_note_raw(0, 1, 0).effect) == ('T03', '#E8')
+    assert abs(song.get_song_duration() - 0.96) < 1e-9
+    song.scale_tempo(0.25)                                    # 250: one command again
+    assert (song.get_note_raw(0, 0, 0).effect, song.get_note_raw(0, 1, 0).effect) == ('TFA', '')
+    song = MPTMSong()
+    song.add_sequence(copy_of=0)
+    song.select_sequence(1)
+    song.set_default_tempo(200)
+    song.scale_tempo(1.5)
+    assert [s.initial_tempo for s in song.sequences] == [188, 300]
+
+
+def test_openmpt_effects_have_names() -> None:
+    song = MPTMSong()
+    names = {fx: song.decode_effect(fx).name for fx in ('#F4', '\\20', ':21', '+10', '*10')}
+    assert names == {'#F4': 'parameter_extension', '\\20': 'smooth_midi_macro', ':21': 'delay_cut',
+                     '+10': 'channel_finetune', '*10': 'smooth_channel_finetune'}
+    with pytest.raises(ValueError, match=r'A-Z, #'):
+        song.set_effect(0, 0, 0, '!01')
+
+
+def test_a_song_without_patterns_keeps_its_properties(tmp_path) -> None:
+    """An empty pattern is stored to mark where the properties are (it loads back unused)."""
+    song = MPTMSong()
+    song.set_tempo_mode('modern')
+    song.n_channels = 1
+    song.add_sequence()
+    song.remove_all_patterns(sequence_only=False)
+    assert all(not s.order_list_raw for s in song.sequences)
+    path = tmp_path / 'empty.mptm'
+    song.save(str(path))
+    assert detect_format(str(path)) == 'mptm'
+    again = load_song(str(path))
+    assert again.tempo_mode == 'modern' and len(again.patterns) == 1 and again.pattern_seq == []
+
+
+def test_shrinking_the_channel_count_keeps_names_and_events_in_range(tmp_path) -> None:
+    song = MPTMSong()
+    song.n_channels = 127
+    song.set_channel_name(100, 'lead100')
+    song.patterns[0]._mptm_pc = {(3, 1): (0xFC, 1, 0, 5, 0, 0x40), (3, 100): (0xFC, 1, 0, 5, 0, 0x40)}
+    song.n_channels = 64
+    assert song.channel_names == [] and list(song.patterns[0]._mptm_pc) == [(3, 1)]
+    assert _roundtrip(song, tmp_path).n_channels == 64
+
+
+def test_pattern_edits_move_parameter_control_notes(tmp_path) -> None:
+    event = (0xFC, 1, 0, 5, 0, 0x40)
+
+    def song_with_events() -> MPTMSong:
+        song = MPTMSong()
+        song.patterns[0]._mptm_pc = {(3, 1): event, (10, 2): event}
+        return song
+
+    def events(song: MPTMSong) -> list:
+        return sorted(getattr(song.patterns[0], '_mptm_pc', {}))
+
+    song = song_with_events()
+    song.shift_pattern(0, 2)
+    assert events(song) == [(5, 1), (12, 2)]
+    song = song_with_events()
+    song.copy_row(0, 3, 0, 20)
+    assert events(song) == [(3, 1), (10, 2), (20, 1)]
+    song = song_with_events()
+    song.copy_channel_data(0, 2, 0, 5)
+    assert events(song) == [(3, 1), (10, 2), (10, 5)]
+    song = song_with_events()
+    song.resize_pattern(0, 8)
+    assert events(song) == [(3, 1)]
+    song = song_with_events()
+    song.clear_note(0, 1, 3)
+    song.clear_row(0, 10)
+    assert events(song) == []
+    song = song_with_events()
+    song.clear_channel(2)
+    assert events(song) == [(3, 1)]
+    song.clear_pattern(0)
+    assert events(song) == []
+    for edit in ('shift', 'copy'):
+        song = song_with_events()
+        song.shift_pattern(0, 1) if edit == 'shift' else song.copy_row(0, 3, 0, 4)
+        _roundtrip(song, tmp_path)
+
+
+def test_out_of_range_sequence_tempo_and_speed_are_clamped() -> None:
+    from nodmod import _ssb
+    item = _ssb.Block(b'mptSeq')
+    item.entries += [(b't', (10000 * 10000).to_bytes(4, 'little')), (b's', (300).to_bytes(2, 'little'))]
+    block = _ssb.Block(b'mptSeqC')
+    block.entries += [(b'n', b'\x01'), (b'c', b'\x00'), (b'\x00', _ssb.write(item))]
+    song = MPTMSong()
+    legacy = {'restart_position': 0, 'initial_tempo': 125, 'initial_speed': 6}
+    song._read_sequences(_ssb.write(block), song.sequences, legacy)
+    assert (song.sequences[0].initial_tempo, song.sequences[0].initial_speed) == (MPTMSong.MAX_TEMPO, 255)
+    assert len(song.load_warnings) == 2
+
+
+def test_probe_reads_the_order_count_and_tempo_past_the_it_header(tmp_path) -> None:
+    song = MPTMSong()
+    song.set_default_tempo(300)
+    for _ in range(299):
+        song.add_to_sequence(0)
+    path = tmp_path / 'long.mptm'
+    song.save(str(path))
+    metadata = probe_file(str(path)).metadata
+    assert (metadata['order_count'], metadata['initial_tempo']) == (300, 300)
+
+
+def test_sample_and_instrument_limits_are_checked_on_the_edit() -> None:
+    song = MPTMSong()
+    song.samples = [ITSample() for _ in range(MPTMSong.MAX_SAMPLES)]
+    with pytest.raises(ValueError, match='at most'):
+        song.add_sample(ITSample())
+    song.instruments = [ITInstrument() for _ in range(MPTMSong.MAX_INSTRUMENTS)]
+    with pytest.raises(ValueError, match='at most'):
+        song.add_instrument(ITInstrument())
+    with pytest.raises(ValueError, match='MPTM pattern row count'):
+        song.resize_pattern(0, 2000)
