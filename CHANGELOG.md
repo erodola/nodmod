@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.1.9] - 2026-12-11
+
 ### Added
 - UltraTracker modules (`.ult`, UltraTracker 1.3-1.6): `ULTSong` loads, edits, saves and times them, and `load_song`, `probe_file` and `detect_format` recognize them (#146). Samples are S3M's (16-bit samples and ping-pong loops included, volumes 0-255, a finetune in version 4 files); cells are `ULTNote`, with no volume column and two effect columns in ProTracker's letters (`decode_effect(..., 'ult')`). Timing keeps one of a cell's two effects and can drop a speed, tempo or break that fits nowhere else. Files save back byte for byte while unchanged.
 - Imago Orpheus modules (`.imf`): `IMFSong` loads, edits, saves and times them, and `load_song`, `probe_file` and `detect_format` recognize them (#147). Instruments (`IMFInstrument`) have a note-to-sample map, volume, panning and filter envelopes (`IMFEnvelope`) and a fadeout; samples (`IMFSample`) are numbered within their instrument, as in XM. Cells are `IMFNote`, with two effect columns (`effect2`) in Imago Orpheus's letters (`decode_effect(..., 'imf')`). Files save back byte for byte while unchanged.
