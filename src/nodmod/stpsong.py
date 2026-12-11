@@ -617,7 +617,8 @@ class STPSong(_ProTrackerSong):
                              "(use keep_tuning=True).")
 
     def copy_sample_from(self, src: Song, src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
-        """See :meth:`MODSong.copy_sample_from` (version 0 and 1 files refuse a sample with a finetune)."""
+        """See :meth:`MODSong.copy_sample_from` (version 0 and 1 files refuse a sample with a finetune,
+        a name longer than 30 characters or a path longer than 31, which version 2 files can hold)."""
         self._check_same_format(src, 'copy_sample_from')
         src._check_sample_idx(src_sample_idx, 'source ')
         if self.version < 2:

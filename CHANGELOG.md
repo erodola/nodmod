@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- `STPSong.copy_sample_from` into a version 0 or 1 song refuses a sample whose name is longer than 30 characters or whose path is longer than 31, as those files store them, instead of `save()` failing later; version 2 samples can hold longer ones (#173, #175 by @Beehtrix).
+
 ## [1.1.8] - 2026-12-10
 
 ### Added
