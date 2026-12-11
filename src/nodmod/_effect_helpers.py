@@ -125,13 +125,27 @@ class _EffectHelpersMixin:
         tempo over an old one) is allowed.
         """
         new = format_named_effect(self._effect_format, name, value)
-        current = self.get_note_raw(sequence_idx, row, channel).effect
+        note = self.get_note_raw(sequence_idx, row, channel)
+        current = note.effect
         policy = if_occupied
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
-        same_kind = bool(self._global_effect_kind(new)) and self._global_effect_kind(current) == self._global_effect_kind(new)
-        if current and current != new and policy != 'replace' and not (policy == 'free_channel' and same_kind):
+        new_kind = self._global_effect_kind(new)
+        same_kind = bool(new_kind) and self._global_effect_kind(current) == new_kind
+        others = [getattr(note, column) for column in self._EFFECT_COLUMNS[1:]]   # ULT, IMF: effect2
+        if new_kind and policy in ('replace', 'free_channel') and not same_kind:
+            for column, effect in zip(self._EFFECT_COLUMNS[1:], others):
+                if effect and self._global_effect_kind(effect) == new_kind:
+                    # The same kind of global effect in the second column: replaced where it is, not left
+                    # to compete with the new one.
+                    self.set_effect2(sequence_idx, channel, row, new)
+                    return channel
+        # A cell is occupied when any of its effect columns holds something else.
+        occupant = current or next((effect for effect in others if effect and effect != new), '')
+        if policy == 'second_column' and not current:
+            occupant = ''                    # the first column is free
+        if occupant and occupant != new and policy != 'replace' and not (policy == 'free_channel' and same_kind):
             if policy == 'raise':
-                raise ValueError(f"{where} already holds {current}; not writing {new} (if_occupied='raise').")
+                raise ValueError(f"{where} already holds {occupant}; not writing {new} (if_occupied='raise').")
             if policy == 'volume_column':
                 self._write_in_volume_column(sequence_idx, channel, row, name, value, new)
                 return None
@@ -166,7 +180,8 @@ class _EffectHelpersMixin:
                              "(if_occupied='free_channel' is for speed, tempo, jumps, breaks and global volume).")
         n = self.n_channels
         for other in list(range(channel + 1, n)) + list(range(channel - 1, -1, -1)):
-            if not self.get_note_raw(sequence_idx, row, other).effect and self._channel_plays_effects(other):
+            cell = self.get_note_raw(sequence_idx, row, other)
+            if not any(getattr(cell, column) for column in self._EFFECT_COLUMNS) and self._channel_plays_effects(other):
                 return other
         raise ValueError(f"Sequence position {sequence_idx}, row {row} has no channel with a free effect column for {new}.")
 

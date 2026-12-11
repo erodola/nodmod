@@ -439,6 +439,20 @@ def test_copying_a_sample_into_a_version_1_song_checks_the_name_and_path_limits(
         v1.copy_sample_from(src, 2, 3)
 
 
+def test_copying_a_sample_into_a_version_2_song_checks_the_name_and_path_too() -> None:
+    """Version 2 names hold up to 30 characters and paths 256, without NULs (#176)."""
+    src = STPSong()
+    src.set_sample_pcm(1, bytes([1, 2]))
+    dst = STPSong()
+    assert dst.version == 2
+    for name, path in (('n' * 31, ''), ('a\x00b', ''), ('', 'p' * 257)):
+        src.get_sample(1).name, src.get_sample(1).filename = name, path
+        with pytest.raises(ValueError, match="without NULs"):
+            dst.copy_sample_from(src, 1, 2)
+    src.get_sample(1).name, src.get_sample(1).filename = 'n' * 30, 'p' * 256
+    assert dst.copy_sample_from(src, 1, 2) == 2
+
+
 def test_a_resized_placeholder_pattern_is_saved(tmp_path) -> None:
     song = load_song(_write(tmp_path, _build({0: (4, 4, {})}, orders=(0, 2))))
     assert song.patterns[2]._unstored

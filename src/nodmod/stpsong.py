@@ -617,16 +617,16 @@ class STPSong(_ProTrackerSong):
                              "(use keep_tuning=True).")
 
     def copy_sample_from(self, src: Song, src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
-        """See :meth:`MODSong.copy_sample_from` (version 0 and 1 files refuse a sample with a finetune,
-        a name longer than 30 characters or a path longer than 31, which version 2 files can hold)."""
+        """See :meth:`MODSong.copy_sample_from`. Names and paths the file cannot store are refused (version 0
+        and 1 files: names up to 30 characters and paths up to 31, and no finetune; version 2: names up to 30
+        and paths up to 256, without NULs)."""
         self._check_same_format(src, 'copy_sample_from')
         src._check_sample_idx(src_sample_idx, 'source ')
-        if self.version < 2:
-            smp = src.get_sample(src_sample_idx)
-            if smp.finetune:
-                raise ValueError(f"Source sample {src_sample_idx} has a finetune; version {self.version} files "
-                                 "store none.")
-            self._check_sample_text(smp)                 # refuse now, not later in save()
+        smp = src.get_sample(src_sample_idx)
+        if self.version < 2 and smp.finetune:
+            raise ValueError(f"Source sample {src_sample_idx} has a finetune; version {self.version} files "
+                             "store none.")
+        self._check_sample_text(smp)                     # refuse now, not later in save()
         return super().copy_sample_from(src, src_sample_idx, dst_sample_idx)
 
     # Timing --------------------------------------------------------------------------

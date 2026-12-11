@@ -841,12 +841,6 @@ class IMFSong(InstrumentMemoryMixin, Song):
         """Write an IMF note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, effect2)
 
-    def set_effect2(self, sequence_idx: int, channel: int, row: int, effect: str = '') -> None:
-        """Write the cell's second effect column (``''`` clears it). Does not touch anything else."""
-        effect = self._canonical_effect(effect)
-        self._cell(sequence_idx, channel, row).effect2 = effect
-        self._on_mutation()
-
     @staticmethod
     def get_bpm(note_or_effect) -> int | None:
         """The tempo a cell (either column) or an effect sets (``220``-``2FF``), or None."""
@@ -862,12 +856,6 @@ class IMFSong(InstrumentMemoryMixin, Song):
             if text[:1] == '1' and len(text) == 3 and int(text[1:], 16):
                 return int(text[1:], 16)
         return None
-
-    @staticmethod
-    def _cell_effects(note_or_effect) -> list[str]:
-        if hasattr(note_or_effect, 'effect2'):
-            return [Song._effect_text(note_or_effect.effect), Song._effect_text(note_or_effect.effect2)]
-        return [Song._effect_text(note_or_effect)]
 
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):

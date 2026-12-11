@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from nodmod import MODSong, S3MSong, XMSong, detect_format, probe_file
+from nodmod import MODSong, S3MSong, XMSong, detect_format, load_song, probe_file
 from .test_helpers import assert_true
 
 
@@ -147,3 +147,34 @@ def test_ptmf_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
         f.write(bytes(data))
     assert probe_file(path).detected_format == song.file_extension
     assert type(nodmod.load_song(path)) is getattr(nodmod, cls)
+
+
+def test_weak_signatures_do_not_claim_other_formats(tmp_path) -> None:
+    """``MTM`` at the start and ``IM10`` at byte 60 are claimed only with a whole valid header; an STM, or a 669
+    that OpenMPT's MOD probe refuses, keeps its format with a MOD tag at byte 1080 (#176)."""
+    from nodmod import Composer669Song, MODSong, MTMSong, STMSong
+
+    mod = MODSong()
+    mod.songname = 'MTM groove'
+    mod.set_sample_pcm(2, bytes(8))
+    mod.set_sample_name(2, 'abcdefghijIM10')            # IM10 at bytes 60-63
+    path = tmp_path / 'a.mod'
+    mod.save(str(path))
+    assert path.read_bytes()[:3] == b'MTM' and path.read_bytes()[60:64] == b'IM10'
+    assert detect_format(str(path)) == 'mod' and type(load_song(str(path))) is MODSong
+
+    for song, name in ((STMSong(), 'b.stm'), (Composer669Song(), 'c.669')):
+        path = tmp_path / name
+        song.save(str(path))
+        data = bytearray(path.read_bytes())
+        data += bytes(max(0, 1084 - len(data)))
+        data[1080:1084] = b'M.K.'
+        path.write_bytes(bytes(data))
+        assert detect_format(str(path)) == name[-3:]
+
+    path = tmp_path / 'd.mtm'
+    MTMSong().save(str(path))
+    data = bytearray(path.read_bytes())
+    data[3] = 0x30                                      # a version nodmod does not load: still reported as MTM
+    path.write_bytes(bytes(data))
+    assert detect_format(str(path)) == 'mtm' and not probe_file(str(path)).supported

@@ -6,17 +6,22 @@ import os
 
 import pytest
 
-from nodmod import Composer669Song, FARSong, MODSong, MTMSong, PTMSong, S3MSong, STMSong, STXSong
+from nodmod import (Composer669Song, DIGISong, FARSong, IMFSong, ITSong, MODSong, MPTMSong, MTMSong, OKTSong,
+                    PTMSong, S3MSong, SFXSong, STMSong, STPSong, STXSong, ULTSong, XMSong)
 
 
-_SAVE_WITH_VALIDATION = [S3MSong, STMSong, STXSong, Composer669Song, PTMSong, FARSong]
+_SAVE_WITH_VALIDATION = [S3MSong, STMSong, STXSong, Composer669Song, PTMSong, FARSong, ULTSong, IMFSong]
 
 
 def _song_with_bad_loop(cls):
     song = cls()
     song.add_pattern()
-    idx = song.load_sample_from_raw([0.0, 0.1, -0.1, 0.0], 1)
-    smp = song.get_sample(idx)
+    if cls is IMFSong:
+        inst = song.new_instrument()
+        smp = song.get_sample(inst, song.load_sample_from_raw(inst, [0.0, 0.1, -0.1, 0.0], 1))
+        smp.loop_type = smp.LOOP_FORWARD          # IMF checks a loop only when it is on, as XM does
+    else:
+        smp = song.get_sample(song.load_sample_from_raw([0.0, 0.1, -0.1, 0.0], 1))
     smp.repeat_point = 3
     smp.repeat_len = 4           # 3 + 4 > the 4 frames of the sample
     return song
@@ -89,10 +94,6 @@ def test_resize_pattern_still_takes_the_old_keyword(cls) -> None:
 
 # set_sample_loop takes integer loop points everywhere (#172) -------------------------
 
-import numpy as np  # noqa: E402
-
-from nodmod import DIGISong, IMFSong, ITSong, MPTMSong, OKTSong, SFXSong, STPSong, ULTSong, XMSong  # noqa: E402
-
 _LOOP_FORMATS = [MODSong, MTMSong, DIGISong, OKTSong, SFXSong, STPSong, S3MSong, STMSong, STXSong, Composer669Song,
                  FARSong, PTMSong, ULTSong, ITSong, XMSong, IMFSong, MPTMSong]
 
@@ -118,7 +119,13 @@ def test_set_sample_loop_refuses_bools_and_floats(cls) -> None:
     for start, length in ((True, 4), (0, False), (2.0, 4), (0, 4.0)):
         with pytest.raises(TypeError, match="integers"):
             loop(start, length)
-    loop(np.int64(2), np.int16(4))                 # numpy integers are integers
+
+
+@pytest.mark.parametrize("cls", _LOOP_FORMATS, ids=lambda c: c.__name__)
+def test_set_sample_loop_takes_numpy_integers(cls) -> None:
+    np = pytest.importorskip("numpy")
+    _, loop = _looped(cls)
+    loop(np.int64(2), np.int16(4))
 
 
 def test_other_loop_setters_refuse_bools() -> None:

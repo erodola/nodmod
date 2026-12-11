@@ -135,3 +135,32 @@ def test_helpers_pass_the_policy_explicitly() -> None:
     for t in threads:
         t.join()
     assert_true(not errors, f"{errors[:1]}")
+
+
+@pytest.mark.parametrize("cls, tempo, other", [("ULTSong", "F96", "C20"), ("IMFSong", "2FA", "A08")])
+def test_the_second_effect_column_counts(cls, tempo, other) -> None:
+    """ULT and IMF cells have two effect columns: the helpers look at both (#176)."""
+    import nodmod
+    song_class = getattr(nodmod, cls)
+    song = song_class()
+    song.set_effect(0, 0, 0, other)
+    song.set_effect2(0, 1, 0, tempo)
+    assert song.set_pattern_break(0, 0, 0, 5, if_occupied='free_channel') == 2     # channel 1 is not free
+    song = song_class()
+    song.set_effect2(0, 0, 0, tempo)
+    with pytest.raises(ValueError, match="already holds"):
+        song.set_volume(0, 0, 0, 10, if_occupied='raise')
+    song.set_volume(0, 0, 0, 10, if_occupied='second_column')                   # the first column is free
+    assert song.get_note_raw(0, 0, 0).effect2 == tempo
+    song = song_class()
+    song.set_effect2(0, 0, 0, tempo)
+    song.set_tempo(0, 0, 0, 200)                                                  # replaced where it is
+    cell = song.get_note_raw(0, 0, 0)
+    assert cell.effect == '' and song.get_bpm(cell) == 200
+    song.set_effect2_rc(0, 0, 0, '')
+    assert song.get_note_raw(0, 0, 0).effect2 == ''
+
+
+def test_set_effect2_needs_a_second_column() -> None:
+    with pytest.raises(NotImplementedError, match="one effect column"):
+        MODSong().set_effect2(0, 0, 0, 'F06')

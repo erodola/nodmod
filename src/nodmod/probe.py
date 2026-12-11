@@ -78,7 +78,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 's3m'
     # Signatures at the start of the file come before the MOD tag at byte 1080, which
     # these formats can hold by chance (in a sample name, say).
-    if data[:3] == b'MTM' and len(data) >= 66:
+    mtm_signature = data[:3] == b'MTM' and len(data) >= 66
+    if mtm_signature and _mtm_header_problem(data) is None:
         return 'mtm'
     if data[:20] == b'DIGI Booster module\x00':
         return 'digi'
@@ -90,7 +91,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'stp'
     if data[:14] == b'MAS_UTrack_V00':
         return 'ult'
-    if len(data) >= 64 and data[60:64] == b'IM10':
+    imf_signature = len(data) >= 64 and data[60:64] == b'IM10'
+    if imf_signature and _imf_header_problem(data) is None:
         return 'imf'
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
     # a whole header first; a damaged one only if no other format claims the file.
@@ -102,16 +104,21 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
     if stx_signature and _stx_header_problem(data) is None:
         return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
-    if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]):
+    if _stm_header_problem(data) is None:
+        return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values (OpenMPT tries it before MOD)
+    c669 = data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None
+    if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]) and not (c669 and _mod_probe_refuses(data)):
         return 'mod'
     if stx_signature:
         return 'stx'  # a damaged one: probe_file and load say why
-    if _stm_header_problem(data) is None:
-        return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values
-    if data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None:
+    if c669:
         return '669'  # Composer 669: a weak signature, so the whole header is checked
     if ptm_signature:
         return 'ptm'  # a damaged one: probe_file and load say why
+    if mtm_signature:
+        return 'mtm'  # a damaged one
+    if imf_signature:
+        return 'imf'  # a damaged one
     lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
@@ -476,6 +483,27 @@ def _probe_stx(path: str, data: bytes) -> ProbeResult:
         'n_channels': 4,
     }
     return ProbeResult(path, 'stx', True, 'STXSong', (), (), metadata)
+
+
+def _mtm_header_problem(data: bytes) -> str | None:
+    from .mtmsong import mtm_header_problem
+    return mtm_header_problem(data)
+
+
+def _imf_header_problem(data: bytes) -> str | None:
+    from .imfsong import imf_header_problem
+    return imf_header_problem(data)
+
+
+def _mod_probe_refuses(data: bytes) -> bool:
+    """True if OpenMPT's MOD probe refuses the file despite its tag: too many implausible bytes in the 31 sample
+    headers (volume above 64, finetune above 15, loop start past the sample), more than 40 (1 for Inconexia's
+    ``M\\0\\0\\0`` / ``8\\0\\0\\0`` tags)."""
+    score = 0
+    for i in range(31):
+        length, finetune, volume, loop_start = struct.unpack_from('>HBBH', data, 20 + 30 * i + 22)
+        score += (volume > 64) + (finetune > 15) + (loop_start > length * 2)
+    return score > (1 if data[1080:1084] in (b'M\x00\x00\x00', b'8\x00\x00\x00') else 40)
 
 
 def _ptm_header_problem(data: bytes) -> str | None:

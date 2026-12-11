@@ -56,7 +56,9 @@ class TimingSetup:
         the list's end continues at ``restart``; a jump past an
         :data:`ORDER_END` entry plays the orders there, as OpenMPT does.
     :param patterns: Stored patterns by index; ``None`` marks an index the
-        file does not store.
+        file does not store. Trailing ``None`` entries play as indices past the
+        list (OpenMPT has no such patterns); one before a stored pattern as a
+        pattern that failed to load.
     :param commands: ``commands(pattern, row)`` returns the row's effects as
         ``(channel, letter, param)`` in channel order, without the cells the
         tracker ignores. ``letter`` is the effect letter (uppercase) and
@@ -196,6 +198,12 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
     if family == 'stm':
         min_tempo, max_tempo = 0, 1 << 30   # Scream Tracker 2 tempos are not limited
 
+    # OpenMPT's pattern count: placeholders past the last stored pattern (``None`` at the end) are past it,
+    # like indices past the list; a ``None`` before a stored pattern is a pattern that failed to load.
+    n_stored = len(patterns)
+    while n_stored and patterns[n_stored - 1] is None:
+        n_stored -= 1
+
     def playable(order_idx: int) -> bool:
         pat_idx = orders[order_idx]
         return 0 <= pat_idx < len(patterns) and patterns[pat_idx] is not None
@@ -238,7 +246,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
             guard += 1
             if guard > 4 * len(orders) + 8:
                 return
-            while order_idx >= len(orders) or not 0 <= orders[order_idx] < len(patterns):
+            while order_idx >= len(orders) or not 0 <= orders[order_idx] < n_stored:
                 if order_idx >= len(orders) or orders[order_idx] == ORDER_END:
                     if order_idx == restart:
                         break

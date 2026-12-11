@@ -545,6 +545,13 @@ class Song(_EffectHelpersMixin, ABC):
                 yield pat.data[channel][row]
 
     @staticmethod
+    def _cell_effects(note_or_effect) -> list[str]:
+        """The effect texts of a cell (each of its columns) or of one effect."""
+        if hasattr(note_or_effect, 'effect2'):
+            return [Song._effect_text(note_or_effect.effect), Song._effect_text(note_or_effect.effect2)]
+        return [Song._effect_text(note_or_effect)]
+
+    @staticmethod
     def _effect_text(note_or_effect) -> str:
         """Normalize a note or raw effect value into uppercase effect text."""
         if hasattr(note_or_effect, 'effect'):
@@ -1752,6 +1759,26 @@ class Song(_EffectHelpersMixin, ABC):
     def set_effect_rc(self, sequence_idx: int, row: int, channel: int, effect: str = ""):
         """Write an effect using canonical coordinate order (sequence, row, channel)."""
         self.set_effect(sequence_idx, channel, row, effect)
+
+    def set_effect2(self, sequence_idx: int, channel: int, row: int, effect: str = '') -> None:
+        """Write the cell's second effect column (``''`` clears it), in formats whose cells have one (ULT, IMF).
+        Does not touch anything else.
+
+        :raises NotImplementedError: The format's cells have one effect column.
+        :raises ValueError: The format cannot store ``effect``.
+        """
+        if 'effect2' not in self._EFFECT_COLUMNS:
+            raise NotImplementedError(f"{self._format_label()} cells have one effect column (use set_effect).")
+        for what, value in (("channel", channel), ("row", row)):
+            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+                raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+        effect = self._canonical_effect(effect)
+        self.get_note_raw(sequence_idx, row, channel).effect2 = effect
+        self._on_mutation()
+
+    def set_effect2_rc(self, sequence_idx: int, row: int, channel: int, effect: str = '') -> None:
+        """Write the second effect column using canonical coordinate order (sequence, row, channel)."""
+        self.set_effect2(sequence_idx, channel, row, effect)
 
     # ------------------------------------------------------------------
     # What a cell can hold. Each format sets these; set_note / set_effect check

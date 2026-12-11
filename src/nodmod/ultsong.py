@@ -615,12 +615,6 @@ class ULTSong(_ScreamTrackerSong):
         """Write a ULT note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, effect2)
 
-    def set_effect2(self, sequence_idx: int, channel: int, row: int, effect: str = '') -> None:
-        """Write the cell's second effect column (``''`` clears it). Does not touch anything else."""
-        effect = self._canonical_effect(effect)
-        self._cell(sequence_idx, channel, row).effect2 = effect
-        self._on_mutation()
-
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, samples and channel effects in every pattern (global effects stay)."""
         self._check_channel(channel)
@@ -656,12 +650,6 @@ class ULTSong(_ScreamTrackerSong):
                 if value < 0x30:
                     return value or 6
         return None
-
-    @staticmethod
-    def _cell_effects(note_or_effect) -> list[str]:
-        if hasattr(note_or_effect, 'effect2'):
-            return [Song._effect_text(note_or_effect.effect), Song._effect_text(note_or_effect.effect2)]
-        return [Song._effect_text(note_or_effect)]
 
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
