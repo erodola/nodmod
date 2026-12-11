@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- DigiBooster Pro modules (`.dbm`): `DBMSong` loads, edits, saves and times them, and `load_song`, `probe_file` and `detect_format` recognize them (#58). Instruments (`DBMInstrument`) each have one sample (`DBMSample`), so sample calls take the instrument's number; they have a panning and volume and panning envelopes (`DBMEnvelope`). Instruments sharing stored sample data each get their own copy, and keep sharing it on save while it is unchanged; 32-bit samples read as 16-bit. A module's several songs are `sequences` of `DBMSequence`, with MPTM's calls. Cells are `DBMNote`, with two effect columns (`effect2`) in DigiBooster Pro's letters (`decode_effect(..., 'dbm')`). Timing plays a cell's two effects as DigiBooster Pro does, moving a speed, tempo, jump, break, loop or delay that fits nowhere to a free channel of its row. Echo settings, pattern names and unknown chunks are kept; files save back byte for byte while unchanged.
+
+### Changed
+- MPTM's sequence calls (`current_sequence`, `select_sequence`, `add_sequence`, `remove_sequence`, `set_sequence_name`, `remove_unused_patterns` across sequences) now come from a mixin shared with DBM; they behave as before.
+- The sample-bank documentation lists ULT among the formats whose samples are stored as S3M's.
+- A DigiBooster Pro file named `.digi` now loads as a DBM module (it was refused as a damaged DIGI file).
+
 ## [1.1.9] - 2026-12-11
 
 ### Added

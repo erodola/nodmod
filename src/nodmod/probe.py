@@ -94,6 +94,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     imf_signature = len(data) >= 64 and data[60:64] == b'IM10'
     if imf_signature and _imf_header_problem(data) is None:
         return 'imf'
+    if data[:4] == b'DBM0':
+        return 'dbm'
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
     # a whole header first; a damaged one only if no other format claims the file.
     ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
@@ -158,6 +160,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'ult'
     if lower.endswith('.imf'):
         return 'imf'
+    if lower.endswith('.dbm'):
+        return 'dbm'
     return None
 
 
@@ -661,6 +665,35 @@ def _probe_imf(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'imf', True, IMFSong.__name__, (), (), metadata)
 
 
+def _probe_dbm(path: str, data: bytes) -> ProbeResult:
+    from .dbmsong import DBMSong, _read_chunks, dbm_header_problem
+    problem = dbm_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'dbm', False, None, (), (f"Not a DigiBooster Pro module: {problem}.",), {})
+    chunks = {}
+    for tag, _, payload in _read_chunks(data)[0]:
+        chunks.setdefault(tag, payload)
+    n_instruments, n_samples, n_songs, n_patterns, n_channels = struct.unpack_from('>5H', chunks[b'INFO'])
+    song = chunks.get(b'SONG', b'')
+    n_orders = 0
+    if len(song) >= 46:
+        count = struct.unpack_from('>H', song, 44)[0]
+        orders = struct.unpack_from(f'>{count}H', song, 46) if 46 + 2 * count <= len(song) else ()
+        orders = orders[:orders.index(0xFFFF)] if 0xFFFF in orders else orders
+        n_orders = sum(1 for order in orders if order != 0xFFFE)
+    metadata = {
+        'version': f"{data[4]:x}.{data[5]:02x}",
+        'songname': chunks.get(b'NAME', b'').split(b'\x00', 1)[0].decode('latin-1'),
+        'n_channels': max(1, n_channels),
+        'n_patterns': n_patterns,
+        'n_orders': n_orders,
+        'n_instruments': n_instruments,
+        'n_samples': n_samples,
+        'n_subsongs': max(1, n_songs),
+    }
+    return ProbeResult(path, 'dbm', True, DBMSong.__name__, (), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -720,6 +753,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_ult(resolved, data)
     if detected == 'imf':
         return _probe_imf(resolved, data)
+    if detected == 'dbm':
+        return _probe_dbm(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

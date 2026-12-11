@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from nodmod import DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, FARSong, STPSong, S3MSong, STMSong, STXSong, ULTSong, XMSong, Composer669Song, IMFSong, MPTMSong
+from nodmod import DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, FARSong, STPSong, S3MSong, STMSong, STXSong, ULTSong, XMSong, Composer669Song, IMFSong, MPTMSong, DBMSong
 from nodmod import playback
 
-_ALL = [MODSong, XMSong, MTMSong, DIGISong, OKTSong, S3MSong, STMSong, STXSong, ITSong, Composer669Song, PTMSong, FARSong, STPSong, ULTSong, IMFSong, MPTMSong]
-_MOD_LIKE = [MODSong, XMSong, DIGISong, PTMSong]  # E6x loops and EEx row delays
+_ALL = [MODSong, XMSong, MTMSong, DIGISong, OKTSong, S3MSong, STMSong, STXSong, ITSong, Composer669Song, PTMSong, FARSong, STPSong, ULTSong, IMFSong, MPTMSong, DBMSong]
+_MOD_LIKE = [MODSong, XMSong, DIGISong, PTMSong, DBMSong]  # E6x loops and EEx row delays
 _ST3_LIKE = [S3MSong, ITSong]                    # SBx loops and SEx row delays
 
 
@@ -32,7 +32,8 @@ def test_loops_and_row_delays(cls) -> None:
 
 @pytest.mark.parametrize("cls, effect", [(MODSong, 'D00'), (XMSong, 'B00'), (S3MSong, 'C00'), (ITSong, 'B00'),
                                          (MTMSong, 'D00'), (DIGISong, 'B00'), (OKTSong, 'P00'), (ULTSong, 'D00'), (IMFSong, 'U00'),
-                                         (IMFSong, 'T00'), (MPTMSong, 'B00'), (MPTMSong, 'C00')],
+                                         (IMFSong, 'T00'), (MPTMSong, 'B00'), (MPTMSong, 'C00'),
+                                         (DBMSong, 'B00'), (DBMSong, 'D00')],
                          ids=lambda v: getattr(v, '__name__', v))
 def test_a_jump_or_break_ends_the_pattern(cls, effect) -> None:
     song = cls()

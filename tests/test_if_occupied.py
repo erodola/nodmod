@@ -137,7 +137,7 @@ def test_helpers_pass_the_policy_explicitly() -> None:
     assert_true(not errors, f"{errors[:1]}")
 
 
-@pytest.mark.parametrize("cls, tempo, other", [("ULTSong", "F96", "C20"), ("IMFSong", "2FA", "A08")])
+@pytest.mark.parametrize("cls, tempo, other", [("ULTSong", "F96", "C20"), ("IMFSong", "2FA", "A08"), ("DBMSong", "F96", "C20")])
 def test_the_second_effect_column_counts(cls, tempo, other) -> None:
     """ULT and IMF cells have two effect columns: the helpers look at both (#176)."""
     import nodmod
@@ -166,7 +166,7 @@ def test_set_effect2_needs_a_second_column() -> None:
         MODSong().set_effect2(0, 0, 0, 'F06')
 
 
-@pytest.mark.parametrize("cls, tempo", [("ULTSong", "F96"), ("IMFSong", "2FA")])
+@pytest.mark.parametrize("cls, tempo", [("ULTSong", "F96"), ("IMFSong", "2FA"), ("DBMSong", "F96")])
 def test_an_effect_already_in_the_second_column_is_not_written_again(cls, tempo) -> None:
     """#181: no duplicate in both columns, and errors name what the cell holds."""
     import nodmod

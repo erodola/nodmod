@@ -6,11 +6,11 @@ import os
 
 import pytest
 
-from nodmod import (Composer669Song, DIGISong, FARSong, IMFSong, ITSong, MODSong, MPTMSong, MTMSong, OKTSong,
+from nodmod import (Composer669Song, DBMSong, DIGISong, FARSong, IMFSong, ITSong, MODSong, MPTMSong, MTMSong, OKTSong,
                     PTMSong, S3MSong, SFXSong, STMSong, STPSong, STXSong, ULTSong, XMSong)
 
 
-_SAVE_WITH_VALIDATION = [S3MSong, STMSong, STXSong, Composer669Song, PTMSong, FARSong, ULTSong, IMFSong]
+_SAVE_WITH_VALIDATION = [S3MSong, STMSong, STXSong, Composer669Song, PTMSong, FARSong, ULTSong, IMFSong, DBMSong]
 
 
 def _song_with_bad_loop(cls):
@@ -22,6 +22,8 @@ def _song_with_bad_loop(cls):
         smp.loop_type = smp.LOOP_FORWARD          # IMF checks a loop only when it is on, as XM does
     else:
         smp = song.get_sample(song.load_sample_from_raw([0.0, 0.1, -0.1, 0.0], 1))
+    if cls is DBMSong:
+        smp.loop_type = smp.LOOP_FORWARD          # DBM checks a loop only when it is on
     smp.repeat_point = 3
     smp.repeat_len = 4           # 3 + 4 > the 4 frames of the sample
     return song
@@ -95,7 +97,7 @@ def test_resize_pattern_still_takes_the_old_keyword(cls) -> None:
 # set_sample_loop takes integer loop points everywhere (#172) -------------------------
 
 _LOOP_FORMATS = [MODSong, MTMSong, DIGISong, OKTSong, SFXSong, STPSong, S3MSong, STMSong, STXSong, Composer669Song,
-                 FARSong, PTMSong, ULTSong, ITSong, XMSong, IMFSong, MPTMSong]
+                 FARSong, PTMSong, ULTSong, ITSong, XMSong, IMFSong, MPTMSong, DBMSong]
 
 
 def _looped(cls):
@@ -105,7 +107,7 @@ def _looped(cls):
         inst = song.new_instrument()
         song.load_sample_from_raw(inst, bytes(16), 1)
         return song, lambda start, length: song.set_sample_loop(inst, 1, start, length)
-    if cls in (ITSong, MPTMSong):
+    if cls in (ITSong, MPTMSong, DBMSong):
         idx = song.load_sample_from_raw(bytes(16), 1)
     else:
         song.set_sample_pcm(1, bytes(16))
