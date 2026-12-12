@@ -98,7 +98,7 @@ def test_load_song_reads_the_file_once(tmp_path, monkeypatch) -> None:
     import nodmod
     for cls in ("MODSong", "XMSong", "S3MSong", "ITSong", "STMSong", "MTMSong", "Composer669Song",
                 "DIGISong", "OKTSong", "STXSong", "SFXSong", "PTMSong", "FARSong", "STPSong", "ULTSong", "IMFSong", "MPTMSong",
-                "DBMSong", "MDLSong"):
+                "DBMSong", "MDLSong", "AMSSong"):
         song = getattr(nodmod, cls)()
         if not song.patterns:
             song.add_pattern()

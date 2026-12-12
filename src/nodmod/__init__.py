@@ -32,9 +32,10 @@ from .imfsong import IMFEnvelope, IMFInstrument, IMFNote, IMFSample, IMFSong
 from .mptmsong import MPTMSequence, MPTMSong
 from .dbmsong import DBMEnvelope, DBMInstrument, DBMNote, DBMSample, DBMSequence, DBMSong
 from .mdlsong import MDLEnvelope, MDLInstrument, MDLNote, MDLSample, MDLSong
+from .amssong import AMSEnvelope, AMSInstrument, AMSNote, AMSSample, AMSSong
 
 __all__ = [
-    'as_pcm', 'CellView', 'Composer669Song', 'DBMEnvelope', 'DBMInstrument', 'DBMNote', 'DBMSample',
+    'AMSEnvelope', 'AMSInstrument', 'AMSNote', 'AMSSample', 'AMSSong', 'as_pcm', 'CellView', 'Composer669Song', 'DBMEnvelope', 'DBMInstrument', 'DBMNote', 'DBMSample',
     'DBMSequence', 'DBMSong', 'decode_effect', 'decode_mod_effect', 'detect_format', 'DIGISong',
     'EFFECT_CODES', 'EffectInfo', 'EffectView', 'encode_mod_effect', 'EnvelopePoint', 'FARSong', 'floats_to_pcm',
     'format_named_effect', 'IMFEnvelope', 'IMFInstrument', 'IMFNote', 'IMFSample', 'IMFSong', 'Instrument', 'is_speed_effect', 'is_tempo_effect', 'ITEnvelope', 'ITInstrument', 'ITNote',

@@ -145,7 +145,7 @@ def _first_column_effect(song, value: int, **kwargs):
 
 
 @pytest.mark.parametrize("cls, tempo, other", [("ULTSong", "F96", "C20"), ("IMFSong", "2FA", "A08"), ("DBMSong", "F96", "C20"),
-                                               ("MDLSong", "7FA", "C20")])
+                                               ("MDLSong", "7FA", "C20"), ("AMSSong", "0FFA", "0A08")])
 def test_the_second_effect_column_counts(cls, tempo, other) -> None:
     """ULT and IMF cells have two effect columns: the helpers look at both (#176)."""
     import nodmod
@@ -174,17 +174,19 @@ def test_set_effect2_needs_a_second_column() -> None:
         MODSong().set_effect2(0, 0, 0, 'F06')
 
 
-@pytest.mark.parametrize("cls, tempo", [("ULTSong", "F96"), ("IMFSong", "2FA"), ("DBMSong", "F96"), ("MDLSong", "7FA")])
+@pytest.mark.parametrize("cls, tempo", [("ULTSong", "F96"), ("IMFSong", "2FA"), ("DBMSong", "F96"), ("MDLSong", "7FA"),
+                                        ("AMSSong", "0FFA")])
 def test_an_effect_already_in_the_second_column_is_not_written_again(cls, tempo) -> None:
     """#181: no duplicate in both columns, and errors name what the cell holds."""
     import nodmod
     song = getattr(nodmod, cls)()
     song.set_effect2(0, 0, 0, tempo)
-    song.set_tempo(0, 0, 0, int(tempo[1:], 16), if_occupied='raise')
+    song.set_tempo(0, 0, 0, int(tempo[-2:], 16), if_occupied='raise')
     cell = song.get_note_raw(0, 0, 0)
     assert (cell.effect, cell.effect2) == ('', tempo)
     with pytest.raises(ValueError, match=f"already holds {tempo},"):
-        _first_column_effect(song, 0x20, if_occupied='volume_column')
+        # AMS has a volume column, but of even volumes only
+        _first_column_effect(song, 0x21 if cls == 'AMSSong' else 0x20, if_occupied='volume_column')
 
 
 def test_ult_f00_in_the_second_column_is_not_overridden() -> None:

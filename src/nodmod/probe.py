@@ -100,6 +100,11 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         from .mdlsong import mdl_header_problem
         if mdl_header_problem(data) is None:
             return 'mdl'
+    ams_signature = data[:7] in (b'Extreme', b'AMShdr\x1a')
+    if ams_signature:
+        from .amssong import ams_header_problem
+        if ams_header_problem(data) is None:
+            return 'ams'
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
     # a whole header first; a damaged one only if no other format claims the file.
     ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
@@ -125,6 +130,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'mtm'  # a damaged one
     if imf_signature:
         return 'imf'  # a damaged one
+    if ams_signature:
+        return 'ams'  # a damaged one
     lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
@@ -168,6 +175,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'dbm'
     if lower.endswith('.mdl'):
         return 'mdl'
+    if lower.endswith('.ams'):
+        return 'ams'
     return None
 
 
@@ -723,6 +732,30 @@ def _probe_mdl(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'mdl', True, MDLSong.__name__, (), tuple(song.load_warnings), metadata)
 
 
+def _probe_ams(path: str, data: bytes) -> ProbeResult:
+    from .amssong import AMSSong, ams_header_problem
+    problem = ams_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'ams', False, None, (), (f"Not an AMS module: {problem}.",), {})
+    song = AMSSong()
+    try:
+        song._load_data(data)
+    except (IndexError, struct.error, KeyError, ValueError) as exc:
+        return ProbeResult(path, 'ams', False, None, (), (f"Damaged AMS module: {exc!r}.",), {})
+    metadata = {
+        'version': f"{song.version >> 8}.{song.version & 0xFF:02d}",
+        'tracker': song._tracker_text(),
+        'songname': song.songname,
+        'artist': song.artist,
+        'n_channels': song.n_channels,
+        'n_orders': len(song.pattern_seq),
+        'n_patterns': len(song.patterns),
+        'n_instruments': 0 if song._v1 else len(song.instruments),   # Extreme's Tracker files have none
+        'n_samples': sum(len(inst.samples) for inst in song.instruments),
+    }
+    return ProbeResult(path, 'ams', True, AMSSong.__name__, (), tuple(song.load_warnings), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -786,6 +819,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_dbm(resolved, data)
     if detected == 'mdl':
         return _probe_mdl(resolved, data)
+    if detected == 'ams':
+        return _probe_ams(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,

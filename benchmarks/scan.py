@@ -26,7 +26,7 @@ import warnings
 from nodmod import load_song
 
 EXTENSIONS = ('.mod', '.xm', '.s3m', '.it', '.stm', '.stx', '.mtm', '.669', '.digi', '.okt', '.okta',
-              '.sfx', '.sfx2', '.mms', '.ptm', '.far', '.stp', '.ult', '.imf', '.mptm', '.dbm', '.mdl')
+              '.sfx', '.sfx2', '.mms', '.ptm', '.far', '.stp', '.ult', '.imf', '.mptm', '.dbm', '.mdl', '.ams')
 _FORMAT_OF = {'.okta': 'okt', '.sfx2': 'sfx', '.mms': 'sfx'}   # other extensions name their format
 
 

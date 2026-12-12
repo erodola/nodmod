@@ -40,8 +40,9 @@ _EFFECT_HELPER_ARGS = """
         - ``'free_channel'``: write it on the same row of the first channel to
           the right (then to the left) whose effect column is free. Only for
           global effects, which work from any channel; others raise ``ValueError``.
-        - ``'second_column'``: write it into the cell's second effect column
-          (``effect2``; ULT and IMF) when that one is free, else ``ValueError``.
+        - ``'second_column'``: write it into the cell's next free effect column
+          (``effect2``, in ULT, IMF, DBM, MDL and AMS; then ``effect3`` and
+          ``effect4`` in AMS), else ``ValueError``.
 
         The helpers return the channel written to, or ``None`` when the effect
         went into the volume column.
@@ -137,15 +138,15 @@ class _EffectHelpersMixin:
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         new_kind = self._global_effect_kind(new)
         same_kind = bool(new_kind) and self._global_effect_kind(current) == new_kind
-        others = [getattr(note, column) for column in self._EFFECT_COLUMNS[1:]]   # ULT, IMF: effect2
+        others = [getattr(note, column) for column in self._EFFECT_COLUMNS[1:]]   # effect2 (AMS: to effect4)
         if new in others:
             return channel                   # the cell's second column already holds it: nothing to write
         if new_kind and policy in ('replace', 'free_channel') and not same_kind:
             for column, effect in zip(self._EFFECT_COLUMNS[1:], others):
                 if effect and self._global_effect_kind(effect) == new_kind:
-                    # The same kind of global effect in the second column: replaced where it is, not left
+                    # The same kind of global effect in another column: replaced where it is, not left
                     # to compete with the new one.
-                    self.set_effect2(sequence_idx, channel, row, new)
+                    self.set_effect(sequence_idx, channel, row, new, column=column)
                     return channel
         # A cell is occupied when any of its effect columns holds something else.
         occupant = current or next((effect for effect in others if effect and effect != new), '')
@@ -179,14 +180,20 @@ class _EffectHelpersMixin:
         return channel
 
     def _write_in_second_column(self, sequence_idx: int, channel: int, row: int, new: str) -> None:
+        """Write ``new`` into the cell's first free effect column after the first (``if_occupied='second_column'``)."""
         note = self.get_note_raw(sequence_idx, row, channel)
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         if 'effect2' not in self._EFFECT_COLUMNS:
             raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} cells have "
                              f"one effect column; not writing {new}.")
-        if note.effect2 and note.effect2 != new:
-            raise ValueError(f"{where} already holds {note.effect} and {note.effect2}; not writing {new}.")
-        self.set_effect2(sequence_idx, channel, row, new)
+        columns = self._EFFECT_COLUMNS[1:]
+        if any(getattr(note, column) == new for column in columns):
+            return
+        free = next((column for column in columns if not getattr(note, column)), None)
+        if free is None:
+            held = ' and '.join(getattr(note, column) for column in self._EFFECT_COLUMNS)
+            raise ValueError(f"{where} already holds {held}; not writing {new}.")
+        self.set_effect(sequence_idx, channel, row, new, column=free)
 
     def _free_effect_channel(self, sequence_idx: int, channel: int, row: int, new: str) -> int:
         """The nearest channel (right first) whose effect column is free on this row, for a global effect."""

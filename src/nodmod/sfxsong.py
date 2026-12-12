@@ -362,8 +362,10 @@ class SFXSong(_ProTrackerSong):
                 effect = ''
         super().set_note(sequence_idx, channel, row, sample_idx, period, effect)
 
-    def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = ""):
+    def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = "", *, column: str = 'effect'):
         """Write an effect (see :meth:`Song.set_effect`); ``'stp'`` and ``'brk'`` cells hold none."""
+        if column != 'effect':
+            self._check_effect_column(column)
         cell = self.get_note_raw(sequence_idx, row, channel)
         if cell.period in _SPECIAL_BYTES and self._canonical_effect(effect):
             raise ValueError(f"A SoundFX {cell.period.upper()} cell holds no effect: write a note there first.")

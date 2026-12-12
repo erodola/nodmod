@@ -1144,8 +1144,12 @@ class MDLSong(InstrumentMemoryMixin, Song):
                              "set_effect2 (the first column holds 0-F).")
         return text
 
-    def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = ""):
-        """Write the cell's first effect column (commands ``0``-``F``; ``''`` clears it)."""
+    def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = "", *, column: str = 'effect'):
+        """Write the cell's first effect column (commands ``0``-``F``; ``''`` clears it), or with
+        ``column='effect2'`` its second (see :meth:`set_effect2`)."""
+        if column != 'effect':
+            super().set_effect(sequence_idx, channel, row, effect, column=column)
+            return
         effect = self._column_effect(effect, False)
         self._cell(sequence_idx, channel, row).effect = effect
         self._on_mutation()

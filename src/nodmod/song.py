@@ -162,7 +162,8 @@ class Song(_EffectHelpersMixin, ABC):
     # effect helpers refuse to replace them with a different command. Entries
     # are command letters or two-character prefixes (``E6`` = ``E6x``).
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E0', 'E6', 'EE'})  # MOD
-    # The cell attributes holding effects: ULT and IMF cells have a second effect column, ``effect2``.
+    # The cell attributes holding effects: ULT, IMF, DBM and MDL cells have a second effect column, ``effect2``;
+    # AMS cells four (``effect`` to ``effect4``).
     _EFFECT_COLUMNS: tuple[str, ...] = ('effect',)
     _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
 
@@ -334,6 +335,8 @@ class Song(_EffectHelpersMixin, ABC):
             vol_val=vol_val,
             volume=volume,
             effect2=getattr(note, 'effect2', None),
+            effect3=getattr(note, 'effect3', None),
+            effect4=getattr(note, 'effect4', None),
         )
 
     def iter_cells(self, *, sequence_only: bool = True):
@@ -434,8 +437,8 @@ class Song(_EffectHelpersMixin, ABC):
         commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``, and what
         it does: ``name`` (as in ``EFFECT_CODES``, e.g. ``'vibrato'``) and ``value``.
         Effects the format cannot store have ``None`` fields. In formats with
-        two effect columns (ULT, IMF), a cell gives one snapshot per column, the
-        second with ``column='effect2'``.
+        several effect columns (ULT, IMF, DBM, MDL; AMS has four), a cell gives one
+        snapshot per column, with ``column`` naming it (``'effect2'``...).
         """
         columns = self._EFFECT_COLUMNS
         for cell in self.iter_cells(sequence_only=sequence_only):
@@ -549,7 +552,11 @@ class Song(_EffectHelpersMixin, ABC):
     def _cell_effects(note_or_effect) -> list[str]:
         """The effect texts of a cell (each of its columns) or of one effect."""
         if hasattr(note_or_effect, 'effect2'):
-            return [Song._effect_text(note_or_effect.effect), Song._effect_text(note_or_effect.effect2)]
+            texts = [Song._effect_text(note_or_effect.effect), Song._effect_text(note_or_effect.effect2)]
+            for column in ('effect3', 'effect4'):          # AMS cells have four columns
+                if getattr(note_or_effect, column, None) is not None:
+                    texts.append(Song._effect_text(getattr(note_or_effect, column)))
+            return texts
         return [Song._effect_text(note_or_effect)]
 
     @staticmethod
@@ -1757,9 +1764,15 @@ class Song(_EffectHelpersMixin, ABC):
     -------------------------------------
     '''
 
-    def set_effect_rc(self, sequence_idx: int, row: int, channel: int, effect: str = ""):
+    def set_effect_rc(self, sequence_idx: int, row: int, channel: int, effect: str = "", *, column: str = 'effect'):
         """Write an effect using canonical coordinate order (sequence, row, channel)."""
-        self.set_effect(sequence_idx, channel, row, effect)
+        self.set_effect(sequence_idx, channel, row, effect, column=column)
+
+    def _check_effect_column(self, column: str) -> None:
+        """Refuse a ``column=`` that is not one of the format's effect columns."""
+        if column not in self._EFFECT_COLUMNS:
+            raise ValueError(f"Invalid effect column {column!r}: {self._format_label()} cells have "
+                             f"{', '.join(repr(c) for c in self._EFFECT_COLUMNS)}.")
 
     def set_effect2(self, sequence_idx: int, channel: int, row: int, effect: str = '') -> None:
         """Write the cell's second effect column (``''`` clears it), in formats whose cells have one (ULT, IMF).
@@ -1859,7 +1872,7 @@ class Song(_EffectHelpersMixin, ABC):
             raise ValueError(f"Invalid {self._CELL_INSTRUMENT_KIND} number {instrument_idx} "
                              f"(expected 1-{self._CELL_INSTRUMENT_MAX}, or 0 for none).")
 
-    def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = ""):
+    def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = "", *, column: str = 'effect'):
         """
         Writes a given effect in the given pattern, channel and row.
         Does not touch the period or sample, if present.
@@ -1868,16 +1881,24 @@ class Song(_EffectHelpersMixin, ABC):
         :param channel: The channel index to write to, 0-based.
         :param row: The row index to write to, 0-based.
         :param effect: The desired effect, e.g. "ED1".
+        :param column: The effect column to write (keyword only): ``'effect'`` (default), or
+            ``'effect2'`` in formats whose cells have a second one (ULT, IMF, DBM, MDL; the same as
+            ``set_effect2``), ``'effect3'`` / ``'effect4'`` in AMS.
         :return: None.
-        :raises ValueError: The format cannot store ``effect``.
+        :raises ValueError: The format cannot store ``effect``, or has no such column.
         """
+        if column != 'effect':
+            self._check_effect_column(column)
+            if column == 'effect2':
+                self.set_effect2(sequence_idx, channel, row, effect)
+                return
         effect = self._canonical_effect(effect)
         pat = self._get_sequence_pattern(sequence_idx)
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
-        pat.data[channel][row].effect = effect
+        setattr(pat.data[channel][row], column, effect)
         self._on_mutation()
 
     @staticmethod
