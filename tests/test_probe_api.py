@@ -105,7 +105,7 @@ if __name__ == "__main__":
 
 
 @pytest.mark.parametrize('cls', ['MTMSong', 'DIGISong', 'OKTSong', 'STXSong', 'SFXSong', 'PTMSong', 'FARSong', 'STPSong', 'ULTSong',
-                                 'IMFSong', 'MPTMSong', 'DBMSong'])
+                                 'IMFSong', 'MPTMSong', 'DBMSong', 'MDLSong'])
 def test_mod_tag_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
     """A MOD tag at byte 1080 (in a sample name or sample data) does not hide a signature at the start (#114)."""
     import nodmod
@@ -118,7 +118,7 @@ def test_mod_tag_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
         song.load_sample_from_raw([0.5, -0.5] * 600, 1)
         if not song.patterns:
             song.add_pattern()
-    elif cls == 'IMFSong':
+    elif cls in ('IMFSong', 'MDLSong'):
         song.load_sample_from_raw(song.new_instrument(), [0.5, -0.5] * 600, 1)
     else:
         song.load_sample_from_raw([0.5, -0.5] * 600)

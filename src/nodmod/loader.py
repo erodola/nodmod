@@ -22,6 +22,7 @@ from .ultsong import ULTSong
 from .imfsong import IMFSong
 from .mptmsong import MPTMSong
 from .dbmsong import DBMSong
+from .mdlsong import MDLSong
 from .xmsong import XMSong
 
 __all__ = ["load_song"]
@@ -78,6 +79,8 @@ def load_song(path: str, *, verbose: bool = False):
         song = MPTMSong()
     elif detected == "dbm":
         song = DBMSong()
+    elif detected == "mdl":
+        song = MDLSong()
     else:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
 

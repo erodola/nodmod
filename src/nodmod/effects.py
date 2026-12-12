@@ -162,10 +162,11 @@ _EFFECT_COMMANDS = {
     'ult': '0123456789ABCDEF',  # UltraTracker: ProTracker's letters, in two effect columns per cell
     'imf': '123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',  # Imago Orpheus: commands 1-0x23, in two effect columns per cell
     'dbm': '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',  # DigiBooster Pro: commands 0-35, in two effect columns per cell
+    'mdl': '0123456789ABCDEFGHIJKL',  # Digitrakker: 1-F in the first effect column, G-L and 7-F in the second
 }
 _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'mptm': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
                       'okt': '', 'sfx': '', 'ptm': 'E', 'far': '', 'stp': ('4E',),
-                      'ult': 'E', 'imf': 'X', 'dbm': 'E'}
+                      'ult': 'E', 'imf': 'X', 'dbm': 'E', 'mdl': 'E'}
 
 
 # Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
@@ -177,12 +178,12 @@ def _check_format(fmt: str) -> str:
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
         raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'stx', 'mtm', "
-                         "'669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf' or 'dbm').")
+                         "'669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm' or 'mdl').")
     return key
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'mptm'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'``, ``'imf'`` or ``'dbm'``).
+    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'mptm'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'``, ``'imf'``, ``'dbm'`` or ``'mdl'``).
 
     Effects are a command character and two hex digits, except in Soundtracker
     Pro II (``'stp'``): four hex digits, a command byte and a parameter byte
@@ -191,7 +192,7 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
     nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
-    Extended commands are ``Exy`` in MOD (and DBM), ``Exy`` and ``Xxy`` in XM, ``Sxy`` in S3M and IT, ``Xxy`` in IMF.
+    Extended commands are ``Exy`` in MOD (and DBM and MDL), ``Exy`` and ``Xxy`` in XM, ``Sxy`` in S3M and IT, ``Xxy`` in IMF.
     Commands past the format's last letter (see ``_unnamed_effect_command``) decode
     with that character as the command.
 
@@ -570,6 +571,42 @@ _DBM_CODES: dict[str, str] = {
     'panning_slide': 'P{:02X}',           # x = left, y = right (as in IT)
 }
 
+# Digitrakker: commands 1-F in the first effect column; the second holds G-L (volume slides, retrigger,
+# tremolo, tremor) and 7-F. 1Fx / 2Fx are fine and 1Ex / 2Ex extra fine portamentos, GFx / HFx fine
+# volume slides. Volume slides are four times finer than elsewhere (G04 slides up by 1 per tick).
+_MDL_CODES: dict[str, str] = {
+    'portamento_up': '1{:02X}',
+    'portamento_down': '2{:02X}',
+    'fine_portamento_up': '1F{:X}',
+    'fine_portamento_down': '2F{:X}',
+    'extra_fine_portamento_up': '1E{:X}',
+    'extra_fine_portamento_down': '2E{:X}',
+    'tone_portamento': '3{:02X}',
+    'vibrato': '4{:02X}',
+    'arpeggio': '5{:02X}',
+    'tempo': '7{:02X}',                   # 1-255
+    'panning': '8{:02X}',                 # 0-127
+    'position_jump': 'B{:02X}',
+    'global_volume': 'C{:02X}',           # 0-255
+    'pattern_break': 'D{:02X}',           # row written as two decimal digits
+    'vibrato_waveform': 'E4{:X}',
+    'finetune': 'E5{:X}',
+    'pattern_loop': 'E6{:X}',
+    'tremolo_waveform': 'E7{:X}',
+    'retrigger': 'E9{:X}',
+    'note_cut': 'EC{:X}',
+    'note_delay': 'ED{:X}',
+    'pattern_delay': 'EE{:X}',
+    'speed': 'F{:02X}',                   # 1-255
+    'volume_slide_up': 'G{:02X}',         # GEx / GFx: extra fine / fine
+    'volume_slide_down': 'H{:02X}',       # HEx / HFx: extra fine / fine
+    'fine_volume_slide_up': 'GF{:X}',
+    'fine_volume_slide_down': 'HF{:X}',
+    'retrigger_volume_slide': 'I{:02X}',  # x = volume change, y = interval
+    'tremolo': 'J{:02X}',
+    'tremor': 'K{:02X}',
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -588,6 +625,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'ult': _ULT_CODES,
     'imf': _IMF_CODES,
     'dbm': _DBM_CODES,
+    'mdl': _MDL_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -635,6 +673,9 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
             'channel_on_off': 'E5{:X}', 'coarse_sample_offset': 'E7{:X}', 'coarse_panning': 'E8{:X}',
             'echo_on_off': 'V{:02X}', 'echo_delay': 'W{:02X}', 'echo_feedback': 'X{:02X}', 'echo_mix': 'Y{:02X}',
             'echo_cross': 'Z{:02X}'},
+    'mdl': {'set_envelope': '9{:02X}', 'panning_slide_left': 'E1{:X}', 'panning_slide_right': 'E2{:X}',
+            'global_volume_slide_up': 'EA{:X}', 'global_volume_slide_down': 'EB{:X}',
+            'high_sample_offset': 'EF{:X}'},
 }
 
 
@@ -723,7 +764,7 @@ def _template_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
 
 
 # Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
-_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi', 'ptm', 'ult', 'dbm'})
+_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi', 'ptm', 'ult', 'dbm', 'mdl'})
 
 
 # How errors name effects whose table name is not the helper's name.

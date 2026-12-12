@@ -345,11 +345,11 @@ class _EffectHelpersMixin:
         """Slide the pitch up (positive) or down (negative) by ``slide`` units per tick.
 
         MOD/XM write ``1xx``/``2xx`` (up to 255); S3M/IT write ``Fxx``/``Exx``
-        (and DBM ``1xx``/``2xx``), where values above 0xDF are reserved for fine slides (see
+        (and DBM and MDL ``1xx``/``2xx``), where values above 0xDF are reserved for fine slides (see
         :meth:`set_fine_portamento`). A slide of 0 writes ``100`` / ``F00``, which
         repeats the previous slide in formats with effect memory (XM, S3M, IT).
         """
-        limit = 0xDF if self._effect_format in _FINE_SLIDES_IN_COMMAND or self._effect_format == 'dbm' else 255
+        limit = 0xDF if self._effect_format in _FINE_SLIDES_IN_COMMAND or self._effect_format in ('dbm', 'mdl') else 255
         return self._write_up_down(sequence_idx, channel, row, slide, 'portamento_up', 'portamento_down',
                                    "portamento slide", limit, if_occupied=if_occupied)
 

@@ -96,6 +96,11 @@ class TimingSetup:
         returns how long a played row lasts (``tick_tempos`` holds the tempo of each of its
         ticks), replacing ``tick_duration`` (MPTM's alternative and modern tempo modes).
         It is called once per played row, in playback order.
+    :param tempo_command: When given, ``tempo_command(param)`` says how a ``T`` command plays:
+        ``('set', bpm)``, or ``('slide', param)`` (``0x``/``1x``: down / up by ``x`` on every tick
+        but the first, keeping the tempo within the family's limits). It replaces the family's
+        rules (a parameter of 0 repeating the channel's last one; lower ones than the family's
+        lowest tempo sliding). Digitrakker's tempo command sets any tempo from 1, and has no memory.
     """
 
     family: str
@@ -114,6 +119,7 @@ class TimingSetup:
     max_tempo: int | None = None
     loop_rules: tuple[bool, bool, bool, bool] | None = None
     row_seconds: Callable[[int, int, int, list], float] | None = None
+    tempo_command: Callable[[int], tuple[str, int]] | None = None
 
 
 class PlayedRow(NamedTuple):
@@ -347,6 +353,9 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
             elif letter == ('F' if mod_like else 'T'):
                 if mod_like:
                     tempo_cmds.append(('set', param))
+                    continue
+                if setup.tempo_command is not None:
+                    tempo_cmds.append(setup.tempo_command(param))
                     continue
                 if param:
                     # the memory keeps only the low byte of an MPTM tempo past 255 (Txx with #xx)

@@ -96,6 +96,10 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'imf'
     if data[:4] == b'DBM0':
         return 'dbm'
+    if data[:4] == b'DMDL':
+        from .mdlsong import mdl_header_problem
+        if mdl_header_problem(data) is None:
+            return 'mdl'
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
     # a whole header first; a damaged one only if no other format claims the file.
     ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
@@ -162,6 +166,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'imf'
     if lower.endswith('.dbm'):
         return 'dbm'
+    if lower.endswith('.mdl'):
+        return 'mdl'
     return None
 
 
@@ -694,6 +700,29 @@ def _probe_dbm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'dbm', True, DBMSong.__name__, (), (), metadata)
 
 
+def _probe_mdl(path: str, data: bytes) -> ProbeResult:
+    from .mdlsong import MDLSong, mdl_header_problem
+    problem = mdl_header_problem(data)
+    if problem:
+        return ProbeResult(path, 'mdl', False, None, (), (f"Not a Digitrakker module: {problem}.",), {})
+    song = MDLSong()
+    try:
+        song._load_data(data)
+    except (IndexError, struct.error, KeyError) as exc:
+        return ProbeResult(path, 'mdl', False, None, (), (f"Damaged Digitrakker module: {exc!r}.",), {})
+    metadata = {
+        'version': f"{data[4] >> 4}.{data[4] & 0x0F}",
+        'songname': song.songname,
+        'artist': song.artist,
+        'n_channels': song.n_channels,
+        'n_orders': len(song.pattern_seq),
+        'n_patterns': len(song.patterns),
+        'n_instruments': 0 if song.version < 0x10 else len(song.instruments),   # version 0 files have none
+        'n_samples': len(song._bank),
+    }
+    return ProbeResult(path, 'mdl', True, MDLSong.__name__, (), tuple(song.load_warnings), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -755,6 +784,8 @@ def _probe_data(resolved: str, data: bytes) -> ProbeResult:
         return _probe_imf(resolved, data)
     if detected == 'dbm':
         return _probe_dbm(resolved, data)
+    if detected == 'mdl':
+        return _probe_mdl(resolved, data)
     return ProbeResult(
         path=resolved,
         detected_format=None,
