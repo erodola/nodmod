@@ -1,0 +1,10 @@
+669 (Composer 669, UNIS 669)
+============================
+
+Format notes: `669 in Supported formats <../formats.html#669>`__ (what the format stores, how nodmod edits and times it).
+
+.. automodule:: nodmod.composer669song
+
+.. autoclass:: nodmod.Composer669Song
+   :members:
+   :inherited-members: Song

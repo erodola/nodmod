@@ -450,6 +450,7 @@ class Sample:
         """Validate loop metadata against waveform bounds.
 
         Validation is strict and canonical:
+
         - loop start/length must be non-negative
         - empty waveforms must have loop metadata disabled (`0,0`)
         - loop start must be inside waveform bounds for active loops
@@ -491,6 +492,7 @@ class Sample:
         """Normalize loop metadata to safe in-bounds values.
 
         Supported modes:
+
         - `coerce` (default): clamp and disable invalid loops according to
           nodmod's MOD-compatible safety rules.
         """
@@ -765,6 +767,7 @@ class Instrument:
     
     In MOD files, there is no concept of instruments - notes reference samples directly.
     In XM files, notes reference instruments, and each instrument can contain:
+
       - 0 samples (stub instrument, often used just for storing a name/comment)
       - 1 sample (simple instrument)
       - Multiple samples (e.g., different samples for different note ranges)

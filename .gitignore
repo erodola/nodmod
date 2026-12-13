@@ -6,6 +6,7 @@
 /.claude/
 /plans/
 /docs/*.txt
+!/docs/requirements.txt
 /docs/*.pdf
 /.agents/
 Thumbs.db

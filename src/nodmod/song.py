@@ -374,6 +374,7 @@ class Song(_EffectHelpersMixin, ABC):
         """Yield immutable cell snapshots in deterministic sequence,row,channel order.
 
         Notes:
+
         - For most formats this is a direct snapshot of stored note cells.
         - Subclasses may override this method to expose format-specific
           interpreted views (for example MOD effective sample-memory semantics).
@@ -396,6 +397,7 @@ class Song(_EffectHelpersMixin, ABC):
         """Yield immutable row snapshots in deterministic sequence,row order.
 
         Notes:
+
         - For most formats row cells mirror stored note cells.
         - Subclasses may override this method to expose format-specific
           interpreted views (for example MOD effective sample-memory semantics).

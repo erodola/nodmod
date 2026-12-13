@@ -477,6 +477,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         """Return MOD sample indices referenced under sequence or reachable scope.
 
         Definitions:
+
         - raw sample: the 4+4-bit sample number stored in a MOD cell (`00..31`)
         - effective sample: channel-memory resolved sample used when a note period
           is present with raw sample `00`

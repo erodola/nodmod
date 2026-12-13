@@ -37,6 +37,7 @@ numpy = ["numpy"]
 
 [project.urls]
 Homepage = "https://github.com/erodola/nodmod"
+Documentation = "https://erodola.github.io/nodmod/"
 Repository = "https://github.com/erodola/nodmod"
 Issues = "https://github.com/erodola/nodmod/issues"
 Changelog = "https://github.com/erodola/nodmod/blob/main/CHANGELOG.md"
