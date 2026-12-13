@@ -27,6 +27,7 @@ All notable changes to this project will be documented in this file.
 - `load_song` parses an MDL or AMS file once: the format check and the load each parsed it (#199).
 - MOD, MTM, STP, PTM, FAR, 669, STM, STX, DigiBooster, Oktalyzer and SoundFX patterns are loaded as XM, S3M and IT ones are (#199): a pattern keeps only its stored cells until `pattern.data` is first used, and `get_song_duration`, `get_used_samples` and saving an unchanged song do not build the full grid. New patterns from `add_pattern` in these formats are built when first used too, and `get_song_duration` no longer builds ULT patterns, MPTM ones with a jump, break or tempo on a row, or S3M placeholders at the end of the pattern list. Nothing changes in what `pattern.data` holds.
 - PTM sample data is decoded when first read, as XM and compressed IT data are (#199); an unchanged sample is saved from its stored bytes without being decoded.
+- Saving an XM, S3M, IT, MPTM, ULT or IMF song encodes only the cells a loaded pattern stores, so an unchanged pattern's grid is not built (#200); empty cells of built patterns are written without being checked one by one. An XM sample whose data was not read since loading is saved from its stored bytes, without being decoded, and XM sample data is delta-encoded without a Python loop per value. IT, MDL and AMS sample data is written without an extra copy on little-endian machines. The bytes saved are unchanged.
 
 ## [1.2.1] - 2026-12-13
 

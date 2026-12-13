@@ -17,7 +17,7 @@ from ._effect_helpers import _effect_helper
 from .song import ORDER_END_MARKER, Song, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup, is_blank
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup, is_blank, row_cells
 
 __all__ = ['S3MSong']
 
@@ -1462,8 +1462,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         """Encode a pattern into one packed S3M pattern block."""
         packed_data = bytearray()
         for row in range(pat.n_rows):
-            for channel in range(pat.n_channels):
-                note = pat.data[channel][row]
+            for channel, note in row_cells(pat, row):     # (only the stored cells while the grid is not built)
                 raw_channel = self.compact_to_raw_channel[channel]
                 have_note_inst = note.period != '' or note.instrument_idx != 0
                 have_volume = 0 <= getattr(note, 'volume', -1) <= 64

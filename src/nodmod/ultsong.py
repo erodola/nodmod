@@ -1169,10 +1169,16 @@ class ULTSong(_ScreamTrackerSong):
 
     def _encode_track(self, pat: Pattern, p_idx: int, ch: int) -> bytes:
         stored = pat._ult_tracks[ch] if getattr(pat, '_ult_tracks', None) and ch < len(pat._ult_tracks) else None
-        column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
-        current = {row: key for row in range(64) if (key := self._cell_key(column[row])) != _EMPTY_CELL}
+        notes = pat._stored_cells()
+        if notes is not None:     # the grid is not built: only the stored cells can hold anything
+            rows = cast('dict[int, ULTNote]', notes.get(ch, {}))   # ULT cells
+            current = {row: key for row, cell in rows.items() if row < 64 and (key := self._cell_key(cell)) != _EMPTY_CELL}
+        else:
+            column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
+            current = {row: key for row in range(64) if (key := self._cell_key(column[row])) != _EMPTY_CELL}
         if stored is not None and stored[1] == current:
             return stored[0]   # unchanged: the stored bytes, runs and ignored values included
+        column = cast('list[ULTNote]', pat.data[ch])
         events = [self._encode_cell(column[row], f"Pattern {p_idx}, row {row}, channel {ch}") for row in range(64)]
         out = bytearray()
         row = 0

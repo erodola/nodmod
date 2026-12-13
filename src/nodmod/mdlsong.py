@@ -297,10 +297,13 @@ def _decode_bank_data(data: bytes, frames: int, wide: bool, packed: bool) -> lis
 
 def _encode_pcm(waveform: array.array) -> bytes:
     if waveform.typecode == 'h':
+        if sys.byteorder == 'little':
+            return waveform.tobytes()     # already in the stored byte order
         pcm = array.array('h', waveform)
-        if sys.byteorder == 'big':
-            pcm.byteswap()
+        pcm.byteswap()
         return pcm.tobytes()
+    if waveform.typecode == 'b':
+        return waveform.tobytes()
     return array.array('b', waveform).tobytes()
 
 

@@ -86,3 +86,17 @@ def test_more_formats_load_unbuilt_patterns(cls_name: str, tmp_dir: str) -> None
     out = os.path.join(tmp_dir, f"out.{loaded.file_extension}")
     loaded.save(out)
     assert_true(load_song(out).diff(loaded) == [], "an edit saves")
+
+
+@pytest.mark.parametrize('cls_name', ['XMSong', 'S3MSong', 'ITSong', 'MPTMSong', 'ULTSong', 'IMFSong'])
+def test_untouched_saves_do_not_build_grids(cls_name: str) -> None:
+    """#200: saving a loaded song unchanged encodes the stored cells; the grids stay unbuilt."""
+    from .test_save_stability import _generated
+    song = _generated(getattr(nodmod, cls_name))
+    song.set_effect(0, 2, 8, 'A04' if cls_name in ('S3MSong', 'ITSong', 'MPTMSong') else 'F04')
+    data = song.to_bytes()
+    loaded = load_song_from_bytes(data)
+    built = lambda: sum(1 for pat in loaded.patterns if pat._stored_cells() is None)  # noqa: E731
+    assert_true(loaded.to_bytes() == data and built() == 0, "the same bytes, grids unbuilt")
+    loaded.patterns[loaded.pattern_seq[0]].data   # noqa: B018  (built: saved from the grid)
+    assert_true(built() == 1 and loaded.to_bytes() == data, "a built grid saves the same")

@@ -5,6 +5,7 @@ import contextlib
 import copy
 import itertools
 import math
+import operator
 import sys
 import warnings
 from typing import TYPE_CHECKING, cast
@@ -13,12 +14,12 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
 from .song import Song, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from ._openmpt_ext import OpenMPTExtensions
-from .types import XMSample, Sample, Instrument, EnvelopePoint, Pattern, XMNote, normalize_loop_type
+from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
 from . import _wav
 from . import scaling as _scaling
-from .playback import TimingSetup
+from .playback import TimingSetup, cell_columns
 from .views import SampleView
 
 __all__ = ['XMSong']
@@ -409,13 +410,19 @@ class XMSong(InstrumentMemoryMixin, Song):
         # Write pattern data
         # ----------------------------
         
+        empty_note = XMNote()
         for pat_idx, pat in enumerate(self.patterns):
             # Pack pattern data first to know the size
             packed_pattern = bytearray()
-            
+            # A loaded pattern whose grid is not built gives its stored cells and empty_note for the others.
+            columns = cell_columns(pat, empty_note)
+
             for r in range(pat.n_rows):
                 for c in range(pat.n_channels):
-                    note = pat.data[c][r]
+                    note = columns[c][r]
+                    if note is empty_note or _is_empty_cell(note):
+                        packed_pattern.append(0x80)   # an empty cell: a pack byte with no fields
+                        continue
                     try:
                         note_byte = self._encode_note(note.period)
                         efx_type, efx_param = self._encode_effect(note.effect)
@@ -570,8 +577,8 @@ class XMSong(InstrumentMemoryMixin, Song):
                 
                 # --- Sample headers (40 bytes each) ---
                 for sample in inst.samples:
-                    # Calculate sample length in bytes
-                    sample_len_bytes = len(sample.waveform) * (2 if sample.is_16bit else 1)
+                    # Calculate sample length in bytes (data not decoded yet stays so)
+                    sample_len_bytes = sample.length * (2 if sample.is_16bit else 1)
                     
                     # Loop values in bytes
                     if sample.is_16bit:
@@ -614,27 +621,9 @@ class XMSong(InstrumentMemoryMixin, Song):
                 
                 # --- Sample data (delta-encoded) ---
                 for sample in inst.samples:
-                    if len(sample.waveform) == 0:
+                    if sample.length == 0:
                         continue
-                    
-                    if sample.is_16bit:
-                        # 16-bit delta encoding
-                        old = 0
-                        for val in sample.waveform:
-                            delta = (val - old) & 0xFFFF
-                            # Convert to signed 16-bit for writing
-                            if delta > 32767:
-                                delta -= 65536
-                            data += delta.to_bytes(2, byteorder='little', signed=True)
-                            old = val
-                    else:
-                        # 8-bit delta encoding
-                        old = 0
-                        for val in sample.waveform:
-                            # val is signed (-128 to 127)
-                            delta = (val - old) & 0xFF
-                            data += bytes([delta])
-                            old = val
+                    data += self._sample_data_bytes(sample)
 
         ext = getattr(self, '_openmpt_ext', None)
         if ext is not None:   # after the last sample, where it was (see load)
@@ -672,6 +661,32 @@ class XMSong(InstrumentMemoryMixin, Song):
     def _range_text(kind: str, first: int, last: int) -> str:
         """Return e.g. ``'pattern 3 is'`` or ``'patterns 3-7 are'`` for load warnings."""
         return f"{kind} {first} is" if first == last else f"{kind}s {first}-{last} are"
+
+    @staticmethod
+    def _sample_data_bytes(sample: Sample) -> bytes:
+        """A sample's stored data: the loaded bytes while it is not decoded yet (and was loaded whole),
+        else its waveform delta-encoded."""
+        pending = sample.__dict__.get('_pending')
+        if pending is not None and pending[0] is _decode_xm_sample:
+            raw, length, is_16bit = pending[1]
+            if is_16bit == bool(sample.is_16bit) and len(raw) == length and length % (2 if is_16bit else 1) == 0:
+                return raw    # decoding and encoding again gives these bytes back
+        return XMSong._encode_delta_samples(sample.waveform, sample.is_16bit)
+
+    @staticmethod
+    def _encode_delta_samples(values, is_16bit: bool) -> bytes:
+        """Encode XM sample data: each value stored as the difference from the previous one, wrapping
+        around (8 bits, or 16 bits little-endian)."""
+        # The differences as 64-bit integers; the low byte(s) of each are the stored value.
+        deltas = array.array('q', map(operator.sub, values, itertools.chain((0,), values)))
+        if sys.byteorder == 'big':
+            deltas.byteswap()  # so each value's low bytes come first
+        width = 2 if is_16bit else 1
+        wide = deltas.tobytes()
+        out = bytearray(len(deltas) * width)
+        for i in range(width):
+            out[i::width] = wide[i::8]
+        return bytes(out)
 
     @staticmethod
     def _decode_delta_samples(raw: bytes, length: int, is_16bit: bool) -> array.array:
@@ -2397,6 +2412,11 @@ class XMSong(InstrumentMemoryMixin, Song):
         warnings.warn("XMSong.get_pattern_duration() was never implemented and is deprecated (removal in 2.0); "
                       + hint, DeprecationWarning, stacklevel=2)
         raise NotImplementedError("XMSong.get_pattern_duration() is not implemented; " + hint)
+
+
+def _is_empty_cell(note: Note) -> bool:
+    """Whether a cell saves as an empty one (no note, instrument, volume or effect), without checking it."""
+    return note.period == '' and note.effect == '' and note.instrument_idx == 0 and getattr(note, 'vol_cmd', '') == ''
 
 
 def _decode_xm_sample(raw: bytes, length: int, is_16bit: bool) -> list[array.array]:

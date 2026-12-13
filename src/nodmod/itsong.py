@@ -20,7 +20,7 @@ from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _encode_latin1, _en
                    _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
 
 __all__ = ['ITSong']
 
@@ -621,8 +621,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         """Return the highest 0-based channel with a non-empty cell in any pattern (-1 if none)."""
         highest = -1
         for pat in self.patterns:
+            stored = pat._stored_cells()     # while the grid is not built, only the stored cells can be used
             for channel in range(pat.n_channels - 1, highest, -1):
-                if any(not note.is_empty() for note in pat.data[channel]):
+                column = stored.get(channel, {}).values() if stored is not None else pat.data[channel]
+                if any(not note.is_empty() for note in column):
                     highest = channel
                     break
         return highest
@@ -1423,8 +1425,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         last: list[list] = [[None, None, None, None] for _ in range(self.MAX_CHANNELS)]
         volume_column = self._VOLUME_COLUMN
         for row in range(pat.n_rows):
-            for channel in range(pat.n_channels):
-                note = pat.data[channel][row]
+            for channel, note in row_cells(pat, row):     # (only the stored cells while the grid is not built)
                 fields: list[tuple[int, ...] | None] = [None, None, None, None]  # note, instrument, volume column, effect
                 try:
                     if note.period != '':
@@ -1574,10 +1575,12 @@ class ITSong(InstrumentMemoryMixin, Song):
         for pcm in channels:
             if pcm.typecode != expected:
                 raise ValueError(f"IT {'16' if smp.is_16bit else '8'}-bit samples need array('{expected}') data.")
-            chunk = array.array(expected, pcm)
-            if sys.byteorder != 'little':
+            if sys.byteorder == 'little':
+                out += pcm.tobytes()          # already in the stored byte order
+            else:
+                chunk = array.array(expected, pcm)
                 chunk.byteswap()
-            out += chunk.tobytes()
+                out += chunk.tobytes()
         return bytes(out)
 
     def _build_file(self) -> bytes:

@@ -598,10 +598,10 @@ class PTMSong(_ScreamTrackerSong):
         if pat.n_rows != 64:
             raise ValueError(f"Pattern {p_idx} has {pat.n_rows} rows; PTM patterns have 64.")
         stored = getattr(pat, '_ptm_cells', None)
-        notes = pat._stored_cells()
+        notes = cast('dict[int, dict[int, S3MNote]] | None', pat._stored_cells())   # PTM cells
         if notes is not None:     # the grid is not built: only the stored cells can hold anything
             current = {(row, ch): key for ch, rows in notes.items() if ch < n_channels for row, note in rows.items()
-                       if row < 64 and (key := self._cell_key(cast(S3MNote, note))) != _EMPTY_CELL}
+                       if row < 64 and (key := self._cell_key(note)) != _EMPTY_CELL}
         else:
             grid = cast('list[list[S3MNote]]', pat.data)   # PTM cells
             current = {(row, ch): key for ch in range(n_channels) for row in range(64)

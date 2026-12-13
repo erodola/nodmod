@@ -1029,9 +1029,15 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         for idx, pat in enumerate(self.patterns):
             item = _ssb.Block(b'mptP', version=version)
             events = getattr(pat, '_mptm_pc', {})
+            stored = pat._stored_cells() if events else None   # (read while the grid is not built)
             kept = {}
             for (row, channel), event in events.items():
-                if row < pat.n_rows and channel < pat.n_channels and pat.data[channel][row].is_empty():
+                if stored is not None:
+                    cell = stored.get(channel, {}).get(row)
+                    empty = cell is None or cell.is_empty()
+                else:
+                    empty = row < pat.n_rows and channel < pat.n_channels and pat.data[channel][row].is_empty()
+                if row < pat.n_rows and channel < pat.n_channels and empty:
                     kept[(row, channel)] = event
                 else:
                     dropped += 1

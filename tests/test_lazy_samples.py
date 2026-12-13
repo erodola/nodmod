@@ -69,3 +69,37 @@ def test_ptm_samples_decode_on_first_read(tmp_dir: str) -> None:
     back = load_song(out)
     assert_true(len(back.samples[narrow - 1].waveform) == 10, "edited sample saved")
     assert_true(back.samples[wide - 1].waveform == song.samples[wide - 1].waveform, "other samples saved")
+
+
+def test_xm_untouched_save_keeps_samples_undecoded() -> None:
+    """#200: an XM sample loaded whole is saved from its stored delta bytes, without decoding it."""
+    from nodmod import XMSong
+    song = XMSong()
+    for raw, width in ((bytes(range(0, 256, 3)), 1), (array.array('h', range(-32000, 32000, 611)).tobytes(), 2)):
+        song.load_sample_from_raw(song.new_instrument(), raw, width)
+    song.set_note(0, 0, 0, 1, 'C-5')
+    data = song.to_bytes()
+    loaded = load_song_from_bytes(data)
+    samples = [smp for inst in loaded.instruments for smp in inst.samples]
+    assert_true(len(samples) == 2 and all('_pending' in vars(smp) for smp in samples), "loaded undecoded")
+    assert_true(loaded.to_bytes() == data, "the same bytes")
+    assert_true(all('_pending' in vars(smp) for smp in samples), "still undecoded after saving")
+    for smp in samples:
+        smp.waveform               # noqa: B018  (decoded: saved by encoding it again)
+    assert_true(loaded.to_bytes() == data, "decoded data encodes to the same bytes")
+
+
+def test_xm_delta_encoding_matches_the_reference() -> None:
+    from nodmod import XMSong
+    values = [0, 5, -3, 127, -128, 64, -1, 300, -300, 70000, -70000, 32767, -32768, 1]
+
+    def reference(wave, is_16bit):
+        out, old = bytearray(), 0
+        for val in wave:
+            delta = (val - old) & (0xFFFF if is_16bit else 0xFF)
+            out += delta.to_bytes(2 if is_16bit else 1, 'little')
+            old = val
+        return bytes(out)
+    for is_16bit in (False, True):
+        for wave in (values, values[:1], []):
+            assert XMSong._encode_delta_samples(wave, is_16bit) == reference(wave, is_16bit)
