@@ -837,6 +837,11 @@ class MODSong(_ProTrackerSong):
             # ----------------------------
 
             song_length = data[950]  # song length in patterns
+            if song_length > 128:
+                # The order table holds 128 entries: OpenMPT plays such a file with all of them, and so does nodmod.
+                self.load_warnings.append(f"The song length byte is {song_length}, past the 128 orders a MOD "
+                                          "stores; all 128 are played and the length is saved as 128.")
+                song_length = 128
             self._restart_position_raw = data[951]
             self.pattern_seq = [0] * song_length
 
@@ -1093,6 +1098,9 @@ class MODSong(_ProTrackerSong):
             raise ValueError("A MOD song needs at least one order (see add_to_sequence / set_sequence).")
         if len(self.pattern_seq) > 128 or len(self.patterns) > 128:
             raise OverflowError(f"Too many patterns (sequence: {len(self.pattern_seq)}, unique: {len(self.patterns)}). MOD supports up to 128.")
+        if len(self.patterns) > 64 and self._is_flt8():
+            raise OverflowError(f"Too many patterns ({len(self.patterns)}). A {self._tag_for_save()} MOD supports "
+                                "up to 64: its orders name 4-channel halves, pattern n as 2n.")
 
         data = bytearray()
 
@@ -1422,6 +1430,17 @@ class MODSong(_ProTrackerSong):
 
         tempo_length = length(False)
         return tempo_length >= 480.0 and length(True) < tempo_length
+
+    def _is_flt8(self) -> bool:
+        """True if the song is saved as a StarTrekker ``FLT8`` / ``EXO8`` module (patterns as two 4-channel halves)."""
+        return self._stk_version is None and self._tag_for_save() in ('FLT8', 'EXO8')
+
+    def _check_new_pattern(self, new_orders: int = 1) -> None:
+        # FLT8 orders name 4-channel halves, pattern n as 2n: only patterns 0-63 fit in an order byte below 128.
+        if len(self.patterns) >= 64 and self._is_flt8():
+            raise ValueError(f"{self._tag_for_save()} MOD files hold at most 64 patterns "
+                             "(their orders name 4-channel halves, pattern n as 2n).")
+        super()._check_new_pattern(new_orders)
 
     def _tag_for_save(self) -> str:
         """The format tag to write: the loaded one if it still names the channel count, else the usual one."""

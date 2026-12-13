@@ -324,7 +324,7 @@ def _probe_mod(path: str, data: bytes) -> ProbeResult:
     metadata['n_samples'] = 31
 
     if song_length > 128:
-        errors.append(f"Invalid MOD song length {song_length} (expected 0-128).")
+        warnings.append(f"MOD song length {song_length} is past the 128 orders the file stores; read as 128.")
     if mod_tag_channels(magic) is None:
         errors.append(
             f"Unsupported MOD magic {magic!r}. Supported: {', '.join(sorted(_MOD_MAGIC_CHANNELS))}, "
