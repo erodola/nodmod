@@ -245,7 +245,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         
         :return: A new XMSong instance with all data copied.
         """
-        new_song = XMSong()
+        new_song = type(self)()
         
         # Base Song attributes
         new_song.artist = self.artist

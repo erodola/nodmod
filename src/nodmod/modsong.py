@@ -679,7 +679,7 @@ class MODSong(_ProTrackerSong):
         
         :return: A new MODSong instance with all data copied.
         """
-        new_song = MODSong()
+        new_song = type(self)()
         new_song.artist = self.artist
         new_song.songname = self.songname
         new_song.patterns = copy.deepcopy(self.patterns)
