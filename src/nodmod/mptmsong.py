@@ -515,6 +515,8 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         moved = {ch: ev for (row, ch), ev in _pc(src_pat).items() if row == src_row}
         super().copy_row(src_sequence_idx, src_row, dst_sequence_idx, dst_row)
         dst_pat = self._get_sequence_pattern(dst_sequence_idx)
+        if dst_pat is src_pat and dst_row == src_row:
+            return  # onto itself: its events stay too
         events = {key: ev for key, ev in _pc(dst_pat).items() if key[0] != dst_row}
         events.update({(dst_row, ch): ev for ch, ev in moved.items() if ch < dst_pat.n_channels})
         _set_pc(dst_pat, events)
@@ -530,6 +532,8 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         moved = {row: ev for (row, ch), ev in _pc(src_pat).items() if ch == src_channel}
         super().copy_channel_data(src_sequence_idx, src_channel, dst_sequence_idx, dst_channel)
         dst_pat = self._get_sequence_pattern(dst_sequence_idx)
+        if dst_pat is src_pat and dst_channel == src_channel:
+            return  # onto itself: its events stay too
         events = {key: ev for key, ev in _pc(dst_pat).items() if key[1] != dst_channel}
         events.update({(row, dst_channel): ev for row, ev in moved.items() if row < dst_pat.n_rows})
         _set_pc(dst_pat, events)

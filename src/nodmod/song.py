@@ -1387,7 +1387,8 @@ class Song(_EffectHelpersMixin, ABC):
         Copy a full row between sequence patterns.
 
         Destination cells are cleared first and then overwritten for the channel
-        range common to both source and destination patterns.
+        range common to both source and destination patterns. A row copied onto
+        itself (the same pattern and row) stays as it is.
 
         :param src_sequence_idx: Source 0-based sequence index.
         :param src_row: Source 0-based row index.
@@ -1400,6 +1401,10 @@ class Song(_EffectHelpersMixin, ABC):
             raise IndexError(f"Invalid source row index {src_row} (expected 0-{src_pat.n_rows-1}).")
         if dst_row < 0 or dst_row >= dst_pat.n_rows:
             raise IndexError(f"Invalid destination row index {dst_row} (expected 0-{dst_pat.n_rows-1}).")
+        if src_pat is dst_pat and src_row == dst_row:
+            # Onto itself (also from another order playing the same pattern): clearing it first would erase it.
+            self._on_mutation()     # (as after every edit call; nothing changes)
+            return
         dst_data = dst_pat.data
         for channel in range(dst_pat.n_channels):
             dst_data[channel][dst_row] = type(dst_data[channel][dst_row])()
@@ -1431,6 +1436,8 @@ class Song(_EffectHelpersMixin, ABC):
     def copy_channel_data(self, src_sequence_idx: int, src_channel: int, dst_sequence_idx: int, dst_channel: int):
         """
         Copies one channel's note data to another channel, across the same or different patterns.
+
+        A channel copied onto itself (the same pattern and channel) stays as it is.
         """
         src_pat = self._get_sequence_pattern(src_sequence_idx)
         dst_pat = self._get_sequence_pattern(dst_sequence_idx)
@@ -1438,6 +1445,10 @@ class Song(_EffectHelpersMixin, ABC):
             raise IndexError(f"Invalid source channel index {src_channel} (expected 0-{src_pat.n_channels-1}).")
         if dst_channel < 0 or dst_channel >= dst_pat.n_channels:
             raise IndexError(f"Invalid destination channel index {dst_channel} (expected 0-{dst_pat.n_channels-1}).")
+        if src_pat is dst_pat and src_channel == dst_channel:
+            # Onto itself (also from another order playing the same pattern): clearing it first would erase it.
+            self._on_mutation()     # (as after every edit call; nothing changes)
+            return
         dst_data = dst_pat.data
         dst_data[dst_channel] = [type(dst_data[dst_channel][row])() for row in range(dst_pat.n_rows)]
         src_column, dst_column = src_pat.data[src_channel], dst_data[dst_channel]
