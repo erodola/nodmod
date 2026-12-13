@@ -75,7 +75,7 @@ import struct
 import sys
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, cast
+from typing import Any, Callable, Iterable, TypeVar, cast
 
 from .modsong import _ProTrackerSong, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
@@ -626,6 +626,9 @@ def _set_tempo(bpm: int) -> tuple[str, int]:
     return 'set', bpm
 
 
+_MEDSongT = TypeVar('_MEDSongT', bound='MEDSong')   # copy() returns the song's own class
+
+
 class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     """An OctaMED module, MMD0 to MMD3 (``.med``). See the module docstring for how it differs from MOD.
 
@@ -720,7 +723,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def _tracker_text(self) -> str:
         return f"MMD{self.version}"
 
-    def copy(self) -> 'MEDSong':
+    def copy(self: _MEDSongT) -> _MEDSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 
