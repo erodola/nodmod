@@ -403,8 +403,9 @@ class MEDSong(_ProTrackerSong):
 
     @property
     def default_tempo(self) -> float:
-        """The tempo (BPM) the header's tempo value plays at (see :meth:`tempo_to_bpm`)."""
-        return self.tempo_to_bpm(self.med_tempo)
+        """The tempo (BPM) the header's tempo value plays at (see :meth:`tempo_to_bpm`; a value that
+        plays at 0 BPM plays at 125)."""
+        return self.tempo_to_bpm(self.med_tempo) or 125.0
 
     @property
     def initial_speed(self) -> int:
@@ -768,9 +769,9 @@ class MEDSong(_ProTrackerSong):
 
         ``09xx`` (1-32) sets the speed; ``0F01``-``0FF0`` the tempo, rounded to the whole BPM. A tempo
         past 255 BPM needs the next row of its track for its low byte: on a block's last row, or when
-        that cell's command takes its place (see ``_keeps_tempo_byte``), it plays at 255 BPM. ``0F00`` breaks to row 0
-        of the next block, ``1Dxx`` to row ``xx``; ``0Bxx`` jumps; ``16xx`` loops (``x`` from 0 to 15); the
-        rightmost ``1Exx`` repeats the row ``xx`` times (at most 15).
+        that cell's command takes its place (see ``_keeps_tempo_byte``), it plays at 255 BPM. ``0F00``
+        breaks to row 0 of the next block, ``1Dxx`` to row ``xx``; ``0Bxx`` jumps; ``16xx`` loops (``x``
+        from 0 to 15); the rightmost ``1Exx`` repeats the row ``xx`` times (at most 15).
         """
         n_rows, n_ch = pat.n_rows, self._stored_tracks(pat)
         columns: dict[int, dict[int, Note]] = {}
@@ -836,7 +837,7 @@ class MEDSong(_ProTrackerSong):
         patterns = [pat if self._pattern_is_stored(pat) else None for pat in self.patterns]
         return TimingSetup(family='it', orders=list(self.pattern_seq), patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.default_speed,
-                           tempo=min(self.MAX_TEMPO, max(1.0, self.default_tempo)), restart=0,
+                           tempo=self.default_tempo, restart=0,
                            reset_loops_on_jump=True, loop_skips_delayed_row=True, max_tempo=self.MAX_TEMPO,
                            loop_rules=(False, True, False, False), tempo_command=_set_tempo)
 
@@ -870,8 +871,8 @@ class MEDSong(_ProTrackerSong):
             raise NotImplementedError(f"Not an OctaMED module: {problem}.")
         version = data[3] - 0x30
         if version > 1:
-            raise NotImplementedError(f"MMD{version} modules (OctaMED Professional 5 and later, OctaMED SoundStudio) are not supported "
-                                      "yet; nodmod loads MMD0 and MMD1.")
+            raise NotImplementedError(f"MMD{version} modules (OctaMED Professional 5 and later, OctaMED "
+                                      "SoundStudio) are not supported yet; nodmod loads MMD0 and MMD1.")
         song_at = struct.unpack_from('>I', data, 8)[0]
         n_blocks, n_orders = struct.unpack_from('>HH', data, song_at + 504)
         n_slots = data[song_at + 787]
@@ -1096,7 +1097,8 @@ class MEDSong(_ProTrackerSong):
             smp._med_body = body
             smp._med_instr = raw
             return len(body)
-        extent = self._instrument_extent(at, length, kind)
+        # A damaged length cannot claim gigabytes: past 256 KiB, only what the file holds is kept.
+        extent = _frames_to_load(self._instrument_extent(at, length, kind), len(data) - at, 1)
         smp._med_opaque = self._region(('instr', slot), at, extent)
         smp._med_extent = extent
         smp._med_instr = smp._med_opaque
@@ -1187,14 +1189,18 @@ class MEDSong(_ProTrackerSong):
             raise ValueError(f"OctaMED order lists hold at most {_MAX_ORDERS} orders ({len(seq)} given).")
         if any(isinstance(p, bool) or not isinstance(p, int) or not 0 <= p <= 255 for p in seq):
             raise ValueError("OctaMED orders name blocks 0-255.")
-        self._check_range("tempo value", self.med_tempo, 1, 0xFFFF)
-        self._check_range("speed", self._speed, 1, 255)
+        self._check_range("tempo value", self.med_tempo, 0, 0xFFFF)     # (0 plays as the lowest tempo)
+        self._check_range("speed", self._speed, 0, 255)                 # (0 plays as 1)
         self._check_range("flags", self.flags, 0, 255)
         self._check_range("flags2", self.flags2, 0, 255)
         if self.n_channels > _MAX_TRACKS[self.version] and any(
-                self._stored_tracks(pat) > _MAX_TRACKS[self.version] for pat in self.patterns
-                if self._pattern_is_stored(pat)):
+                self._stored_tracks(pat) > max(_MAX_TRACKS[self.version], getattr(pat, '_med_tracks', 0))
+                for pat in self.patterns if self._pattern_is_stored(pat)):      # (loaded blocks keep theirs)
             raise ValueError(f"MMD{self.version} blocks have at most {_MAX_TRACKS[self.version]} tracks.")
+        for idx, pat in enumerate(self.patterns):
+            if pat.n_rows > _MAX_ROWS[self.version] and self._pattern_is_stored(pat):
+                raise ValueError(f"Pattern {idx}: MMD{self.version} blocks have at most {_MAX_ROWS[self.version]} "
+                                 f"rows ({pat.n_rows}).")
         for idx, smp in enumerate(self.samples, start=1):
             where = f"Sample {idx}: "
             self._check_name(smp.name, where)
@@ -1291,12 +1297,13 @@ class MEDSong(_ProTrackerSong):
             out = bytearray(self._hdr_raw or bytes(_HEADER_SIZE))
             out[:4] = f"MMD{version}".encode('ascii')
             for at, key in ((8, ('song',)), (16, ('blockarr',)), (24, ('smplarr',)), (32, ('exp',))):
-                struct.pack_into('>I', out, at, self._pointer(place, inplace, key, struct.unpack_from('>I', out, at)[0]))
+                stored_at = struct.unpack_from('>I', out, at)[0]
+                struct.pack_into('>I', out, at, self._pointer(place, inplace, key, stored_at))
             if not inplace:
                 out[51] = 0                  # no other songs
             return bytes(out)
         add(('header',), _HEADER_SIZE, header)
-        add(('song',), _SONG_SIZE, lambda place, inplace: self._song_bytes(changes, n_blocks, slots))
+        add(('song',), _SONG_SIZE, lambda place, inplace: self._song_bytes(changes, n_blocks, slots, ext_size))
         if need_exp:
             add(('exp',), _EXP_SIZE, lambda place, inplace: self._exp_bytes(
                 place, inplace, (ext_size, ext_count, info_size, info_count), names, anno))
@@ -1321,13 +1328,15 @@ class MEDSong(_ProTrackerSong):
                 add(('mmdinfo', k), len(raw), mmdinfo)
         if n_blocks:
             add(('blockarr',), 4 * n_blocks, lambda place, inplace: b''.join(
-                struct.pack('>I', self._pointer(place, inplace, ('block', idx), self._loaded_pointer('_block_ptrs', idx)))
+                struct.pack('>I', self._pointer(place, inplace, ('block', idx),
+                                                self._loaded_pointer('_block_ptrs', idx)))
                 for idx in range(n_blocks)))
         for idx in stored:
             self._plan_block(add, idx, self.patterns[idx])
         if slots:
             add(('smplarr',), 4 * slots, lambda place, inplace: b''.join(
-                struct.pack('>I', self._pointer(place, inplace, ('instr', slot), self._loaded_pointer('_sample_ptrs', slot)))
+                struct.pack('>I', self._pointer(place, inplace, ('instr', slot),
+                                                self._loaded_pointer('_sample_ptrs', slot)))
                 for slot in range(slots)))
         for slot in range(slots):
             self._plan_instrument(add, slot)
@@ -1389,6 +1398,8 @@ class MEDSong(_ProTrackerSong):
         version = self.version
         width = 3 if version == 0 else 4
         stored = getattr(pat, '_med_raw', None)
+        if self._hdr_raw[3:4] != b'01'[version:version + 1]:
+            stored = None                   # loaded as the other version: its cells are laid out differently
         raw = stored[2] if stored is not None and stored[0] == pat.n_rows and stored[1] == tracks else None
         if raw is not None and pat._stored_cells() is not None:
             return raw                      # the grid was never built: nothing changed
@@ -1499,7 +1510,9 @@ class MEDSong(_ProTrackerSong):
     def _extension_layout(self, slots: int) -> tuple[int, int, int, int]:
         """``(extension entry size, count, info entry size, count)`` to store."""
         ext_size = self._ext_size if self._ext_count else _NEW_EXT_SIZE
-        ext_count, info_size, info_count = self._ext_count, self._info_size or _NEW_INFO_SIZE, self._info_count
+        info_size = self._info_size or _NEW_INFO_SIZE
+        # Entries past the 63 instruments hold nothing (a damaged count can claim 65535 of them).
+        ext_count, info_count = min(self._ext_count, self.SAMPLES), min(self._info_count, self.SAMPLES)
         if not self._image:
             ext_count = info_count = slots
         need_ext = need_info = needed = 0
@@ -1579,7 +1592,7 @@ class MEDSong(_ProTrackerSong):
             struct.pack_into('>I', out, 48, len(names))
         return bytes(out)
 
-    def _song_bytes(self, changes: list, n_blocks: int, slots: int) -> bytes:
+    def _song_bytes(self, changes: list, n_blocks: int, slots: int, ext_size: int) -> bytes:
         out = bytearray(self._song_raw or bytes(_SONG_SIZE))
         for slot in range(self.SAMPLES):
             changed = changes[slot]
@@ -1590,7 +1603,7 @@ class MEDSong(_ProTrackerSong):
             if 'repeat_point' in changed or 'repeat_len' in changed:
                 looping = smp._frame_count() and smp.repeat_len > 1
                 words = (smp.repeat_point // 2, smp.repeat_len // 2) if looping else (0, 0)
-                if max(words) > 0xFFFF and self._ext_size < 18:
+                if max(words) > 0xFFFF and ext_size < 18:
                     raise ValueError(f"Sample {slot + 1}: loop ({smp.repeat_point}, {smp.repeat_len}) is too long "
                                      "for this file (loops in words, at most 131070 bytes).")
                 struct.pack_into('>HH', out, at, min(words[0], 0xFFFF), min(words[1], 0xFFFF))
