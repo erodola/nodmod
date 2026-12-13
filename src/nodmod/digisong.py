@@ -36,7 +36,7 @@ _ROWS = 64
 def digi_header_problem(data: bytes) -> str | None:
     """Why ``data`` is not a valid DigiBooster 1.x module, or None if it is one."""
     if data[:4] == b'DBM0':
-        return "it is a DigiBooster Pro (DBM) module, which nodmod does not support"
+        return "it is a DigiBooster Pro (DBM) module (load it with DBMSong or load_song)"
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 610-byte header"
     if data[:20] != _SIGNATURE:

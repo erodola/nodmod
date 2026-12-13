@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from nodmod import DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, FARSong, STPSong, S3MSong, STMSong, STXSong, ULTSong, XMSong, Composer669Song, IMFSong, MPTMSong
+from nodmod import DIGISong, ITSong, MODSong, MTMSong, OKTSong, PTMSong, FARSong, STPSong, S3MSong, STMSong, STXSong, ULTSong, XMSong, Composer669Song, IMFSong, MPTMSong, DBMSong, MDLSong, AMSSong
 from nodmod import playback
 
-_ALL = [MODSong, XMSong, MTMSong, DIGISong, OKTSong, S3MSong, STMSong, STXSong, ITSong, Composer669Song, PTMSong, FARSong, STPSong, ULTSong, IMFSong, MPTMSong]
-_MOD_LIKE = [MODSong, XMSong, DIGISong, PTMSong]  # E6x loops and EEx row delays
+_ALL = [MODSong, XMSong, MTMSong, DIGISong, OKTSong, S3MSong, STMSong, STXSong, ITSong, Composer669Song, PTMSong, FARSong, STPSong, ULTSong, IMFSong, MPTMSong, DBMSong, MDLSong, AMSSong]
+_MOD_LIKE = [MODSong, XMSong, DIGISong, PTMSong, DBMSong, MDLSong]  # E6x loops and EEx row delays
 _ST3_LIKE = [S3MSong, ITSong]                    # SBx loops and SEx row delays
 
 
@@ -19,9 +19,11 @@ def test_one_signature_everywhere(cls) -> None:
         song.get_effective_row_count(len(song.pattern_seq))
 
 
-@pytest.mark.parametrize("cls", _MOD_LIKE + _ST3_LIKE, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("cls", _MOD_LIKE + _ST3_LIKE + [AMSSong], ids=lambda c: c.__name__)
 def test_loops_and_row_delays(cls) -> None:
     start, end, delay = (('E60', 'E62', 'EE3') if cls in _MOD_LIKE else ('SB0', 'SB2', 'SE3'))
+    if cls is AMSSong:
+        start, end, delay = '0E60', '0E62', '0EE3'
     song = cls()
     song.set_effect(0, 0, 4, start)
     song.set_effect(0, 0, 9, end)                 # rows 4-9 play three times: 12 more rows
@@ -32,7 +34,9 @@ def test_loops_and_row_delays(cls) -> None:
 
 @pytest.mark.parametrize("cls, effect", [(MODSong, 'D00'), (XMSong, 'B00'), (S3MSong, 'C00'), (ITSong, 'B00'),
                                          (MTMSong, 'D00'), (DIGISong, 'B00'), (OKTSong, 'P00'), (ULTSong, 'D00'), (IMFSong, 'U00'),
-                                         (IMFSong, 'T00'), (MPTMSong, 'B00'), (MPTMSong, 'C00')],
+                                         (IMFSong, 'T00'), (MPTMSong, 'B00'), (MPTMSong, 'C00'),
+                                         (DBMSong, 'B00'), (DBMSong, 'D00'), (MDLSong, 'B00'), (MDLSong, 'D00'),
+                                         (AMSSong, '0B00'), (AMSSong, '0D00'), (AMSSong, '1D00')],
                          ids=lambda v: getattr(v, '__name__', v))
 def test_a_jump_or_break_ends_the_pattern(cls, effect) -> None:
     song = cls()

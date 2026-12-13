@@ -50,15 +50,15 @@ def _generated(cls):
     """A small song of the format: one named sample and two notes, written through the API."""
     song = cls()
     pcm = bytes(range(0, 128, 4))
-    if cls.__name__ in ("XMSong", "IMFSong"):
+    if cls.__name__ in ("XMSong", "IMFSong", "MDLSong", "AMSSong"):
         sample = song.new_instrument()
         song.load_sample_from_raw(sample, pcm, 1)
-    elif cls.__name__ in ("ITSong", "MPTMSong"):
+    elif cls.__name__ in ("ITSong", "MPTMSong", "DBMSong"):
         sample = song.load_sample_from_raw(pcm, 1)
     else:
         song.set_sample_pcm(1, pcm)
         sample = 1
-    song.set_sample_name(*((sample, 1) if cls.__name__ in ("XMSong", "IMFSong") else (sample,)), "smp")
+    song.set_sample_name(*((sample, 1) if cls.__name__ in ("XMSong", "IMFSong", "MDLSong", "AMSSong") else (sample,)), "smp")
     song.set_note(0, 0, 0, sample, "C-5")
     song.set_note(0, 1, 4, sample, "E-5")
     return song
@@ -66,7 +66,8 @@ def _generated(cls):
 
 @pytest.mark.parametrize("cls_name", ["MODSong", "XMSong", "S3MSong", "ITSong", "MPTMSong", "STMSong", "STXSong",
                                       "MTMSong", "Composer669Song", "DIGISong", "OKTSong", "SFXSong", "PTMSong",
-                                      "FARSong", "STPSong", "ULTSong", "IMFSong"])
+                                      "FARSong", "STPSong", "ULTSong", "IMFSong", "DBMSong", "MDLSong",
+                                      "AMSSong"])
 def test_resaving_a_generated_song_keeps_every_byte(cls_name: str, tmp_path) -> None:
     """Every format: a song written through the API saves, reloads unchanged and saves the same bytes (#176)."""
     import nodmod

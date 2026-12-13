@@ -1,6 +1,6 @@
 """The sample bank and fixed-grid pattern helpers of the formats with numbered sample slots.
 
-MOD (and MTM, DIGI, OKT, SFX, STP) and S3M (and STM, STX, 669, PTM, FAR) keep a fixed number of
+MOD (and MTM, DIGI, OKT, SFX, STP) and S3M (and STM, STX, 669, PTM, FAR, ULT) keep a fixed number of
 sample slots that notes name by number, and patterns whose channels all have
 the same rows. :class:`_SampleBankMixin` holds what they share; a format sets
 ``_SAMPLE_CLASS`` and ``_NOTE_CLASS``, gives its slot count as ``_bank_size``
@@ -61,7 +61,7 @@ class _SampleBankMixin:
         """Return the sample in a slot (1-based; empty slots included).
 
         :param sample_idx: The 1-based sample index (1 to the format's slot count, e.g. 31 in MOD, 99 in S3M).
-        :return: The sample object (an :class:`S3MSample` in S3M, STM, STX, 669, PTM and FAR; an :class:`STPSample` in STP).
+        :return: The sample object (an :class:`S3MSample` in S3M, STM, STX, 669, PTM, FAR and ULT; an :class:`STPSample` in STP).
         """
         self._check_sample_idx(sample_idx)
         return self.samples[sample_idx - 1]

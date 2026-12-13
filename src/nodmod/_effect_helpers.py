@@ -7,6 +7,8 @@ override single helpers where their effects differ.
 """
 from __future__ import annotations
 
+import collections
+import copy
 import functools
 import warnings
 
@@ -40,8 +42,17 @@ _EFFECT_HELPER_ARGS = """
         - ``'free_channel'``: write it on the same row of the first channel to
           the right (then to the left) whose effect column is free. Only for
           global effects, which work from any channel; others raise ``ValueError``.
-        - ``'second_column'``: write it into the cell's second effect column
-          (``effect2``; ULT and IMF) when that one is free, else ``ValueError``.
+        - ``'second_column'``: write it into the cell's next free effect column
+          (``effect2``, in ULT, IMF, DBM, MDL and AMS; then ``effect3`` and
+          ``effect4`` in AMS), else ``ValueError``.
+
+        In cells with several effect columns, a cell does not always play every
+        column (an AMS cell plays one command; ULT, IMF and MDL cells play a
+        second one only in the volume column). A speed, tempo, jump, break,
+        loop or row delay that another column of the cell would keep from
+        playing, or a write that would keep one from playing, raises
+        ``ValueError`` (``'free_channel'`` moves the effect instead); one that
+        loses to the same kind of command in another column is written there.
 
         The helpers return the channel written to, or ``None`` when the effect
         went into the volume column.
@@ -99,6 +110,13 @@ def _effect_helper(method):
     return wrapper
 
 
+def _timing_kind(command: tuple[str, int]) -> tuple[str, int | None]:
+    """What a playback-simulation command ``(letter, param)`` sets: its letter (``'S'``: with the sub-command,
+    loop or delay)."""
+    letter, param = command
+    return letter, param >> 4 if letter == 'S' else None
+
+
 def _kinds_overlap(a: str, b: str) -> bool:
     """Whether two different global-effect kinds set the same thing: one sets everything the other's command
     sets (ULT ``F00``, kind ``'F'``, sets both the speed and the tempo: ``'F:speed'``, ``'F:tempo'``)."""
@@ -128,7 +146,9 @@ class _EffectHelpersMixin:
         Refuses to replace a global effect (speed, tempo, jump, break, loop,
         delay, global volume) with a different command: that would silently
         change the whole song. Replacing it with the same kind (e.g. a new
-        tempo over an old one) is allowed.
+        tempo over an old one) is allowed. In cells with several effect
+        columns, the same goes for what the cell plays (see
+        :meth:`_column_conflict`).
         """
         new = format_named_effect(self._effect_format, name, value)
         note = self.get_note_raw(sequence_idx, row, channel)
@@ -137,15 +157,16 @@ class _EffectHelpersMixin:
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         new_kind = self._global_effect_kind(new)
         same_kind = bool(new_kind) and self._global_effect_kind(current) == new_kind
-        others = [getattr(note, column) for column in self._EFFECT_COLUMNS[1:]]   # ULT, IMF: effect2
+        others = [getattr(note, column) for column in self._EFFECT_COLUMNS[1:]]   # effect2 (AMS: to effect4)
         if new in others:
             return channel                   # the cell's second column already holds it: nothing to write
         if new_kind and policy in ('replace', 'free_channel') and not same_kind:
             for column, effect in zip(self._EFFECT_COLUMNS[1:], others):
                 if effect and self._global_effect_kind(effect) == new_kind:
-                    # The same kind of global effect in the second column: replaced where it is, not left
+                    # The same kind of global effect in another column: replaced where it is, not left
                     # to compete with the new one.
-                    self.set_effect2(sequence_idx, channel, row, new)
+                    channel, column = self._playing_place(sequence_idx, channel, row, column, new, policy)
+                    self.set_effect(sequence_idx, channel, row, new, column=column)
                     return channel
         # A cell is occupied when any of its effect columns holds something else.
         occupant = current or next((effect for effect in others if effect and effect != new), '')
@@ -175,18 +196,100 @@ class _EffectHelpersMixin:
                         f"{where} holds {effect} in its second effect column, which sets what {new} would set "
                         "too. Use a free channel (if_occupied='free_channel'), or clear it with set_effect2(..., '') "
                         "first.")
+            channel, column = self._playing_place(sequence_idx, channel, row, 'effect', new, policy)
+            self.set_effect(sequence_idx, channel, row, new, column=column)
+            return channel
         self.set_effect(sequence_idx, channel, row, new)
         return channel
 
+    def _playing_place(self, sequence_idx: int, channel: int, row: int, column: str, new: str,
+                       policy: str) -> tuple[int, str]:
+        """``(channel, column)`` to write ``new`` into instead of the cell's ``column``, so that the cell's
+        effect columns do not keep each other's timing commands from playing (see :meth:`_column_conflict`).
+
+        A command that loses to the same kind of command in another column goes there
+        (``'replace'``, ``'free_channel'``); with ``'free_channel'`` a global effect moves to a free
+        channel; otherwise ``ValueError``.
+        """
+        note = self.get_note_raw(sequence_idx, row, channel)
+        problem = self._column_conflict(note, channel, column, new)
+        if problem is None:
+            return channel, column
+        kind = self._global_effect_kind(new)
+        if kind and policy in ('replace', 'free_channel'):
+            for other in self._EFFECT_COLUMNS:
+                held = getattr(note, other)
+                if other != column and held and self._global_effect_kind(held) == kind \
+                        and self._column_conflict(note, channel, other, new) is None:
+                    return channel, other
+        if kind and policy == 'free_channel':
+            return self._free_effect_channel(sequence_idx, channel, row, new), 'effect'
+        raise ValueError(f"Sequence position {sequence_idx}, channel {channel}, row {row}: {problem}. Use a free "
+                         "channel (if_occupied='free_channel'), or clear the other column with set_effect first.")
+
+    def _column_conflict(self, note, channel: int, column: str, new: str) -> str | None:
+        """Why ``new`` cannot go into ``note``'s ``column``, or None.
+
+        In formats whose cells have several effect columns, a cell does not always
+        play them all (an AMS cell plays one command, ranked; ULT, IMF and MDL cells
+        play a second one only in the volume column). This checks the timing commands
+        (speed, tempo, jumps, breaks, loops, row delays) the cell plays on its own, by
+        the format's rules: ``new`` must not lose to another column, nor make another
+        column's command of a different kind stop playing. Commands a format moves to
+        another channel of the row count as playing.
+        """
+        others = [other for other in self._EFFECT_COLUMNS if other != column and getattr(note, other)]
+        if not others:
+            return None
+
+        def played(cell_column: str, value: str, blank: bool = False) -> collections.Counter:
+            cell = copy.copy(note)
+            if blank:
+                for other in others:
+                    setattr(cell, other, '')
+            setattr(cell, cell_column, value)
+            return self._cell_timing(cell, channel)
+
+        with_new, without = played(column, new), played(column, '')
+        alone = played(column, new, blank=True)
+        held = ' and '.join(getattr(note, other) for other in others)
+        if alone and with_new == without:
+            return f"the cell's {held} would keep {new} from playing"
+        lost = {_timing_kind(command) for command in without - with_new} - {_timing_kind(c) for c in alone}
+        if lost:
+            return f"{new} would keep the cell's {held} from playing"
+        return None
+
+    def _cell_timing(self, note, channel: int) -> collections.Counter:
+        """The timing commands ``(letter, param)`` a cell plays on its own: alone on a row of an empty song of this
+        format (whichever channel of the row a command ends up on)."""
+        scratch = type(self)()
+        if hasattr(self, 'version'):
+            scratch.version = self.version
+        if scratch.n_channels != self.n_channels:
+            scratch.set_n_channels(self.n_channels)
+        pat = scratch.patterns[0]
+        pat.data[channel][0] = note
+        return collections.Counter((letter, param) for _, letter, param in scratch._timing_setup().commands(pat, 0))
+
     def _write_in_second_column(self, sequence_idx: int, channel: int, row: int, new: str) -> None:
+        """Write ``new`` into the cell's first free effect column after the first (``if_occupied='second_column'``)."""
         note = self.get_note_raw(sequence_idx, row, channel)
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         if 'effect2' not in self._EFFECT_COLUMNS:
             raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} cells have "
                              f"one effect column; not writing {new}.")
-        if note.effect2 and note.effect2 != new:
-            raise ValueError(f"{where} already holds {note.effect} and {note.effect2}; not writing {new}.")
-        self.set_effect2(sequence_idx, channel, row, new)
+        columns = self._EFFECT_COLUMNS[1:]
+        if any(getattr(note, column) == new for column in columns):
+            return
+        free = next((column for column in columns if not getattr(note, column)), None)
+        if free is None:
+            held = ' and '.join(getattr(note, column) for column in self._EFFECT_COLUMNS)
+            raise ValueError(f"{where} already holds {held}; not writing {new}.")
+        problem = self._column_conflict(note, channel, free, new)
+        if problem is not None:
+            raise ValueError(f"{where}: {problem}; not writing {new} (if_occupied='second_column').")
+        self.set_effect(sequence_idx, channel, row, new, column=free)
 
     def _free_effect_channel(self, sequence_idx: int, channel: int, row: int, new: str) -> int:
         """The nearest channel (right first) whose effect column is free on this row, for a global effect."""
@@ -344,12 +447,12 @@ class _EffectHelpersMixin:
     def set_portamento(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
         """Slide the pitch up (positive) or down (negative) by ``slide`` units per tick.
 
-        MOD/XM write ``1xx``/``2xx`` (up to 255); S3M/IT write ``Fxx``/``Exx``,
-        where values above 0xDF are reserved for fine slides (see
+        MOD/XM write ``1xx``/``2xx`` (up to 255); S3M/IT write ``Fxx``/``Exx``
+        (and DBM and MDL ``1xx``/``2xx``), where values above 0xDF are reserved for fine slides (see
         :meth:`set_fine_portamento`). A slide of 0 writes ``100`` / ``F00``, which
         repeats the previous slide in formats with effect memory (XM, S3M, IT).
         """
-        limit = 0xDF if self._effect_format in _FINE_SLIDES_IN_COMMAND else 255
+        limit = 0xDF if self._effect_format in _FINE_SLIDES_IN_COMMAND or self._effect_format in ('dbm', 'mdl') else 255
         return self._write_up_down(sequence_idx, channel, row, slide, 'portamento_up', 'portamento_down',
                                    "portamento slide", limit, if_occupied=if_occupied)
 
@@ -363,7 +466,8 @@ class _EffectHelpersMixin:
     @_effect_helper
     def set_extra_fine_portamento(self, sequence_idx: int, channel: int, row: int, slide: int,
                                   *, if_occupied: str = 'replace'):
-        """Like :meth:`set_fine_portamento` with 4x finer steps (XM ``X1x``/``X2x``, S3M/IT ``FEx``/``EEx``)."""
+        """Like :meth:`set_fine_portamento` with 4x finer steps (XM ``X1x``/``X2x``, S3M/IT ``FEx``/``EEx``, DBM and MDL
+        ``1Ex``/``2Ex``)."""
         return self._write_up_down(sequence_idx, channel, row, slide,
                                    'extra_fine_portamento_up', 'extra_fine_portamento_down',
                                    "extra fine portamento", 15, if_occupied=if_occupied)
@@ -626,15 +730,16 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_panning_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
-        """Slide the panning right (positive) or left (negative), -15..15 (XM and IT ``Pxy``, IMF ``Bxy``).
+        """Slide the panning right (positive) or left (negative), -15..15 (XM, IT and DBM ``Pxy``, IMF ``Bxy``,
+        AMS ``18xy``).
 
         XM and IT use opposite nibbles for the two directions; this writes the
         right one for the song's format.
         """
         self._check_range("panning slide", slide, -15, 15)
         right, left = (slide, 0) if slide >= 0 else (0, -slide)
-        if self._effect_format in ('it', 'mptm', 'imf'):
-            value = left << 4 | right   # IT: Px0 = left, P0y = right (IMF Bxy too)
+        if self._effect_format in ('it', 'mptm', 'imf', 'dbm', 'ams'):
+            value = left << 4 | right   # IT: Px0 = left, P0y = right (IMF Bxy, DBM Pxy and AMS 18xy too)
         else:
             value = right << 4 | left   # XM: Px0 = right, P0y = left
         return self._write_named_effect(sequence_idx, channel, row, 'panning_slide', value, if_occupied=if_occupied)
