@@ -7,7 +7,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-20-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
+[![Formats](https://img.shields.io/badge/formats-21-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
 
 NodMOD is a Python library for reading, editing, and writing tracker modules, in 21 formats from ProTracker MOD to OpenMPT's MPTM.
 
@@ -186,7 +186,7 @@ The [usage guide](https://erodola.github.io/nodmod/usage.html#indices-and-coordi
 
 ## Core Model
 
-Every format's class (the Class column above) derives from `Song`, which holds the calls shared by all formats. A song has `patterns` (`Pattern`, a grid of cells per channel) and an order list (`pattern_seq`); cells are `Note` objects or a format's own (`XMNote`, `S3MNote`, `ITNote`, `STPNote`, `ULTNote`, `IMFNote`, `DBMNote`, `MDLNote`, `AMSNote`); samples are `Sample` objects or a format's own (`XMSample`, `S3MSample`, `ITSample`, ...); the instrument formats have `Instrument` (XM), `ITInstrument` and `ITEnvelope` (IT and MPTM), and `IMFInstrument`, `DBMInstrument`, `MDLInstrument` and `AMSInstrument` with their envelopes; MPTM and DBM keep their order lists as `MPTMSequence` and `DBMSequence`. The API is intentionally close to tracker structure rather than trying to hide it behind a higher-level composition DSL. The [API reference](https://erodola.github.io/nodmod/api/index.html) documents every class and function.
+Every format's class (the Class column above) derives from `Song`, which holds the calls shared by all formats. A song has `patterns` (`Pattern`, a grid of cells per channel) and an order list (`pattern_seq`); cells are `Note` objects or a format's own (`XMNote`, `S3MNote`, `ITNote`, `STPNote`, `ULTNote`, `IMFNote`, `DBMNote`, `MDLNote`, `AMSNote`, `MEDNote`); samples are `Sample` objects or a format's own (`XMSample`, `S3MSample`, `ITSample`, ...); the instrument formats have `Instrument` (XM), `ITInstrument` and `ITEnvelope` (IT and MPTM), and `IMFInstrument`, `DBMInstrument`, `MDLInstrument` and `AMSInstrument` with their envelopes; MPTM and DBM keep their order lists as `MPTMSequence` and `DBMSequence`. The API is intentionally close to tracker structure rather than trying to hide it behind a higher-level composition DSL. The [API reference](https://erodola.github.io/nodmod/api/index.html) documents every class and function.
 
 ## Inspection & Views
 
@@ -402,7 +402,7 @@ def scan(path):
 #     results = list(pool.map(scan, paths, chunksize=16))
 ```
 
-`benchmarks/micro.py` times the library's core workflows without a module collection: the bundled modules, 32-channel songs built through the API in eleven formats, sample codecs, and the memory a loaded song takes per cell (`tracemalloc`). It reports the median of repeated runs, timed with the garbage collector off, plus a check value per case so a faster version can be seen to give the same results. One copy of the script times any checkout, so two versions can be compared (with the same Python, on a quiet machine; alternate the runs to even out drift):
+`benchmarks/micro.py` times the library's core workflows without a module collection: the bundled modules, 32-channel songs built through the API in twelve formats, sample codecs, and the memory a loaded song takes per cell (`tracemalloc`). It reports the median of repeated runs, timed with the garbage collector off, plus a check value per case so a faster version can be seen to give the same results. One copy of the script times any checkout, so two versions can be compared (with the same Python, on a quiet machine; alternate the runs to even out drift):
 
 ```
 python3 benchmarks/micro.py --src ../nodmod-old --json old.json      # --quick: a short run
