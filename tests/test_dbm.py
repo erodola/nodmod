@@ -582,3 +582,203 @@ def test_scale_volume_reads_both_columns() -> None:
     song.scale_volume(0.5, sample=idx)
     assert song.get_sample(idx).volume == 32
     assert song.get_note_raw(0, 0, 0).effect2 == 'C10' and song.get_note_raw(0, 0, 1).effect == 'A20'
+
+
+# Damaged files and edits (#196) -----------------------------------------------------------
+
+def _reloaded(tmp_path, song: DBMSong) -> DBMSong:
+    _resave(tmp_path, song)
+    return load_song(str(tmp_path / 'saved.dbm'))
+
+
+def test_a_chunk_cut_short_saves_with_what_it_holds(tmp_path) -> None:
+    head = _module(patterns=[_pattern({})])
+    data = head[:head.index(b'SMPL')] + _chunk(b'XTRA', b'abc', length=100)   # no SMPL; XTRA cut short
+    song = _load(tmp_path, data)
+    idx = song.load_sample_from_raw(bytes(range(8)), 1)                 # adds a SMPL chunk after XTRA
+    again = _reloaded(tmp_path, song)
+    assert list(again.get_sample_pcm(idx)) == list(range(8))
+
+
+@pytest.mark.parametrize("bank", [[], [_bank_entry(bytes(range(4)), 1)], [_bank_entry(bytes(range(4)), 1), b'\0\0']])
+def test_stored_samples_past_the_end_stay_numbered(tmp_path, bank) -> None:
+    info = struct.pack('>5H', 3, 3, 1, 1, 4)                            # three stored samples, fewer in SMPL
+    data = _module(instruments=[_instrument(b'a', 1), _instrument(b'b', 2), _instrument(b'c', 3)],
+                   patterns=[_pattern({})], bank=bank, info=info)
+    song = _load(tmp_path, data)
+    assert any('stored samples' in warning and 'empty' in warning for warning in song.load_warnings)
+    idx = song.load_sample_from_raw(bytes([9] * 6), 1)
+    again = _reloaded(tmp_path, song)
+    assert list(again.get_sample_pcm(idx)) == [9] * 6
+    assert list(again.get_sample_pcm(1)) == ([0, 1, 2, 3] if bank else [])
+    assert len(again.get_sample_pcm(2)) == len(again.get_sample_pcm(3)) == 0
+
+
+def test_a_file_without_smpl_warns(tmp_path) -> None:
+    data = _module(instruments=[_instrument(b'a', 1)], patterns=[_pattern({})],
+                   info=struct.pack('>5H', 1, 1, 1, 1, 4))
+    data = data[:data.index(b'SMPL')]
+    song = _load(tmp_path, data)
+    assert any('no SMPL chunk' in warning for warning in song.load_warnings)
+    assert _resave(tmp_path, song) == data
+
+
+@pytest.mark.parametrize("tail", [b'', b'\x00\x40\x00', struct.pack('>HI', 5000, 100) + bytes(10),
+                                  struct.pack('>HI', 0, 50) + bytes(3)])
+def test_patterns_past_the_end_stay_numbered(tmp_path, tail) -> None:
+    info = struct.pack('>5H', 0, 0, 1, 3, 4)                            # three patterns, fewer in PATT
+    data = _module(patterns=[_pattern({}, 16), tail], info=info)
+    song = _load(tmp_path, data)
+    assert len(song.patterns) == 3 and any('cut short' in warning for warning in song.load_warnings)
+    song.add_pattern(8)
+    song.set_note(len(song.pattern_seq) - 1, 1, 2, 0, 'C-5')
+    again = _reloaded(tmp_path, song)
+    assert len(again.patterns) == 4 and again.patterns[3].n_rows == 8
+    assert again.patterns[3].data[1][2].period == 'C-5'
+    assert again.get_song_duration() == pytest.approx((16 + 8) * 6 * 0.02)
+
+
+def test_loaded_patterns_of_up_to_4096_rows_play_edit_and_save(tmp_path) -> None:
+    data = _module(patterns=[_pattern({0: [_cell(1, 0x40)]}, 2000)])
+    song = _load(tmp_path, data)
+    assert song.patterns[0].n_rows == 2000 and song.get_song_duration() == pytest.approx(2000 * 6 * 0.02)
+    song.set_note(0, 1, 1999, 0, 'D-5')
+    song.add_channel()
+    again = _reloaded(tmp_path, song)
+    pat = again.patterns[0]
+    assert (pat.n_rows, pat.n_channels) == (2000, 5)
+    assert pat.data[0][0].period == 'C-5' and pat.data[1][1999].period == 'D-5'
+    with pytest.raises(ValueError):                                     # new and resized patterns: 1-1024 rows
+        song.resize_pattern(0, 1500)
+    with pytest.raises(ValueError):
+        song.add_pattern(1025)
+    song.patterns[0].n_rows = 4097
+    with pytest.raises(ValueError, match="1-4096"):
+        _resave(tmp_path, song)
+
+
+def test_the_starting_tempo_goes_to_the_first_played_pattern(tmp_path) -> None:
+    empty = struct.pack('>HI', 0, 0)
+    data = _module(songs=[(b'main', [5, 0, 1])], patterns=[empty, _pattern({}, 16)])
+    song = _load(tmp_path, data)
+    song.set_default_tempo(150)
+    song.set_default_speed(3)
+    assert song.get_note_raw(2, 0, 0).effect == 'F96' and song.get_note_raw(2, 0, 1).effect == 'F03'
+    assert song._skipped_bytes(song.patterns[0]) == empty
+    assert (song.default_tempo, song.default_speed) == (150, 3)
+    assert song.get_song_duration() == pytest.approx(16 * 3 * 2.5 / 150)
+    song.set_sequence([0])
+    with pytest.raises(ValueError, match="plays no pattern"):
+        song.set_default_tempo(150)
+
+
+def test_too_many_stored_samples_are_refused(tmp_path) -> None:
+    data = _module(patterns=[_pattern({})], info=struct.pack('>5H', 0, 0xFFFF, 1, 1, 4))
+    song = _load(tmp_path, data)
+    song.load_sample_from_raw(bytes(4), 1)
+    with pytest.raises(ValueError, match="65535 stored samples"):
+        _resave(tmp_path, song)
+
+
+def _penv_song(tmp_path, version: bytes, nodes, name: str = 'a.dbm') -> DBMSong:
+    penv = struct.pack('>H', 1) + _envelope(1, nodes, signed=version >= b'\x03')
+    return _load(tmp_path, _module(version=version, instruments=[_instrument(b'x', 0)], patterns=[_pattern({})],
+                                   extra=[(b'PENV', penv)]), name)
+
+
+def test_panning_envelopes_convert_between_versions(tmp_path) -> None:
+    v3 = _penv_song(tmp_path, b'\x03\x00', [(0, -128), (4, 0), (8, 128), (12, -99)], 'v3.dbm')
+    v2 = _penv_song(tmp_path, b'\x02\x21', [(0, 0), (4, 32), (8, 64)], 'v2.dbm')
+    with pytest.raises(ValueError, match="-99"):                        # no exact 0-64 value
+        v2.copy_instrument_from(v3, 1)
+    assert len(v2.instruments) == 1
+    v3.get_instrument(1).panning_envelope.nodes[3] = (12, -96)
+    idx = v2.copy_instrument_from(v3, 1)
+    assert v2.get_instrument(idx).panning_envelope.nodes == [(0, 0), (4, 32), (8, 64), (12, 8)]
+    back = v3.copy_instrument_from(_penv_song(tmp_path, b'\x02\x21', [(0, 0), (4, 32), (8, 64)]), 1)
+    assert v3.get_instrument(back).panning_envelope.nodes == [(0, -128), (4, 0), (8, 128)]
+    assert _reloaded(tmp_path, v2).get_instrument(idx).panning_envelope.nodes == [(0, 0), (4, 32), (8, 64), (12, 8)]
+    assert v2.copy_instrument_from(v2, 1) == 3                          # same version: copied as it is
+    assert v2.get_instrument(3).panning_envelope.nodes == [(0, 0), (4, 32), (8, 64)]
+    # a loaded version 3 envelope is not written as stored into an older file
+    venv = struct.pack('>H', 1) + _envelope(1, [(0, 64), (4, 0)]) + b'tail'
+    data = _module(version=b'\x03\x00', instruments=[_instrument(b'x', 0)], patterns=[_pattern({})],
+                   extra=[(b'VENV', venv)])
+    assert _resave(tmp_path, _load(tmp_path, data)) == data
+    loaded = _penv_song(tmp_path, b'\x03\x00', [(0, -100), (4, 100)])
+    loaded.version = 0x221
+    with pytest.raises(ValueError, match="out of range"):
+        _resave(tmp_path, loaded)
+
+
+def test_envelopes_naming_no_instrument_do_not_reach_new_ones(tmp_path) -> None:
+    venv = struct.pack('>H', 1) + _envelope(2, [(0, 64), (8, 0)])     # instrument 2 does not exist
+    song = _load(tmp_path, _module(instruments=[_instrument(b'x', 0)], patterns=[_pattern({})],
+                                   extra=[(b'VENV', venv)]))
+    assert song.get_instrument(1).volume_envelope is None
+    song.new_instrument('new')
+    assert _reloaded(tmp_path, song).get_instrument(2).volume_envelope is None
+
+
+def test_songs_not_read_are_not_saved(tmp_path) -> None:
+    info = struct.pack('>5H', 0, 0, 0, 1, 4)                            # no songs: the SONG chunk is not read
+    song = _load(tmp_path, _module(songs=[(b'main', [0, 0])], patterns=[_pattern({})], info=info))
+    assert song.sequences[0].name == '' and song.pattern_seq == []
+    song.new_instrument()
+    again = _reloaded(tmp_path, song)
+    assert again.sequences[0].name == '' and again.pattern_seq == []
+
+
+def test_direct_changes_are_checked_on_save(tmp_path) -> None:
+    song = DBMSong()
+    idx = song.new_instrument()
+    song.get_instrument(idx).name = 'x' * 31
+    with pytest.raises(ValueError, match="30"):
+        _resave(tmp_path, song)
+    song.get_instrument(idx).name = 'x'
+    song.set_volume_envelope(idx, [(0, 64), (4, 0)])
+    env = song.get_instrument(idx).volume_envelope
+    env.nodes[1] = (4, True)
+    with pytest.raises(ValueError, match="True"):
+        _resave(tmp_path, song)
+    env.nodes[1] = (4, 0)
+    env.sustain_point = False
+    with pytest.raises(ValueError, match="False"):
+        _resave(tmp_path, song)
+    env.sustain_point = 0
+    song.version = 0x400
+    with pytest.raises(ValueError, match="version"):
+        _resave(tmp_path, song)
+
+
+def test_small_fixes(tmp_path) -> None:
+    song = DBMSong()
+    song.version = 0x205
+    assert song.view().tracker == 'DigiBooster Pro 2.05'
+    path = tmp_path / 'x.dbm'
+    path.write_bytes(_rich_module())
+    song.artist = 'someone'
+    song.load(str(path))
+    assert song.artist == ''
+    with pytest.raises(TypeError):
+        song.get_note_raw(0, True, 0)
+    with pytest.raises(TypeError):
+        song.set_note(0, False, 0, 0, 'C-5')
+    idx = song.load_sample_from_raw(bytes(4), 1, name='raw')
+    song.load_sample_from_raw(bytes(4), 1, instrument_idx=idx)
+    assert song.get_instrument(idx).name == 'raw'                       # no name: the instrument keeps its own
+    song.load_sample_from_raw(bytes(4), 1, name='renamed', instrument_idx=idx)
+    assert song.get_instrument(idx).name == 'renamed'
+
+
+# (each checked against how DigiBooster Pro files play: the second column wins)
+@pytest.mark.parametrize("effect, effect2, speed, tempo", [
+    ('F03', 'F05', 5, None), ('F50', 'F80', None, 0x80), ('F04', 'F00', None, None), ('F00', 'F04', 4, None),
+    ('F03', 'F50', 3, 0x50), ('F50', 'F03', 3, 0x50),
+])
+def test_speed_and_tempo_of_a_cell(effect, effect2, speed, tempo) -> None:
+    cell = DBMNote(0, '', effect, effect2)
+    assert (DBMSong.get_ticks_per_row(cell), DBMSong.get_bpm(cell)) == (speed, tempo)
+    song = DBMSong()
+    song.set_note(0, 0, 0, 0, '', effect, effect2)
+    assert song.get_song_duration() == pytest.approx(64 * (speed or 6) * 2.5 / (tempo or 125))
