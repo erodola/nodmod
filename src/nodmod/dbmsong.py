@@ -73,10 +73,11 @@ import array
 import copy
 import dataclasses
 import functools
+import os
 import struct
 import sys
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 from . import _wav
 from . import scaling as _scaling
@@ -1458,11 +1459,15 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load a DigiBooster Pro module."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+        """Load a DigiBooster Pro module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = dbm_header_problem(data)
         if problem:
@@ -2049,18 +2054,19 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             out += entry + struct.pack('>I', len(payload)) + payload
         return bytes(out + self._trailer)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a DigiBooster Pro module.
 
         :param validate_samples: Refuse (ValueError) a sample whose loop runs past its end.
+
+        ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
         if validate_samples:
             self.validate_samples()
         data = self._build_file()
         if verbose:
-            print(f'Saving {fname}... ', end='', flush=True)
-        with open(fname, 'wb') as handle:
-            handle.write(data)
+            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
+        self._write_module(fname, data)
         if verbose:
             print('done.')
 

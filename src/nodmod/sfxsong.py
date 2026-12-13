@@ -24,13 +24,15 @@ from __future__ import annotations
 
 import array
 import copy
+import os
 import struct
+from typing import BinaryIO
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from ._effect_helpers import _effect_helper
 from .playback import TimingSetup
 from . import scaling as _scaling
-from .song import Song, _cut_sample_text
+from .song import _cut_sample_text
 from .types import Note, Pattern, Sample
 
 __all__ = ['SFXSong']
@@ -442,10 +444,16 @@ class SFXSong(_ProTrackerSong):
     def _is_bond(self) -> bool:
         return len(self.samples) > 0 and self.samples[0].name in _BOND_FIRST_SAMPLES
 
-    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
-        """Load a SoundFX module."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str = ""):
+        """Load a SoundFX module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object for ``metadata_from_filename`` and messages
+        (default: its ``name``; with neither, the metadata stays as loaded).
+        """
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = sfx_header_problem(data)
         if problem:
@@ -524,8 +532,8 @@ class SFXSong(_ProTrackerSong):
             smp.repeat_point, smp.repeat_len = self._played_loop(played, loop_start, loop_words)
             smp._sfx_loop = (smp.repeat_point, smp.repeat_len)
         self._tail = bytes(data[pos:])
-        if metadata_from_filename:
-            self.artist = Song.artist_songname_from_filename(fname)[0]   # SoundFX stores no title
+        if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
+            self.artist = named[0]   # SoundFX stores no title
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -636,10 +644,13 @@ class SFXSong(_ProTrackerSong):
                 out += self._encode_cell(note, p_idx, row, ch, bond)
         return bytes(out)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
-        """Save the song as a SoundFX module (``SONG`` with 15 samples, ``SO31`` with 31)."""
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+        """Save the song as a SoundFX module (``SONG`` with 15 samples, ``SO31`` with 31).
+
+        ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
+        """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         seq = list(self.pattern_seq)
@@ -674,7 +685,6 @@ class SFXSong(_ProTrackerSong):
         for field in fields:
             out += field[2]
         out += self._tail
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')

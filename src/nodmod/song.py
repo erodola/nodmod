@@ -9,6 +9,7 @@ import array
 import copy
 import dataclasses
 import functools
+import io
 import numbers
 import os
 import shutil
@@ -17,7 +18,7 @@ import sys
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, BinaryIO
 from difflib import SequenceMatcher
 
 from .effects import _unnamed_effect_command, decode_effect
@@ -28,6 +29,7 @@ from .types import Sample
 from .pcm import _integer_width, as_pcm, pcm_to_floats
 from . import scaling as _scaling
 from . import _diff
+from . import _module_io
 from ._effect_helpers import _EffectHelpersMixin
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
 
@@ -643,13 +645,45 @@ class Song(_EffectHelpersMixin, ABC):
 
         return 2.5 / bpm  # the classic tracker rule: 125 BPM is 50 ticks per second (the Amiga's VBlank rate)
 
-    def _read_module(self, fname: str) -> bytes:
-        """The bytes of the file to load: those :func:`load_song` already read, or the file's (#92)."""
+    def _read_module(self, fname: str | os.PathLike | BinaryIO) -> bytes:
+        """The bytes of the module to load: those :func:`load_song` already read (#92), or those of
+        ``fname``, a path or a binary file object (read from its current position, #184)."""
         preloaded = self.__dict__.pop('_preloaded', None)
-        if preloaded is not None and preloaded[0] == fname:
+        if preloaded is not None and (preloaded[0] is fname or preloaded[0] == fname):
             return preloaded[1]
-        with open(fname, 'rb') as handle:
-            return handle.read()
+        return _module_io.read(fname)
+
+    def _write_module(self, target: str | os.PathLike | BinaryIO, data: bytes | bytearray) -> None:
+        """Write a saved module's bytes to ``target``: a path (the file is replaced) or a writable
+        binary file object, written at its current position and left open (#184)."""
+        _module_io.write(target, data)
+
+    @staticmethod
+    def _filename_metadata(source, filename: str = '') -> tuple[str, str] | None:
+        """``(artist, title)`` for ``metadata_from_filename``, from a path as given or, for a file
+        object, from the ``filename`` hint, else its ``name``; None when it has no name (#184)."""
+        if _module_io.is_reader(source):
+            source = _module_io.stream_name(source, filename)
+            if not source:
+                return None
+        return Song.artist_songname_from_filename(source)
+
+    @staticmethod
+    def _module_label(source, filename: str = ''):
+        """What progress and error messages call a module: a path as given, a file object by its name."""
+        return _module_io.label(source, filename)
+
+    def to_bytes(self, **kwargs) -> bytes:
+        """Return the module as :meth:`save` would write it, without a file.
+
+        Keyword arguments go to ``save()``: ``verbose``, and ``validate_samples``
+        in every format whose ``save()`` takes it (all but XM, IT and MPTM, whose
+        ``save()`` takes ``verbose`` only: there any ``validate_samples`` raises
+        ``TypeError``). The bytes are those a file save writes.
+        """
+        buffer = io.BytesIO()
+        self.save(buffer, **kwargs)
+        return buffer.getvalue()
 
     @staticmethod
     def note_to_index(note: str | int) -> int:
@@ -709,11 +743,12 @@ class Song(_EffectHelpersMixin, ABC):
         pass
 
     @abstractmethod
-    def save(self, fname: str, verbose: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False):
         """
         Saves the song to a file in its native format.
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object
+            (written at its current position and left open; see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         """
         pass

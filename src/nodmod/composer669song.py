@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import array
 import copy
+import os
 import struct
+from typing import BinaryIO
 
 from . import _wav
 from . import scaling as _scaling
@@ -616,11 +618,15 @@ class Composer669Song(_ScreamTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load a Composer 669 or UNIS 669 module."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+        """Load a Composer 669 or UNIS 669 module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = c669_header_problem(data)
         if problem:
@@ -776,17 +782,17 @@ class Composer669Song(_ScreamTrackerSong):
                 loop = _NO_LOOP
         return name_raw + struct.pack('<3I', length, *loop)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a 669 module (the signature, message and unused table entries are kept).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         orders = self._orders_for_save()
@@ -832,7 +838,6 @@ class Composer669Song(_ScreamTrackerSong):
         for smp in self.samples[:n_samples]:
             out += bytes(b ^ 0x80 for b in bytes(array.array('b', smp.waveform)))
 
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')

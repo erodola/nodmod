@@ -73,10 +73,11 @@ from __future__ import annotations
 import array
 import copy
 import itertools
+import os
 import struct
 import sys
 import warnings
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 from . import _wav
 from . import scaling as _scaling
@@ -1932,11 +1933,15 @@ class AMSSong(InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load a Velvet Studio or Extreme's Tracker module."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+        """Load a Velvet Studio or Extreme's Tracker module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = ams_header_problem(data)
         if problem:
@@ -2851,11 +2856,11 @@ class AMSSong(InstrumentMemoryMixin, Song):
             out += data
         return bytes(out)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Velvet Studio or Extreme's Tracker module, as ``version`` says (unchanged parts
         keep their stored bytes).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
@@ -2864,8 +2869,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             self.validate_samples()
         data = self._build_file()
         if verbose:
-            print(f'Saving {fname}... ', end='', flush=True)
-        with open(fname, 'wb') as handle:
-            handle.write(data)
+            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
+        self._write_module(fname, data)
         if verbose:
             print('done.')

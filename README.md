@@ -48,6 +48,7 @@ The project is built around direct programmatic editing. You load or create a so
 - Compare two songs field by field and cell by cell (`diff`)
 - Make a sample, instrument or channel louder or quieter, or the whole song faster or slower (`scale_volume`, `scale_tempo`)
 - Mute a channel without deleting its notes, in every format (`set_channel_enabled`)
+- Load, probe and save modules in memory: from and to binary file objects (`io.BytesIO`, ZIP members, HTTP bodies) or bytes (`load_song_from_bytes`, `probe_bytes`, `song.to_bytes()`)
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations, following each tracker's rules
 - Render modules to WAV through external tools when available
@@ -581,6 +582,19 @@ from nodmod import probe_file
 probe = probe_file("music/demo.mod")
 print(probe.detected_format, probe.supported, probe.metadata)
 ```
+
+```python
+# In-memory I/O: binary file objects or bytes instead of paths
+import io, zipfile
+from nodmod import load_song, load_song_from_bytes
+
+with zipfile.ZipFile("mods.zip") as zf, zf.open("song.xm") as member:
+    song = load_song(member)              # also Song.load, probe_file and detect_format
+data = song.to_bytes()                    # the bytes save() writes; song.save(io.BytesIO()) works too
+again = load_song_from_bytes(data)        # probe_bytes(data) and detect_format_from_bytes(data) too
+```
+
+A file object is read from its current position (`probe_file` and `detect_format` put a seekable one back), and `save()` writes at its current position and leaves it open. A `filename=` keyword names a file object or bytes when only the name tells the format (untagged 15-sample Soundtracker MODs) and for `metadata_from_filename`; by default a file object's `name` is used. A `bytes` argument to `load_song` or `probe_file` is still a path.
 
 ```python
 # In-memory ASCII dump (no temp files needed)

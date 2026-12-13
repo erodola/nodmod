@@ -7,6 +7,7 @@ import array
 import os
 import struct
 import sys
+from typing import BinaryIO
 
 from . import _wav
 from . import scaling as _scaling
@@ -927,17 +928,17 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         new_song._rebuild_channel_mappings()
         return new_song
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a standard PCM S3M file.
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
 
         if validate_samples:
             self.validate_samples()
@@ -1038,8 +1039,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
                 *pattern_parapointers,
             )
 
-        with open(fname, 'wb') as s3m_file:
-            s3m_file.write(payload)
+        self._write_module(fname, payload)
 
         self.order_count = len(order_list)
         self.instrument_count = instrument_count
@@ -1054,11 +1054,15 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         if verbose:
             print('done.')
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load an S3M file, preserving S3M-specific metadata where possible."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+        """Load an S3M file, preserving S3M-specific metadata where possible.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()  # loading replaces all pattern data
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
 
         data = self._read_module(fname)
 
@@ -1166,8 +1170,8 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
             self.pattern_seq.append(order)
 
         self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]
-        self._load_pcm_instruments(data, fname)
-        self._load_patterns(data, fname)
+        self._load_pcm_instruments(data, self._module_label(fname, filename))
+        self._load_patterns(data, self._module_label(fname, filename))
         for pat in self.patterns[stored_count:]:
             pat._unstored = True  # see _stored_pattern_count
 

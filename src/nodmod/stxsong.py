@@ -16,7 +16,9 @@ not an :class:`STMSong`, nor an :class:`S3MSong`). What differs:
 from __future__ import annotations
 
 import copy
+import os
 import struct
+from typing import BinaryIO
 
 from .s3msong import _S3MSampleHeaders, _ScreamTrackerSong
 from .stmsong import _ORDER_END, _ScreamTracker2Song
@@ -107,11 +109,15 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load an STX module (whatever its file extension)."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+        """Load an STX module (whatever its file extension).
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = stx_header_problem(data)
         if problem:
@@ -139,7 +145,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             seq.append(order)
 
         self.instrument_offsets = [ptr << 4 for ptr in sample_ptrs]
-        self._load_pcm_instruments(data, fname)
+        self._load_pcm_instruments(data, self._module_label(fname, filename))
         self._n_sample_headers = n_samples
         for smp, offset in zip(self.samples, self.instrument_offsets):
             smp._stx_header = (bytes(data[offset:offset + _SAMPLE_HEADER_SIZE]), self._sample_key(smp))
@@ -289,17 +295,17 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             raw = seq + [255] + raw[stop + 1:] if raw[:stop] == seq else seq + [255]
         return raw[:0x81]   # the entries after the end marker are kept (a Bxx may jump there)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an STX module (in STM2STX's layout: tables, sample headers, patterns, sample data).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         orders = self._orders_for_save()
@@ -363,7 +369,6 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
         struct.pack_into(f'<{n_patterns}H', out, pat_table << 4, *pattern_ptrs)
         struct.pack_into(f'<{n_samples}H', out, smp_table << 4,
                          *[(headers_at >> 4) + 5 * idx for idx in range(n_samples)])
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')

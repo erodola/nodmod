@@ -8,6 +8,7 @@ import os
 import struct
 import sys
 import warnings
+from typing import BinaryIO
 
 from . import _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
@@ -1343,7 +1344,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: str, verbose: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False):
         """Save the song as an IT file.
 
         Samples are written uncompressed (signed PCM). The order list is
@@ -1352,11 +1353,12 @@ class ITSong(InstrumentMemoryMixin, Song):
         extension data after the samples is saved back as loaded; other data
         nodmod does not model (e.g. ModPlug plugin settings, see
         ``load_warnings``) is not saved.
+
+        ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
         if verbose:
-            print(f'Saving {fname}... ', end='', flush=True)
-        with open(fname, 'wb') as it_file:
-            it_file.write(self._build_file())
+            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
+        self._write_module(fname, self._build_file())
         if verbose:
             print('done.')
 
@@ -1794,14 +1796,18 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # loading
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load an IT file."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+        """Load an IT file.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()  # loading replaces all song data
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
 
         data = self._read_module(fname)
-        name = os.path.basename(fname)
+        name = os.path.basename(self._module_label(fname, filename))
 
         if len(data) < _HEADER_SIZE or data[:4] != b'IMPM':
             raise NotImplementedError(f"Not an IT module (missing IMPM header): {name}.")

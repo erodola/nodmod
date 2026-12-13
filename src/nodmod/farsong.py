@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import array
 import copy
+import os
 import struct
 import sys
+from typing import BinaryIO
 
 from . import _wav
 from . import scaling as _scaling
@@ -524,11 +526,15 @@ class FARSong(_ScreamTrackerSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load a Farandole Composer module."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+        """Load a Farandole Composer module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = far_header_problem(data)
         if problem:
@@ -747,17 +753,17 @@ class FARSong(_ScreamTrackerSong):
         header[47] = (header[47] & ~0x08) | (0x08 if looped else 0)
         return bytes(header) + body
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a FAR module (unchanged parts keep their stored bytes).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         n_orders, orders = self._orders_for_save()
@@ -816,8 +822,7 @@ class FARSong(_ScreamTrackerSong):
         samples = b''.join(self._sample_block(self.samples[idx], idx + 1) for idx in range(_MAX_SAMPLES)
                            if sample_map[idx >> 3] & (1 << (idx & 7)))
 
-        with open(fname, 'wb') as handle:
-            handle.write(bytes(header) + message + order_header + extra + b''.join(blocks)
-                         + bytes(sample_map) + samples + self._tail)
+        self._write_module(fname, bytes(header) + message + order_header + extra + b''.join(blocks)
+                           + bytes(sample_map) + samples + self._tail)
         if verbose:
             print('done.')

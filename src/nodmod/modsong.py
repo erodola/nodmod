@@ -9,8 +9,10 @@ from .types import Sample, Pattern, Note
 import array
 import contextlib
 import copy
+import os
 import struct
 import warnings
+from typing import BinaryIO
 from . import _wav
 from .playback import TimingSetup, simulate
 from .probe import mod_tag_channels
@@ -765,20 +767,24 @@ class MODSong(_ProTrackerSong):
             return
         self._restart_position_raw = position
 
-    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str = ""):
         """
         Loads a song from a standard MOD file.
 
-        :param fname: The path to the module file.
+        :param fname: The module: a path, or a readable binary file object (read from its
+            current position to the end).
         :param verbose: True to print progress messages (default: quiet).
         :param metadata_from_filename: When True, override metadata after load
             using ``artist - title`` parsing from the file path. By default,
             metadata is read from MOD file bytes.
+        :param filename: For a file object, the name to use for ``metadata_from_filename``
+            and messages (default: its ``name``; with neither, the metadata stays as loaded).
         :return: None.
         """
 
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
 
         self.load_warnings = []
         with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
@@ -796,8 +802,8 @@ class MODSong(_ProTrackerSong):
             n_channels = mod_tag_channels(magic_string)
             if n_channels is None and _stk.looks_like_soundtracker(data):
                 self._load_soundtracker(data)
-                if metadata_from_filename:
-                    self.artist, self.songname = Song.artist_songname_from_filename(fname)
+                if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
+                    self.artist, self.songname = named
                 self._on_mutation()
                 if verbose:
                     print('done.')
@@ -927,8 +933,8 @@ class MODSong(_ProTrackerSong):
                     "Some cells set the unused top bits of the sample number (damaged data?); "
                     "no tracker reads them, so they are ignored and not saved.")
 
-        if metadata_from_filename:
-            self.artist, self.songname = Song.artist_songname_from_filename(fname)
+        if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
+            self.artist, self.songname = named
 
         self._on_mutation()
         if verbose:
@@ -1053,11 +1059,11 @@ class MODSong(_ProTrackerSong):
         if tempo is not None and round(tempo) != 125:
             self._set_first_row_f(max(32, min(255, round(tempo))), 32, 255, "tempo")
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """
         Saves the song as a standard MOD file.
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds.
@@ -1065,7 +1071,7 @@ class MODSong(_ProTrackerSong):
         """
 
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
 
         if validate_samples:
             self.validate_samples()
@@ -1195,8 +1201,7 @@ class MODSong(_ProTrackerSong):
         # Write the raw data to file
         # ----------------------------
 
-        with open(fname, 'bw') as mod_file:
-            mod_file.write(bytes(data))
+        self._write_module(fname, bytes(data))
 
         if verbose:
             print('done.')

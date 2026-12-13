@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- In-memory module I/O, in every format (#184). `load_song`, every format's `load()`, `probe_file` and `detect_format` take a readable binary file object (`io.BytesIO`, an open file, a `zipfile` member, an HTTP body) besides a path, read from its current position; `probe_file` and `detect_format` put a seekable one back where it was, and streams that cannot seek are never asked to. Every format's `save()` takes a writable binary file object, written at its current position and left open; `save_ascii()` stays path-only. These calls take a keyword-only `filename` naming a file object, for the formats told apart by file name only (untagged 15-sample Soundtracker MODs), for `metadata_from_filename` and in messages; by default a file object's `name` is used, and a nameless stream leaves `metadata_from_filename` metadata as loaded. New functions for bytes, since a `bytes` argument stays a path: `load_song_from_bytes(data, *, filename="", verbose=False)`, `probe_bytes(data, *, filename="")` and `detect_format_from_bytes(data, *, filename="")`, plus `Song.to_bytes(**kwargs)`, which returns the bytes `save()` writes (keyword arguments go to `save()`). `ProbeResult.path` is a file object's or bytes' name, or `''`.
+
 ## [1.2.0] - 2026-12-13
 
 ### Added

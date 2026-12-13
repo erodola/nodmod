@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import array
 import copy
+import os
 import struct
+from typing import BinaryIO
 
 from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, TimingSetup
@@ -361,10 +363,16 @@ class OKTSong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
-        """Load an Oktalyzer module."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str = ""):
+        """Load an Oktalyzer module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object for ``metadata_from_filename`` and messages
+        (default: its ``name``; with neither, the metadata stays as loaded).
+        """
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = okt_header_problem(data)
         if problem:
@@ -449,8 +457,8 @@ class OKTSong(_ProTrackerSong):
             if loop_length * 2 > 2 and loop_start * 2 + loop_length * 2 <= n:
                 smp.repeat_point, smp.repeat_len = loop_start * 2, loop_length * 2
             smp._okt_loop = (smp.repeat_point, smp.repeat_len)
-        if metadata_from_filename:
-            self.artist = Song.artist_songname_from_filename(fname)[0]   # Oktalyzer stores no title
+        if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
+            self.artist = named[0]   # Oktalyzer stores no title
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -571,10 +579,13 @@ class OKTSong(_ProTrackerSong):
         return name_raw[:20].ljust(20, b'\x00') + struct.pack('>IHHHH', raw_length, loop_start, loop_length,
                                                               volume, sample_type)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
-        """Save the song as an Oktalyzer module."""
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+        """Save the song as an Oktalyzer module.
+
+        ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
+        """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         if len(self.channel_split) != 4 or self.n_channels != 4 + sum(1 for c in self.channel_split if c):
@@ -604,7 +615,6 @@ class OKTSong(_ProTrackerSong):
             if len(smp.waveform):       # no SBOD for an empty sample: empty SBOD chunks are skipped on load
                 stored = self._stored_body(smp)
                 out += self._chunk(b'SBOD', stored if stored is not None else bytes(array.array('b', smp.waveform)))
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')

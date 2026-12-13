@@ -35,7 +35,9 @@ from __future__ import annotations
 import array
 import copy
 import math
+import os
 import struct
+from typing import BinaryIO
 
 from .modsong import _ProTrackerSong, _INV_PERIOD_TABLE, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
@@ -705,10 +707,16 @@ class STPSong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
-        """Load a Soundtracker Pro II module."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str = ""):
+        """Load a Soundtracker Pro II module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object for ``metadata_from_filename`` and messages
+        (default: its ``name``; with neither, the metadata stays as loaded).
+        """
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = stp_header_problem(data)
         if problem:
@@ -860,8 +868,8 @@ class STPSong(_ProTrackerSong):
             smp._stp_cut = len(body) < length          # the file ends inside it
             smp._stp_fields = self._sample_fields(smp)
         self._tail = bytes(data[pos:])
-        if metadata_from_filename:
-            self.artist = Song.artist_songname_from_filename(fname)[0]
+        if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
+            self.artist = named[0]
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -1057,17 +1065,17 @@ class STPSong(_ProTrackerSong):
                 out += self._encode_cell(cell, f"Pattern {p_idx}, row {row}, channel {ch}")
         return bytes(out)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Soundtracker Pro II module (unchanged parts keep their stored bytes).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         seq = list(self.pattern_seq)
@@ -1138,8 +1146,7 @@ class STPSong(_ProTrackerSong):
         if self.version > 0:
             out += self._scripts_raw
         out += data + self._tail
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')
 

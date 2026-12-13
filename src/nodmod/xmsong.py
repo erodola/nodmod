@@ -5,8 +5,10 @@ import contextlib
 import copy
 import itertools
 import math
+import os
 import sys
 import warnings
+from typing import BinaryIO
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
@@ -295,16 +297,16 @@ class XMSong(InstrumentMemoryMixin, Song):
         if verbose:
             print('done.')
 
-    def save(self, fname: str, verbose: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False):
         """
         Saves the song as a standard XM file.
         
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
 
         data = bytearray()
 
@@ -639,8 +641,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             data += tail
 
         # Write to file
-        with open(fname, 'wb') as f:
-            f.write(data)
+        self._write_module(fname, data)
         
         if verbose:
             print('done.')
@@ -718,18 +719,20 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Return the byte that pads a fixed-width text field: 0x00 if it ends in zeros, else a space."""
         return 0x00 if field.endswith(b'\x00') else 0x20
 
-    def load(self, fname: str, verbose: bool = False):
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """
         Loads a song from a standard XM file.
 
-        :param fname: The path to the module file.
+        :param fname: The module: a path, or a readable binary file object (read from its
+            current position to the end).
         :param verbose: True to print progress messages (default: quiet).
+        :param filename: For a file object, the name messages use (default: its ``name``).
         :return: None.
         """
         self._on_mutation()  # loading replaces all pattern data
         self.load_warnings = []
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
 
         with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
             if len(data) < 80:

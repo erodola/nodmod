@@ -14,8 +14,10 @@ of plugins. Layouts are the ones OpenMPT reads and writes.
 from __future__ import annotations
 
 import dataclasses
+import os
 import struct
 import warnings
+from typing import BinaryIO
 from dataclasses import dataclass, field
 
 from . import _ssb
@@ -580,13 +582,17 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     # ------------------------------------------------------------------
     # loading
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load an MPTM file."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+        """Load an MPTM file.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._loading: dict = {}
         self.__dict__['sequences'] = [MPTMSequence()]
         self.__dict__['_current_sequence'] = 0
         try:
-            super().load(fname, verbose)
+            super().load(fname, verbose, filename=filename)
             self._finish_load()
         finally:
             self.__dict__.pop('_loading', None)
@@ -839,8 +845,11 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: str, verbose: bool = False):
-        """Save the song as an MPTM file (samples uncompressed; see the class for what is kept)."""
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False):
+        """Save the song as an MPTM file (samples uncompressed; see the class for what is kept).
+
+        ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
+        """
         super().save(fname, verbose)
 
     def _sequence_orders(self, seq: MPTMSequence) -> list[int]:

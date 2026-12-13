@@ -31,8 +31,10 @@ from __future__ import annotations
 import array
 import copy
 import functools
+import os
 import struct
 import sys
+from typing import BinaryIO
 
 from . import _wav
 from . import scaling as _scaling
@@ -1396,11 +1398,15 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load an Imago Orpheus module."""
+    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+        """Load an Imago Orpheus module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = imf_header_problem(data)
         if problem:
@@ -1701,16 +1707,16 @@ class IMFSong(InstrumentMemoryMixin, Song):
         header[32], header[33], header[48] = smp.volume, smp.panning, flags
         return bytes(header) + body
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an Imago Orpheus module (unchanged parts keep their stored bytes).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         orders = self._orders_for_save()
@@ -1735,7 +1741,6 @@ class IMFSong(InstrumentMemoryMixin, Song):
             for s_idx, smp in enumerate(inst.samples, start=1):
                 out += self._encode_sample(smp, f"Instrument {i_idx} sample {s_idx}")
         out += self._trailer
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')
