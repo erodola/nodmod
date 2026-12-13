@@ -1191,9 +1191,18 @@ class AMSSong(InstrumentMemoryMixin, Song):
         return self.pattern_names[pattern_idx] if pattern_idx < len(self.pattern_names) else ''
 
     def set_pattern_name(self, pattern_idx: int, name: str) -> None:
-        """Name a pattern (at most 10 characters)."""
+        """Name a pattern (at most 10 characters).
+
+        A pattern standing for one a Velvet Studio file lacks (empty and not
+        played) cannot be named: the file stores a name with its pattern, and
+        orders naming a stored pattern play it. Written into, it is a pattern of
+        the song's own, played, and can be named.
+        """
         self._check_pattern_idx(pattern_idx)
         name = self._check_text(name, 10, 'Pattern name')
+        if name and pattern_idx in self._missing_patterns:
+            raise ValueError(f"Pattern {pattern_idx} stands for one the file lacks (not played): its name would be "
+                             "stored with it, and the pattern played. Write into it first.")
         self.pattern_names.extend([''] * (pattern_idx + 1 - len(self.pattern_names)))
         self.pattern_names[pattern_idx] = name
 

@@ -820,6 +820,20 @@ def test_missing_patterns_follow_the_pattern_edits(tmp_path) -> None:
     assert song.get_song_duration() == pytest.approx(128 * ROW)
 
 
+def test_a_missing_pattern_is_named_once_written_into(tmp_path) -> None:
+    song = _load(tmp_path, _with_missing())              # pattern 2 stands for one the file lacks (#269)
+    with pytest.raises(ValueError, match="Pattern 2 stands for one the file lacks"):
+        song.set_pattern_name(2, 'chorus')
+    song.set_pattern_name(2, '')                         # no name: nothing to store
+    assert song.get_pattern_name(2) == '' and song.get_song_duration() == pytest.approx(64 * ROW)
+    song.set_note(1, 0, 0, 0, 'C-4')                     # written into: played, and its name is saved with it
+    song.set_pattern_name(2, 'chorus')
+    path = tmp_path / 'named.ams'
+    song.save(str(path))
+    back = load_song(str(path))
+    assert back.get_pattern_name(2) == 'chorus' and back.get_song_duration() == pytest.approx(128 * ROW)
+
+
 def test_remove_all_patterns_removes_their_names_and_placeholders(tmp_path) -> None:
     song = _load(tmp_path, _with_missing(names=True))
     assert song.pattern_names == ['zero', 'one']
