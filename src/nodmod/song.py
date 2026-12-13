@@ -1554,7 +1554,8 @@ class Song(_EffectHelpersMixin, ABC):
         end marker that S3M and IT keep (IT subsongs). The order list is renumbered
         to match, so the song plays the same. In MOD, the order entries past the song
         length do not count: patterns only they name are removed, and those entries
-        are kept up to the first one whose pattern is gone.
+        are kept up to the first one whose pattern is gone (bytes of 128 and up, which
+        name no pattern outside FLT8 / EXO8 files, are kept as they are).
         """
         n = len(self.patterns)
         raw = getattr(self, 'order_list_raw', None)
