@@ -30,7 +30,7 @@ from typing import cast
 
 from . import _wav
 from . import scaling as _scaling
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup, cell_columns, is_blank, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -226,7 +226,7 @@ class FARSong(_ScreamTrackerSong):
     # Patterns (2-256 rows) -----------------------------------------------------------
 
     def _new_pattern(self, n_rows: int = ROWS) -> Pattern:
-        return Pattern(n_rows, 16, S3MNote)
+        return Pattern._from_cells(n_rows, 16, S3MNote, {})   # the grid is built when first used
 
     @staticmethod
     def _check_rows(n_rows: int) -> None:
@@ -258,8 +258,7 @@ class FARSong(_ScreamTrackerSong):
 
     def _pattern_is_stored(self, pat: Pattern) -> bool:
         """Whether the file stores this pattern: loaded or created, or a placeholder written into."""
-        return not getattr(pat, '_unstored', False) or any(
-            not cell.is_empty() for column in pat.data for cell in column)
+        return not getattr(pat, '_unstored', False) or not is_blank(pat)
 
     def _stored_pattern_count(self) -> int:
         count = len(self.patterns)
@@ -458,8 +457,8 @@ class FARSong(_ScreamTrackerSong):
         rows: list[list[tuple[int, str, int]]] = [[] for _ in range(pat.n_rows)]
         taken = [[False] * 16 for _ in range(pat.n_rows)]
         for row in range(pat.n_rows):
-            for ch in range(16):
-                effect = pat.data[ch][row].effect
+            for ch, cell in row_cells(pat, row):
+                effect = cell.effect
                 if len(effect) == 3 and effect[0] not in _UNPLAYED:
                     taken[row][ch] = True
                     if effect[0] == 'F':
@@ -578,13 +577,15 @@ class FARSong(_ScreamTrackerSong):
                 placeholder = self._new_pattern()
                 placeholder._unstored = True
                 self.patterns.append(placeholder)
-            pat = self._new_pattern(n_rows)
+            cells: dict[int, dict[int, S3MNote]] = {}
             for row in range(n_rows):
                 for ch in range(16):
                     at_cell = 2 + (row * 16 + ch) * 4
                     period, instrument, volume, effect = _decode_cell(chunk[at_cell:at_cell + 4])
                     if period or volume >= 0 or effect:
-                        pat.data[ch][row] = S3MNote(instrument, period, effect, volume)
+                        cells.setdefault(ch, {})[row] = S3MNote(instrument, period, effect, volume)
+            # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+            pat = Pattern._from_cells(n_rows, 16, S3MNote, cells)
             pat._far_raw = chunk
             pat._far_break = (n_rows, chunk[0])
             self.patterns.append(pat)
@@ -702,9 +703,10 @@ class FARSong(_ScreamTrackerSong):
             out = bytearray([n_rows - 2, 0])
         if stored is not None and stored[0] != n_rows:
             raw = None     # resized: the rows are written anew
+        data = cast('list[list[S3MNote]]', cell_columns(pat, S3MNote()))   # FAR cells (the grid is not built)
         for row in range(n_rows):
             for ch in range(16):
-                cell = cast(S3MNote, pat.data[ch][row])   # a FAR cell
+                cell = data[ch][row]
                 if raw is not None:
                     at = 2 + (row * 16 + ch) * 4
                     old = raw[at:at + 4]

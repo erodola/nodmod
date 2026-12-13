@@ -179,7 +179,9 @@ def test_unknown_header_data_warns(tmp_path) -> None:
 
 def _song_with_note(**kw) -> ITSong:
     song = ITSong()
-    song.patterns[0].data[0][0].__dict__.update(kw)
+    note = song.patterns[0].data[0][0]
+    for name, value in kw.items():
+        setattr(note, name, value)
     return song
 
 

@@ -15,6 +15,7 @@ Two families of helpers live here:
 
 from __future__ import annotations
 
+import functools
 import operator
 from dataclasses import dataclass
 
@@ -201,6 +202,20 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
 
     :raises ValueError: The format cannot store ``effect``.
     """
+    if type(effect) is str and type(fmt) is str:
+        return _decode_effect_cached(effect, fmt)
+    return _decode_effect(effect, fmt)
+
+
+# Songs hold few distinct effects, decoded again and again. An EffectInfo cannot change, so the
+# decoded ones are shared; errors are not cached (each call raises anew). Only plain strings go
+# through the cache: other arguments may not be hashable, or not hash and compare as their text.
+@functools.lru_cache(maxsize=4096)
+def _decode_effect_cached(effect: str, fmt: str) -> EffectInfo:
+    return _decode_effect(effect, fmt)
+
+
+def _decode_effect(effect: str, fmt: str) -> EffectInfo:
     key = _check_format(fmt)
     if not isinstance(effect, str):
         raise TypeError(f"Invalid effect type {type(effect).__name__} (expected str).")

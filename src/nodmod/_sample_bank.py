@@ -129,7 +129,7 @@ class _SampleBankMixin(_Host):
 
     def _update_n_actual_samples(self) -> None:
         """Refresh the cached count of slots holding sample data."""
-        self.n_actual_samples = sum(1 for sample in self.samples if len(sample.waveform) > 0)
+        self.n_actual_samples = sum(1 for sample in self.samples if sample.length > 0)   # (data not decoded yet too)
 
     # -- copying between songs --------------------------------------------
 

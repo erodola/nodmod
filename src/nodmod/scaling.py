@@ -17,11 +17,13 @@ tremolo is left as it is.
 """
 from __future__ import annotations
 
+import functools
 import math
+import operator
 from collections.abc import Callable
 from typing import Any
 
-from .effects import _FINE_SLIDES_IN_COMMAND, decode_effect, format_named_effect
+from .effects import _EXTRA_NAMES, _FINE_SLIDES_IN_COMMAND, EFFECT_CODES, decode_effect, format_named_effect
 
 __all__: list[str] = []
 
@@ -85,6 +87,17 @@ def _where(cells: list[tuple[int, int, int]]) -> str:
 # Tempo ------------------------------------------------------------------------
 
 _AMS_MODIFIER = 0x2D   # AMS commands 2D-3F replace the parameter of the command the cell plays so far
+_TEMPO_NAMES = ('tempo', 'tempo_slide_up', 'tempo_slide_down')
+
+
+@functools.cache
+def _tempo_command_starts(fmt: str) -> frozenset[str]:
+    """The first characters (upper case) of the effects that set or slide the tempo in ``fmt``.
+
+    ``scale_tempo`` decodes only the effects starting with one of them.
+    """
+    codes = {**EFFECT_CODES[fmt], **_EXTRA_NAMES[fmt]}
+    return frozenset(codes[name][0] for name in _TEMPO_NAMES if name in codes)
 
 
 def _ams_modified_cell(note, columns) -> bool:
@@ -130,59 +143,73 @@ def scale_tempo(song, factor: float) -> list[str]:
     notes: list[str] = []
     before = song.get_song_duration()
     edits: list[tuple[Any, str, str]] = []   # (note, effect column, new effect)
+    edited = []                              # the patterns with edits
     errors: list[str] = []
     columns = song._EFFECT_COLUMNS
     lowest = song._MIN_TEMPO_COMMAND
+    starts = _tempo_command_starts(fmt)
     for p_idx, pat in enumerate(song.patterns):
-        for ch, column in enumerate(pat.data):
-            for row, note in enumerate(column):
-                if fmt == 'ams' and _ams_modified_cell(note, columns):
-                    _scale_ams_modified_cell(note, columns, factor, lowest, f"pattern {p_idx} row {row} channel {ch}",
-                                             edits, errors)
+        n_edits = len(edits)
+        # A pattern kept as stored cells is read from them (the others are empty), and stays so unless edited.
+        for ch, row, note in pat._cells_by_channel():
+            if fmt == 'ams' and _ams_modified_cell(note, columns):
+                _scale_ams_modified_cell(note, columns, factor, lowest, f"pattern {p_idx} row {row} channel {ch}",
+                                         edits, errors)
+                continue
+            for attr in columns:
+                effect = getattr(note, attr)
+                if not effect:
                     continue
-                for attr in columns:
-                    effect = getattr(note, attr)
-                    if not effect:
-                        continue
-                    info = _decode(effect, fmt)
-                    if info is None or info.name not in ('tempo', 'tempo_slide_up', 'tempo_slide_down'):
-                        continue
-                    extension = song._tempo_extension_cells(pat, ch, row) if attr == 'effect' else []
-                    if extension:
-                        # MPTM: ``Txx`` then ``#yy`` in the next row is the tempo 0xXXYY.
-                        where = f"pattern {p_idx} row {row} channel {ch}"
-                        value = (int(effect[1:3], 16) << 8) | int(extension[0].effect[1:3], 16)
-                        new = scaled(value, factor)
-                        if len(extension) > 1 or value < lowest:
-                            errors.append(f"{where}: tempo {effect} with {len(extension)} parameter "
-                                          "extension(s) cannot be scaled")
-                        elif not lowest <= new <= song.MAX_TEMPO:
-                            errors.append(f"{where}: tempo {value} would become {new} (tempo commands take "
-                                          f"{lowest}-{song.MAX_TEMPO})")
-                        elif new <= 255:
-                            edits += [(note, attr, format_named_effect(fmt, 'tempo', new)), (extension[0], 'effect', '')]
-                        else:
-                            edits += [(note, attr, f"T{new >> 8:02X}"), (extension[0], 'effect', f"#{new & 0xFF:02X}")]
-                        continue
-                    if info.name == 'tempo':
-                        new = scaled(info.value, factor)
-                        if not lowest <= new <= 255:
-                            errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {info.value} would "
-                                          f"become {new} (tempo commands take {lowest}-255)")
-                            continue
-                    elif info.value:  # T00 repeats the last slide
-                        new = min(15, max(1, scaled(info.value, factor)))
+                if isinstance(effect, str) and effect.strip()[:1].upper() not in starts:
+                    continue    # not a tempo command: not decoded
+                info = _decode(effect, fmt)
+                if info is None or info.name not in _TEMPO_NAMES:
+                    continue
+                extension = song._tempo_extension_cells(pat, ch, row) if attr == 'effect' else []
+                if extension:
+                    # MPTM: ``Txx`` then ``#yy`` in the next row is the tempo 0xXXYY.
+                    where = f"pattern {p_idx} row {row} channel {ch}"
+                    value = (int(effect[1:3], 16) << 8) | int(extension[0].effect[1:3], 16)
+                    new = scaled(value, factor)
+                    if len(extension) > 1 or value < lowest:
+                        errors.append(f"{where}: tempo {effect} with {len(extension)} parameter "
+                                      "extension(s) cannot be scaled")
+                    elif not lowest <= new <= song.MAX_TEMPO:
+                        errors.append(f"{where}: tempo {value} would become {new} (tempo commands take "
+                                      f"{lowest}-{song.MAX_TEMPO})")
+                    elif new <= 255:
+                        edits += [(note, attr, format_named_effect(fmt, 'tempo', new)), (extension[0], 'effect', '')]
                     else:
+                        edits += [(note, attr, f"T{new >> 8:02X}"), (extension[0], 'effect', f"#{new & 0xFF:02X}")]
+                    continue
+                if info.name == 'tempo':
+                    new = scaled(info.value, factor)
+                    if not lowest <= new <= 255:
+                        if len(columns) > 1 and not song._column_plays(note, ch, attr):
+                            continue    # another column keeps it from playing (an AMS speed drops a tempo)
+                        errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {info.value} would "
+                                      f"become {new} (tempo commands take {lowest}-255)")
                         continue
-                    edits.append((note, attr, format_named_effect(fmt, info.name, new)))
+                elif info.value:  # T00 repeats the last slide
+                    new = min(15, max(1, scaled(info.value, factor)))
+                else:
+                    continue
+                edits.append((note, attr, format_named_effect(fmt, info.name, new)))
+        if len(edits) > n_edits:
+            edited.append(pat)
     initial = song._scaled_initial_tempo(factor, errors, notes)
     if errors:
         raise ValueError(f"Cannot scale the tempo by {factor:g}: " + "; ".join(errors[:_MAX_LISTED])
                          + (f"; and {len(errors) - _MAX_LISTED} more" if len(errors) > _MAX_LISTED else "") + ".")
-    # Everything the edits and ``initial()`` may change, to restore if a check fails.
-    undo = [(note, attr, getattr(note, attr)) for pat in song.patterns for column in pat.data
-            for note in column for attr in columns]
+    # What the edits and ``initial()`` may change, to restore if a check fails: the edited cells, and the
+    # effect columns of the patterns whose grid is built (``initial()`` changes cells it has read, which
+    # built their grid; the patterns kept as stored cells are unchanged).
+    undo = [(note, attr, getattr(note, attr)) for note, attr, _ in edits]
+    built = [list(column) for pat in song.patterns if pat._stored_cells() is None for column in pat.data]
+    saved = [(cells, attr, list(map(operator.attrgetter(attr), cells))) for cells in built for attr in columns]
     initial_tempo = getattr(song, 'initial_tempo', None)
+    for pat in edited:
+        pat._build_grid_for_edit()
     for note, attr, effect in edits:
         setattr(note, attr, effect)
     try:
@@ -191,6 +218,9 @@ def scale_tempo(song, factor: float) -> list[str]:
         song._on_mutation()
         song._check_tempo_scaled()
     except Exception:
+        for cells, attr, values in saved:
+            for note, value in zip(cells, values):
+                setattr(note, attr, value)
         for note, attr, effect in undo:
             setattr(note, attr, effect)
         if getattr(song, 'initial_tempo', None) != initial_tempo:

@@ -33,7 +33,7 @@ from typing import cast
 
 from . import _wav
 from . import scaling as _scaling
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_SKIP, TimingSetup, cell_columns, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _encode_latin1
@@ -252,7 +252,7 @@ class Composer669Song(_ScreamTrackerSong):
         return 0xD0 if channel & 1 else 0x30
 
     def _new_pattern(self) -> Pattern:
-        pat = Pattern(self.ROWS, 8, S3MNote)
+        pat = Pattern._from_cells(self.ROWS, 8, S3MNote, {})   # the grid is built when first used
         pat._c669_speed = _DEFAULT_SPEED
         pat._c669_break = _LAST_ROW
         return pat
@@ -536,9 +536,11 @@ class Composer669Song(_ScreamTrackerSong):
         taken = [[False] * pat.n_channels for _ in range(pat.n_rows)]
         has_speed = [False] * pat.n_rows
         held: list[tuple[int, int] | None] = [None] * pat.n_channels   # the effect carried to the next rows (G only)
+        empty = S3MNote()
         for row in range(pat.n_rows):
+            cells = dict(row_cells(pat, row))
             for ch in range(pat.n_channels):
-                cell = pat.data[ch][row]
+                cell = cells.get(ch, empty)
                 if cell.period:
                     held[ch] = None
                 effect = cell.effect
@@ -648,15 +650,19 @@ class Composer669Song(_ScreamTrackerSong):
 
         self.patterns = []
         for p_idx in range(n_patterns):
-            pat = self._new_pattern()
-            pat._c669_speed, pat._c669_break = self._speeds_raw[p_idx], self._breaks_raw[p_idx]
             block = data[pos:pos + _PATTERN_BYTES]
-            pat._c669_raw = block
+            cells: dict[int, dict[int, S3MNote]] = {}
             for row in range(64):
                 for ch in range(8):
                     at = (row * 8 + ch) * 3
+                    if block[at] == 0xFF and block[at + 2] == 0xFF:
+                        continue                 # no note, volume or effect: an empty cell
                     period, instrument, volume, effect = _decode_cell(block[at:at + 3])
-                    pat.data[ch][row] = S3MNote(instrument, period, effect, volume)
+                    cells.setdefault(ch, {})[row] = S3MNote(instrument, period, effect, volume)
+            # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+            pat = Pattern._from_cells(self.ROWS, 8, S3MNote, cells)
+            pat._c669_speed, pat._c669_break = self._speeds_raw[p_idx], self._breaks_raw[p_idx]
+            pat._c669_raw = block
             pos += _PATTERN_BYTES
             self.patterns.append(pat)
 
@@ -750,7 +756,7 @@ class Composer669Song(_ScreamTrackerSong):
             raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; "
                              "669 patterns are 64 x 8.")
         raw = getattr(pat, '_c669_raw', None)
-        data = cast('list[list[S3MNote]]', pat.data)   # 669 cells
+        data = cast('list[list[S3MNote]]', cell_columns(pat, S3MNote()))   # 669 cells (the grid is not built)
         out = bytearray()
         for row in range(64):
             for ch in range(8):

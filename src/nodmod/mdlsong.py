@@ -63,7 +63,8 @@ API: samples are numbered within their instrument (``get_sample(instrument, samp
   Version 0 files have no instruments: each sample is played by its number. They
   load as instrument ``n`` holding sample ``n``, one sample covering every note,
   and save back as version 0 files; an instrument that does not fit there (a
-  name, more than one sample, a panning...) is refused on save. Setting
+  name, more than one sample, a panning..., or no sample when no instrument
+  after it has one) is refused on save. Setting
   ``version`` to another major version converts the song when saved.
 - Limits checked when editing: 1-32 channels, 255 patterns of 1-256 rows (64 in
   version 0), 255 orders, 255 instruments of up to 16 samples, 255 stored samples
@@ -105,6 +106,7 @@ _RANGE_SIZE = 14
 _ENV_SIZE = 33
 _ENV_POINTS = 15
 _MAX_ENVELOPES = 64
+_MAX_TRACKS = 0xFFFF           # the TR chunk's track count is a 16-bit word
 _NOTE_OFF = 255
 _ALL_NOTES = 120               # C-0 .. B-9
 _HEX = '0123456789ABCDEF'
@@ -295,10 +297,13 @@ def _decode_bank_data(data: bytes, frames: int, wide: bool, packed: bool) -> lis
 
 def _encode_pcm(waveform: array.array) -> bytes:
     if waveform.typecode == 'h':
+        if sys.byteorder == 'little':
+            return waveform.tobytes()     # already in the stored byte order
         pcm = array.array('h', waveform)
-        if sys.byteorder == 'big':
-            pcm.byteswap()
+        pcm.byteswap()
         return pcm.tobytes()
+    if waveform.typecode == 'b':
+        return waveform.tobytes()
     return array.array('b', waveform).tobytes()
 
 
@@ -616,6 +621,9 @@ def _encode_track(cells: dict[int, tuple]) -> bytes:
 class MDLNote(Note):
     """A Digitrakker cell: a note, an instrument, a volume (1-255, 0 for none) and two effects."""
 
+    __slots__ = ('volume', 'effect2')
+    _FIELDS = ('instrument_idx', 'period', 'volume', 'effect', 'effect2')
+
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '', effect2: str = '',
                  volume: int = 0):
         # Set directly rather than through Note.__init__: patterns create many cells.
@@ -624,6 +632,13 @@ class MDLNote(Note):
         self.volume = volume
         self.effect = effect
         self.effect2 = effect2
+
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect, self.effect2, self.volume)
+
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect,
+                        volume=self.volume or None, effect2=self.effect2)
 
     def __repr__(self):
         period = self.period or '---'
@@ -1215,12 +1230,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, effect2, volume)
 
     @staticmethod
-    def _make_cell_view(*, sequence_idx: int, pattern_idx: int, row: int, channel: int, note) -> CellView:
-        return CellView(sequence_idx=sequence_idx, pattern_idx=pattern_idx, row=row, channel=channel,
-                        instrument_idx=note.instrument_idx, period=note.period, effect=note.effect,
-                        vol_cmd=None, vol_val=None, volume=note.volume or None, effect2=note.effect2)
-
-    @staticmethod
     def _played_command(note_or_effect, kind: str) -> int | None:
         """The parameter of the ``kind`` command (``'tempo'``, ``'speed'``) a cell plays or an effect is, or None.
 
@@ -1286,8 +1295,31 @@ class MDLSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"{where} already holds {note.effect or current}; not writing {new} "
                              f"(if_occupied={if_occupied!r}).")
         self._check_offset_low_byte(note, new, where)
+        self._check_cell_timing(note, channel, 'effect2', new, where)
         self.set_effect2(sequence_idx, channel, row, new)
         return channel
+
+    def _check_cell_timing(self, note: MDLNote, channel: int, column: str, new: str, where: str) -> None:
+        """Refuse to write ``new`` into ``note``'s ``column`` when the cell would then stop playing a speed, tempo,
+        jump, break, loop or row delay (see :meth:`_column_conflict`); for writes that cannot move elsewhere."""
+        problem = self._column_conflict(note, channel, column, new)
+        if problem is not None:
+            setter = 'set_effect' if column == 'effect2' else 'set_effect2'
+            raise ValueError(f"{where}: {problem}; not writing {new}. Clear the other column with "
+                             f"{setter}(..., '') first.")
+
+    def _check_volume_keeps_timing(self, note: MDLNote, channel: int, volume: int, where: str) -> None:
+        """Refuse to give ``note`` a volume when the cell would then stop playing a speed, tempo, jump, break,
+        loop or row delay: with a volume, a cell plays only one of its two effects (taking a volume away never
+        stops one)."""
+        if note.volume or not (note.effect and note.effect2):
+            return                           # what the cell plays depends only on whether it has a volume
+        probe = copy.copy(note)
+        probe.volume = volume
+        if self._cell_timing(note, channel) - self._cell_timing(probe, channel):
+            raise ValueError(f"{where}: volume {volume} would keep a command of the cell's {note.effect} and "
+                             f"{note.effect2} from playing (a cell with a volume plays only one of its two "
+                             "effects); not changing it.")
 
     def _write_in_second_column(self, sequence_idx: int, channel: int, row: int, new: str) -> None:
         note = self.get_note_raw(sequence_idx, row, channel)
@@ -1307,13 +1339,17 @@ class MDLSong(InstrumentMemoryMixin, Song):
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 1-255: the cell's volume (Digitrakker has no volume command).
 
-        ``if_occupied`` applies to the cell's volume: ``'raise'`` refuses to replace another one.
+        ``if_occupied`` applies to the cell's volume: ``'raise'`` refuses to replace another one. A cell with
+        a volume plays only one of its two effects: a volume that would keep the cell's speed, tempo, jump,
+        break, loop or row delay from playing raises ``ValueError``.
         """
         self._check_range("volume", volume, 1, 255)
         cell = self.get_note_raw(sequence_idx, row, channel)
+        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         if cell.volume and cell.volume != volume and if_occupied not in ('replace',):
-            raise ValueError(f"Sequence position {sequence_idx}, channel {channel}, row {row} already has volume "
-                             f"{cell.volume}; not writing {volume} (if_occupied={if_occupied!r}).")
+            raise ValueError(f"{where} already has volume {cell.volume}; not writing {volume} "
+                             f"(if_occupied={if_occupied!r}).")
+        self._check_volume_keeps_timing(cell, channel, volume, where)
         cell.volume = volume
         self._on_mutation()
         return None
@@ -1386,6 +1422,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
         byte, and is never replaced (``ValueError``) otherwise; a ``0xx`` there is replaced under
         ``if_occupied='replace'``. With ``if_occupied='second_column'`` and the first column taken, ``EFx``
         goes into the second column, which plays offsets whose low byte is 0 only (others raise ``ValueError``).
+        An offset that would keep the second column's speed, tempo, jump, break, loop or row delay from playing
+        raises ``ValueError``.
         """
         self._check_range("sample offset", offset, 0, 0xFFF)
         cell = self.get_note_raw(sequence_idx, row, channel)
@@ -1418,6 +1456,11 @@ class MDLSong(InstrumentMemoryMixin, Song):
             if occupant:
                 raise ValueError(f"{where} already holds {occupant}; not writing {new} "
                                  f"{'with ' + low_text + ' ' if low_text else ''}(if_occupied={if_occupied!r}).")
+        if (first, second) == (new, wanted):
+            return channel
+        probe = copy.copy(cell)
+        probe.effect2 = wanted
+        self._check_cell_timing(probe, channel, 'effect', new, where)
         cell.effect, cell.effect2 = new, wanted
         self._on_mutation()
         return channel
@@ -2617,8 +2660,9 @@ class MDLSong(InstrumentMemoryMixin, Song):
             if own and any(stored[3][n_channels:]):
                 unchanged = False
             layout.append((pat.n_rows, refs, stored[4] if own else None))
-        if len(new_tracks) > 0xFFFF:
-            raise ValueError(f"The patterns need {len(new_tracks)} distinct tracks; MDL files hold at most 65535.")
+        if len(new_tracks) > _MAX_TRACKS:
+            raise ValueError(f"The patterns need {len(new_tracks)} distinct tracks; MDL files hold at most "
+                             f"{_MAX_TRACKS}.")
         return new_tracks, layout, unchanged
 
     def _loaded_pattern_count(self) -> int:
@@ -2650,6 +2694,9 @@ class MDLSong(InstrumentMemoryMixin, Song):
                                  "ends at the last channel that is on or holds notes.")
             new_tracks.append(b'')
             layout[0][1][n_channels - 1] = len(new_tracks)
+        if len(new_tracks) > _MAX_TRACKS:
+            raise ValueError(f"The patterns need {len(new_tracks)} distinct tracks (one of them the empty track "
+                             f"that keeps the last channel); MDL files hold at most {_MAX_TRACKS}.")
         tr = bytearray(struct.pack('<H', len(new_tracks)))
         for raw in new_tracks:
             tr += struct.pack('<H', len(raw)) + raw
@@ -2893,6 +2940,16 @@ class MDLSong(InstrumentMemoryMixin, Song):
     def _check_v0(self) -> None:
         """Refuse what a version 0 file cannot hold."""
         default = MDLSample()
+        if self.instruments and not self.instruments[-1].samples:
+            # Instrument n is stored sample n: the file holds no trace of empty instruments past the last sample.
+            first = len(self.instruments)
+            while first > 1 and not self.instruments[first - 2].samples:
+                first -= 1
+            which = f"Instrument {first} has" if first == len(self.instruments) else \
+                f"Instruments {first}-{len(self.instruments)} have"
+            raise ValueError(f"{which} no sample; version 0 MDL files store only samples (instrument n is sample "
+                             "n), so empty instruments after the last sample would be lost. Give them a sample, "
+                             "or remove them (remove_unused_instruments removes those no note names).")
         for number, inst in enumerate(self.instruments, start=1):
             if inst.name:
                 raise ValueError(f"Instrument {number} has a name; version 0 MDL files have no instruments.")

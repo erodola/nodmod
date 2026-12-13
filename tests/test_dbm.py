@@ -771,6 +771,157 @@ def test_small_fixes(tmp_path) -> None:
     assert song.get_instrument(idx).name == 'renamed'
 
 
+# Follow-ups (#213) ------------------------------------------------------------------------
+
+def _chunks(data: bytes) -> dict[bytes, bytes]:
+    """A file's chunks (the first of each tag)."""
+    chunks: dict[bytes, bytes] = {}
+    pos = 8
+    while pos + 8 <= len(data):
+        length = struct.unpack_from('>I', data, pos + 4)[0]
+        chunks.setdefault(data[pos:pos + 4], data[pos + 8:pos + 8 + length])
+        pos += 8 + length
+    return chunks
+
+
+def _without(data: bytes, tag: bytes) -> bytes:
+    at = data.index(tag)
+    return data[:at] + data[at + 8 + struct.unpack_from('>I', data, at + 4)[0]:]
+
+
+def _info(data: bytes) -> tuple[int, ...]:
+    """``(instruments, stored samples, songs, patterns, channels)`` of a saved file."""
+    return struct.unpack_from('>5H', _chunks(data)[b'INFO'])
+
+
+def _wav(tmp_path) -> str:
+    scratch = DBMSong()
+    scratch.load_sample_from_raw(bytes([10, 20, 30, 40]), 1)
+    scratch.save_sample(1, str(tmp_path / 'x.wav'))
+    return str(tmp_path / 'x.wav')
+
+
+def _copy_in(song: DBMSong) -> None:
+    src = DBMSong()
+    src.load_sample_from_raw(bytes([10, 20, 30, 40]), 1)
+    song.copy_sample_from(src, 1, instrument_idx=1)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda song, tmp: song.load_sample_from_raw(bytes([10, 20, 30, 40]), 1, instrument_idx=1),
+    lambda song, tmp: song.set_sample_pcm(1, bytes([10, 20, 30, 40]), sample_width=1),
+    lambda song, tmp: (song.remove_instrument(1), song.load_sample_from_raw(bytes([10, 20, 30, 40]), 1,
+                                                                            instrument_idx=1)),
+    lambda song, tmp: song.replace_sample(1, _wav(tmp)),
+    lambda song, tmp: song.load_sample(_wav(tmp), instrument_idx=1),
+    lambda song, tmp: _copy_in(song),
+], ids=['load_sample_from_raw', 'set_sample_pcm', 'remove_and_load', 'replace_sample', 'load_sample',
+        'copy_sample_from'])
+def test_a_file_without_smpl_keeps_the_samples_put_in_place(tmp_path, edit) -> None:
+    data = _without(_module(instruments=[_instrument(b'a', 1), _instrument(b'b', 2)], patterns=[_pattern({})],
+                            info=struct.pack('>5H', 2, 2, 1, 1, 4)), b'SMPL')
+    song = _load(tmp_path, data)
+    edit(song, tmp_path)
+    saved = _resave(tmp_path, song)
+    assert b'SMPL' in _chunks(saved)
+    again = load_song(str(tmp_path / 'saved.dbm'))
+    assert list(again.get_sample_pcm(1)) == [10, 20, 30, 40] and list(again.get_sample_pcm(2)) == []
+    song = _load(tmp_path, data)                                        # data taken away: nothing to store
+    song.remove_instrument(1)
+    again = _reloaded(tmp_path, song)
+    assert list(again.get_sample_pcm(1)) == [] and list(again.get_sample_pcm(2)) == []
+
+
+def test_a_file_without_inst_keeps_the_sample_an_instrument_is_given(tmp_path) -> None:
+    data = _without(_module(instruments=[_instrument(b'a', 0)], patterns=[_pattern({})],
+                            info=struct.pack('>5H', 1, 0, 1, 1, 4)), b'INST')
+    song = _load(tmp_path, data)
+    assert _resave(tmp_path, song) == data
+    song.load_sample_from_raw(bytes([10, 20, 30, 40]), 1, instrument_idx=1)   # the record's values stay the same
+    saved = _resave(tmp_path, song)
+    assert b'INST' in _chunks(saved)
+    assert list(load_song(str(tmp_path / 'saved.dbm')).get_sample_pcm(1)) == [10, 20, 30, 40]
+
+
+def _songless(songs, n_songs: int, keep_song_chunk: bool) -> bytes:
+    data = _module(songs=songs, patterns=[_pattern({})], info=struct.pack('>5H', 0, 0, n_songs, 1, 4))
+    return data if keep_song_chunk else _without(data, b'SONG')
+
+
+@pytest.mark.parametrize("songs, n_songs, keep_song_chunk", [
+    ([(b'main', [0])], 0, False), ([(b'main', [0])], 1, False), ([(b'main', [0])], 3, False),
+    ([(b'main', [0, 0])], 0, True),                                     # a SONG chunk INFO counts no song of
+    ([(b'main', [0])], 0, True),
+])
+def test_a_file_storing_no_song_saves_back_and_never_claims_one(tmp_path, songs, n_songs, keep_song_chunk) -> None:
+    data = _songless(songs, n_songs, keep_song_chunk)
+    song = _load(tmp_path, data)
+    assert len(song.sequences) == 1 and song.sequences[0].name == '' and song.pattern_seq == []
+    assert _resave(tmp_path, song) == data                              # unchanged: byte for byte
+    song.new_instrument()                                               # INFO is written again
+    saved = _resave(tmp_path, song)
+    assert _info(saved)[2] == 0                                         # it counts no song
+    assert _chunks(saved).get(b'SONG') == _chunks(data).get(b'SONG')
+    again = load_song(str(tmp_path / 'saved.dbm'))
+    assert len(again.sequences) == 1 and again.sequences[0].name == '' and again.pattern_seq == []
+    assert len(again.instruments) == 1
+    song.set_sequence([0])                                              # a song to store
+    saved = _resave(tmp_path, song)
+    assert _info(saved)[2] == 1 and b'SONG' in _chunks(saved)
+    assert load_song(str(tmp_path / 'saved.dbm')).pattern_seq == [0]
+    song.set_sequence([])                                               # back to the empty song made up
+    saved = _resave(tmp_path, song)
+    assert _info(saved)[2] == 0 and _chunks(saved).get(b'SONG') == _chunks(data).get(b'SONG')
+
+
+def test_a_file_without_patt_saves_back_and_never_claims_a_pattern(tmp_path) -> None:
+    data = _without(_module(patterns=[_pattern({}), _pattern({})]), b'PATT')   # INFO counts two patterns
+    song = _load(tmp_path, data)
+    assert song.patterns == [] and _resave(tmp_path, song) == data
+    song.new_instrument()
+    assert _info(_resave(tmp_path, song))[3] == 0
+    song.add_pattern(16)
+    saved = _resave(tmp_path, song)
+    assert _info(saved)[3] == 1 and b'PATT' in _chunks(saved)
+    assert load_song(str(tmp_path / 'saved.dbm')).patterns[0].n_rows == 16
+
+
+def test_bools_and_floats_do_not_pass_for_stored_values(tmp_path) -> None:
+    venv = struct.pack('>H', 1) + _envelope(1, [(0, 0), (4, 1)], sustain=0)
+    data = _module(instruments=[_instrument(b'x', 1, volume=1, loop=(0, 1), flags=1)], bank=[_bank_entry(bytes(4), 1)],
+                   patterns=[_pattern({0: [_cell(1, 0x40, 1)]}, 1)], extra=[(b'VENV', venv)])
+    assert _resave(tmp_path, _load(tmp_path, data)) == data
+    song = _load(tmp_path, data)
+    env = song.get_instrument(1).volume_envelope
+    env.nodes[0] = (False, False)
+    env.nodes[1] = (4, True)
+    env.sustain_point = False
+    with pytest.raises(ValueError, match="False"):
+        _resave(tmp_path, song)
+    for where, field, value in [('sample', 'volume', True), ('sample', 'volume', 1.0), ('sample', 'rate', 8363.0),
+                                ('sample', 'repeat_point', False), ('sample', 'repeat_len', True),
+                                ('instrument', 'panning', False)]:
+        song = _load(tmp_path, data)
+        target = song.get_instrument(1) if where == 'instrument' else song.get_sample(1)
+        setattr(target, field, value)
+        with pytest.raises(ValueError, match=repr(value)):
+            _resave(tmp_path, song)
+    song = _load(tmp_path, data)
+    song.get_note_raw(0, 0, 0).instrument_idx = True
+    with pytest.raises(TypeError, match="True"):
+        _resave(tmp_path, song)
+    song = _load(tmp_path, data)
+    song.patterns[0].n_rows = True
+    with pytest.raises(ValueError, match="True"):
+        _resave(tmp_path, song)
+    # a chunk the file lacks: its values are checked as well
+    song = _load(tmp_path, _without(_module(instruments=[_instrument(b'', 0)], patterns=[_pattern({})],
+                                            info=struct.pack('>5H', 1, 0, 1, 1, 4)), b'INST'))
+    song.get_sample(1).rate = 8363.0
+    with pytest.raises(ValueError, match="8363.0"):
+        _resave(tmp_path, song)
+
+
 # (each checked against how DigiBooster Pro files play: the second column wins)
 @pytest.mark.parametrize("effect, effect2, speed, tempo", [
     ('F03', 'F05', 5, None), ('F50', 'F80', None, 0x80), ('F04', 'F00', None, None), ('F00', 'F04', 4, None),

@@ -7,9 +7,13 @@ holds the comparison itself.
 from __future__ import annotations
 
 import array
-from typing import Any
+import operator
+from typing import TYPE_CHECKING, Any, Iterator
 
 from .views import SongDifference
+
+if TYPE_CHECKING:
+    from .types import Note
 
 __all__: list[str] = []
 
@@ -56,10 +60,14 @@ def _compare_songs(a, b, found: _DiffCollector) -> None:
             if pa.n_channels != pb.n_channels:
                 found.add('pattern', (p,), 'n_channels', pa.n_channels, pb.n_channels)
             continue
-        for c, (column_a, column_b) in enumerate(zip(pa.data, pb.data)):
-            for r, (na, nb) in enumerate(zip(column_a, column_b)):
-                if na is not nb and vars(na) != vars(nb):
-                    found.compare_fields('cell', (p, c, r), vars(na), vars(nb))
+        cell_class = pa._note_class
+        values = operator.attrgetter(*cell_class._FIELDS)   # a cell's fields, read in one call
+        for c, r, na, nb in _cell_pairs(pa, pb):
+            if na is nb or type(na) is cell_class and type(nb) is cell_class and values(na) == values(nb):
+                continue
+            fields_a, fields_b = na._fields(), nb._fields()
+            if fields_a != fields_b:
+                found.compare_fields('cell', (p, c, r), fields_a, fields_b)
     # Instruments (XM keeps its samples in them), then samples.
     instruments_a, instruments_b = getattr(a, 'instruments', []), getattr(b, 'instruments', [])
     for i in range(max(len(instruments_a), len(instruments_b))):
@@ -77,6 +85,37 @@ def _compare_songs(a, b, found: _DiffCollector) -> None:
             found.compare_items('sample', (i + 1,), ia.samples, ib.samples)
     if hasattr(a, 'samples'):
         found.compare_items('sample', (), a.samples, b.samples)
+
+
+def _cell_pairs(pa, pb) -> Iterator[tuple[int, int, Note, Note]]:
+    """``(channel, row, cell a, cell b)`` of two patterns of the same shape, channel by channel, rows in order.
+
+    A pattern whose grid is not built is read from its stored cells, and stays so: the cells it does
+    not store are empty, so only the cells either pattern stores can differ.
+    """
+    cells_a, cells_b = pa._stored_cells(), pb._stored_cells()
+    if cells_a is None and cells_b is None:
+        for c, (column_a, column_b) in enumerate(zip(pa.data, pb.data)):
+            for r, (na, nb) in enumerate(zip(column_a, column_b)):
+                yield c, r, na, nb
+    elif cells_a is not None and cells_b is not None:
+        empty_a, empty_b = pa._note_class(), pb._note_class()
+        for c in sorted(set(cells_a) | set(cells_b)):
+            if c >= pa.n_channels:
+                continue
+            rows_a, rows_b = cells_a.get(c, {}), cells_b.get(c, {})
+            for r in sorted(set(rows_a) | set(rows_b)):
+                if r < pa.n_rows:
+                    yield c, r, rows_a.get(r, empty_a), rows_b.get(r, empty_b)
+    elif cells_a is not None:           # a is stored, b built: every cell of b against a's
+        empty_a = pa._note_class()
+        for c, column_b in enumerate(pb.data[:pa.n_channels]):
+            rows_a = cells_a.get(c, {})
+            for r, nb in enumerate(column_b[:pa.n_rows]):
+                yield c, r, rows_a.get(r, empty_a), nb
+    else:                               # a built, b stored
+        for c, r, nb, na in _cell_pairs(pb, pa):
+            yield c, r, na, nb
 
 
 class _DiffFull(Exception):

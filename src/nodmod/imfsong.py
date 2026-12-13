@@ -33,17 +33,17 @@ import copy
 import functools
 import struct
 import sys
-from typing import Any, cast
+from typing import Any, Iterable, cast
 
 from . import _wav
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_SKIP, TimingSetup, is_blank
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
-from .views import SampleView
+from .views import CellView, SampleView
 
 __all__ = ['IMFEnvelope', 'IMFInstrument', 'IMFNote', 'IMFSample', 'IMFSong']
 
@@ -317,12 +317,22 @@ def _timing_command(effect: str, effect2: str, disabled: bool) -> tuple[str, int
 class IMFNote(Note):
     """An Imago Orpheus cell: a note, an instrument and two effects (``C-5 01 106 D0F``)."""
 
+    __slots__ = ('effect2',)
+    _FIELDS = ('instrument_idx', 'period', 'effect', 'effect2')
+
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '', effect2: str = ''):
         # Set directly rather than through Note.__init__: patterns create many cells.
         self.instrument_idx = instrument_idx
         self.period = period
         self.effect = effect
         self.effect2 = effect2
+
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect, self.effect2)
+
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect,
+                        effect2=self.effect2)
 
     def __repr__(self):
         period = self.period or '---'
@@ -793,7 +803,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
         ordinary pattern.
         """
         raw = getattr(pat, '_imf_skipped', None)
-        if raw is None or any(not cell.is_empty() for column in pat.data for cell in column):
+        if raw is None or not is_blank(pat):
             return None
         return raw
 
@@ -1594,14 +1604,19 @@ class IMFSong(InstrumentMemoryMixin, Song):
             return skipped
         stored = getattr(pat, '_imf_raw', None)
         n_channels = self.n_channels
-        data = cast('list[list[IMFNote]]', pat.data)   # IMF cells
+        notes = pat._stored_cells()     # while the grid is not built, only the stored cells can hold anything
+        columns = cast('dict[int, Iterable[tuple[int, IMFNote]]]',     # IMF cells
+                       {ch: rows.items() for ch, rows in notes.items() if ch < pat.n_channels} if notes is not None
+                       else {ch: enumerate(column) for ch, column in enumerate(pat.data)})
         cells = {}
-        for ch in range(pat.n_channels):
-            rows = {row: key for row, cell in enumerate(data[ch]) if (key := self._cell_key(cell)) != _EMPTY_CELL}
+        for ch in sorted(columns):
+            rows = {row: key for row, cell in columns[ch]
+                    if row < pat.n_rows and (key := self._cell_key(cell)) != _EMPTY_CELL}
             if rows:
                 cells[ch] = rows
         if stored is not None and stored[1:] == (n_channels, pat.n_rows, cells):
             return stored[0]   # unchanged: the stored bytes
+        data = cast('list[list[IMFNote]]', pat.data)   # IMF cells
         self._check_rows(pat.n_rows)
         out = bytearray()
         for row in range(pat.n_rows):

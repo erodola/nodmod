@@ -42,10 +42,11 @@ from . import _wav
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_SKIP, TimingSetup, cell_columns
 from .s3msong import _ScreamTrackerSong
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample, normalize_loop_type
+from .views import CellView
 
 __all__ = ['ULTNote', 'ULTSong']
 
@@ -360,12 +361,22 @@ def _timing_commands(grid: list[list[tuple[str, int]]], row: int) -> list[tuple[
 class ULTNote(Note):
     """An UltraTracker cell: a note, a sample and two effects (``C-5 01 F06 A0F``)."""
 
+    __slots__ = ('effect2',)
+    _FIELDS = ('instrument_idx', 'period', 'effect', 'effect2')
+
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '', effect2: str = ''):
         # Set directly rather than through Note.__init__: patterns create many cells.
         self.instrument_idx = instrument_idx
         self.period = period
         self.effect = effect
         self.effect2 = effect2
+
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect, self.effect2)
+
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect,
+                        effect2=self.effect2)
 
     def __repr__(self):
         period = self.period or '---'
@@ -986,9 +997,9 @@ class ULTSong(_ScreamTrackerSong):
         """
         columns, starts = [], []
         stored = getattr(pat, '_ult_tracks', None) or []
+        data = cast('list[list[ULTNote]]', cell_columns(pat, ULTNote()))   # ULT cells (the grid is not built)
         for ch in range(pat.n_channels):
-            column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
-            keys = [self._cell_key(cell) for cell in column]
+            keys = [self._cell_key(cell) for cell in data[ch]]
             track = stored[ch] if ch < len(stored) else None
             if track is not None and track[1] == {row: key for row, key in enumerate(keys) if key != _EMPTY_CELL}:
                 first_rows = track[2]
@@ -1169,10 +1180,16 @@ class ULTSong(_ScreamTrackerSong):
 
     def _encode_track(self, pat: Pattern, p_idx: int, ch: int) -> bytes:
         stored = pat._ult_tracks[ch] if getattr(pat, '_ult_tracks', None) and ch < len(pat._ult_tracks) else None
-        column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
-        current = {row: key for row in range(64) if (key := self._cell_key(column[row])) != _EMPTY_CELL}
+        notes = pat._stored_cells()
+        if notes is not None:     # the grid is not built: only the stored cells can hold anything
+            rows = cast('dict[int, ULTNote]', notes.get(ch, {}))   # ULT cells
+            current = {row: key for row, cell in rows.items() if row < 64 and (key := self._cell_key(cell)) != _EMPTY_CELL}
+        else:
+            column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
+            current = {row: key for row in range(64) if (key := self._cell_key(column[row])) != _EMPTY_CELL}
         if stored is not None and stored[1] == current:
             return stored[0]   # unchanged: the stored bytes, runs and ignored values included
+        column = cast('list[ULTNote]', pat.data[ch])
         events = [self._encode_cell(column[row], f"Pattern {p_idx}, row {row}, channel {ch}") for row in range(64)]
         out = bytearray()
         row = 0

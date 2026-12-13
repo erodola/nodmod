@@ -6,11 +6,17 @@ import dataclasses
 import os
 import struct
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Callable, cast
 
 from . import _module_io
 from .types import FileSource
 from . import _ssb
 from . import soundtracker as _stk
+
+if TYPE_CHECKING:
+    from .amssong import AMSSong
+    from .mdlsong import MDLSong
+    from .song import Song
 
 __all__ = ['ProbeResult', 'detect_format', 'detect_format_from_bytes', 'probe_bytes', 'probe_file']
 
@@ -67,29 +73,94 @@ def _looks_like_mod_tag(tag: bytes) -> bool:
             or (text[:3] == 'TDZ' and text[3].isdigit()))
 
 
-def _is_mptm(data: bytes) -> bool:
+def _is_mptm(src: _module_io.Peek) -> bool:
     """An IT file OpenMPT extended (MPTM): its version is 0x889-0xFFF and the last 4 bytes point to OpenMPT's data."""
-    if len(data) < 0xC4 or not 0x888 < struct.unpack_from('<H', data, 0x28)[0] <= 0xFFF:
+    data = src.head
+    if len(data) < 0x2A or not 0x888 < struct.unpack_from('<H', data, 0x28)[0] <= 0xFFF:
         return False
-    ptr = struct.unpack_from('<I', data, len(data) - 4)[0]
-    return 0x100 <= ptr < len(data) and data[ptr:ptr + 3] == b'228'
+    size = src.size
+    if size < 0xC4:
+        return False
+    ptr = struct.unpack('<I', src.at(size - 4, 4))[0]
+    return 0x100 <= ptr < size and src.at(ptr, 3) == b'228'
+
+
+def _start_header_problem(name: str, data: bytes) -> str | None:
+    """What is wrong with ``data`` as a DigiBooster Pro (``'dbm'``), Digitrakker (``'mdl'``) or AMS
+    (``'ams'``) header, or None."""
+    if name == 'dbm':
+        from .dbmsong import dbm_header_problem
+        return dbm_header_problem(data)
+    if name == 'mdl':
+        from .mdlsong import mdl_header_problem
+        return mdl_header_problem(data)
+    from .amssong import ams_header_problem
+    return ams_header_problem(data)
+
+
+# Detection and probing read the first 64 KiB of a module (#199), and further only when a check
+# needs it: the end of an IT file (MPTM), the headers an IT, S3M or DigiBooster Pro probe points
+# to, or the whole file for the Digitrakker and AMS probes and for the rare header that runs
+# past the head (a check that fails there is run again on the whole file).
+_HEAD_SIZE = 1 << 16
+
+
+class _NeedsMore(Exception):
+    """A header check failed on the head of a longer module: it may pass with the rest of it."""
+
+
+def _passes(problem: str | None, src: _module_io.Peek) -> bool:
+    """Whether a header check found no problem, on the module's head or (raising ``_NeedsMore``) not yet."""
+    if problem is not None and not src.complete:
+        raise _NeedsMore
+    return problem is None
+
+
+def _start_header_claims(src: _module_io.Peek, dbm: bool, mdl: bool, ams: bool) -> bool:
+    """Whether a whole DigiBooster Pro, Digitrakker or AMS header (whose signature is at the start) is there."""
+    return any(signature and _passes(_start_header_problem(name, src.head), src)
+               for name, signature in (('dbm', dbm), ('mdl', mdl), ('ams', ams)))
 
 
 def _detect_format_from_data(path: str, data: bytes) -> str | None:
+    """:func:`detect_format` for the bytes of a whole module."""
+    return _detect(path, _module_io.Peek.of(data))
+
+
+def _detect(path: str, src: _module_io.Peek) -> str | None:
+    """The format of a module, from its head; read whole if a header check there needs more."""
+    try:
+        return _detect_from(path, src)
+    except _NeedsMore:
+        src.whole()
+        return _detect_from(path, src)
+
+
+def _detect_from(path: str, src: _module_io.Peek) -> str | None:
+    # The checks below read ``data``: the head of the module, or all of it. Checks that can look past
+    # the head go through _passes (most of them only for a file with their signature); the others
+    # read at most its first 22 KB (a PTM header and sample headers).
+    data = src.head
     if data.startswith(b'Extended Module: '):
         return 'xm'
     if data.startswith(b'IMPM'):
-        return 'mptm' if _is_mptm(data) else 'it'
-    # SCRM at byte 44 with the S3M type byte (0x10) at 29. Without it the file is still taken for a
-    # damaged S3M, but only after the signatures at the start of the file: byte 44 lies in a text field
-    # of DigiBooster Pro, Digitrakker and AMS headers.
+        return 'mptm' if _is_mptm(src) else 'it'
+    # SCRM at byte 44 with the S3M type byte (0x10) at 29, unless a whole DigiBooster Pro, Digitrakker or
+    # AMS header claims the file: bytes 29 and 44 lie in their header fields (an AMS title is 0-30
+    # characters long, so its speed or a count can land on byte 29), and an S3M whose title starts with
+    # their signature fails their header checks. Without the type byte the file is still taken for a
+    # damaged S3M, but only after the signatures at the start of the file.
     s3m_signature = len(data) >= 48 and data[44:48] == b'SCRM'
-    if s3m_signature and data[29] == 0x10:
+    dbm_signature = data[:4] == b'DBM0'
+    mdl_signature = data[:4] == b'DMDL'
+    ams_signature = data[:7] in (b'Extreme', b'AMShdr\x1a')
+    if s3m_signature and data[29] == 0x10 and not _start_header_claims(src, dbm_signature, mdl_signature,
+                                                                        ams_signature):
         return 's3m'
     # Signatures at the start of the file come before the MOD tag at byte 1080, which
     # these formats can hold by chance (in a sample name, say).
     mtm_signature = data[:3] == b'MTM' and len(data) >= 66
-    if mtm_signature and _mtm_header_problem(data) is None:
+    if mtm_signature and _passes(_mtm_header_problem(data), src):
         return 'mtm'
     if data[:20] == b'DIGI Booster module\x00':
         return 'digi'
@@ -102,23 +173,11 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     if data[:14] == b'MAS_UTrack_V00':
         return 'ult'
     imf_signature = len(data) >= 64 and data[60:64] == b'IM10'
-    if imf_signature and _imf_header_problem(data) is None:
+    if imf_signature and _passes(_imf_header_problem(data), src):
         return 'imf'
-    dbm_signature = data[:4] == b'DBM0'
-    if dbm_signature:
-        from .dbmsong import dbm_header_problem
-        if dbm_header_problem(data) is None:
-            return 'dbm'
-    mdl_signature = data[:4] == b'DMDL'
-    if mdl_signature:
-        from .mdlsong import mdl_header_problem
-        if mdl_header_problem(data) is None:
-            return 'mdl'
-    ams_signature = data[:7] in (b'Extreme', b'AMShdr\x1a')
-    if ams_signature:
-        from .amssong import ams_header_problem
-        if ams_header_problem(data) is None:
-            return 'ams'
+    for name, signature in (('dbm', dbm_signature), ('mdl', mdl_signature), ('ams', ams_signature)):
+        if signature and _passes(_start_header_problem(name, data), src):
+            return name
     if s3m_signature:
         return 's3m'  # a damaged one: probe_file and load say why
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
@@ -129,11 +188,11 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     if _sfx_signature(data) and _stm_header_problem(data) is not None:
         return 'sfx'  # SoundFX: a signature at byte 60 or 124 (a valid Scream Tracker 2 header wins)
     stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
-    if stx_signature and _stx_header_problem(data) is None:
+    if stx_signature and _passes(_stx_header_problem(data), src):
         return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
     if _stm_header_problem(data) is None:
         return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values (checked before the MOD tag)
-    c669 = data[:2] in (b'if', b'JN') and _c669_header_problem(data) is None
+    c669 = data[:2] in (b'if', b'JN') and _passes(_c669_header_problem(data), src)
     if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]) and not (c669 and _mod_probe_refuses(data)):
         return 'mod'
     if stx_signature:
@@ -218,8 +277,8 @@ def detect_format(path: FileSource, *, filename: str | None = "") -> str | None:
         extension only. Ignored for paths.
     :return: The format's name (``'mod'``, ``'xm'``...), or None.
     """
-    data = _module_io.peek(path)
-    return _detect_format_from_data(_detection_name(path, filename), data)
+    with _module_io.Peek(path, _HEAD_SIZE) as src:
+        return _detect(_detection_name(path, filename), src)
 
 
 def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> str | None:
@@ -325,7 +384,8 @@ def _probe_xm(path: str, data: bytes) -> ProbeResult:
     )
 
 
-def _probe_s3m(path: str, data: bytes) -> ProbeResult:
+def _probe_s3m(path: str, src: _module_io.Peek) -> ProbeResult:
+    data = src.head
     warnings: list[str] = []
     errors: list[str] = []
     metadata: dict[str, object] = {}
@@ -360,30 +420,26 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
 
     table_offset = 96 + order_count
     table_size = 2 * instrument_count + 2 * pattern_count
-    if len(data) < table_offset + table_size:
+    if src.size < table_offset + table_size:
         errors.append("Truncated S3M parapointer tables.")
     else:
-        instrument_ptr_offset = 96 + order_count
-        if instrument_count:
-            fmt = '<' + 'H' * instrument_count
-            instrument_ptrs = struct.unpack_from(fmt, data, instrument_ptr_offset)
-        else:
-            instrument_ptrs = ()
+        instrument_ptrs = struct.unpack(f'<{instrument_count}H', src.at(table_offset, 2 * instrument_count))
 
         for inst_idx, para in enumerate(instrument_ptrs, start=1):
             inst_offset = para << 4
-            if inst_offset + 80 > len(data):
+            if inst_offset + 80 > src.size:
                 errors.append(f"Invalid S3M instrument pointer at slot {inst_idx}.")
                 continue
-            inst_type = data[inst_offset]
+            header = src.at(inst_offset, 32)
+            inst_type = header[0]
             if 2 <= inst_type <= 7:
                 continue  # Adlib instrument: loaded and saved as stored
             if inst_type not in (0, 1):
                 errors.append(f"Unsupported S3M instrument type {inst_type} at instrument {inst_idx}.")
                 continue
             if inst_type == 1:
-                pack = data[inst_offset + 30]
-                flags = data[inst_offset + 31]
+                pack = header[30]
+                flags = header[31]
                 if pack != 0:
                     errors.append(f"Packed S3M samples are unsupported (instrument {inst_idx}).")
                 if flags & 0x02:
@@ -401,19 +457,20 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
     )
 
 
-def _probe_mptm(path: str, data: bytes) -> ProbeResult:
-    result = _probe_it(path, data)
+def _probe_mptm(path: str, src: _module_io.Peek) -> ProbeResult:
+    result = _probe_it(path, src)
     errors = list(result.errors)
-    if not _is_mptm(data):
+    is_mptm = _is_mptm(src)
+    if not is_mptm:
         errors.append("Not an MPTM file: no OpenMPT data at the end of the file.")
-    elif 0x88A < struct.unpack_from('<H', data, 0x28)[0] <= 0x88D:
+    elif 0x88A < struct.unpack_from('<H', src.head, 0x28)[0] <= 0x88D:
         errors.append("MPTM files of OpenMPT 1.17.02.46-48 (an older order-list layout) are unsupported.")
     supported = not errors
     metadata = dict(result.metadata)
     warnings = list(result.warnings)
-    if _is_mptm(data):
+    if is_mptm:
         try:
-            metadata.update(_mptm_sequence_metadata(data))
+            metadata.update(_mptm_sequence_metadata(src))
         except _ssb.SsbError as exc:
             warnings.append(f"OpenMPT's order lists cannot be read ({exc}); the IT header's values are given.")
     return dataclasses.replace(result, detected_format='mptm', supported=supported,
@@ -421,10 +478,11 @@ def _probe_mptm(path: str, data: bytes) -> ProbeResult:
                                warnings=tuple(warnings), metadata=metadata)
 
 
-def _mptm_sequence_metadata(data: bytes) -> dict[str, object]:
+def _mptm_sequence_metadata(src: _module_io.Peek) -> dict[str, object]:
     """The selected sequence's order count, speed and tempo, from OpenMPT's block at the end of an MPTM file
     (the IT header holds at most 256 orders and a tempo of 255)."""
-    top, _ = _ssb.read(data, struct.unpack_from('<I', data, len(data) - 4)[0])
+    ptr = struct.unpack('<I', src.at(src.size - 4, 4))[0]
+    top, _ = _ssb.read(src.at(ptr, src.size - ptr))      # the block's offsets count from its start
     out: dict[str, object] = {}
     legacy = top.get(b'2')
     if legacy is not None and len(legacy) >= 2:
@@ -449,7 +507,8 @@ def _mptm_sequence_metadata(data: bytes) -> dict[str, object]:
     return out
 
 
-def _probe_it(path: str, data: bytes) -> ProbeResult:
+def _probe_it(path: str, src: _module_io.Peek) -> ProbeResult:
+    data = src.head
     warnings: list[str] = []
     errors: list[str] = []
     metadata: dict[str, object] = {}
@@ -476,18 +535,19 @@ def _probe_it(path: str, data: bytes) -> ProbeResult:
 
     table_offset = 0xC0 + order_count
     table_size = 4 * (instrument_count + sample_count + pattern_count)
-    if len(data) < table_offset + table_size:
+    if src.size < table_offset + table_size:
         errors.append("Truncated IT offset tables.")
     else:
-        sample_ptrs = struct.unpack_from(f'<{sample_count}I', data, table_offset + 4 * instrument_count)
+        sample_ptrs = struct.unpack(f'<{sample_count}I', src.at(table_offset + 4 * instrument_count, 4 * sample_count))
         compressed = 0
         for smp_idx, ptr in enumerate(sample_ptrs, start=1):
             if ptr == 0:
                 continue
-            if ptr + 80 > len(data) or data[ptr:ptr + 4] != b'IMPS':
+            header = src.at(ptr, 0x30) if ptr + 80 <= src.size else b''
+            if header[:4] != b'IMPS':
                 warnings.append(f"Invalid IT sample header at sample {smp_idx}; it loads as empty.")
                 continue
-            smp_flags, cvt = data[ptr + 0x12], data[ptr + 0x2E]
+            smp_flags, cvt = header[0x12], header[0x2E]
             if not smp_flags & 0x01:
                 continue
             if smp_flags & 0x08:
@@ -723,14 +783,22 @@ def _probe_imf(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'imf', True, IMFSong.__name__, (), (), metadata)
 
 
-def _probe_dbm(path: str, data: bytes) -> ProbeResult:
-    from .dbmsong import DBMSong, _read_chunks, dbm_header_problem
-    problem = dbm_header_problem(data)
+def _probe_dbm(path: str, src: _module_io.Peek) -> ProbeResult:
+    from .dbmsong import DBMSong, dbm_header_problem
+    problem = dbm_header_problem(src.head)
+    if problem and not src.complete:
+        problem = dbm_header_problem(src.whole())
     if problem:
         return ProbeResult(path, 'dbm', False, None, (), (f"Not a DigiBooster Pro module: {problem}.",), {})
+    # The first NAME, INFO and SONG chunks (the chunks as dbmsong._read_chunks reads them; the others are skipped).
     chunks: dict[bytes, bytes] = {}
-    for tag, _, payload in _read_chunks(data)[0]:
-        chunks.setdefault(tag, payload)
+    pos = 8
+    while pos + 8 <= src.size:
+        header = src.at(pos, 8)
+        tag, length = header[:4], struct.unpack_from('>I', header, 4)[0]
+        if tag in (b'NAME', b'INFO', b'SONG') and tag not in chunks:
+            chunks[tag] = src.at(pos + 8, length)
+        pos += 8 + length
     n_instruments, n_samples, n_songs, n_patterns, n_channels = struct.unpack_from('>5H', chunks[b'INFO'])
     song = chunks.get(b'SONG', b'')
     n_orders = 0
@@ -740,7 +808,7 @@ def _probe_dbm(path: str, data: bytes) -> ProbeResult:
         orders = orders[:orders.index(0xFFFF)] if 0xFFFF in orders else orders
         n_orders = sum(1 for order in orders if order != 0xFFFE)
     metadata = {
-        'version': f"{data[4]:x}.{data[5]:02x}",
+        'version': f"{src.head[4]:x}.{src.head[5]:02x}",
         'songname': chunks.get(b'NAME', b'').split(b'\x00', 1)[0].decode('latin-1'),
         'n_channels': max(1, n_channels),
         'n_patterns': n_patterns,
@@ -752,12 +820,13 @@ def _probe_dbm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'dbm', True, DBMSong.__name__, (), (), metadata)
 
 
-def _probe_mdl(path: str, data: bytes) -> ProbeResult:
+def _probe_mdl(path: str, data: bytes, song: MDLSong | None = None) -> ProbeResult:
+    """Probe a Digitrakker module by loading it: into ``song`` if given (see :func:`_probe_data`)."""
     from .mdlsong import MDLSong, mdl_header_problem
     problem = mdl_header_problem(data)
     if problem:
         return ProbeResult(path, 'mdl', False, None, (), (f"Not a Digitrakker module: {problem}.",), {})
-    song = MDLSong()
+    song = MDLSong() if song is None else song
     try:
         song._load_data(data)
     except (IndexError, struct.error, KeyError) as exc:
@@ -775,12 +844,13 @@ def _probe_mdl(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'mdl', True, MDLSong.__name__, tuple(song.load_warnings), (), metadata)
 
 
-def _probe_ams(path: str, data: bytes) -> ProbeResult:
+def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResult:
+    """Probe an AMS module by loading it: into ``song`` if given (see :func:`_probe_data`)."""
     from .amssong import AMSSong, ams_header_problem
     problem = ams_header_problem(data)
     if problem:
         return ProbeResult(path, 'ams', False, None, (), (f"Not an AMS module: {problem}.",), {})
-    song = AMSSong()
+    song = AMSSong() if song is None else song
     try:
         song._load_data(data)
     except (IndexError, struct.error, KeyError, ValueError) as exc:
@@ -816,8 +886,12 @@ def _probe_mtm(path: str, data: bytes) -> ProbeResult:
 def probe_file(path: FileSource, *, filename: str | None = "") -> ProbeResult:
     """Probe module format, support, and lightweight metadata without full song loading.
 
+    Only headers are read: the start of the file and, for some formats, the headers it points
+    to. Digitrakker (MDL) and AMS files are read whole (probing them loads them).
+
     :param path: A path, or a readable binary file object (read from its current
-        position; a seekable one is put back where it was).
+        position; a seekable one is put back where it was). A file object that cannot
+        seek (a pipe, a ``zipfile`` member of an archive that cannot) is read to its end.
     :param filename: For a file object, the file name to go by (default: the
         object's ``name``, if it has one), for modules recognized by their
         extension only; it is also the result's ``path``. Ignored for paths.
@@ -825,13 +899,12 @@ def probe_file(path: FileSource, *, filename: str | None = "") -> ProbeResult:
         (``os.fspath``), or for a file object the name above ('' if none).
     """
     if _module_io.is_reader(path):
-        data = _module_io.peek(path)
-        name = _module_io.stream_name(path, filename)
-        return _probe_data(name, data, name)
+        with _module_io.Peek(path, _HEAD_SIZE) as src:
+            name = _module_io.stream_name(path, filename)
+            return _probe(name, src, name)
     resolved = os.fspath(path)
-    with open(resolved, 'rb') as handle:
-        data = handle.read()
-    return _probe_data(resolved, data, os.fsdecode(resolved))
+    with _module_io.Peek(resolved, _HEAD_SIZE) as src:
+        return _probe(resolved, src, os.fsdecode(resolved))
 
 
 def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> ProbeResult:
@@ -840,52 +913,30 @@ def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = 
     return _probe_data(name, _module_io.as_payload(data), name)
 
 
-def _probe_data(resolved, data: bytes, name: str | None = None) -> ProbeResult:
-    """probe_file for bytes already read (load_song reads the file once).
+def _probe_data(resolved, data: bytes, name: str | None = None, *, song: Song | None = None) -> ProbeResult:
+    """probe_file for the bytes of a whole module (load_song reads the file once).
 
     ``resolved`` is the result's ``path``; ``name`` the file name detection goes by (default: ``resolved``).
+    The Digitrakker and AMS probes load the module: into ``song`` when it is given (an empty
+    MDLSong or AMSSong), so that :func:`~nodmod.load_song` does not parse the file twice (#199).
     """
-    detected = _detect_format_from_data(resolved if name is None else name, data)
-    if detected == 'mod':
-        return _probe_mod(resolved, data)
-    if detected == 'xm':
-        return _probe_xm(resolved, data)
-    if detected == 's3m':
-        return _probe_s3m(resolved, data)
-    if detected == 'it':
-        return _probe_it(resolved, data)
-    if detected == 'mptm':
-        return _probe_mptm(resolved, data)
-    if detected == 'stm':
-        return _probe_stm(resolved, data)
-    if detected == 'stx':
-        return _probe_stx(resolved, data)
-    if detected == 'mtm':
-        return _probe_mtm(resolved, data)
-    if detected == '669':
-        return _probe_669(resolved, data)
-    if detected == 'digi':
-        return _probe_digi(resolved, data)
-    if detected == 'okt':
-        return _probe_okt(resolved, data)
-    if detected == 'sfx':
-        return _probe_sfx(resolved, data)
-    if detected == 'ptm':
-        return _probe_ptm(resolved, data)
-    if detected == 'far':
-        return _probe_far(resolved, data)
-    if detected == 'stp':
-        return _probe_stp(resolved, data)
-    if detected == 'ult':
-        return _probe_ult(resolved, data)
-    if detected == 'imf':
-        return _probe_imf(resolved, data)
-    if detected == 'dbm':
-        return _probe_dbm(resolved, data)
+    return _probe(resolved, _module_io.Peek.of(data), name, song)
+
+
+def _probe(resolved, src: _module_io.Peek, name: str | None = None, song: Song | None = None) -> ProbeResult:
+    detected = _detect(resolved if name is None else name, src)
+    head_probe = _HEAD_PROBES.get(detected)
+    if head_probe is not None:
+        result = head_probe(resolved, src.head)
+        if not result.supported and not src.complete:    # a header check may need more than the head
+            result = head_probe(resolved, src.whole())
+        return result
+    if detected in _SEEKING_PROBES:
+        return _SEEKING_PROBES[detected](resolved, src)
     if detected == 'mdl':
-        return _probe_mdl(resolved, data)
+        return _probe_mdl(resolved, src.whole(), cast('MDLSong | None', song))
     if detected == 'ams':
-        return _probe_ams(resolved, data)
+        return _probe_ams(resolved, src.whole(), cast('AMSSong | None', song))
     return ProbeResult(
         path=resolved,
         detected_format=None,
@@ -895,3 +946,16 @@ def _probe_data(resolved, data: bytes, name: str | None = None) -> ProbeResult:
         errors=("Unrecognized tracker module format.",),
         metadata={},
     )
+
+
+# Probes given the head of the module (``data``): what they read lies in the header their format's
+# header check reads, which fails on the head when it runs past it (they then get the whole file).
+_HEAD_PROBES: dict[str | None, Callable[[str, bytes], ProbeResult]] = {
+    'mod': _probe_mod, 'xm': _probe_xm, 'stm': _probe_stm, 'stx': _probe_stx, 'mtm': _probe_mtm,
+    '669': _probe_669, 'digi': _probe_digi, 'okt': _probe_okt, 'sfx': _probe_sfx, 'ptm': _probe_ptm,
+    'far': _probe_far, 'stp': _probe_stp, 'ult': _probe_ult, 'imf': _probe_imf,
+}
+# Probes that read the headers they need where the module's tables point.
+_SEEKING_PROBES: dict[str | None, Callable[[str, _module_io.Peek], ProbeResult]] = {
+    's3m': _probe_s3m, 'it': _probe_it, 'mptm': _probe_mptm, 'dbm': _probe_dbm,
+}

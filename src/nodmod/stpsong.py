@@ -36,12 +36,12 @@ import array
 import copy
 import math
 import struct
-from typing import Callable, cast
+from typing import Callable, Iterable, cast
 
 from .modsong import _ProTrackerSong, _INV_PERIOD_TABLE, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
 from .effects import decode_effect
-from .playback import TimingSetup
+from .playback import TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from .song import Song, _InvalidNote, _cut_sample_text, _encode_latin1
 from .types import FileSource, FileTarget, Note, Pattern, Sample
@@ -103,6 +103,12 @@ def _decode_cell(raw: bytes) -> tuple[str, int, str]:
     return period, instrument, f"{command:02X}{param:02X}" if command or param else ''
 
 
+def _column(pat: Pattern, ch: int) -> Iterable[Note]:
+    """The cells of a channel: only those a loaded pattern stores while its grid is not built."""
+    stored = pat._stored_cells()
+    return stored.get(ch, {}).values() if stored is not None else pat.data[ch]
+
+
 def _command_plays(command: int, param: int) -> bool:
     """Whether this command plays from the effect column (a fractional speed's extra tick goes elsewhere)."""
     if command & 0xF0 == 0xF0:
@@ -155,6 +161,8 @@ def _finetune(byte: int) -> int:
 
 class STPNote(Note):
     """A Soundtracker Pro II cell: a note, a sample and a four-digit effect (``C-5 01 4F06``)."""
+
+    __slots__ = ()
 
     def __repr__(self):
         period = self.period or '---'
@@ -408,7 +416,7 @@ class STPSong(_ProTrackerSong):
             raise NotImplementedError("Soundtracker Pro II songs keep the channels they have (4 in a new song).")
 
     def _new_pattern(self, n_rows: int) -> Pattern:
-        return Pattern(n_rows, self.n_channels, STPNote)
+        return Pattern._from_cells(n_rows, self.n_channels, STPNote, {})   # the grid is built when first used
 
     def _check_rows(self, n_rows: int) -> None:
         if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not 1 <= n_rows <= _MAX_ROWS:
@@ -503,13 +511,13 @@ class STPSong(_ProTrackerSong):
     def _pattern_is_stored(pat: Pattern) -> bool:
         """Whether the file stores this pattern: loaded or created, or a placeholder written into."""
         return not getattr(pat, '_unstored', False) or any(
-            not cell.is_empty() for column in pat.data for cell in column)
+            not cell.is_empty() for ch in range(pat.n_channels) for cell in _column(pat, ch))
 
     def _stored_channels(self, pat: Pattern) -> int:
         """The channels the file stores for a pattern: its own count, more if a cell past it is used."""
         count = getattr(pat, '_stp_channels', None) or self.n_channels
         for ch in range(count, pat.n_channels):
-            if any(not cell.is_empty() for cell in pat.data[ch]):
+            if any(not cell.is_empty() for cell in _column(pat, ch)):
                 count = ch + 1
         return count
 
@@ -645,10 +653,15 @@ class STPSong(_ProTrackerSong):
             if entry[0] == 'pat':
                 pat = self.patterns[entry[1]]
                 n_rows, n_ch = pat.n_rows, self._stored_channels(pat)
+                stored = pat._stored_cells()
 
                 def pattern_cell(row: int, ch: int, pat=pat) -> tuple[int, int]:
                     return _effect_bytes(pat.data[ch][row].effect)
-                cell = pattern_cell
+
+                def stored_cell(row: int, ch: int, stored=stored) -> tuple[int, int]:
+                    note = stored.get(ch, {}).get(row) if stored is not None else None
+                    return _effect_bytes(note.effect) if note is not None else (0, 0)
+                cell = pattern_cell if stored is None else stored_cell
             else:
                 _, _, n_rows, n_ch, raw, scanned = entry
                 if not scanned:
@@ -691,9 +704,10 @@ class STPSong(_ProTrackerSong):
             if n_ch is None:
                 n_ch = channels[id(pat)] = self._stored_channels(pat)
             delay = delays.get(id(pat), {}).get(row)
+            cells = dict(row_cells(pat, row))
             out = []
             for ch in range(n_ch):
-                effect = pat.data[ch][row].effect
+                effect = cells[ch].effect if ch in cells else ''
                 if effect:
                     played = _timing_command(*_effect_bytes(effect))
                     if played:
@@ -878,22 +892,25 @@ class STPSong(_ProTrackerSong):
             print('done.')
 
     def _read_pattern(self, body: bytes, n_rows: int, n_ch: int) -> Pattern:
-        pat = Pattern(n_rows, n_ch, STPNote)
+        cells: dict[int, dict[int, STPNote]] = {}
         for row in range(n_rows):
             for ch in range(n_ch):
                 at = (row * n_ch + ch) * 4
                 period, instrument, effect = _decode_cell(body[at:at + 4])
                 if period or instrument or effect:
-                    pat.data[ch][row] = STPNote(instrument, period, effect)
+                    cells.setdefault(ch, {})[row] = STPNote(instrument, period, effect)
+        # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+        pat = Pattern._from_cells(n_rows, n_ch, STPNote, cells)
         pat._stp_raw = (n_rows, n_ch, body)
         pat._stp_channels = n_ch
         return pat
 
     def _widen(self, pat: Pattern) -> None:
         """Give a pattern the song's channel count (the file can store fewer for it)."""
-        for _ in range(pat.n_channels, self.n_channels):
-            pat.data.append([STPNote() for _ in range(pat.n_rows)])
-        pat.n_channels = self.n_channels
+        if pat._stored_cells() is None:
+            for _ in range(pat.n_channels, self.n_channels):
+                pat.data.append([STPNote() for _ in range(pat.n_rows)])
+        pat.n_channels = self.n_channels       # (a grid not built yet gets empty channels when it is)
 
     def _sample_layout(self) -> tuple[int, int | None]:
         """How this song stores a sample header: its version and, before version 2, the header size."""
@@ -1055,9 +1072,10 @@ class STPSong(_ProTrackerSong):
         stored = getattr(pat, '_stp_raw', None)
         raw = stored[2] if stored is not None and stored[0] == pat.n_rows and stored[1] == n_ch else None
         out = bytearray()
+        data = cell_columns(pat, STPNote())     # (the grid is not built)
         for row in range(pat.n_rows):
             for ch in range(n_ch):
-                cell = pat.data[ch][row]
+                cell = data[ch][row]
                 if raw is not None:
                     at = (row * n_ch + ch) * 4
                     old = raw[at:at + 4]

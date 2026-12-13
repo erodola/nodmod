@@ -958,3 +958,90 @@ def test_extremes_tracker_saves_room_for_the_commands(tmp_path, monkeypatch) -> 
     new.add_pattern()
     new.save(str(path))
     assert len(calls) == 2                               # each pattern encoded once
+
+
+# #215 ----------------------------------------------------------------------------------------------
+
+def _effects(song: AMSSong, row: int, channel: int = 0) -> tuple[str, ...]:
+    cell = song.get_note_raw(0, row, channel)
+    return (cell.effect, cell.effect2, cell.effect3, cell.effect4)
+
+
+def test_clear_channel_notes_keeps_parameter_commands_across_empty_and_dropped_columns() -> None:
+    # A 2D-3F changes the command holding the cell's effect slot: an empty column or a channel effect ranked
+    # lower than that command (dropped when it plays) may sit between them.
+    song = AMSSong()
+    song.set_note(0, 0, 0, 1, 'C-4', effect='0F60', effect2='', effect3='2D80')
+    song.set_note(0, 0, 1, 1, 'C-4', effect='0F60', effect2='0110', effect3='2D80')
+    song.set_note(0, 0, 2, 1, 'C-4', effect='0F60', effect2='2D70', effect3='', effect4='2E80')
+    song.set_note(0, 0, 3, 1, 'C-4', effect='0110', effect2='0F60', effect3='2D80')     # the tempo outranks it
+    song.set_note(0, 0, 4, 1, 'C-4', effect='0F60', effect2='0D00', effect3='2D02')     # the break's parameter
+    before = song.get_song_duration()
+    assert [song.get_bpm(song.get_note_raw(0, row, 0)) for row in range(4)] == [128] * 4
+    song.clear_channel_notes(0)
+    assert _effects(song, 0) == ('0F60', '', '2D80', '')
+    assert _effects(song, 1) == ('0F60', '', '2D80', '')
+    assert _effects(song, 2) == ('0F60', '2D70', '', '2E80')
+    assert _effects(song, 3) == ('', '0F60', '2D80', '')
+    assert _effects(song, 4) == ('0F60', '0D00', '2D02', '')
+    assert [song.get_bpm(song.get_note_raw(0, row, 0)) for row in range(4)] == [128] * 4
+    assert song.get_song_duration() == pytest.approx(before)
+    assert [row.tempo for row in song.iter_playback_rows()][:3] == [128, 128, 128]
+
+
+def test_clear_channel_notes_drops_parameter_commands_of_dropped_effects() -> None:
+    song = AMSSong()
+    song.set_note(0, 0, 0, 1, 'C-4', effect='0F60', effect2='0A02', effect3='', effect4='2D15')
+    song.set_note(0, 0, 1, 1, 'C-4', effect='', effect2='2D15')               # an empty slot: changes nothing
+    song.set_note(0, 0, 2, 1, 'C-4', effect='0E60', effect2='0110', effect3='2D05')   # the portamento's
+    song.clear_channel_notes(0)
+    # 0A02 ranks below the tempo, so 2D15 changes the tempo: it stays.
+    assert _effects(song, 0) == ('0F60', '', '', '2D15')
+    assert _effects(song, 1) == ('', '', '', '')
+    assert _effects(song, 2) == ('0E60', '', '', '')
+
+
+def test_extremes_tracker_scale_tempo_with_a_tempo_slide_on_row_0() -> None:
+    # Rendered with openmpt123: a tempo slide slides from the starting tempo, set on a channel before it (one
+    # set after it on the row stops the slide).
+    song = AMSSong()
+    song.version = 0x102
+    song.set_note(0, 1, 0, 1, 'C-4', effect='0F80', effect2='2D05')           # slides 5 down per tick
+    before = song.get_song_duration()
+    assert list(song.iter_playback_rows())[1].tempo == 125 - 5 * 5
+    song.scale_tempo(1.5)
+    assert _effects(song, 0, 0) == ('0FBC', '', '', '') and _effects(song, 0, 1) == ('0F80', '2D08', '', '')
+    assert list(song.iter_playback_rows())[1].tempo == 188 - 5 * 8
+    assert song.get_song_duration() == pytest.approx(before / (148 / 100), rel=0.002)
+    song = AMSSong()                                     # no channel before the slide: refused
+    song.version = 0x102
+    song.set_note(0, 0, 0, 1, 'C-4', effect='0F80', effect2='2D05')
+    with pytest.raises(ValueError, match="slides the tempo on channel 0: free a channel left of it"):
+        song.scale_tempo(1.5)
+    assert _effects(song, 0) == ('0F80', '2D05', '', '') and _effects(song, 0, 1) == ('', '', '', '')
+    song = AMSSong()                                     # a tempo set with 2D-3F: scaled where it is
+    song.version = 0x102
+    song.set_note(0, 0, 0, 1, 'C-4', effect='0F60', effect2='2D80')
+    song.scale_tempo(1.5)
+    assert _effects(song, 0) == ('0F60', '2DC0', '', '') and _effects(song, 0, 1) == ('', '', '', '')
+
+
+def test_a_missing_pattern_written_into_stays_played_once_cleared(tmp_path) -> None:
+    song = _load(tmp_path, _with_missing())              # orders 1, 2; the file ends before pattern 2
+    assert song.get_effective_row_count(1) == 0
+    song.set_note(1, 0, 3, 0, 'C-4')
+    assert song.get_effective_row_count(1) == 64
+    song.clear_pattern(1)
+    assert song.get_effective_row_count(1) == 64 and song.get_song_duration() == pytest.approx(128 * ROW)
+    song = _load(tmp_path, _with_missing())
+    song.set_note(1, 0, 3, 0, 'C-4')
+    song.set_note(1, 0, 3, 0, '')
+    assert song.get_effective_row_count(1) == 64
+    song = _load(tmp_path, _with_missing())              # an edit that leaves it empty changes nothing
+    song.set_note(1, 0, 3, 0, '')
+    assert song.get_effective_row_count(1) == 0
+    song = _load(tmp_path, _with_missing())
+    song.patterns[2].data[0][3].period = 'C-4'           # by hand: played while it holds something
+    assert song.get_effective_row_count(1) == 64
+    song.patterns[2].data[0][3].period = ''
+    assert song.get_effective_row_count(1) == 0

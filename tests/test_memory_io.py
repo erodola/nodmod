@@ -457,3 +457,78 @@ def test_copy_returns_the_songs_own_class() -> None:
         hinted = typing.get_type_hints(cls.copy)["return"]
         assert hinted is cls or hinted is returned, name                # no copy() names another class
         assert type(cls().copy()) is cls, name
+
+
+# Reading only what is needed (#199) --------------------------------------------------------------------------------
+
+class _CountingFile(io.BytesIO):
+    """A seekable stream that counts the bytes read from it."""
+
+    bytes_read = 0
+
+    def read(self, size: int | None = -1) -> bytes:
+        out = super().read(size)
+        self.bytes_read += len(out)
+        return out
+
+    def readinto(self, b) -> int:
+        n = super().readinto(b)
+        self.bytes_read += n
+        return n
+
+
+def _with_large_samples(cls):
+    """A song whose two samples make it about 120 KB long: well past the header."""
+    song = cls()
+    pcm = bytes(range(0, 256, 2)) * 470
+    numbers = []
+    for k in (1, 2):
+        if cls.__name__ in ("XMSong", "IMFSong", "MDLSong", "AMSSong"):
+            numbers.append(song.new_instrument())
+            song.load_sample_from_raw(numbers[-1], pcm, 1)
+        elif cls.__name__ in ("ITSong", "MPTMSong", "DBMSong"):
+            numbers.append(song.load_sample_from_raw(pcm, 1))
+        else:
+            song.set_sample_pcm(k, pcm)
+            numbers.append(k)
+    song.set_note(0, 0, 0, numbers[0], "C-5")
+    song.set_note(0, 1, 4, numbers[1], "E-5")
+    return song
+
+
+@pytest.mark.parametrize("cls_name", FORMATS)
+def test_probe_and_detect_read_the_header_only(cls_name: str) -> None:
+    data = _with_large_samples(getattr(nodmod, cls_name)).to_bytes()
+    assert len(data) > 120_000
+    stream = _CountingFile(data)
+    assert detect_format(stream) == detect_format_from_bytes(data)
+    assert stream.bytes_read <= 66_000 and stream.tell() == 0          # the first 64 KiB, and a few bytes past it
+    stream = _CountingFile(data)
+    assert probe_file(stream) == probe_bytes(data) and stream.tell() == 0
+    if cls_name in ("MDLSong", "AMSSong"):
+        assert stream.bytes_read == len(data)                           # probed by loading the whole file
+    else:
+        assert stream.bytes_read <= 66_000
+
+
+@pytest.mark.parametrize("cls_name", ["MDLSong", "AMSSong"])
+def test_load_song_parses_mdl_and_ams_once(cls_name: str, monkeypatch) -> None:
+    cls = getattr(nodmod, cls_name)
+    data = _generated(cls).to_bytes()
+    calls = []
+    parse = cls._load_data
+    monkeypatch.setattr(cls, "_load_data", lambda self, *args: calls.append(1) or parse(self, *args))
+    song = load_song_from_bytes(data)
+    assert type(song) is cls and len(calls) == 1                       # the probe's parse is the loaded song
+    assert song.to_bytes() == data and song.diff(load_song(io.BytesIO(data))) == []
+
+
+@pytest.mark.parametrize("cls_name", ["MDLSong", "AMSSong", "MODSong"])
+def test_verbose_load_song_prints_as_load_does(cls_name: str, tmp_path, capsys) -> None:
+    song = _generated(getattr(nodmod, cls_name))
+    path = tmp_path / f"v.{song.file_extension}"
+    song.save(str(path))
+    load_song(str(path), verbose=True)
+    via_load_song = capsys.readouterr().out
+    getattr(nodmod, cls_name)().load(str(path), verbose=True)
+    assert via_load_song == capsys.readouterr().out == f"Loading {path}... done.\n"

@@ -1029,9 +1029,15 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         for idx, pat in enumerate(self.patterns):
             item = _ssb.Block(b'mptP', version=version)
             events = getattr(pat, '_mptm_pc', {})
+            stored = pat._stored_cells() if events else None   # (read while the grid is not built)
             kept = {}
             for (row, channel), event in events.items():
-                if row < pat.n_rows and channel < pat.n_channels and pat.data[channel][row].is_empty():
+                if stored is not None:
+                    cell = stored.get(channel, {}).get(row)
+                    empty = cell is None or cell.is_empty()
+                else:
+                    empty = row < pat.n_rows and channel < pat.n_channels and pat.data[channel][row].is_empty()
+                if row < pat.n_rows and channel < pat.n_channels and empty:
                     kept[(row, channel)] = event
                 else:
                     dropped += 1
@@ -1109,9 +1115,11 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = base_commands(pat, row)
             if out and row + 1 < pat.n_rows:
+                stored = pat._stored_cells()     # (read while the grid is not built: the other cells are empty)
                 for i, (channel, letter, param) in enumerate(out):
                     if letter in 'BCT':
-                        follower = xparam(pat.data[channel][row + 1].effect)
+                        cell = stored.get(channel, {}).get(row + 1) if stored is not None else pat.data[channel][row + 1]
+                        follower = xparam(cell.effect) if cell is not None else None
                         if follower is not None:
                             out[i] = (channel, letter, (param << 8) | follower)
             return out

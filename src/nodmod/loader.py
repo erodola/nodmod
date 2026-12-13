@@ -59,55 +59,18 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
     if detected is None:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")
 
-    probe = _probe_data(label, data, name)
+    song = _SONG_TYPES[detected]()
+    # The Digitrakker and AMS probes load the module: into ``song``, which is not loaded again (#199).
+    loaded_by_probe = detected in ('mdl', 'ams')
+    probe = _probe_data(label, data, name, song=song if loaded_by_probe else None)
     if not probe.supported:
         fmt = detected.upper()
         details = "; ".join(probe.errors) if probe.errors else "unsupported module variant."
         raise NotImplementedError(f"Unsupported {fmt} module: {details}")
-
-    song: Song
-    if detected == "mod":
-        song = MODSong()
-    elif detected == "xm":
-        song = XMSong()
-    elif detected == "s3m":
-        song = S3MSong()
-    elif detected == "it":
-        song = ITSong()
-    elif detected == "stm":
-        song = STMSong()
-    elif detected == "stx":
-        song = STXSong()
-    elif detected == "mtm":
-        song = MTMSong()
-    elif detected == "669":
-        song = Composer669Song()
-    elif detected == "digi":
-        song = DIGISong()
-    elif detected == "okt":
-        song = OKTSong()
-    elif detected == "sfx":
-        song = SFXSong()
-    elif detected == "ptm":
-        song = PTMSong()
-    elif detected == "far":
-        song = FARSong()
-    elif detected == "stp":
-        song = STPSong()
-    elif detected == "ult":
-        song = ULTSong()
-    elif detected == "imf":
-        song = IMFSong()
-    elif detected == "mptm":
-        song = MPTMSong()
-    elif detected == "dbm":
-        song = DBMSong()
-    elif detected == "mdl":
-        song = MDLSong()
-    elif detected == "ams":
-        song = AMSSong()
-    else:
-        raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")
+    if loaded_by_probe:
+        if verbose:
+            print(f'Loading {song._module_label(path, filename)}... done.')   # as load() prints it
+        return song
 
     song._preloaded = (path, data)
     try:
@@ -115,6 +78,14 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
     finally:
         song.__dict__.pop('_preloaded', None)
     return song
+
+
+_SONG_TYPES: dict[str, type[Song]] = {
+    'mod': MODSong, 'xm': XMSong, 's3m': S3MSong, 'it': ITSong, 'stm': STMSong, 'stx': STXSong,
+    'mtm': MTMSong, '669': Composer669Song, 'digi': DIGISong, 'okt': OKTSong, 'sfx': SFXSong,
+    'ptm': PTMSong, 'far': FARSong, 'stp': STPSong, 'ult': ULTSong, 'imf': IMFSong, 'mptm': MPTMSong,
+    'dbm': DBMSong, 'mdl': MDLSong, 'ams': AMSSong,
+}
 
 
 def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", verbose: bool = False) -> Song:

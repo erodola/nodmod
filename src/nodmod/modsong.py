@@ -13,7 +13,7 @@ import struct
 import warnings
 from typing import Any
 from . import _wav
-from .playback import TimingSetup, simulate
+from .playback import TimingSetup, pattern_notes, row_cells, simulate
 from .probe import mod_tag_channels
 from . import soundtracker as _stk
 from .scaling import scaled as _scaling_scaled
@@ -46,6 +46,14 @@ _PERIOD_TABLE = {
 
 _INV_PERIOD_TABLE = {value: key for key, value in _PERIOD_TABLE.items()}
 _SORTED_PERIODS = sorted(_PERIOD_TABLE, reverse=True)  # for the nearest-note lookup
+
+_EMPTY_CELL = bytes(4)   # a stored cell with no note, sample or effect
+
+
+def _is_blank(note: Note) -> bool:
+    """Whether a cell holds no note, sample or effect, as created (stored as an empty cell, with nothing to check)."""
+    return note.period == '' and note.effect == '' and type(note.instrument_idx) is int and note.instrument_idx == 0
+
 
 class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     """ProTracker-style cells, effects and samples: what MOD, MTM, DIGI, OKT, SFX and STP share (internal).
@@ -516,7 +524,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :return: The new pattern pool index.
         """
         self._check_new_pattern()
-        self.patterns.append(Pattern(self.ROWS, self.n_channels))
+        self.patterns.append(Pattern._from_cells(self.ROWS, self.n_channels, Note, {}))   # the grid is built when used
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
         self._on_mutation()
@@ -612,7 +620,10 @@ class MODSong(_ProTrackerSong):
         # nodmod.soundtracker guess, and whether Exy cells are auto volume slides. None for 31-sample MODs.
         self._stk_version: int | None = None
         self._stk_auto_slides = False
-        self._stk_order_tail = b''  # orders past the song length, kept for saving
+        # The order entries past the song length, as pattern numbers (FLT8: not doubled).
+        # They are never played, but they can name "hidden" patterns: saved back after
+        # the song's orders, so the file keeps storing those patterns.
+        self._order_tail = b''
 
     def set_default_speed(self, speed: int) -> None:
         """Make the song start at ``speed`` ticks per row (1-31) with an ``Fxx`` on its first row.
@@ -694,7 +705,7 @@ class MODSong(_ProTrackerSong):
         new_song._n_channels = self._n_channels
         new_song._stk_version = self._stk_version
         new_song._stk_auto_slides = self._stk_auto_slides
-        new_song._stk_order_tail = self._stk_order_tail
+        new_song._order_tail = self._order_tail
         new_song._muted_channels = self._muted_channels
 
         return new_song
@@ -726,14 +737,29 @@ class MODSong(_ProTrackerSong):
         return restart
 
     def _patterns_renumbered(self, mapping: dict[int, int]) -> None:
-        # Orders past a Soundtracker song's length: keep those whose pattern stays.
-        if self._stk_order_tail:
+        # Orders past the song length: keep those whose pattern stays, up to the first one whose pattern is gone.
+        if self._order_tail:
             tail = []
-            for order in self._stk_order_tail:
+            for order in self._order_tail:
                 if order not in mapping:
                     break
                 tail.append(mapping[order])
-            self._stk_order_tail = bytes(tail)
+            self._order_tail = bytes(tail)
+
+    def _drop_dangling_order_tail(self) -> None:
+        """Forget the orders past the song length if one names a pattern the file does not store (such as 0xFF)."""
+        if any(x >= len(self.patterns) for x in self._order_tail):
+            self._order_tail = b''  # saved as 0, as before; later patterns must not take their place
+
+    def remove_all_patterns(self, sequence_only: bool) -> None:
+        """
+        Removes all patterns from the song sequence.
+
+        :param sequence_only: If True, only the song sequence is cleared. The patterns are kept.
+        """
+        super().remove_all_patterns(sequence_only)
+        if not sequence_only:
+            self._order_tail = b''  # the patterns the orders past the song length named are gone
 
     def _refuse_soundtracker(self, what: str) -> None:
         if self._stk_version is not None:
@@ -803,6 +829,7 @@ class MODSong(_ProTrackerSong):
             n_channels = mod_tag_channels(magic_string)
             if n_channels is None and _stk.looks_like_soundtracker(data):
                 self._load_soundtracker(data)
+                self._drop_dangling_order_tail()
                 if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
                     self.artist, self.songname = named
                 self._on_mutation()
@@ -811,7 +838,7 @@ class MODSong(_ProTrackerSong):
                 return
             self._stk_version = None
             self._stk_auto_slides = False
-            self._stk_order_tail = b''
+            self._order_tail = b''
             if n_channels is None:  # non-standard mod file
                 raise NotImplementedError(f"Not a supported MOD file: the format tag at byte 1080 is {magic_string!r} "
                                           "(supported: 31-sample MODs tagged M.K., M!K!, M&K!, N.T., FLT4, FLT8, "
@@ -835,6 +862,7 @@ class MODSong(_ProTrackerSong):
                 orders = [x // 2 if x < 128 else x for x in orders]
             for p in range(song_length):
                 self.pattern_seq[p] = orders[p]
+            self._order_tail = bytes(orders[song_length:])  # never played; saved back as they are
 
             # The file stores patterns 0 to the highest one the order table names.
             # Count all 128 entries (entries past the song length can name
@@ -909,24 +937,10 @@ class MODSong(_ProTrackerSong):
             # ----------------------------
 
             for p in range(n_unique_patterns):
-
-                pat = Pattern(MODSong.ROWS, n_channels)
-                grid = pat.data
-
-                for r in range(MODSong.ROWS):
-                    for c in range(n_channels):
-
-                        # byte index
-                        if flt8:  # channels 0-3 of all rows, then channels 4-7
-                            idx = p * pattern_bytes + (c // 4) * 1024 + r * 16 + (c % 4) * 4
-                        else:
-                            idx = p * pattern_bytes + r * n_channels * 4 + c * 4
-
-                        # a full 4-byte slot in the current channel, e.g. "C-5 11 F06"
-                        note_raw = bytes(data[1084 + idx:1084 + idx + 4]).ljust(4, b'\x00')  # past the end: empty
-                        grid[c][r] = MODSong._decode_cell(note_raw)
-
-                self.patterns.append(pat)
+                start = 1084 + p * pattern_bytes
+                block = bytes(data[start:start + pattern_bytes]).ljust(pattern_bytes, b'\x00')  # past the end: empty
+                self.patterns.append(MODSong._decode_pattern(block, n_channels, flt8))
+            self._drop_dangling_order_tail()
 
             region = data[1084:1084 + n_unique_patterns * pattern_bytes]
             if any(b & 0xE0 for b in region[0::4]):
@@ -940,6 +954,24 @@ class MODSong(_ProTrackerSong):
         self._on_mutation()
         if verbose:
             print('done.')
+
+    @staticmethod
+    def _decode_pattern(block: bytes, n_channels: int, flt8: bool = False) -> Pattern:
+        """A stored 64-row pattern: its cells (4 bytes each, row by row; FLT8: channels 0-3 of all
+        rows, then channels 4-7). Only cells that are not empty (four zero bytes) are decoded, and the
+        grid is built when first used (see ``Pattern._from_cells``)."""
+        cells: dict[int, dict[int, Note]] = {}
+        for at in range(0, len(block), 4):
+            note_raw = block[at:at + 4]
+            if note_raw == _EMPTY_CELL:
+                continue
+            if flt8:
+                half, cell = divmod(at, 1024)
+                row, channel = cell // 16, half * 4 + cell % 16 // 4
+            else:
+                row, channel = divmod(at // 4, n_channels)
+            cells.setdefault(channel, {})[row] = MODSong._decode_cell(note_raw)
+        return Pattern._from_cells(MODSong.ROWS, n_channels, Note, cells)
 
     @staticmethod
     def _decode_cell(note_raw: bytes) -> Note:
@@ -967,7 +999,7 @@ class MODSong(_ProTrackerSong):
         song_length = data[470]
         self._restart_position_raw = data[471]  # the tempo byte (see soundtracker_tempo)
         self.pattern_seq = list(data[472:472 + song_length])
-        self._stk_order_tail = bytes(data[472 + song_length:600])
+        self._order_tail = bytes(data[472 + song_length:600])
         self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
         offset = _stk.HEADER_SIZE + n_patterns * _stk.PATTERN_SIZE
         for i in range(15):
@@ -988,16 +1020,11 @@ class MODSong(_ProTrackerSong):
         self._update_n_actual_samples()
         self.patterns = []
         for p in range(n_patterns):
-            pat = Pattern(MODSong.ROWS, 4)
-            grid = pat.data
             base = _stk.HEADER_SIZE + p * _stk.PATTERN_SIZE
             if base + _stk.PATTERN_SIZE > len(data):
                 self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
-            for r in range(MODSong.ROWS):
-                for c in range(4):
-                    cell = bytes(data[base + r * 16 + c * 4:base + r * 16 + c * 4 + 4]).ljust(4, b'\x00')
-                    grid[c][r] = MODSong._decode_cell(cell)
-            self.patterns.append(pat)
+            block = bytes(data[base:base + _stk.PATTERN_SIZE]).ljust(_stk.PATTERN_SIZE, b'\x00')
+            self.patterns.append(MODSong._decode_pattern(block, 4))
 
     @property
     def n_sample_slots(self) -> int:
@@ -1055,8 +1082,7 @@ class MODSong(_ProTrackerSong):
                 smp.repeat_point = 0
         self._stk_version = None
         self._stk_auto_slides = False
-        self._stk_order_tail = b''
-        self._magic = 'M.K.'
+        self._magic = 'M.K.'  # the orders past the song length stay: a ProTracker file stores them too
         self._restart_position_raw = 127
         self._on_mutation()
         if tempo is not None and round(tempo) != 125:
@@ -1101,7 +1127,9 @@ class MODSong(_ProTrackerSong):
         stk = self._stk_version is not None
         if stk:
             extra = [s + 1 for s in range(15, MODSong.SAMPLES) if len(self.samples[s].waveform)]
-            used = [n for n in self._note_numbers_used(MODSong.SAMPLES) if n > 15]
+            # (as _note_numbers_used, reading the stored cells only while a grid is not built)
+            found = {note.instrument_idx for pat in self.patterns for note in pattern_notes(pat)}
+            used = sorted(n for n in found if 15 < n <= MODSong.SAMPLES)
             if extra or used:
                 raise ValueError(f"A 15-sample Soundtracker module cannot hold samples past 15 "
                                  f"(found {extra or used}); call convert_to_31_samples() first.")
@@ -1140,13 +1168,17 @@ class MODSong(_ProTrackerSong):
         data += int(self._restart_position_raw).to_bytes(1, byteorder='big', signed=False)
         tag = '' if stk else self._tag_for_save()
         flt8 = tag in ('FLT8', 'EXO8')
-        orders = [2 * x for x in self.pattern_seq] if flt8 else list(self.pattern_seq)
-        tail = list(self._stk_order_tail[:128 - len(orders)]) if stk else []
-        if any(x >= len(self.patterns) for x in tail):
-            tail = []  # the tail named patterns that are gone
-        data += bytearray(orders) + bytearray(tail) + bytearray(128 - len(orders) - len(tail))
+        # The orders past the song length follow the song's (never played, but they keep the
+        # patterns only they name stored), unless one names a pattern that is gone.
+        tail = list(self._order_tail[:128 - len(self.pattern_seq)])
+        if any(x >= min(len(self.patterns), 64 if flt8 else 128) for x in tail):
+            tail = []
+        orders = list(self.pattern_seq) + tail
+        last_pattern = max(orders)  # the file stores the patterns up to the highest one an order names
+        if flt8:
+            orders = [2 * x for x in orders]  # FLT8 orders name 4-channel halves
+        data += bytearray(orders) + bytearray(128 - len(orders))
         data += tag.encode('latin-1')
-        last_pattern = max(orders + tail) if not flt8 else max(self.pattern_seq)
 
         # ----------------------------
         # Write the pattern data
@@ -1157,46 +1189,14 @@ class MODSong(_ProTrackerSong):
             if p > last_pattern:  # the file stores the patterns up to the highest one an order names
                 break
 
-            pat = self.patterns[p]
-
-            if len(pat.data) != self.n_channels:
-                raise NotImplementedError(f"Pattern {p} has {len(pat.data)} channels (the song has {self.n_channels}).")
-
-            if len(pat.data[0]) != MODSong.ROWS:
-                raise NotImplementedError(f"Cannot save MOD with {len(pat.data[0])} rows (expected 64).")
-
-            # FLT8 stores channels 0-3 of all rows, then channels 4-7.
-            cells = ([(r, c) for half in (0, 4) for r in range(MODSong.ROWS) for c in range(half, half + 4)] if flt8
-                     else [(r, c) for r in range(MODSong.ROWS) for c in range(self.n_channels)])
-            for r, c in cells:
-                note = pat.data[c][r]
-
-                try:
-                    effect = self._canonical_effect(note.effect)
-                    period = self._canonical_note(note.period)
-                    self._check_cell_instrument(note.instrument_idx)
-                except (ValueError, TypeError) as exc:
-                    raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
-                # A cell is 4 bytes: sample number split over the high nibbles of
-                # bytes 0 and 2, 12-bit period, effect command nibble and parameter.
-                efx_type = int(effect[0], 16) if effect else 0
-                efx_param = int(effect[1:], 16) if effect else 0
-                pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
-
-                note_raw = bytearray(4)
-                note_raw[0] = (note.instrument_idx & 0xF0) | ((pd & 0xF00) >> 8)
-                note_raw[1] = pd & 0xFF
-                note_raw[2] = ((note.instrument_idx & 0x0F) << 4) | efx_type
-                note_raw[3] = efx_param
-
-                data += note_raw
+            data += self._encode_pattern(p, flt8)
 
         # ----------------------------
         # Write the sample data
         # ----------------------------
 
         for smp in self.samples:
-            data += bytearray(smp.waveform)
+            data += smp.waveform
             if len(smp.waveform) % 2:
                 data += b'\x00'  # lengths are whole words
 
@@ -1208,6 +1208,50 @@ class MODSong(_ProTrackerSong):
 
         if verbose:
             print('done.')
+
+    def _encode_pattern(self, p: int, flt8: bool) -> bytearray:
+        """The stored bytes of pattern ``p``: 4 bytes per cell, row by row (FLT8: channels 0-3 of all
+        rows, then channels 4-7). Empty cells are four zero bytes; a loaded pattern whose grid is not
+        built has only its stored cells encoded."""
+        pat = self.patterns[p]
+        stored = pat._rows_of_cells()
+        if stored is None:
+            n_channels, n_rows = len(pat.data), len(pat.data[0])
+        else:
+            n_channels, n_rows = pat.n_channels, pat.n_rows
+        if n_channels != self.n_channels:
+            raise NotImplementedError(f"Pattern {p} has {n_channels} channels (the song has {self.n_channels}).")
+        if n_rows != MODSong.ROWS:
+            raise NotImplementedError(f"Cannot save MOD with {n_rows} rows (expected 64).")
+
+        if stored is not None:
+            cells = [(r, c, note) for r, row in enumerate(stored) for c, note in row]
+        else:
+            grid = pat.data
+            cells = [(r, c, grid[c][r]) for half in (0, 4) for r in range(MODSong.ROWS) for c in range(half, half + 4)] \
+                if flt8 else [(r, c, grid[c][r]) for r in range(MODSong.ROWS) for c in range(n_channels)]
+        out = bytearray(len(_EMPTY_CELL) * MODSong.ROWS * n_channels)   # every cell empty to begin with
+        for r, c, note in cells:
+            if _is_blank(note):
+                continue
+            at = (c // 4) * 1024 + r * 16 + (c % 4) * 4 if flt8 else (r * n_channels + c) * 4
+            out[at:at + 4] = self._encode_cell(note, p, r, c)
+        return out
+
+    def _encode_cell(self, note: Note, p: int, r: int, c: int) -> bytes:
+        """The 4 bytes of a cell: sample number split over the high nibbles of bytes 0 and 2, 12-bit
+        period, effect command nibble and parameter."""
+        try:
+            effect = self._canonical_effect(note.effect)
+            period = self._canonical_note(note.period)
+            self._check_cell_instrument(note.instrument_idx)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
+        efx_type = int(effect[0], 16) if effect else 0
+        efx_param = int(effect[1:], 16) if effect else 0
+        pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
+        return bytes(((note.instrument_idx & 0xF0) | ((pd & 0xF00) >> 8), pd & 0xFF,
+                      ((note.instrument_idx & 0x0F) << 4) | efx_type, efx_param))
 
     def get_sample_pcm_i8(self, sample_idx: int) -> bytes:
         """Return raw signed 8-bit PCM bytes for one MOD sample slot."""
@@ -1299,9 +1343,8 @@ class MODSong(_ProTrackerSong):
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
-            data = pat.data
-            for channel in range(pat.n_channels):
-                effect = data[channel][row].effect
+            for channel, cell in row_cells(pat, row):
+                effect = cell.effect
                 if not effect:
                     continue
                 parsed = parsed_effects.get(effect, _UNPARSED)
@@ -1338,21 +1381,20 @@ class MODSong(_ProTrackerSong):
             return False
         for pat in self.patterns:
             breaks = 0
-            for column in pat.data:
-                for note in column:
-                    period = note.period
-                    if period and not (period[-1] in '456' and len(period) == 3):
-                        return False  # outside ProTracker's three octaves (C-4 to B-6 here)
-                    effect = note.effect
-                    if len(effect) != 3:
-                        continue
-                    command, param = effect[0], int(effect[1:], 16)
-                    if command in '789' or (command == 'E' and param > 1) or (command == 'F' and param > 0x1F):
+            for note in pattern_notes(pat):
+                period = note.period
+                if period and not (period[-1] in '456' and len(period) == 3):
+                    return False  # outside ProTracker's three octaves (C-4 to B-6 here)
+                effect = note.effect
+                if len(effect) != 3:
+                    continue
+                command, param = effect[0], int(effect[1:], 16)
+                if command in '789' or (command == 'E' and param > 1) or (command == 'F' and param > 0x1F):
+                    return False
+                if command == 'D':
+                    breaks += 1
+                    if breaks > 1:
                         return False
-                    if command == 'D':
-                        breaks += 1
-                        if breaks > 1:
-                            return False
         return True
 
     def _uses_vblank_timing(self) -> bool:
@@ -1374,8 +1416,8 @@ class MODSong(_ProTrackerSong):
         for pat in self.patterns:
             for row in range(pat.n_rows):
                 speed_on_row = tempo_on_row = False
-                for column in pat.data:
-                    effect = column[row].effect
+                for _, cell in row_cells(pat, row):
+                    effect = cell.effect
                     parsed = self._timing_effect(effect) if effect else None
                     if parsed and parsed[0] == 'F':
                         if parsed[1] < 0x20:

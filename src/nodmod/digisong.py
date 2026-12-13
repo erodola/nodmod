@@ -23,7 +23,7 @@ from typing import Any
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from .song import _cut_sample_text, _frames_to_load
-from .playback import TimingSetup
+from .playback import TimingSetup, cell_columns, is_blank, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['DIGISong']
@@ -51,6 +51,11 @@ def digi_header_problem(data: bytes) -> str | None:
 
 def _cell_key(note: Note) -> tuple:
     return note.period, note.instrument_idx, note.effect
+
+
+def _grid_keys(pat: Pattern) -> list[list[tuple]]:
+    """Every cell's key, by channel then row (from the stored cells while the grid is not built)."""
+    return [[_cell_key(c) for c in col] for col in cell_columns(pat, Note())]
 
 
 class DIGISong(_ProTrackerSong):
@@ -106,8 +111,8 @@ class DIGISong(_ProTrackerSong):
     def _stored_patterns(self) -> list[Pattern]:
         """The patterns to store: all but trailing placeholders still blank (see _ScreamTrackerSong._stored_pattern_count)."""
         count = len(self.patterns)
-        while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
-                cell.is_empty() for column in self.patterns[count - 1].data for cell in column):
+        while count and getattr(self.patterns[count - 1], '_unstored', False) and \
+                is_blank(self.patterns[count - 1]):
             count -= 1
         return self.patterns[:count]
 
@@ -125,9 +130,8 @@ class DIGISong(_ProTrackerSong):
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
-            data = pat.data
-            for channel in range(pat.n_channels):
-                effect = data[channel][row].effect
+            for channel, cell in row_cells(pat, row):
+                effect = cell.effect
                 if not effect:
                     continue
                 parsed: Any = parsed_effects.get(effect, False)   # False: not parsed yet
@@ -191,16 +195,15 @@ class DIGISong(_ProTrackerSong):
             pos += size
             if len(chunk) < size:
                 cut = True
-            pat = Pattern(n_rows=_ROWS, n_channels=n_channels)
-            self._decode_pattern(pat, chunk)
-            pat._digi_raw = bytes(chunk), self._pack_raw, [[_cell_key(c) for c in col] for col in pat.data]
+            pat = self._decode_pattern(n_channels, chunk)
+            pat._digi_raw = bytes(chunk), self._pack_raw, _grid_keys(pat)
             self.patterns.append(pat)
         if cut:
             self.load_warnings.append("The file ends inside the patterns; the rest of them is empty.")
 
         seq = list(self._order_raw[:last_order + 1])
         while len(self.patterns) <= max(seq, default=-1):
-            placeholder = Pattern(n_rows=_ROWS, n_channels=n_channels)
+            placeholder = Pattern._from_cells(_ROWS, n_channels, Note, {})
             placeholder._unstored = True
             self.patterns.append(placeholder)
         self.pattern_seq = seq
@@ -238,8 +241,8 @@ class DIGISong(_ProTrackerSong):
         if verbose:
             print('done.')
 
-    def _decode_pattern(self, pat: Pattern, chunk: bytes) -> None:
-        n_ch = pat.n_channels
+    def _decode_pattern(self, n_ch: int, chunk: bytes) -> Pattern:
+        cells: dict[int, dict[int, Note]] = {}
         if self.pack_patterns:
             mask = chunk[:64].ljust(64, b'\x00')
             pos = 64
@@ -250,7 +253,7 @@ class DIGISong(_ProTrackerSong):
                         cell = chunk[pos:pos + 4]
                         pos += 4
                         if len(cell) == 4:
-                            pat.data[ch][row] = MODSong._decode_cell(cell)
+                            cells.setdefault(ch, {})[row] = MODSong._decode_cell(cell)
                     bit >>= 1
         else:
             for ch in range(n_ch):
@@ -258,7 +261,9 @@ class DIGISong(_ProTrackerSong):
                     at = 4 * (ch * _ROWS + row)
                     cell = chunk[at:at + 4]
                     if len(cell) == 4:
-                        pat.data[ch][row] = MODSong._decode_cell(cell)
+                        cells.setdefault(ch, {})[row] = MODSong._decode_cell(cell)
+        # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+        return Pattern._from_cells(_ROWS, n_ch, Note, cells)
 
     # Saving --------------------------------------------------------------------
 
@@ -282,7 +287,7 @@ class DIGISong(_ProTrackerSong):
                              f"DigiBooster patterns are 64 x {n_ch}.")
         raw = getattr(pat, '_digi_raw', None)
         if raw is not None and bool(raw[1]) == self.pack_patterns and \
-                raw[2] == [[_cell_key(c) for c in col] for col in pat.data]:
+                raw[2] == _grid_keys(pat):
             chunk = raw[0]   # unchanged: the stored bytes (periods and empty packed cells as written)
         elif self.pack_patterns:
             mask = bytearray(64)

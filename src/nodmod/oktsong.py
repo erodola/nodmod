@@ -29,7 +29,7 @@ import struct
 from typing import Any
 
 from .modsong import _ProTrackerSong, _encode_name
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_SKIP, TimingSetup, cell_columns, is_blank, row_cells
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import Song
@@ -285,8 +285,8 @@ class OKTSong(_ProTrackerSong):
 
     def _stored_patterns(self) -> list[Pattern]:
         count = len(self.patterns)
-        while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
-                cell.is_empty() for column in self.patterns[count - 1].data for cell in column):
+        while count and getattr(self.patterns[count - 1], '_unstored', False) and \
+                is_blank(self.patterns[count - 1]):
             count -= 1
         return self.patterns[:count]
 
@@ -333,9 +333,8 @@ class OKTSong(_ProTrackerSong):
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
-            data = pat.data
-            for channel in range(pat.n_channels):
-                effect = data[channel][row].effect
+            for channel, cell in row_cells(pat, row):
+                effect = cell.effect
                 if len(effect) != 3:
                     continue
                 if effect[0] == 'S':
@@ -408,26 +407,28 @@ class OKTSong(_ProTrackerSong):
         self.patterns = []
         for body in chunks.get(b'PBOD', [])[:256]:
             if len(body) < 2:
-                pat = Pattern(64, n_channels)
+                pat = Pattern._from_cells(64, n_channels, Note, {})
                 pat._okt_raw = None
             else:
                 n_rows = min(max(struct.unpack_from('>H', body)[0], 1), _MAX_ROWS)
-                pat = Pattern(n_rows, n_channels)
                 cells = body[2:2 + 4 * n_rows * n_channels].ljust(4 * n_rows * n_channels, b'\x00')
-                pat._okt_raw = (bytes(body[:2]), cells)
+                notes: dict[int, dict[int, Note]] = {}
                 for row in range(n_rows):
                     for ch in range(n_channels):
                         at = 4 * (row * n_channels + ch)
                         period, sample, effect = _decode_cell(cells[at:at + 4])
                         if period or effect:
-                            pat.data[ch][row] = Note(sample, period, effect)
+                            notes.setdefault(ch, {})[row] = Note(sample, period, effect)
+                # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+                pat = Pattern._from_cells(n_rows, n_channels, Note, notes)
+                pat._okt_raw = (bytes(body[:2]), cells)
             self.patterns.append(pat)
         while len(self.patterns) <= max(seq, default=-1):
-            placeholder = Pattern(64, n_channels)
+            placeholder = Pattern._from_cells(64, n_channels, Note, {})
             placeholder._unstored = True
             self.patterns.append(placeholder)
         if not self.patterns:
-            self.patterns.append(Pattern(64, n_channels))
+            self.patterns.append(Pattern._from_cells(64, n_channels, Note, {}))
         self.pattern_seq = seq
 
         samp = chunks.get(b'SAMP', [b''])[0]
@@ -521,9 +522,10 @@ class OKTSong(_ProTrackerSong):
         if raw is not None and struct.unpack('>H', raw[0])[0] != pat.n_rows:
             raw = None
         out = bytearray(raw[0] if raw is not None else struct.pack('>H', pat.n_rows))
+        data = cell_columns(pat, Note())     # (the grid is not built)
         for row in range(pat.n_rows):
             for ch in range(n_ch):
-                note = pat.data[ch][row]
+                note = data[ch][row]
                 if raw is not None:
                     at = 4 * (row * n_ch + ch)
                     stored = raw[1][at:at + 4]

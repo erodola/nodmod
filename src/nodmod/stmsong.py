@@ -24,7 +24,7 @@ import copy
 import struct
 from typing import cast
 
-from .playback import ORDER_END, TimingSetup, st2_tempo
+from .playback import ORDER_END, TimingSetup, cell_columns, row_cells, st2_tempo
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song
@@ -248,8 +248,8 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
             free = [[True] * pat.n_channels for _ in range(pat.n_rows)]
             break_pos, break_row = None, 63
             for row in range(pat.n_rows):
-                for ch in range(pat.n_channels):
-                    effect = pat.data[ch][row].effect
+                for ch, cell in row_cells(pat, row):
+                    effect = cell.effect
                     if len(effect) != 3:
                         continue
                     letter, param = effect[0], int(effect[1:], 16)
@@ -397,9 +397,10 @@ class STMSong(_ScreamTracker2Song):
 
         self.patterns = []
         for p_idx in range(n_patterns):
-            pat = self._new_pattern()
-            pos = self._read_pattern(data, pos, pat, p_idx)
-            self.patterns.append(pat)
+            cells: dict[int, dict[int, S3MNote]] = {}
+            pos = self._read_pattern(data, pos, cells, p_idx)
+            # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+            self.patterns.append(Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, cells))
         while len(self.patterns) <= max(seq, default=-1):
             placeholder = self._new_pattern()
             placeholder._unstored = True
@@ -412,8 +413,9 @@ class STMSong(_ScreamTracker2Song):
         if verbose:
             print('done.')
 
-    def _read_pattern(self, data: bytes, pos: int, pat: Pattern, p_idx: int) -> int:
-        """Read one pattern (64 rows of 4 cells) starting at ``pos``; return the position after it."""
+    def _read_pattern(self, data: bytes, pos: int, cells: dict[int, dict[int, S3MNote]], p_idx: int) -> int:
+        """Read one pattern (64 rows of 4 cells) starting at ``pos`` into ``cells`` (by channel, then row);
+        return the position after it."""
         end = len(data)
         for row in range(64):
             for ch in range(4):
@@ -422,9 +424,9 @@ class STMSong(_ScreamTracker2Song):
                     return pos
                 note = data[pos]
                 pos += 1
-                cell = pat.data[ch][row]
                 if note == 0xFC:
                     continue                     # one byte: an empty cell
+                cell = cells.setdefault(ch, {})[row] = S3MNote()
                 if note == 0xFD:
                     cell.period = 'off'          # one byte: a note cut
                     continue
@@ -548,7 +550,7 @@ class STMSong(_ScreamTracker2Song):
             if pat.n_rows != 64 or pat.n_channels != 4:
                 raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; "
                                  "STM patterns are 64 x 4.")
-            cells = cast('list[list[S3MNote]]', pat.data)   # STM cells
+            cells = cast('list[list[S3MNote]]', cell_columns(pat, S3MNote()))   # STM cells (the grid is not built)
             for row in range(64):
                 for ch in range(4):
                     out += self._encode_cell(cells[ch][row], p_idx, row, ch)
