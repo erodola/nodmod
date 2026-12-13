@@ -633,7 +633,10 @@ class PTMSong(_ScreamTrackerSong):
         unchanged = raw is not None and getattr(smp, '_ptm_fields', None) == self._sample_fields(smp)
         has_data = smp.length > 0
         pending = smp.__dict__.get('_pending')          # loaded data not decoded yet: unchanged
-        wide = pending[1][1] if pending is not None else getattr(smp.waveform, 'typecode', 'b') == 'h'
+        if pending is not None and pending[0] is _decode_sample:
+            wide = pending[1][1]
+        else:                                           # (data pending from another decoder is decoded, #255)
+            wide = getattr(smp.waveform, 'typecode', 'b') == 'h'
         if has_data and smp.is_16bit != wide:
             raise ValueError(f"Sample {idx}: is_16bit does not match its waveform's sample width.")
         if unchanged and has_data and self._data_unchanged(smp):
@@ -682,7 +685,7 @@ class PTMSong(_ScreamTrackerSong):
         if body is None or getattr(smp, '_ptm_cut', True):     # (unknown in songs pickled before 1.2.2)
             return False
         pending = smp.__dict__.get('_pending')
-        if pending is not None:
+        if pending is not None and pending[0] is _decode_sample:
             return pending[1][0] is body
         return smp.waveform.tobytes() == _decode_pcm(body, bool(smp._ptm_header[0] & _SMP_16BIT)).tobytes()
 

@@ -655,6 +655,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Encode XM sample data: each value stored as the difference from the previous one, wrapping
         around (8 bits, or 16 bits little-endian)."""
         # The differences as 64-bit integers; the low byte(s) of each are the stored value.
+        if iter(values) is values:                 # an iterator: read once, it is read twice below (#255)
+            values = list(values)
         deltas = array.array('q', map(operator.sub, values, itertools.chain((0,), values)))
         if sys.byteorder == 'big':
             deltas.byteswap()  # so each value's low bytes come first
