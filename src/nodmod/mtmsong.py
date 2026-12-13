@@ -30,12 +30,13 @@ import copy
 import functools
 import struct
 import sys
+from typing import Any
 
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong
 from .playback import TimingSetup
 from .song import Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
-from .types import Note, Pattern, Sample
+from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['MTMSong']
 
@@ -148,7 +149,7 @@ class MTMSong(_ProTrackerSong):
     _MAX_PATTERNS = MAX_PATTERNS
     _DEFAULT_PANNING = (0x04, 0x0C)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty 4-channel MultiTracker module with one pattern."""
         super().__init__()
         self.version = 0x10
@@ -176,7 +177,7 @@ class MTMSong(_ProTrackerSong):
 
     # Notes ---------------------------------------------------------------------
 
-    def _canonical_note(self, period: str) -> str:
+    def _canonical_note(self, period: object) -> str:
         note = super()._canonical_note(period)
         if note and not _FIRST_NOTE <= _note_index(note) <= _LAST_NOTE:
             raise ValueError(f"Invalid MTM note {period!r}: expected a note from C#3 to D#8, or '' for none.")
@@ -383,10 +384,16 @@ class MTMSong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
-        """Load a MultiTracker module."""
+    def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str | None = ""):
+        """Load a MultiTracker module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object for ``metadata_from_filename`` and messages
+        (default: its ``name``; with neither, the metadata stays as loaded).
+        """
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = mtm_header_problem(data)
         if problem:
@@ -475,8 +482,8 @@ class MTMSong(_ProTrackerSong):
                 self._extra_samples.append((extra_headers[idx - self.SAMPLES], raw))
             elif length:
                 self.samples[idx].waveform = _decode_pcm(raw, wide)
-        if metadata_from_filename:
-            self.artist, self.songname = Song.artist_songname_from_filename(fname)
+        if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
+            self.artist, self.songname = named
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -580,7 +587,7 @@ class MTMSong(_ProTrackerSong):
         width = 2 if wide else 1
         frames = length // width
         loop = getattr(smp, '_mtm_loop', None)
-        stored = getattr(smp, '_mtm_length', None)
+        stored: Any = getattr(smp, '_mtm_length', None)   # the length as loaded
         unchanged = (stored is not None and (stored & ~1 if wide else stored) == length
                      and bool(getattr(smp, '_mtm_attribute', 0) & 0x01) == wide)
         if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and unchanged:
@@ -597,14 +604,16 @@ class MTMSong(_ProTrackerSong):
         return (_encode_name(smp.name, 22)
                 + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, max(0, min(64, smp.volume)), attribute))
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a MultiTracker module.
 
         Each distinct track is stored once. Samples of 2 bytes or less are saved
         empty (players read no data for them).
+
+        ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         n_channels = self.n_channels
@@ -668,7 +677,6 @@ class MTMSong(_ProTrackerSong):
                            len(message), n_headers, self._attribute, rows_byte, n_channels)
         out += bytes(p & 0xFF for p in self.channel_panning[:32])
         out += sample_headers + orders + tracks + tables + message + sample_data
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')

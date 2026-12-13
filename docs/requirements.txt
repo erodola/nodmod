@@ -1,0 +1,7 @@
+# Documentation build (Python 3.11 or later), tested with these versions:
+#   pip install -r docs/requirements.txt -e .
+#   sphinx-build -W --keep-going -b html docs docs/_build/html
+sphinx==9.1.1
+furo==2025.12.19
+myst-parser==5.2.0
+docutils==0.22.4

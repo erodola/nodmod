@@ -7,10 +7,12 @@ import os
 import struct
 from dataclasses import dataclass
 
+from . import _module_io
+from .types import FileSource
 from . import _ssb
 from . import soundtracker as _stk
 
-__all__ = ['ProbeResult', 'detect_format', 'probe_file']
+__all__ = ['ProbeResult', 'detect_format', 'detect_format_from_bytes', 'probe_bytes', 'probe_file']
 
 # Tags (bytes 1080-1083) with a fixed channel count. Others name the count:
 # xCHN (1-9 channels), xxCH / xxCN (10-32), TDZx (1-9).
@@ -36,7 +38,11 @@ def mod_tag_channels(tag: str) -> int | None:
 
 @dataclass(frozen=True)
 class ProbeResult:
-    """Structured result returned by :func:`probe_file`."""
+    """Structured result returned by :func:`probe_file` and :func:`probe_bytes`.
+
+    ``path`` is the probed path, or for a file object or bytes the file name
+    they go by (the ``filename`` hint, else a file object's ``name``; '' if none).
+    """
 
     path: str
     detected_format: str | None
@@ -202,11 +208,30 @@ def _sfx_signature(data: bytes) -> bool:
     return (data[60:64] == b'SONG' or data[124:128] == b'SO31') and sfx_header_problem(data) is None
 
 
-def detect_format(path: str) -> str | None:
-    """Detect likely tracker format from lightweight file signatures."""
-    with open(path, 'rb') as handle:
-        data = handle.read()
-    return _detect_format_from_data(path, data)
+def detect_format(path: FileSource, *, filename: str | None = "") -> str | None:
+    """Detect likely tracker format from lightweight file signatures.
+
+    :param path: A path, or a readable binary file object (read from its current
+        position; a seekable one is put back where it was).
+    :param filename: For a file object, the file name to go by (default: the
+        object's ``name``, if it has one), for modules recognized by their
+        extension only. Ignored for paths.
+    :return: The format's name (``'mod'``, ``'xm'``...), or None.
+    """
+    data = _module_io.peek(path)
+    return _detect_format_from_data(_detection_name(path, filename), data)
+
+
+def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> str | None:
+    """:func:`detect_format` for a module held in memory (``filename``: optional, as there)."""
+    return _detect_format_from_data(_module_io.name_hint(filename), _module_io.as_payload(data))
+
+
+def _detection_name(source, filename: str | None) -> str:
+    """The file name detection goes by: a path's, or a file object's (see :func:`detect_format`)."""
+    if _module_io.is_reader(source):
+        return _module_io.stream_name(source, filename)
+    return os.fsdecode(source) if isinstance(source, (str, bytes, os.PathLike)) else ''
 
 
 def _probe_mod(path: str, data: bytes) -> ProbeResult:
@@ -343,7 +368,7 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
             fmt = '<' + 'H' * instrument_count
             instrument_ptrs = struct.unpack_from(fmt, data, instrument_ptr_offset)
         else:
-            instrument_ptrs = []
+            instrument_ptrs = ()
 
         for inst_idx, para in enumerate(instrument_ptrs, start=1):
             inst_offset = para << 4
@@ -561,7 +586,7 @@ def _probe_669(path: str, data: bytes) -> ProbeResult:
     problem = _c669_header_problem(data)
     if problem:
         return ProbeResult(path, '669', False, None, (), (f"Not a 669 module: {problem}.",), {})
-    metadata = {
+    metadata: dict[str, object] = {
         'tracker': 'UNIS 669' if data[:2] == b'JN' else 'Composer 669',
         'n_samples': data[110],
         'n_patterns': data[111],
@@ -591,7 +616,8 @@ def _probe_okt(path: str, data: bytes) -> ProbeResult:
     if problem:
         return ProbeResult(path, 'okt', False, None, (), (f"Not an Oktalyzer module: {problem}.",), {})
     split = okt_channel_split(data)
-    metadata = {'n_channels': 4 + sum(1 for c in split if c), 'channel_split': list(split)}
+    assert split is not None              # okt_header_problem checked it
+    metadata: dict[str, object] = {'n_channels': 4 + sum(1 for c in split if c), 'channel_split': list(split)}
     return ProbeResult(path, 'okt', True, 'OKTSong', (), (), metadata)
 
 
@@ -601,9 +627,10 @@ def _probe_sfx(path: str, data: bytes) -> ProbeResult:
     if problem:
         return ProbeResult(path, 'sfx', False, None, (), (f"Not a SoundFX module: {problem}.",), {})
     n_samples = _variant(data)
+    assert n_samples is not None          # sfx_header_problem checked it
     orders_at = _HEADER_AT[n_samples] + _HEADER_SIZE + _SAMPLE_HEADER_SIZE * n_samples
     n_orders = data[orders_at]
-    metadata = {
+    metadata: dict[str, object] = {
         'n_samples': n_samples,
         'n_channels': 4,
         'n_orders': n_orders,
@@ -701,7 +728,7 @@ def _probe_dbm(path: str, data: bytes) -> ProbeResult:
     problem = dbm_header_problem(data)
     if problem:
         return ProbeResult(path, 'dbm', False, None, (), (f"Not a DigiBooster Pro module: {problem}.",), {})
-    chunks = {}
+    chunks: dict[bytes, bytes] = {}
     for tag, _, payload in _read_chunks(data)[0]:
         chunks.setdefault(tag, payload)
     n_instruments, n_samples, n_songs, n_patterns, n_channels = struct.unpack_from('>5H', chunks[b'INFO'])
@@ -786,17 +813,39 @@ def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'mtm', True, 'MTMSong', (), (), metadata)
 
 
-def probe_file(path: str) -> ProbeResult:
-    """Probe module format, support, and lightweight metadata without full song loading."""
+def probe_file(path: FileSource, *, filename: str | None = "") -> ProbeResult:
+    """Probe module format, support, and lightweight metadata without full song loading.
+
+    :param path: A path, or a readable binary file object (read from its current
+        position; a seekable one is put back where it was).
+    :param filename: For a file object, the file name to go by (default: the
+        object's ``name``, if it has one), for modules recognized by their
+        extension only; it is also the result's ``path``. Ignored for paths.
+    :return: A :class:`ProbeResult`. Its ``path`` is the path as given
+        (``os.fspath``), or for a file object the name above ('' if none).
+    """
+    if _module_io.is_reader(path):
+        data = _module_io.peek(path)
+        name = _module_io.stream_name(path, filename)
+        return _probe_data(name, data, name)
     resolved = os.fspath(path)
     with open(resolved, 'rb') as handle:
         data = handle.read()
-    return _probe_data(resolved, data)
+    return _probe_data(resolved, data, os.fsdecode(resolved))
 
 
-def _probe_data(resolved: str, data: bytes) -> ProbeResult:
-    """probe_file for bytes already read (load_song reads the file once)."""
-    detected = _detect_format_from_data(resolved, data)
+def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> ProbeResult:
+    """:func:`probe_file` for a module held in memory (``filename``: optional, as there; ``path`` is it, or '')."""
+    name = _module_io.name_hint(filename)
+    return _probe_data(name, _module_io.as_payload(data), name)
+
+
+def _probe_data(resolved, data: bytes, name: str | None = None) -> ProbeResult:
+    """probe_file for bytes already read (load_song reads the file once).
+
+    ``resolved`` is the result's ``path``; ``name`` the file name detection goes by (default: ``resolved``).
+    """
+    detected = _detect_format_from_data(resolved if name is None else name, data)
     if detected == 'mod':
         return _probe_mod(resolved, data)
     if detected == 'xm':

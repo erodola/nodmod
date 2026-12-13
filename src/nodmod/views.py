@@ -20,7 +20,7 @@ __all__ = [
 class CellView:
     """Read-only snapshot of one note cell in sequence context."""
 
-    sequence_idx: int
+    sequence_idx: int | None   # None for a played row after the end marker (reachable_only=True)
     pattern_idx: int
     row: int
     channel: int
@@ -60,7 +60,7 @@ class PlaybackRowView:
     start_sec: float
     end_sec: float
     speed: int
-    tempo: int
+    tempo: float               # fractional in some formats (e.g. MPTM, AMS, SoundFX)
     cells: tuple[CellView, ...] = ()
 
 
@@ -123,7 +123,7 @@ class SongView:
     n_patterns: int
     n_channels: int
     default_speed: int = 6
-    default_tempo: int = 125
+    default_tempo: float = 125   # fractional in some formats (e.g. SoundFX, Soundtracker Pro II)
     restart_position: int | None = None
     tracker: str = ''
     n_samples: int = 0

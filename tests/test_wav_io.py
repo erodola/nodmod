@@ -255,3 +255,172 @@ def test_rf64_audio_stops_at_its_ds64_size(tmp_path: Path) -> None:
     ref = MODSong()
     ref.load_sample(str(tmp_path / "clean.wav"))
     assert list(mod.get_sample(1).waveform) == list(ref.get_sample(1).waveform)
+
+
+# Streams (#226) ----------------------------------------------------------------------------------------------------
+
+import gzip  # noqa: E402
+import os  # noqa: E402
+import zipfile  # noqa: E402
+
+import nodmod  # noqa: E402
+from nodmod import _wav  # noqa: E402
+
+_ONE_SAMPLE_ARG = {"MODSong", "MTMSong", "DIGISong", "OKTSong", "SFXSong", "STPSong", "S3MSong", "STMSong", "STXSong",
+                   "Composer669Song", "FARSong", "PTMSong", "ULTSong", "ITSong", "MPTMSong", "DBMSong"}
+_ALL_FORMATS = sorted(n for n in nodmod.__all__ if n.endswith("Song") and n != "Song")
+
+
+def _load_sample(song, source) -> None:
+    """Every format's load_sample: (fname, ...) or, with instruments, (instrument, fname)."""
+    if type(song).__name__ in _ONE_SAMPLE_ARG:
+        song.load_sample(source)
+    else:
+        song.load_sample(song.new_instrument(), source)
+
+
+class _UnseekableFile(io.BytesIO):
+    def seekable(self) -> bool:
+        return False
+
+
+class _UnseekableRaw(io.RawIOBase):
+    """A pipe or an HTTP body: readable, cannot seek."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return False
+
+    def readinto(self, b) -> int:
+        return self._data.readinto(b)
+
+
+def test_every_format_has_load_sample() -> None:
+    assert len(_ALL_FORMATS) == 20 and all(hasattr(getattr(nodmod, n), "load_sample") for n in _ALL_FORMATS)
+
+
+@pytest.mark.parametrize("cls_name", _ALL_FORMATS)
+def test_load_sample_from_a_non_seekable_zip_member(cls_name: str, tmp_path: Path) -> None:
+    """A ZIP member read from a file that cannot seek has ``seek`` but cannot: it is read from where it is."""
+    wav = _wav_bytes(2, 1, rate=8363)
+    (tmp_path / "kick.wav").write_bytes(wav)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("kick.wav", wav)
+    cls = getattr(nodmod, cls_name)
+    by_path, by_member = cls(), cls()
+    _load_sample(by_path, tmp_path / "kick.wav")
+    with zipfile.ZipFile(_UnseekableFile(buffer.getvalue())) as zf, zf.open("kick.wav") as member:
+        assert hasattr(member, "seek") and not member.seekable()
+        _load_sample(by_member, member)
+    assert by_member.diff(by_path) == []
+
+
+def test_wav_streams_that_say_they_can_seek_but_cannot() -> None:
+    """``gzip.GzipFile`` says it can seek even over a pipe; one that fails to seek is read from where it is."""
+    wav = _wav_bytes(2, 1, rate=8363)
+    expected = _wav.read_wav(io.BytesIO(wav))
+    stream = gzip.GzipFile(fileobj=_UnseekableRaw(gzip.compress(wav)), mode="rb")
+    assert stream.seekable()
+    assert _wav.read_wav(stream) == expected
+
+    class FailingSeek(io.BytesIO):
+        def seek(self, *args):
+            raise io.UnsupportedOperation("seek")
+
+    assert _wav.read_wav(FailingSeek(wav)) == expected        # read from where it is: its start
+
+
+def test_wav_text_streams_are_refused() -> None:
+    xm = XMSong()
+    for load in (MODSong().load_sample, lambda f: xm.load_sample(xm.new_instrument(), f)):
+        with pytest.raises(TypeError, match="binary mode, 'rb'"):
+            load(io.StringIO("RIFF\x00\x00\x00\x00WAVE"))
+    mod = MODSong()
+    mod.load_sample(io.BytesIO(_wav_bytes()))
+    with pytest.raises(TypeError, match="binary mode, 'wb'"):
+        mod.save_sample(1, io.StringIO())
+
+
+def test_wav_text_files_are_refused_before_decoding(tmp_path: Path) -> None:
+    path = tmp_path / "kick.wav"
+    path.write_bytes(_wav_bytes(2, 1))
+    assert max(path.read_bytes()) >= 0x80                      # text mode would fail decoding these
+    with open(path, encoding="utf-8") as handle, pytest.raises(TypeError, match="binary mode"):
+        MODSong().load_sample(handle)
+    mod = MODSong()
+    mod.load_sample(path)
+    with open(tmp_path / "out.wav", "w", encoding="utf-8") as out, pytest.raises(TypeError, match="binary mode"):
+        mod.save_sample(1, out)
+
+
+def test_wav_bytes_paths_and_file_descriptors(tmp_path: Path) -> None:
+    path = tmp_path / "kick.wav"
+    path.write_bytes(_wav_bytes(2, 1))
+    mod = MODSong()
+    mod.load_sample(os.fsencode(str(path)))
+    out = tmp_path / "out.wav"
+    mod.save_sample(1, os.fsencode(str(out)))                  # wave.open() took the bytes for a file object
+    buffer = io.BytesIO()
+    mod.save_sample(1, buffer)
+    assert out.read_bytes() == buffer.getvalue()
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        with pytest.raises(TypeError, match="PathLike"):
+            mod.load_sample(fd)
+        with pytest.raises(TypeError, match="PathLike"):
+            mod.save_sample(1, fd)
+        os.fstat(fd)                                           # still open
+    finally:
+        os.close(fd)
+
+
+def test_save_sample_to_a_non_seekable_zip_member(tmp_path: Path) -> None:
+    mod = MODSong()
+    mod.load_sample(io.BytesIO(_wav_bytes()))
+    buffer = io.BytesIO()
+    mod.save_sample(1, buffer)
+    archive = tmp_path / "out.zip"
+    with zipfile.ZipFile(archive, "w") as zf, zf.open("s.wav", "w") as member:
+        assert not member.seekable()
+        mod.save_sample(1, member)
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.read("s.wav") == buffer.getvalue()
+
+
+def test_save_sample_to_minimal_and_partial_writers() -> None:
+    """A writer with write() only (wave also called flush()), and a raw stream taking part of each write
+    (wave dropped the rest), get the whole file, as modules do."""
+    class WriteOnly:
+        def __init__(self) -> None:
+            self.parts: list[bytes] = []
+
+        def write(self, data) -> int:
+            self.parts.append(bytes(data))
+            return len(data)
+
+    class Trickle(io.RawIOBase):
+        def __init__(self) -> None:
+            self.chunks: list[bytes] = []
+
+        def writable(self) -> bool:
+            return True
+
+        def write(self, b) -> int:
+            self.chunks.append(bytes(b[:100]))
+            return min(len(b), 100)
+
+    mod = MODSong()
+    mod.load_sample(io.BytesIO(_wav_bytes(frames=600)))
+    buffer = io.BytesIO()
+    mod.save_sample(1, buffer)
+    assert len(buffer.getvalue()) > 200
+    write_only, trickle = WriteOnly(), Trickle()
+    mod.save_sample(1, write_only)
+    mod.save_sample(1, trickle)
+    assert b"".join(write_only.parts) == b"".join(trickle.chunks) == buffer.getvalue()

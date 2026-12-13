@@ -29,6 +29,7 @@ from __future__ import annotations
 import array
 import copy
 import struct
+from typing import cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -36,7 +37,7 @@ from .playback import ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _encode_latin1
-from .types import Pattern, S3MNote, S3MSample
+from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['Composer669Song']
 
@@ -163,7 +164,7 @@ class Composer669Song(_ScreamTrackerSong):
     _INITIAL_TEMPO_MIN = _TEMPO
     _VOLUMES = _669Volumes
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty Composer 669 module: 8 channels and one pattern at speed 4."""
         self.__dict__['message'] = ''
         super().__init__()
@@ -304,7 +305,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     # Cells ---------------------------------------------------------------------
 
-    def _canonical_note(self, period: str) -> str:
+    def _canonical_note(self, period: object) -> str:
         text = super()._canonical_note(period)
         if text and _note_index(text) > 63:
             raise ValueError(f"Invalid 669 note {period!r}: expected a note from C-3 to D#8, or '' for none.")
@@ -476,7 +477,7 @@ class Composer669Song(_ScreamTrackerSong):
         self._fix_sample(self.get_sample(idx))
         return idx
 
-    def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
+    def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
         """Load a WAV file into a sample slot, resampled to 8363 Hz and reduced to 8 bits."""
         idx = super().load_sample(fname, sample_idx, name)
         self._fix_sample(self.get_sample(idx))
@@ -534,7 +535,7 @@ class Composer669Song(_ScreamTrackerSong):
         rows: list[list[tuple[int, str, int]]] = [[] for _ in range(pat.n_rows)]
         taken = [[False] * pat.n_channels for _ in range(pat.n_rows)]
         has_speed = [False] * pat.n_rows
-        held = [None] * pat.n_channels        # the effect carried to the next rows (G only)
+        held: list[tuple[int, int] | None] = [None] * pat.n_channels   # the effect carried to the next rows (G only)
         for row in range(pat.n_rows):
             for ch in range(pat.n_channels):
                 cell = pat.data[ch][row]
@@ -544,8 +545,8 @@ class Composer669Song(_ScreamTrackerSong):
                 if len(effect) == 3 and effect[0] in _EFFECT_LETTERS:
                     command, param = _EFFECT_LETTERS.index(effect[0]), int(effect[2], 16)
                     held[ch] = None
-                elif held[ch] is not None:
-                    command, param = held[ch]
+                elif (carried := held[ch]) is not None:
+                    command, param = carried
                 else:
                     continue
                 if command >= 8:
@@ -616,11 +617,15 @@ class Composer669Song(_ScreamTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load a Composer 669 or UNIS 669 module."""
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
+        """Load a Composer 669 or UNIS 669 module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = c669_header_problem(data)
         if problem:
@@ -745,10 +750,11 @@ class Composer669Song(_ScreamTrackerSong):
             raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; "
                              "669 patterns are 64 x 8.")
         raw = getattr(pat, '_c669_raw', None)
+        data = cast('list[list[S3MNote]]', pat.data)   # 669 cells
         out = bytearray()
         for row in range(64):
             for ch in range(8):
-                cell = pat.data[ch][row]
+                cell = data[ch][row]
                 if raw is not None:
                     at = (row * 8 + ch) * 3
                     stored = raw[at:at + 3]
@@ -776,17 +782,17 @@ class Composer669Song(_ScreamTrackerSong):
                 loop = _NO_LOOP
         return name_raw + struct.pack('<3I', length, *loop)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a 669 module (the signature, message and unused table entries are kept).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         orders = self._orders_for_save()
@@ -832,7 +838,6 @@ class Composer669Song(_ScreamTrackerSong):
         for smp in self.samples[:n_samples]:
             out += bytes(b ^ 0x80 for b in bytes(array.array('b', smp.waveform)))
 
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')

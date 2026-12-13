@@ -7,13 +7,10 @@ on:
       - published
 
 jobs:
-  pypi-publish:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/nodmod
+    timeout-minutes: 15
     permissions:
-      id-token: write
       contents: read
 
     steps:
@@ -30,7 +27,35 @@ jobs:
           python -m pip install --upgrade pip
           pip install build twine
           python -m build
-          python -m twine check dist/*
+          python -m twine check --strict dist/*
+
+      - name: Check the wheel and sdist, install the wheel and smoke-test it
+        run: python .github/scripts/check_dist.py dist --typecheck
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi-publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/nodmod
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

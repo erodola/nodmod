@@ -6,14 +6,52 @@ This module contains all the data classes used across different tracker formats:
 - Sample: audio waveform data
 - Instrument, EnvelopePoint: XM instrument containers and envelopes
 - ITNote, ITSample, ITEnvelope, ITInstrument: Impulse Tracker types
+- FilePath, BinaryReader, BinaryWriter, FileSource, FileTarget: what file arguments take
 """
 
 import array
+import os
+from typing import TYPE_CHECKING, Mapping, Protocol, TypeAlias, Union
 
 __all__ = [
     'Pattern', 'Sample', 'XMSample', 'S3MSample', 'ITSample', 'EnvelopePoint', 'Instrument',
     'ITEnvelope', 'ITInstrument', 'Note', 'MODNote', 'XMNote', 'S3MNote', 'ITNote',
+    'FilePath', 'BinaryReader', 'BinaryWriter', 'FileSource', 'FileTarget',
 ]
+
+
+# What file arguments take (#185, #227). Loading, probing and saving modules and samples take a
+# path or a binary file object; any object with ``read()`` (``write()`` to save) is taken for a
+# file object, as at runtime, so these are protocols rather than ``typing.BinaryIO``: that and
+# ``IO[bytes]`` refuse ``gzip.GzipFile`` and readers of one's own, which nodmod reads.
+
+class BinaryReader(Protocol):
+    """A readable binary file object: an open file (``'rb'``), ``io.BytesIO``, a ``zipfile`` member,
+    a ``gzip`` file, an HTTP body, or any object whose ``read()`` returns all the bytes left.
+    A text stream does not match (its ``read()`` returns ``str``)."""
+
+    def read(self) -> bytes | bytearray | memoryview:
+        """All the bytes left (nodmod calls it with no arguments)."""
+        ...
+
+
+class BinaryWriter(Protocol):
+    """A writable binary file object: any object whose ``write()`` takes ``bytes``. A text
+    stream does not match (its ``write()`` takes ``str``)."""
+
+    def write(self, data: bytes, /) -> object:
+        """Write ``data``. One that returns how many bytes it took (a raw stream) gets the rest in more calls."""
+        ...
+
+
+FilePath: TypeAlias = Union[str, bytes, os.PathLike[str], os.PathLike[bytes]]
+"""A path: ``str``, ``bytes`` or ``os.PathLike`` (``pathlib.Path``). A file descriptor number is not one."""
+
+FileSource: TypeAlias = Union[FilePath, BinaryReader]
+"""What loading and probing read: a :data:`FilePath` or a :class:`BinaryReader`."""
+
+FileTarget: TypeAlias = Union[FilePath, BinaryWriter]
+"""What saving writes to: a :data:`FilePath` or a :class:`BinaryWriter`."""
 
 
 class Note:
@@ -265,13 +303,16 @@ class Pattern:
         # use it as data[channel][row]
         self._data = [[self._note_class() for _ in range(n_rows)] for _ in range(n_channels)]
 
+    if TYPE_CHECKING:
+        _cells: Mapping[int, Mapping[int, Note]]   # for type checkers only: see below
+
     # A loaded pattern can keep only its stored cells, ``_cells = {channel: {row: note}}``
     # (rows in increasing order), and build the grid of ``data`` when it is first used.
     # Scans (song lengths, used samples) read the stored cells and never build it.
 
     @classmethod
     def _from_cells(cls, n_rows: int, n_channels: int, note_class: type,
-                    cells: dict[int, dict[int, Note]]) -> 'Pattern':
+                    cells: Mapping[int, Mapping[int, Note]]) -> 'Pattern':
         """A pattern holding ``cells`` (channel -> row -> note, rows in increasing order); other cells are empty."""
         pat = cls.__new__(cls)
         pat.n_rows = n_rows
@@ -312,7 +353,7 @@ class Pattern:
                         column[row] = note
         self._data = grid
 
-    def _stored_cells(self) -> dict[int, dict[int, Note]] | None:
+    def _stored_cells(self) -> Mapping[int, Mapping[int, Note]] | None:
         """``{channel: {row: note}}`` while the grid is not built (rows in increasing order), else None."""
         return self.__dict__.get('_cells')
 
@@ -431,9 +472,10 @@ class Sample:
         from .pcm import pcm_to_numpy
         data = self.waveform
         if right:
-            data = getattr(self, 'waveform_right', None)
-            if data is None:
+            right_data = getattr(self, 'waveform_right', None)
+            if right_data is None:
                 raise ValueError("This sample is mono; it has no right channel.")
+            data = right_data
         return pcm_to_numpy(data, normalized=normalized, dtype=dtype)
 
     def _frame_count(self) -> int:
@@ -445,6 +487,7 @@ class Sample:
         """Validate loop metadata against waveform bounds.
 
         Validation is strict and canonical:
+
         - loop start/length must be non-negative
         - empty waveforms must have loop metadata disabled (`0,0`)
         - loop start must be inside waveform bounds for active loops
@@ -486,6 +529,7 @@ class Sample:
         """Normalize loop metadata to safe in-bounds values.
 
         Supported modes:
+
         - `coerce` (default): clamp and disable invalid loops according to
           nodmod's MOD-compatible safety rules.
         """
@@ -529,7 +573,7 @@ class XMSample(Sample):
     and a different finetune range.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an XM sample with panning, relative-note, and loop metadata."""
         super().__init__()
         
@@ -560,7 +604,7 @@ class S3MSample(Sample):
     feedback / connection); ``volume`` and ``c2spd`` work as for PCM samples.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an S3M PCM sample/instrument record with serialization metadata."""
         super().__init__()
         self.instrument_type = 0
@@ -606,7 +650,7 @@ class ITSample(Sample):
     ``sustain_loop_type``. Loop points are kept even when the loop is disabled.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty IT sample with IT default settings."""
         super().__init__()
         self.filename = ""
@@ -671,7 +715,7 @@ class ITEnvelope:
 
     MAX_NODES = 25
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty, disabled envelope."""
         self.enabled = False
         self.loop = False
@@ -700,7 +744,7 @@ class ITInstrument:
     1-based sample index (``0`` = no sample).
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty IT instrument with IT default settings."""
         self.name = ""
         self.filename = ""
@@ -760,6 +804,7 @@ class Instrument:
     
     In MOD files, there is no concept of instruments - notes reference samples directly.
     In XM files, notes reference instruments, and each instrument can contain:
+
       - 0 samples (stub instrument, often used just for storing a name/comment)
       - 1 sample (simple instrument)
       - Multiple samples (e.g., different samples for different note ranges)
@@ -767,7 +812,7 @@ class Instrument:
     The instrument also contains envelope and other playback settings.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty XM instrument with default envelopes and playback settings."""
         self.name = ""
         

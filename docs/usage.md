@@ -1,0 +1,79 @@
+# Usage guide
+
+How nodmod addresses patterns, cells, samples and instruments, and how it reads and writes files. The [API reference](api/index.rst) lists every call; [Supported formats](formats.md) has each format's details.
+
+## Loading and saving
+
+`load_song` detects the format from the file's content and returns the matching song class (`MODSong`, `XMSong`, ..., all subclasses of `Song`); every format's class can also load and save on its own (`ITSong().load(path)`), or start an empty song (`S3MSong()`).
+
+```python
+from nodmod import load_song, probe_file
+
+song = load_song("music/catch_22.xm")
+print(type(song).__name__, song.songname)
+
+info = probe_file("music/spice_it_up.mod")      # format, support and metadata, without loading the song
+print(info.detected_format, info.supported, info.metadata)
+
+song.save("music/copy.xm")
+```
+
+### In memory
+
+`load_song`, every format's `load()`, `probe_file` and `detect_format` take a readable binary file object (an open file, `io.BytesIO`, a `zipfile` member, an HTTP body) besides a path; `save()` takes a writable one. For bytes, use `load_song_from_bytes`, `probe_bytes`, `detect_format_from_bytes` and `Song.to_bytes()`:
+
+```python
+import io
+import zipfile
+from nodmod import load_song, load_song_from_bytes, probe_bytes
+
+buffer = io.BytesIO()
+with zipfile.ZipFile(buffer, "w") as zf:
+    zf.write("music/catch_22.xm", "song.xm")
+
+with zipfile.ZipFile(buffer) as zf, zf.open("song.xm") as member:
+    song = load_song(member)              # also Song.load, probe_file and detect_format
+
+data = song.to_bytes()                    # the bytes save() writes
+song.save(io.BytesIO())                   # save() writes to any binary file object, left open
+again = load_song_from_bytes(data)
+print(probe_bytes(data).detected_format)  # 'xm'
+```
+
+- A file object is read from its current position to the end (seeking is not needed); `probe_file` and `detect_format` put a seekable one back where it was (one that says it can seek but then fails, such as a `gzip` file reading a pipe, is left where the read left it). `save()` writes at the object's current position and leaves it open. `save_ascii()` takes a path only.
+- File objects must be binary: a text stream (`open(path)` without `'b'`, `io.StringIO`) raises `TypeError`. A path is a `str`, `bytes` or `os.PathLike`; a file descriptor number raises `TypeError`.
+- A keyword-only `filename=` names a file object or bytes: only its extension matters for telling formats apart (the untagged 15-sample Soundtracker MODs are recognized by their name), and it feeds `metadata_from_filename` and messages. By default a file object's `name` is used.
+- A `bytes` argument to `load_song` or `probe_file` is still a path; `ProbeResult.path` is a file object's or bytes' name, or `''`.
+
+## Indices and coordinates
+
+- **Sequence position vs pattern.** `song.pattern_seq` is the order list: position `i` plays stored pattern `pattern_seq[i]`. Cell functions (`set_note`, `set_effect`, `get_note`, the effect helpers) take a *sequence position* and edit the stored pattern behind it, so every position that plays the same pattern changes too. `add_pattern()` appends a new pattern *and* a new sequence position and returns the pattern's index in `song.patterns`; `insert_pattern()` and `duplicate_pattern()` copy an existing pattern.
+- **Argument order.** Writers take `(sequence_idx, channel, row, ...)`: `set_note`, `set_effect`, `clear_note` and every effect helper. Readers take `(sequence_idx, row, channel)`: `get_note`, `get_note_raw`. The `*_rc` variants (`set_note_rc`, `set_effect_rc`, `clear_note_rc`, `get_note_rc`) all take `(sequence_idx, row, channel)`. Passing `channel=` and `row=` by name works everywhere and avoids mix-ups.
+- **Index bases.** Sequence positions, channels and rows are 0-based. Sample and instrument numbers are 1-based, as in trackers (`0` in a cell means "none"); `song.samples[0]` is sample 1.
+- **Notes.** A cell's `period` field holds the note name (`"C-5"`, or `"off"` / `"cut"` / `"fade"`). `set_note` accepts lower case and checks the note against the format's range: MOD, DIGI and SFX `C-2`-`B-8` (SFX also `stp` and `brk`), XM `C-1`-`B-8` and `off`, S3M and PTM `C-0`-`B-9` and `off` (a note cut in PTM), IT and MPTM `C-0`-`B-9`, `off`, `cut` and `fade`, MTM `C#3`-`D#8`, 669 `C-3`-`D#8`, FAR `C-3`-`B-8`, STP `C#2`-`B-9`, ULT `C-2`-`B-9`, IMF `C-1`-`B-9` and `off`, DBM `C#1`-`B-9` and `off`, MDL `C-0`-`B-9` and `off`, AMS `C-0`-`B-9` (Extreme's Tracker files `C-2`-`B-9`) and `off`, OKT `C-4`-`B-6`, STM `C-0`-`B-5` and `off`, STX `C-0`-`B-9` and `off`. MOD, XM, IT, MPTM, MTM, 669, DIGI, OKT, SFX, PTM, STP, ULT, IMF and DBM share one octave numbering, where `C-5` is the note that plays a sample at its base rate (ProTracker calls it `C-2`, FastTracker 2 `C-4`). S3M uses Scream Tracker 3's numbers, where that note is `C-4` (MDL and AMS number notes the same way), and STM and STX the octaves Scream Tracker 2 stores, where it is `C-2` (both are `C-5` in MOD's numbering). So formats that share cells can number notes differently: `Composer669Song` uses S3M's cells, yet its `C-5` is an S3M `C-4`.
+- **Sample pitch.** Each format tunes samples differently: MOD by `finetune` (-8 to 7 eighths of a semitone; `C-5` plays at `MODSong.NTSC_SR` = 8287 Hz), XM by `relative_note` and `finetune` (1/128 semitone; `C-5` plays at 8363 Hz when both are 0), S3M by `c2spd` (the rate of ST3's `C-4`), PTM by `c2spd` (the rate of its `C-4`, PolyTracker's "C4 speed"), ULT by `c2spd` (the rate of its `C-4`; version 4 files store it, older ones play at 8363 Hz) and a `finetune` in 32768ths of a semitone, IT and IMF by `c5speed` (the rate of `C-5`), DBM by `rate` (`C-5` plays at `rate * 8303 / 8363` Hz), MDL by `rate` (the rate of its `C-4`), AMS by `rate` (the rate of its `C-4`), `relative_note` and `finetune` (ProTracker's eighths of a semitone), STM and STX by `c2spd` (the rate of their `C-2`), MTM, DIGI and SFX by `finetune` in MOD's eighths of a semitone (MTM's `C-5` plays at 8363 Hz, DIGI's and SFX's at MOD's rate), STP at MOD's rate with a `finetune` in 16ths of a semitone (-16 to 15, stored in version 2 files only). 669, FAR and OKT samples have no tuning of their own: 669 plays `C-5` at 8363 Hz, FAR `C-4` (Farandole's octaves; `C-5` in MOD's numbering) at 8363 Hz, and OKT at MOD's rate with finetune 0. `load_sample` sets these from the WAV's rate, so `C-5` (`C-4` in S3M, PTM, ULT, MDL and AMS, `C-2` in STM and STX; FAR resamples to 8363 Hz) plays a loaded WAV at its own pitch.
+- **Effect values are hexadecimal**, as in trackers: `T96` is tempo 150, `A06` is speed 6. The named helpers take plain integers and write the hex text for you.
+- **Panning.** The panning effect helper (`set_panning`) takes 0-255 in every format. Header and sample settings use each format's own scale: IT channel, sample and instrument panning 0-64; XM sample panning 0-255.
+- **Global effects.** Speed, tempo, jumps, breaks, pattern loops and delays, and global volume act on the whole song (`Song.GLOBAL_EFFECTS` lists them per format). `set_note` without an `effect` keeps the cell's effect; `clear_channel_notes` keeps global effects; the effect helpers refuse to replace a global effect with a different command.
+- **Removing samples and instruments.** IT `remove_sample` / `remove_instrument` empty the slot and keep the numbering, so other references stay valid. To drop what the song does not use, call `remove_unused_patterns()`, then `remove_unused_instruments()` (XM, IT, MPTM, IMF, DBM, MDL and AMS), then `remove_unused_samples()`: each renumbers the rest and the references to them (order list, notes, sample maps and keyboards) and returns the old-to-new numbers.
+- **Sample files.** `load_sample` / `save_sample` read and write WAV files, given as a path, an `os.PathLike` or a binary file object, in every format (8/16/24/32-bit PCM and 32/64-bit float, any number of channels, RIFF or RF64); their arguments follow each format's structure: MOD `load_sample(fname, sample_idx=None)` (the next empty slot by default; returns `(sample_idx, sample)`, as in MTM, DIGI, OKT, SFX and STP), XM `load_sample(instrument_idx, fname)` (samples live inside instruments), S3M `load_sample(fname, sample_idx=None, name=None)` (also STM, STX, 669, PTM, FAR and ULT), IT and MPTM `load_sample(fname, name=None)` (returns the new sample's number), IMF, MDL and AMS `load_sample(instrument_idx, fname, name=None)` (returns the sample's number within the instrument), DBM `load_sample(fname, name=None, *, instrument_idx=None)` (an instrument's one sample; returns the instrument's number). `replace_sample` puts new audio (a WAV or a sample object) into an existing sample and keeps its name, volume and whatever plays it, and by default its loop (`keep_loop`); `keep_tuning=True` also keeps its tuning.
+- **Editing cells directly.** `song.patterns[p].data[channel][row]` is the stored note object; changing it skips the checks `set_note` makes, and needs `song.invalidate_caches()` afterwards so resolved views (sample and instrument memory) see the change. `save()` reports cells it cannot write by pattern, row and channel.
+- **Iterating.** `iter_cells()`, `iter_rows()` and `iter_effects()` walk the order list, so a pattern played at several positions is visited once per position (each view has `sequence_idx` and `pattern_idx`). `sequence_only=False` visits every stored pattern once instead (`sequence_idx` is `-1`). `iter_playback_rows()` follows what actually plays, jumps and loops included; with `include_cells=True` each row carries its cells, with sample and instrument memory followed in played order. ULT, IMF, DBM and MDL cells have a second effect column: `CellView.effect2` holds it (None in other formats), and `iter_effects()` gives one view per column, the second with `column='effect2'`. AMS cells have four: `CellView.effect3` and `effect4` hold the third and fourth (None in other formats).
+- **Muting.** `clear_channel_notes(ch)` edits the patterns. `set_channel_enabled(ch, False)` mutes a channel reversibly, keeping its notes: IT, MPTM, S3M, FAR, IMF and MDL store the mute in the file (in S3M and FAR a muted channel's effects stop too, so its speed, tempo and jump commands no longer count); the other formats have no such flag, so the mute is kept in memory, `render()` leaves the channel's notes out (its speed, tempo and jump effects still play), and `save()` writes every note. `mute_channel` is a deprecated alias of `clear_channel_notes`.
+
+## Used samples and instruments
+
+`get_used_samples()` (and `get_used_instruments()` in the instrument formats) take a `scope` and an `order`:
+
+```python
+from nodmod import load_song
+
+mod = load_song("music/spice_it_up.mod")
+xm = load_song("music/catch_22.xm")
+print(mod.get_used_samples(scope="reachable", order="first_use"))
+print(xm.get_used_instruments(scope="sequence", order="sorted"))
+print(xm.get_used_samples(scope="reachable", order="sorted"))   # XM: flattened sample indices
+```
+
+- `scope="sequence"` inspects every row in sequence-referenced patterns.
+- `scope="reachable"` inspects rows actually visited during playback flow.

@@ -36,6 +36,7 @@ import array
 import copy
 import math
 import struct
+from typing import Callable, cast
 
 from .modsong import _ProTrackerSong, _INV_PERIOD_TABLE, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
@@ -43,9 +44,9 @@ from .effects import decode_effect
 from .playback import TimingSetup
 from . import scaling as _scaling
 from .song import Song, _InvalidNote, _cut_sample_text, _encode_latin1
-from .types import Note, Pattern, Sample
+from .types import FileSource, FileTarget, Note, Pattern, Sample
 
-__all__ = ['STPSong']
+__all__ = ['STPNote', 'STPSample', 'STPSong']
 
 _MAGIC = b'STP3'
 _HEADER_SIZE = 204
@@ -204,7 +205,7 @@ class STPSong(_ProTrackerSong):
     GLOBAL_EFFECTS = frozenset({'07', '08', '0F', '12', '14', '4E6', '4EE', '4F', 'F'})
     _VOLUMES = _STPVolumes
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty Soundtracker Pro II module (version 2): 4 channels, one 64-row pattern, speed 6, 125 BPM."""
         super().__init__()
         self.patterns = [Pattern(self.ROWS, 4, STPNote)]
@@ -467,7 +468,7 @@ class STPSong(_ProTrackerSong):
             return mapping
         spare = iter(idx for idx in range(256, _MAX_SAMPLE_INDEX)
                      if idx not in {entry[1] for entry in old_order if entry[0] == 'raw'})
-        chunks = []
+        chunks: list[tuple] = []
         for entry in old_order:
             if entry[0] == 'pat' and entry[1] in mapping:
                 chunks.append(('pat', mapping[entry[1]]))
@@ -537,7 +538,7 @@ class STPSong(_ProTrackerSong):
         """Write a note (see :meth:`Song.set_note`): ``C#2`` to ``B-9``, a sample 0-255 and a four-digit effect."""
         super().set_note(sequence_idx, channel, row, sample_idx, period, effect)
 
-    def _canonical_note(self, period: str) -> str:
+    def _canonical_note(self, period: object) -> str:
         note = super()._canonical_note(period)
         if note == 'C-2':                       # stored note 0 is no note: STP's lowest is C#2
             raise ValueError("Invalid STP note 'C-2' (Soundtracker Pro II notes are C#2 to B-9).")
@@ -609,10 +610,10 @@ class STPSong(_ProTrackerSong):
 
     def _check_replacement_sample(self, new, keep_tuning: bool) -> None:
         super()._check_replacement_sample(new, keep_tuning)
-        if not isinstance(new, STPSample) and not keep_tuning and getattr(new, 'finetune', 0):
+        if not isinstance(new, STPSample) and not keep_tuning and bool(getattr(new, 'finetune', 0)):
             raise ValueError("Replace with a Soundtracker Pro II sample, a WAV, or keep_tuning=True: other "
                              "formats' finetune values mean something else.")
-        if self.version < 2 and not keep_tuning and getattr(new, 'finetune', 0):
+        if self.version < 2 and not keep_tuning and bool(getattr(new, 'finetune', 0)):
             raise ValueError(f"The new sample has a finetune; version {self.version} files store none "
                              "(use keep_tuning=True).")
 
@@ -622,7 +623,7 @@ class STPSong(_ProTrackerSong):
         and paths up to 256, without NULs)."""
         self._check_same_format(src, 'copy_sample_from')
         src._check_sample_idx(src_sample_idx, 'source ')
-        smp = src.get_sample(src_sample_idx)
+        smp = cast(STPSample, src.get_sample(src_sample_idx))   # the same format (checked above)
         if self.version < 2 and smp.finetune:
             raise ValueError(f"Source sample {src_sample_idx} has a finetune; version {self.version} files "
                              "store none.")
@@ -640,20 +641,23 @@ class STPSong(_ProTrackerSong):
         frac = self._speed_frac & 0xFF
         out: dict[int, dict[int, int]] = {}
         for entry in self._save_order():
+            cell: Callable[[int, int], tuple[int, int]]   # (row, channel) -> (command, parameter)
             if entry[0] == 'pat':
                 pat = self.patterns[entry[1]]
                 n_rows, n_ch = pat.n_rows, self._stored_channels(pat)
 
-                def cell(row: int, ch: int, pat=pat) -> tuple[int, int]:
+                def pattern_cell(row: int, ch: int, pat=pat) -> tuple[int, int]:
                     return _effect_bytes(pat.data[ch][row].effect)
+                cell = pattern_cell
             else:
                 _, _, n_rows, n_ch, raw, scanned = entry
                 if not scanned:
                     continue
 
-                def cell(row: int, ch: int, raw=raw, n_ch=n_ch) -> tuple[int, int]:
+                def raw_cell(row: int, ch: int, raw=raw, n_ch=n_ch) -> tuple[int, int]:
                     at = (row * n_ch + ch) * 4
                     return raw[at + 2], raw[at + 3]
+                cell = raw_cell
             rows: dict[int, int] = {}
             for row in range(n_rows):
                 quarter = frac & 3
@@ -705,10 +709,16 @@ class STPSong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
-        """Load a Soundtracker Pro II module."""
+    def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str | None = ""):
+        """Load a Soundtracker Pro II module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object for ``metadata_from_filename`` and messages
+        (default: its ``name``; with neither, the metadata stays as loaded).
+        """
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = stp_header_problem(data)
         if problem:
@@ -817,11 +827,11 @@ class STPSong(_ProTrackerSong):
         top = max([*stored, *seq], default=0)
         self.patterns = []
         for p_idx in range(top + 1):
-            pat = stored.get(p_idx)
-            if pat is None:
-                pat = self._new_pattern(self.ROWS)
-                pat._unstored = True
-            self.patterns.append(pat)
+            found = stored.get(p_idx)
+            if found is None:
+                found = self._new_pattern(self.ROWS)
+                found._unstored = True
+            self.patterns.append(found)
         self.pattern_seq = seq
 
         after_patterns = pos
@@ -860,8 +870,8 @@ class STPSong(_ProTrackerSong):
             smp._stp_cut = len(body) < length          # the file ends inside it
             smp._stp_fields = self._sample_fields(smp)
         self._tail = bytes(data[pos:])
-        if metadata_from_filename:
-            self.artist = Song.artist_songname_from_filename(fname)[0]
+        if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
+            self.artist = named[0]
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -1057,17 +1067,17 @@ class STPSong(_ProTrackerSong):
                 out += self._encode_cell(cell, f"Pattern {p_idx}, row {row}, channel {ch}")
         return bytes(out)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Soundtracker Pro II module (unchanged parts keep their stored bytes).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         seq = list(self.pattern_seq)
@@ -1088,7 +1098,7 @@ class STPSong(_ProTrackerSong):
         header[8:136] = orders[:128].ljust(128, b'\x00')
         struct.pack_into('>HHH', header, 136, self._speed, self._speed_frac, self.timer)
 
-        patterns = bytearray()
+        patterns: bytes | bytearray = bytearray()
         order = self._save_order()
         if self.version == 0:
             rows = header[7]
@@ -1138,8 +1148,7 @@ class STPSong(_ProTrackerSong):
         if self.version > 0:
             out += self._scripts_raw
         out += data + self._tail
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')
 

@@ -76,7 +76,7 @@ import itertools
 import struct
 import sys
 import warnings
-from typing import NamedTuple
+from typing import Any, Mapping, NamedTuple, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -84,7 +84,7 @@ from ._effect_helpers import _effect_helper
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
 from .song import Song, _frames_to_load, _user_stacklevel
-from .types import Note, Pattern, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
 __all__ = ['AMSEnvelope', 'AMSInstrument', 'AMSNote', 'AMSSample', 'AMSSong']
@@ -156,7 +156,7 @@ class _Reader:
 
 def _message_lines(message: str, width: int) -> list[str]:
     """A song message as the file's fixed-width lines: long lines wrapped, trailing spaces and empty lines dropped."""
-    lines = []
+    lines: list[str] = []
     for line in message.replace('\r\n', '\n').split('\n'):
         line = line.rstrip(' ')
         lines.extend(line[i:i + width].rstrip(' ') for i in range(0, max(len(line), 1), width))
@@ -545,7 +545,7 @@ class AMSEnvelope:
     ``speed`` is stored but Velvet Studio does not use it.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.nodes: list[tuple[int, int]] = []
         self.curves: list[int] = []
         self.enabled = False
@@ -568,7 +568,7 @@ class AMSEnvelope:
     def __eq__(self, other) -> bool:
         return isinstance(other, AMSEnvelope) and self._fields() == other._fields()
 
-    __hash__ = None
+    # Unhashable: defining __eq__ without __hash__ sets __hash__ to None.
 
 
 class AMSInstrument:
@@ -579,7 +579,7 @@ class AMSInstrument:
     0-4095, ``vibrato_amplify`` 0-3 (the vibrato envelope's depth, times 1, 2, 4 or 8).
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.name = ''
         self.samples: list[AMSSample] = []
         self.sample_map = [0] * _MAP_NOTES
@@ -712,14 +712,14 @@ class AMSSong(InstrumentMemoryMixin, Song):
     _VOLUMES = _AMSVolumes
     _SAMPLE_TUNING_FIELDS = ('rate', 'finetune', 'relative_note')
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty 4-channel Velvet Studio 2.02 module with one 64-row pattern."""
         super().__init__()
         self.songname = ''
         self.message = ''
         self.version = _DEFAULT_VERSION
         self.initial_speed = 6
-        self.initial_tempo = 125
+        self.initial_tempo: int | float = 125    # Velvet Studio 2.02: may be fractional
         self.linear_slides = False
         self.channel_names = [''] * 32
         self.pattern_names: list[str] = []
@@ -727,7 +727,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         self.load_warnings: list[str] = []
         self._n_channels = 4
         self._token = _Token()
-        self._loaded_version = None          # None: nothing loaded, nothing kept as stored
+        self._loaded_version: int | None = None   # None: nothing loaded, nothing kept as stored
         self._stored: dict = {}              # the loaded file's parts, to save unchanged ones as they were
         self._placeholders: list[Pattern] = []   # the empty patterns standing for those the file lacks
         self._non_ascii = False
@@ -969,9 +969,9 @@ class AMSSong(InstrumentMemoryMixin, Song):
         ``2D``-``3F`` commands after them that change their parameter)."""
         self._check_channel(channel)
         for pat in self.patterns:
-            new_column = []
+            new_column: list[Note] = []
             for note in pat.data[channel]:
-                kept = []
+                kept: list[str] = []
                 for text in (getattr(note, column) for column in _EFFECTS):
                     keep = self._preserved_effect(text) or (
                         kept and kept[-1] and len(text) == 4 and int(text[:2], 16) >= 0x2D)
@@ -1441,7 +1441,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         inst = self.get_instrument(instrument_idx)
         self._refuse_v1("envelopes")
         top = _ENV_TOP[kind]
-        nodes = []
+        nodes: list[tuple[int, int]] = []
         for point in points:
             tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
             self._check_range(f"{kind} envelope value", value, 0, top)
@@ -1583,7 +1583,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"{what} has settings Extreme's Tracker 1.x files cannot store (a relative note, a "
                              "ping-pong loop or reversed playback).")
 
-    def load_sample(self, instrument_idx: int, fname, name: str | None = None) -> int:
+    def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
         """Load a WAV file as a new sample of an instrument and return its number within it.
 
         Stereo audio is mixed to mono, and 24- or 32-bit audio is reduced to 16
@@ -1628,7 +1628,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         smp.rate = smp.sampled_rate = rate
         return self.add_sample(instrument_idx, smp)
 
-    def save_sample(self, instrument_idx: int, sample_idx: int, fname, sample_rate: int | None = None,
+    def save_sample(self, instrument_idx: int, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
                     force_sample_rate: int | None = None) -> None:
         """Save a sample as a WAV file (at its rate unless ``sample_rate`` is given)."""
         smp = self.get_sample(instrument_idx, sample_idx)
@@ -1900,11 +1900,12 @@ class AMSSong(InstrumentMemoryMixin, Song):
         stored = self._valid_stored(pat)
         keys = stored.keys if stored is not None else {}
         kept = stored.commands if stored is not None else {}
-        cells = pat._stored_cells()
+        cells = cast('Mapping[int, Mapping[int, AMSNote]] | None', pat._stored_cells())   # AMS cells
         if cells is not None:
             found = ((ch, row, note) for ch, column in cells.items() for row, note in column.items())
         else:
-            found = ((ch, row, note) for ch, column in enumerate(pat.data) for row, note in enumerate(column))
+            data = cast('list[list[AMSNote]]', pat.data)
+            found = ((ch, row, note) for ch, column in enumerate(data) for row, note in enumerate(column))
         for ch, row, note in found:
             if ch >= pat.n_channels or row >= pat.n_rows:
                 continue
@@ -1932,11 +1933,15 @@ class AMSSong(InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load a Velvet Studio or Extreme's Tracker module."""
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
+        """Load a Velvet Studio or Extreme's Tracker module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = ams_header_problem(data)
         if problem:
@@ -2069,7 +2074,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         self._stored.update(composer=composer_raw, channels=channel_raw, description=(head + text, self.message))
         self.pattern_seq = [r.u16() for _ in range(n_orders)]
         self.patterns, self.pattern_names = [], []
-        missing = []
+        missing: list[Pattern] = []
         used_channels = 1
         for p_idx in range(n_patterns):
             if r.left() < 4:
@@ -2262,14 +2267,14 @@ class AMSSong(InstrumentMemoryMixin, Song):
                     pos = size
                     break
                 body = data[start:pos]
-                note, instrument, commands = _parse_body(body, has_note)
+                note_byte, instrument, commands = _parse_body(body, has_note)
                 ch = flags & 0x1F
                 entry = merged.get((ch, row))
                 if entry is None:
-                    merged[(ch, row)] = [note if has_note else None, instrument, commands, [(flags & 0x60, body)]]
+                    merged[(ch, row)] = [note_byte if has_note else None, instrument, commands, [(flags & 0x60, body)]]
                 else:
                     if has_note:
-                        entry[0], entry[1] = note, instrument
+                        entry[0], entry[1] = note_byte, instrument
                     entry[2] = entry[2] + commands
                     entry[3].append((flags & 0x60, body))
                 if flags & 0x80:
@@ -2460,7 +2465,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             return stored.data, used, most
         rows: list[list[tuple[int, int, bytes]]] = [[] for _ in range(pat.n_rows)]
         used = most = 0
-        for ch, column in enumerate(pat.data):
+        for ch, column in enumerate(cast('list[list[AMSNote]]', pat.data)):   # AMS cells
             for row, note in enumerate(column):
                 key = _cell_key(note)
                 entry = stored.cells.get((ch, row)) if stored is not None else None
@@ -2590,7 +2595,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
 
     def _encode_instrument(self, inst: AMSInstrument, shadow: int, number: int) -> bytes:
         """An instrument record, from its name to its envelope flags (its samples' headers follow)."""
-        raw = getattr(inst, '_ams_raw', None)
+        raw: Any = getattr(inst, '_ams_raw', None)   # (token, record, fields, shadow at, high bytes) as loaded
         mine = raw is not None and raw[0] is self._token
         if mine and raw[2] == inst._record_fields():
             record = bytearray(raw[1])
@@ -2629,7 +2634,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
     def _encode_sample_header(self, smp: AMSSample, length: int, pack: int, wide: bool, v1: bool) -> bytes:
         """A sample's name and header (Extreme's Tracker: the header, then the name, stored apart)."""
         size = _V1_SAMPLE_HEADER if v1 else _V2_SAMPLE_HEADER
-        header = getattr(smp, '_ams_header', None)
+        header: Any = getattr(smp, '_ams_header', None)   # (token, header, fields, length, pack) as loaded
         mine = header is not None and header[0] is self._token
         if mine and header[2] == smp._header_fields() and header[3] == length and header[4] == pack:
             return header[1]
@@ -2851,11 +2856,11 @@ class AMSSong(InstrumentMemoryMixin, Song):
             out += data
         return bytes(out)
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Velvet Studio or Extreme's Tracker module, as ``version`` says (unchanged parts
         keep their stored bytes).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
@@ -2864,8 +2869,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             self.validate_samples()
         data = self._build_file()
         if verbose:
-            print(f'Saving {fname}... ', end='', flush=True)
-        with open(fname, 'wb') as handle:
-            handle.write(data)
+            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
+        self._write_module(fname, data)
         if verbose:
             print('done.')

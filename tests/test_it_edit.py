@@ -260,3 +260,15 @@ def test_instrument_mode_creates_instruments_only_when_notes_need_them() -> None
     forced.load_sample_from_raw(sine(), 1)
     forced.set_instrument_mode(True, create_instruments=True)
     assert_true(len(forced.instruments) == 1, "explicit request")
+
+
+# Found by mypy (#185): a bool or float note reached note_index() and raised AttributeError.
+@pytest.mark.parametrize('note', [True, 1.5, None])
+def test_a_keyboard_note_that_is_not_text_or_a_number_is_a_type_error(note) -> None:
+    song = ITSong()
+    a = song.load_sample_from_raw(sine(), 1, name="a")
+    inst = song.new_instrument("lead", sample_idx=a)
+    with pytest.raises(TypeError, match="A note must be a string"):
+        song.set_sample_for_note(inst, note, a)
+    with pytest.raises(TypeError, match="A note must be a string"):
+        song.set_sample_map_range(inst, a, 'C-3', note)

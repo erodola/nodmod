@@ -19,11 +19,12 @@ from __future__ import annotations
 import array
 import copy
 import struct
+from typing import Any
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
-from .song import Song, _cut_sample_text, _frames_to_load
+from .song import _cut_sample_text, _frames_to_load
 from .playback import TimingSetup
-from .types import Note, Pattern, Sample
+from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['DIGISong']
 
@@ -129,7 +130,7 @@ class DIGISong(_ProTrackerSong):
                 effect = data[channel][row].effect
                 if not effect:
                     continue
-                parsed = parsed_effects.get(effect, False)
+                parsed: Any = parsed_effects.get(effect, False)   # False: not parsed yet
                 if parsed is False:
                     parsed = self._timing_effect(effect)
                     parsed = parsed_effects[effect] = parsed if parsed and parsed[0] in 'BDEF' else None
@@ -143,10 +144,16 @@ class DIGISong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False, *, metadata_from_filename: bool = False):
-        """Load a DigiBooster 1.x module."""
+    def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str | None = ""):
+        """Load a DigiBooster 1.x module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object for ``metadata_from_filename`` and messages
+        (default: its ``name``; with neither, the metadata stays as loaded).
+        """
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = digi_header_problem(data)
         if problem:
@@ -224,8 +231,8 @@ class DIGISong(_ProTrackerSong):
             if loop_lengths[idx] and start < end:
                 smp.repeat_point, smp.repeat_len = start, end - start
             smp._digi_loop = (loop_starts[idx], loop_lengths[idx], smp.repeat_point, smp.repeat_len)
-        if metadata_from_filename:
-            self.artist, self.songname = Song.artist_songname_from_filename(fname)
+        if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
+            self.artist, self.songname = named
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -316,10 +323,13 @@ class DIGISong(_ProTrackerSong):
             finetune = smp.finetune & 0x0F
         return length, loop_start, loop_length, volume, finetune
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
-        """Save the song as a DigiBooster 1.x module (patterns packed when ``pack_patterns``)."""
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+        """Save the song as a DigiBooster 1.x module (patterns packed when ``pack_patterns``).
+
+        ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
+        """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         n_channels = self.n_channels
@@ -362,7 +372,6 @@ class DIGISong(_ProTrackerSong):
             out += self._encode_pattern(pat, p_idx)
         for smp in self.samples:
             out += bytes(array.array('b', smp.waveform))
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')

@@ -10,20 +10,26 @@ not free slots and take no PCM data).
 from __future__ import annotations
 
 import copy
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 if TYPE_CHECKING:
     from .song import Song
     from .types import Sample
+    _Host = Song   # type checkers see the mixin as the song it is mixed into
+else:
+    _Host = object
 
 __all__: list[str] = []
 
 
-class _SampleBankMixin:
+class _SampleBankMixin(_Host):
     """Fixed-slot sample bank and pattern/channel helpers, mixed in before ``Song``."""
 
-    _SAMPLE_CLASS: type   # an empty slot
-    _NOTE_CLASS: type     # an empty cell
+    _SAMPLE_CLASS: Callable[[], Any]   # an empty slot (a class, or a function making one)
+    _NOTE_CLASS: Callable[..., Any]    # an empty cell (the note class)
+
+    if TYPE_CHECKING:
+        samples: list[Any]   # for type checkers only: the slots (_SAMPLE_CLASS instances), set up by the format
 
     @property
     def _bank_size(self) -> int:
@@ -136,6 +142,7 @@ class _SampleBankMixin:
         :return: The 1-based destination sample index.
         """
         self._check_same_format(src, 'copy_sample_from')
+        src = cast(_SampleBankMixin, src)   # the same format as this song
         src._check_sample_idx(src_sample_idx, 'source ')
         if dst_sample_idx is not None:
             self._check_sample_idx(dst_sample_idx, 'destination ')
@@ -158,6 +165,7 @@ class _SampleBankMixin:
         :return: The destination 1-based sample indices, in copy order.
         """
         self._check_same_format(src, 'copy_samples_from')
+        src = cast(_SampleBankMixin, src)   # the same format as this song
         for idx in src_sample_indices:
             src._check_sample_idx(idx, 'source ')
             if src._slot_is_free(src.get_sample(idx)):

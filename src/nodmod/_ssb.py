@@ -125,8 +125,8 @@ def read(data: bytes, pos: int = 0) -> tuple[Block, int]:
     if flags & 2:
         fixed_size, pos = _adaptive(data, pos, 32)
     if flags & 4:
-        size, pos = _adaptive(data, pos, 16)
-        pos += size * (2 if header & 0x40 else 1)
+        length, pos = _adaptive(data, pos, 16)
+        pos += length * (2 if header & 0x40 else 1)
     if flags & 8:
         pos += 5
     count, pos = _adaptive(data, pos, 64)
@@ -151,7 +151,8 @@ def read(data: bytes, pos: int = 0) -> tuple[Block, int]:
             raise SsbError("the map ends past the data")
         key = bytes(data[p:p + n])
         p += n
-        rpos = size = None
+        rpos: int | None = None
+        size: int | None = None
         if has_start:
             rpos, p = _adaptive(data, p, 64)
         if fixed_size:

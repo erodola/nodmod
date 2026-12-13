@@ -8,9 +8,11 @@ import os
 import struct
 import sys
 import warnings
+from typing import Any, TypeVar, cast
 
 from . import _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
+from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -159,7 +161,7 @@ def _decompress_it_channel(
         n_bits = len(block) * 8
         p = 0
         mem1 = mem2 = 0
-        values = []
+        values: list[int] = []
         append = values.append
         produced = 0
         # Per-width constants, recomputed only when the width changes.
@@ -223,7 +225,7 @@ def _decompress_it_channel(
     return out, pos
 
 
-_UNPARSED = object()  # cache-miss marker
+_UNPARSED: Any = object()  # cache-miss marker (it stands in for a cached value)
 _NOTE_STOPS = frozenset({'off', 'cut', 'fade'})
 # Note text -> IT note number (C-0 = 0), as ITSong.note_index gives it for well-formed notes.
 _NOTE_INDEX = {f"{name}{octave}": index * 1 + 12 * octave
@@ -235,6 +237,9 @@ def _without_opl(smp: ITSample) -> ITSample:
     plain = copy.copy(smp)
     plain.opl_patch = None
     return plain
+
+
+_ITSongT = TypeVar('_ITSongT', bound='ITSong')   # copy() returns the song's own class (MPTMSong)
 
 
 class ITSong(InstrumentMemoryMixin, Song):
@@ -272,7 +277,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     MAX_CHANNELS = 64
 
     # What the file layout stores (MPTMSong extends them).
-    _VOLUME_COLUMN = _VOLUME_COLUMN
+    _VOLUME_COLUMN: tuple[tuple[str, int, int, int], ...] = _VOLUME_COLUMN
     _CHANNEL_OF_BYTE = tuple((value - 1) & 63 for value in range(256))  # pattern channel byte -> channel
     GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'S6', 'V', 'W'})  # see Song.GLOBAL_EFFECTS
 
@@ -338,7 +343,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         """True if tone portamento (Gxx) uses IT's "compatible Gxx" mode."""
         return bool(self.flags & 0x20)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty IT song (sample mode, 16 channels, one 64-row pattern)."""
         super().__init__()
         self.highlight_minor = 4
@@ -403,8 +408,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             return f"Impulse Tracker {(version >> 8) & 0x0F}.{version & 0xFF:02X}"
         return {1: "Schism Tracker", 5: "OpenMPT"}.get(version >> 12, f"unknown tracker 0x{version:04X}")
 
-    def copy(self) -> 'ITSong':
-        """Return a deep copy of the song."""
+    def copy(self: _ITSongT) -> _ITSongT:
+        """Return a deep copy of the song, of the song's own class (an ``MPTMSong`` for an ``MPTMSong``)."""
         return copy.deepcopy(self)
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -690,6 +695,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             value = 100
         else:
             self._check_range("channel panning", panning, 0, 64)
+            assert isinstance(panning, int)        # _check_range checked it
             value = panning
         self.channel_panning[channel] = (self.channel_panning[channel] & 0x80) | value
 
@@ -826,7 +832,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.name = name
         return self.add_sample(sample)
 
-    def load_sample(self, fname, name: str | None = None) -> int:
+    def load_sample(self, fname: FileSource, name: str | None = None) -> int:
         """Load a WAV file as a new sample and return its 1-based index.
 
         ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
@@ -889,7 +895,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.c5speed = c5speed
         return self.add_sample(sample)
 
-    def save_sample(self, sample_idx: int, fname) -> None:
+    def save_sample(self, sample_idx: int, fname: FileTarget) -> None:
         """Write a sample to a WAV file at its C-5 playback rate (stereo samples stay stereo).
 
         ``fname`` is a path, an ``os.PathLike`` or a binary file object.
@@ -911,7 +917,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.samples[sample_idx - 1] = ITSample()
         self._on_mutation()
 
-    _SAMPLE_TUNING_FIELDS = ('c5speed',)
+    _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ('c5speed',)
 
     def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False, right: bool = False):
         """Return a sample's data (8- or 16-bit); ``right=True``: a stereo sample's right channel.
@@ -1068,7 +1074,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         for what, value in (("vibrato speed", speed), ("vibrato depth", depth), ("vibrato rate", rate)):
             self._check_range(what, value, 0, 64)
         smp = self.get_sample(sample_idx)
-        smp.vibrato_type, smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate = wave_id, speed, depth, rate
+        smp.vibrato_type = cast(int, wave_id)                   # an int: _check_range refused anything else
+        smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate = speed, depth, rate
 
     # ------------------------------------------------------------------
     # instruments
@@ -1231,6 +1238,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             if not 0 <= note < 120:
                 raise ValueError(f"Invalid IT note number {note} (expected 0-119).")
             return note
+        if not isinstance(note, str):
+            raise TypeError(f"A note must be a string such as 'C-5' (got {note!r}).")
         return ITSong.note_index(note)
 
     def set_sample_for_note(self, instrument_idx: int, note: str | int, sample_idx: int,
@@ -1343,7 +1352,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: str, verbose: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False):
         """Save the song as an IT file.
 
         Samples are written uncompressed (signed PCM). The order list is
@@ -1352,11 +1361,12 @@ class ITSong(InstrumentMemoryMixin, Song):
         extension data after the samples is saved back as loaded; other data
         nodmod does not model (e.g. ModPlug plugin settings, see
         ``load_warnings``) is not saved.
+
+        ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
         if verbose:
-            print(f'Saving {fname}... ', end='', flush=True)
-        with open(fname, 'wb') as it_file:
-            it_file.write(self._build_file())
+            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
+        self._write_module(fname, self._build_file())
         if verbose:
             print('done.')
 
@@ -1415,7 +1425,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         for row in range(pat.n_rows):
             for channel in range(pat.n_channels):
                 note = pat.data[channel][row]
-                fields = [None, None, None, None]  # note, instrument, volume column, effect
+                fields: list[tuple[int, ...] | None] = [None, None, None, None]  # note, instrument, volume column, effect
                 try:
                     if note.period != '':
                         fields[0] = (self._encode_note(note.period),)
@@ -1794,14 +1804,18 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # loading
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load an IT file."""
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
+        """Load an IT file.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()  # loading replaces all song data
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
 
         data = self._read_module(fname)
-        name = os.path.basename(fname)
+        name = os.path.basename(self._module_label(fname, filename))
 
         if len(data) < _HEADER_SIZE or data[:4] != b'IMPM':
             raise NotImplementedError(f"Not an IT module (missing IMPM header): {name}.")

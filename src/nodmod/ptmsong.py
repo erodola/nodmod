@@ -29,6 +29,7 @@ import array
 import copy
 import struct
 import sys
+from typing import Any, cast
 
 from . import scaling as _scaling
 from .modsong import _ProTrackerSong
@@ -36,7 +37,7 @@ from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
-from .types import Pattern, S3MNote, S3MSample, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample, Sample, normalize_loop_type
 
 __all__ = ['PTMSong']
 
@@ -450,11 +451,15 @@ class PTMSong(_ScreamTrackerSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load a PolyTracker module."""
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
+        """Load a PolyTracker module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = ptm_header_problem(data)
         if problem:
@@ -588,8 +593,9 @@ class PTMSong(_ScreamTrackerSong):
         if pat.n_rows != 64:
             raise ValueError(f"Pattern {p_idx} has {pat.n_rows} rows; PTM patterns have 64.")
         stored = getattr(pat, '_ptm_cells', None)
+        data = cast('list[list[S3MNote]]', pat.data)   # PTM cells
         current = {(row, ch): key for ch in range(n_channels) for row in range(64)
-                   if (key := self._cell_key(pat.data[ch][row])) != _EMPTY_CELL}
+                   if (key := self._cell_key(data[ch][row])) != _EMPTY_CELL}
         if stored is not None and getattr(pat, '_ptm_channels', None) == n_channels and \
                 {k: v for k, v in stored.items() if v != _EMPTY_CELL} == current:
             return pat._ptm_raw    # unchanged: the stored bytes, entry order and ignored values included
@@ -597,11 +603,11 @@ class PTMSong(_ScreamTrackerSong):
         out = bytearray()
         for row in range(64):
             for ch in range(n_channels):
-                key = self._cell_key(pat.data[ch][row])
+                key = self._cell_key(data[ch][row])
                 if stored is not None and stored.get((row, ch)) == key:
                     out += entries[row, ch]   # this cell is unchanged: keep its bytes
                 elif key != _EMPTY_CELL:
-                    out += self._encode_cell(ch, pat.data[ch][row], f"Pattern {p_idx}, row {row}, channel {ch}")
+                    out += self._encode_cell(ch, data[ch][row], f"Pattern {p_idx}, row {row}, channel {ch}")
             out.append(0)
         return bytes(out)
 
@@ -612,7 +618,7 @@ class PTMSong(_ScreamTrackerSong):
 
     def _sample_header(self, smp: S3MSample, idx: int, offset: int) -> tuple[bytes, bytes]:
         """``(header, data)`` of a sample stored with its data at ``offset``."""
-        raw = getattr(smp, '_ptm_header', None)
+        raw: Any = getattr(smp, '_ptm_header', None)   # the header as loaded
         unchanged = raw is not None and getattr(smp, '_ptm_fields', None) == self._sample_fields(smp)
         has_data = len(smp.waveform) > 0
         if has_data and smp.is_16bit != (getattr(smp.waveform, 'typecode', 'b') == 'h'):
@@ -656,17 +662,17 @@ class PTMSong(_ScreamTrackerSong):
             header[48:76] = name.ljust(28, b'\x00')
         return bytes(header), body
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a PTM module (unchanged parts keep their stored bytes).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         n_orders, orders = self._orders_for_save()
@@ -718,7 +724,6 @@ class PTMSong(_ScreamTrackerSong):
             bodies.append(body)
             start += len(body)
 
-        with open(fname, 'wb') as handle:
-            handle.write(bytes(header) + b''.join(sample_headers) + b''.join(blocks) + b''.join(bodies))
+        self._write_module(fname, bytes(header) + b''.join(sample_headers) + b''.join(blocks) + b''.join(bodies))
         if verbose:
             print('done.')

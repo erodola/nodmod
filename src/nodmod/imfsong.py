@@ -33,6 +33,7 @@ import copy
 import functools
 import struct
 import sys
+from typing import Any, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -41,7 +42,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
-from .types import Note, Pattern, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import SampleView
 
 __all__ = ['IMFEnvelope', 'IMFInstrument', 'IMFNote', 'IMFSample', 'IMFSong']
@@ -365,7 +366,7 @@ class IMFEnvelope:
     (when ``loop``).
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.enabled = False
         self.sustain = False
         self.loop = False
@@ -390,7 +391,7 @@ class IMFInstrument:
     ``fadeout`` (0-4095) is how fast a note fades after it is released.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.name = ''
         self.samples: list[IMFSample] = []
         self.sample_map: list[int] = [0] * _MAP_NOTES
@@ -487,7 +488,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
     _VOLUMES = _IMFVolumes
     _SAMPLE_TUNING_FIELDS = ('c5speed',)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty 8-channel Imago Orpheus module with one 64-row pattern."""
         super().__init__()
         self.songname = ''
@@ -648,10 +649,8 @@ class IMFSong(InstrumentMemoryMixin, Song):
         for pat in self.patterns:
             pat.data.pop(channel)
             pat.n_channels -= 1
-        for settings in (self.channel_names, self.channel_chorus, self.channel_reverb, self.channel_panning,
-                         self.channel_status):
-            settings.pop(channel)
-            settings.append(None)
+        for settings in self._channel_settings_lists():
+            settings.append(settings.pop(channel))   # the freed slot goes last, reset below
         self._reset_channel(31)
         self._n_channels -= 1
         self._channel_removed(channel)
@@ -669,9 +668,13 @@ class IMFSong(InstrumentMemoryMixin, Song):
                 self._check_last_channel(self.channel_status[other], other)
         super().swap_channels(ch1, ch2)
 
+    def _channel_settings_lists(self) -> tuple[list[Any], ...]:
+        """The per-channel settings (names, chorus, reverb, pannings, statuses), 32 entries each."""
+        return (self.channel_names, self.channel_chorus, self.channel_reverb, self.channel_panning,
+                self.channel_status)
+
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
-        for settings in (self.channel_names, self.channel_chorus, self.channel_reverb, self.channel_panning,
-                         self.channel_status):
+        for settings in self._channel_settings_lists():
             settings[ch1], settings[ch2] = settings[ch2], settings[ch1]
 
     def clear_channel(self, channel: int) -> None:
@@ -833,7 +836,8 @@ class IMFSong(InstrumentMemoryMixin, Song):
                 effects[idx] = current
             elif effects[idx] == '':
                 effects[idx] = self._preserved_effect(current)
-        self._get_sequence_pattern(sequence_idx).data[channel][row] = IMFNote(instrument_idx, period, *effects)
+        self._get_sequence_pattern(sequence_idx).data[channel][row] = IMFNote(
+            instrument_idx, period, *cast('list[str]', effects))   # each one set above
         self._on_mutation()
 
     def set_note_rc(self, sequence_idx: int, row: int, channel: int, instrument_idx: int, period: str,
@@ -1021,7 +1025,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
         top = self._ENVELOPE_TOP[kind]
-        nodes = []
+        nodes: list[tuple[int, int]] = []
         for point in points:
             tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
             self._check_range("envelope tick", tick, 0, 0xFFFF)
@@ -1128,7 +1132,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
         """Append copies of several of another IMF song's samples to an instrument here; return their numbers."""
         return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
-    def load_sample(self, instrument_idx: int, fname, name: str | None = None) -> int:
+    def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
         """Load a WAV file as a new sample of an instrument and return its number within it.
 
         Stereo audio is mixed to mono, and 24- or 32-bit audio is reduced to 16
@@ -1172,7 +1176,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
         smp.c5speed = c5speed
         return self.add_sample(instrument_idx, smp)
 
-    def save_sample(self, instrument_idx: int, sample_idx: int, fname, sample_rate: int | None = None,
+    def save_sample(self, instrument_idx: int, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
                     force_sample_rate: int | None = None) -> None:
         """Save a sample as a WAV file (at its ``c5speed`` unless ``sample_rate`` is given)."""
         smp = self.get_sample(instrument_idx, sample_idx)
@@ -1396,11 +1400,15 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load an Imago Orpheus module."""
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
+        """Load an Imago Orpheus module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = imf_header_problem(data)
         if problem:
@@ -1586,9 +1594,10 @@ class IMFSong(InstrumentMemoryMixin, Song):
             return skipped
         stored = getattr(pat, '_imf_raw', None)
         n_channels = self.n_channels
+        data = cast('list[list[IMFNote]]', pat.data)   # IMF cells
         cells = {}
         for ch in range(pat.n_channels):
-            rows = {row: key for row, cell in enumerate(pat.data[ch]) if (key := self._cell_key(cell)) != _EMPTY_CELL}
+            rows = {row: key for row, cell in enumerate(data[ch]) if (key := self._cell_key(cell)) != _EMPTY_CELL}
             if rows:
                 cells[ch] = rows
         if stored is not None and stored[1:] == (n_channels, pat.n_rows, cells):
@@ -1597,7 +1606,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
         out = bytearray()
         for row in range(pat.n_rows):
             for ch in range(pat.n_channels):
-                cell = pat.data[ch][row]
+                cell = data[ch][row]
                 key = self._cell_key(cell)
                 if key == _EMPTY_CELL:
                     continue
@@ -1701,16 +1710,16 @@ class IMFSong(InstrumentMemoryMixin, Song):
         header[32], header[33], header[48] = smp.volume, smp.panning, flags
         return bytes(header) + body
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an Imago Orpheus module (unchanged parts keep their stored bytes).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         orders = self._orders_for_save()
@@ -1735,7 +1744,6 @@ class IMFSong(InstrumentMemoryMixin, Song):
             for s_idx, smp in enumerate(inst.samples, start=1):
                 out += self._encode_sample(smp, f"Instrument {i_idx} sample {s_idx}")
         out += self._trailer
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')

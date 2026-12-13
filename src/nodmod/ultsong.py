@@ -36,6 +36,7 @@ import functools
 import numbers
 import struct
 import sys
+from typing import cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -44,7 +45,7 @@ from .modsong import _ProTrackerSong
 from .playback import ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
-from .types import Note, Pattern, S3MSample, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample, normalize_loop_type
 
 __all__ = ['ULTNote', 'ULTSong']
 
@@ -613,7 +614,8 @@ class ULTSong(_ScreamTrackerSong):
                 effects[idx] = current
             elif effects[idx] == '':
                 effects[idx] = self._preserved_effect(current)
-        self._get_sequence_pattern(sequence_idx).data[channel][row] = ULTNote(instrument_idx, period, *effects)
+        self._get_sequence_pattern(sequence_idx).data[channel][row] = ULTNote(
+            instrument_idx, period, *cast('list[str]', effects))   # each one set above
         self._on_mutation()
 
     def set_note_rc(self, sequence_idx: int, row: int, channel: int, instrument_idx: int, period: str,
@@ -824,7 +826,7 @@ class ULTSong(_ScreamTrackerSong):
         self._as_ult_sample(self.get_sample(idx))
         return idx
 
-    def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
+    def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
         """Load a WAV file into a sample slot (see :meth:`S3MSong.load_sample`); it plays at full volume (255).
 
         In version 1-3 files, which play every sample at 8363 Hz, the audio is resampled to 8363 Hz.
@@ -985,7 +987,7 @@ class ULTSong(_ScreamTrackerSong):
         columns, starts = [], []
         stored = getattr(pat, '_ult_tracks', None) or []
         for ch in range(pat.n_channels):
-            column = pat.data[ch]
+            column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
             keys = [self._cell_key(cell) for cell in column]
             track = stored[ch] if ch < len(stored) else None
             if track is not None and track[1] == {row: key for row, key in enumerate(keys) if key != _EMPTY_CELL}:
@@ -1009,11 +1011,15 @@ class ULTSong(_ScreamTrackerSong):
             lines.pop()
         return '\n'.join(lines)
 
-    def load(self, fname: str, verbose: bool = False):
-        """Load an UltraTracker module."""
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
+        """Load an UltraTracker module.
+
+        ``fname`` is a path or a readable binary file object, read from its current position to
+        the end. ``filename`` names a file object in messages (default: its ``name``).
+        """
         self._on_mutation()
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
         problem = ult_header_problem(data)
         if problem:
@@ -1163,7 +1169,7 @@ class ULTSong(_ScreamTrackerSong):
 
     def _encode_track(self, pat: Pattern, p_idx: int, ch: int) -> bytes:
         stored = pat._ult_tracks[ch] if getattr(pat, '_ult_tracks', None) and ch < len(pat._ult_tracks) else None
-        column = pat.data[ch]
+        column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
         current = {row: key for row in range(64) if (key := self._cell_key(column[row])) != _EMPTY_CELL}
         if stored is not None and stored[1] == current:
             return stored[0]   # unchanged: the stored bytes, runs and ignored values included
@@ -1234,17 +1240,17 @@ class ULTSong(_ScreamTrackerSong):
             struct.pack_into('<h', header, 62, finetune)
         return bytes(header), body
 
-    def save(self, fname: str, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an UltraTracker module (unchanged parts keep their stored bytes).
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
         if isinstance(self.version, bool) or not isinstance(self.version, int):
@@ -1308,7 +1314,6 @@ class ULTSong(_ScreamTrackerSong):
                 out += self._encode_track(self.patterns[p_idx], p_idx, ch)
         out += b''.join(bodies)
         out += self._trailer
-        with open(fname, 'wb') as handle:
-            handle.write(out)
+        self._write_module(fname, out)
         if verbose:
             print('done.')

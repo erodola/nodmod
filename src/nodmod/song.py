@@ -9,6 +9,7 @@ import array
 import copy
 import dataclasses
 import functools
+import io
 import numbers
 import os
 import shutil
@@ -17,19 +18,25 @@ import sys
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
 from difflib import SequenceMatcher
 
-from .effects import _unnamed_effect_command, decode_effect
+from .effects import EffectInfo, _unnamed_effect_command, decode_effect
 from . import effects as _effects
 from . import playback as _playback
 from .playback import TimingSetup, simulate
-from .types import Sample
+from .types import FileSource, FileTarget, Sample   # file types quoted below, so the docs show their names
 from .pcm import _integer_width, as_pcm, pcm_to_floats
 from . import scaling as _scaling
 from . import _diff
+from . import _module_io
 from ._effect_helpers import _EffectHelpersMixin
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
+
+if TYPE_CHECKING:
+    from types import FrameType
+
+    from .types import Note, Pattern
 
 __all__ = ['Song']
 
@@ -120,7 +127,8 @@ class _InvalidNote(ValueError, KeyError):
 def _user_stacklevel() -> int:
     """Return the ``warnings.warn`` stacklevel of the first caller outside nodmod (for the caller of this function's caller)."""
     package_dir = os.path.dirname(os.path.abspath(__file__))
-    frame, level = sys._getframe(1), 1
+    frame: FrameType | None = sys._getframe(1)
+    level = 1
     while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(package_dir + os.sep):
         frame, level = frame.f_back, level + 1
     return level
@@ -166,6 +174,29 @@ class Song(_EffectHelpersMixin, ABC):
     # AMS cells four (``effect`` to ``effect4``).
     _EFFECT_COLUMNS: tuple[str, ...] = ('effect',)
     _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
+
+    if TYPE_CHECKING:
+        # For type checkers only: what every format provides, as an attribute, a property or a method.
+        # None of it exists on Song at runtime.
+        artist: str
+        songname: str
+        patterns: list[Pattern]
+        pattern_seq: list[int]
+        n_channels: int
+        default_speed: int
+        default_tempo: float   # fractional in some formats (SoundFX, Soundtracker Pro II, AMS)
+        load_warnings: list[str]
+        _preloaded: tuple[FileSource, bytes]   # set by load_song for load() (#92)
+
+        def load(self, fname: FileSource, verbose: bool = False, *,
+                 filename: str | None = "") -> None: ...
+        def copy(self) -> 'Song': ...
+        def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note: ...
+        def get_note(self, sequence_idx: int, row: int, channel: int, *, resolved: bool = True) -> Note: ...
+        get_sample: Callable[..., Sample]   # MOD, S3M, IT, DBM: (sample); XM, IMF, MDL, AMS: (instrument, sample)
+        def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
+                             resolved: bool = True) -> list[int]: ...
+        def set_n_channels(self, n: int) -> None: ...
 
     def __init__(self):
         """Initialize shared song metadata, pattern storage, and sequence state."""
@@ -222,7 +253,7 @@ class Song(_EffectHelpersMixin, ABC):
 
     def _all_samples(self) -> list:
         """Every stored sample (XM: those of every instrument)."""
-        return list(self.samples)
+        return list(getattr(self, 'samples'))   # formats with no ``samples`` list override this
 
     # Song attributes diff() compares: the public ones, minus those below
     # (compared on their own, or derived from others), plus private ones under a public name.
@@ -307,7 +338,7 @@ class Song(_EffectHelpersMixin, ABC):
     @staticmethod
     def _make_cell_view(
         *,
-        sequence_idx: int,
+        sequence_idx: int | None,
         pattern_idx: int,
         row: int,
         channel: int,
@@ -339,10 +370,11 @@ class Song(_EffectHelpersMixin, ABC):
             effect4=getattr(note, 'effect4', None),
         )
 
-    def iter_cells(self, *, sequence_only: bool = True):
+    def iter_cells(self, *, sequence_only: bool = True) -> Iterator[CellView]:
         """Yield immutable cell snapshots in deterministic sequence,row,channel order.
 
         Notes:
+
         - For most formats this is a direct snapshot of stored note cells.
         - Subclasses may override this method to expose format-specific
           interpreted views (for example MOD effective sample-memory semantics).
@@ -361,10 +393,11 @@ class Song(_EffectHelpersMixin, ABC):
                         note=note,
                     )
 
-    def iter_rows(self, *, sequence_only: bool = True, reachable_only: bool = False):
+    def iter_rows(self, *, sequence_only: bool = True, reachable_only: bool = False) -> Iterator[RowView]:
         """Yield immutable row snapshots in deterministic sequence,row order.
 
         Notes:
+
         - For most formats row cells mirror stored note cells.
         - Subclasses may override this method to expose format-specific
           interpreted views (for example MOD effective sample-memory semantics).
@@ -429,7 +462,7 @@ class Song(_EffectHelpersMixin, ABC):
         sequence_only: bool = True,
         include_empty: bool = False,
         decoded: bool = True,
-    ):
+    ) -> Iterator[EffectView]:
         """Yield immutable effect snapshots in deterministic sequence,row,channel order.
 
         With ``decoded=True`` each effect is decoded for the song's format (see
@@ -467,7 +500,7 @@ class Song(_EffectHelpersMixin, ABC):
                         name, value = info.name, info.value
 
                 yield EffectView(
-                    sequence_idx=cell.sequence_idx,
+                    sequence_idx=cast(int, cell.sequence_idx),   # iter_cells() gives every cell one
                     pattern_idx=cell.pattern_idx,
                     row=cell.row,
                     channel=cell.channel,
@@ -482,14 +515,14 @@ class Song(_EffectHelpersMixin, ABC):
                     column=column,
                 )
 
-    def decode_effect(self, effect: str):
+    def decode_effect(self, effect: str) -> EffectInfo:
         """Decode an effect of this song's format: command, nibbles, and its ``name`` and ``value``.
 
         Same as ``nodmod.decode_effect(effect, song.file_extension)``; see ``EffectInfo``.
         """
         return decode_effect(effect, self._effect_format)
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """Yield immutable sample-slot snapshots for song formats with direct sample banks."""
         if not hasattr(self, 'samples'):
             return
@@ -631,7 +664,7 @@ class Song(_EffectHelpersMixin, ABC):
         return effect[0], int(effect[1:], 16)
 
     @staticmethod
-    def get_tick_duration(bpm: int) -> float:
+    def get_tick_duration(bpm: float) -> float:
         """
         Returns the duration of a single tick in seconds, given the tempo in BPM.
         A tick is the smallest unit of time in a song.
@@ -643,13 +676,45 @@ class Song(_EffectHelpersMixin, ABC):
 
         return 2.5 / bpm  # the classic tracker rule: 125 BPM is 50 ticks per second (the Amiga's VBlank rate)
 
-    def _read_module(self, fname: str) -> bytes:
-        """The bytes of the file to load: those :func:`load_song` already read, or the file's (#92)."""
+    def _read_module(self, fname: 'FileSource') -> bytes:
+        """The bytes of the module to load: those :func:`load_song` already read (#92), or those of
+        ``fname``, a path or a binary file object (read from its current position, #184)."""
         preloaded = self.__dict__.pop('_preloaded', None)
-        if preloaded is not None and preloaded[0] == fname:
+        if preloaded is not None and (preloaded[0] is fname or preloaded[0] == fname):
             return preloaded[1]
-        with open(fname, 'rb') as handle:
-            return handle.read()
+        return _module_io.read(fname)
+
+    def _write_module(self, target: 'FileTarget', data: bytes | bytearray) -> None:
+        """Write a saved module's bytes to ``target``: a path (the file is replaced) or a writable
+        binary file object, written at its current position and left open (#184)."""
+        _module_io.write(target, data)
+
+    @staticmethod
+    def _filename_metadata(source, filename: str | None = '') -> tuple[str, str] | None:
+        """``(artist, title)`` for ``metadata_from_filename``, from a path as given or, for a file
+        object, from the ``filename`` hint, else its ``name``; None when it has no name (#184)."""
+        if _module_io.is_reader(source):
+            source = _module_io.stream_name(source, filename)
+            if not source:
+                return None
+        return Song.artist_songname_from_filename(source)
+
+    @staticmethod
+    def _module_label(source, filename: str | None = '') -> str:
+        """What progress and error messages call a module: a path as text, a file object by its name."""
+        return _module_io.label(source, filename)
+
+    def to_bytes(self, **kwargs) -> bytes:
+        """Return the module as :meth:`save` would write it, without a file.
+
+        Keyword arguments go to ``save()``: ``verbose``, and ``validate_samples``
+        in every format whose ``save()`` takes it (all but XM, IT and MPTM, whose
+        ``save()`` takes ``verbose`` only: there any ``validate_samples`` raises
+        ``TypeError``). The bytes are those a file save writes.
+        """
+        buffer = io.BytesIO()
+        self.save(buffer, **kwargs)
+        return buffer.getvalue()
 
     @staticmethod
     def note_to_index(note: str | int) -> int:
@@ -686,9 +751,10 @@ class Song(_EffectHelpersMixin, ABC):
 
 
     @staticmethod
-    def artist_songname_from_filename(filename: str):
-        """Split a filename of the form 'artist - title.ext' into metadata fields."""
-        filename = os.path.basename(filename)
+    def artist_songname_from_filename(filename: str | bytes | os.PathLike[str] | os.PathLike[bytes]):
+        """Split a filename of the form 'artist - title.ext' into metadata fields (a ``bytes`` or
+        ``os.PathLike`` path is decoded as :func:`os.fsdecode` does)."""
+        filename = os.path.basename(os.fsdecode(filename))
         parts = filename.split(' - ', maxsplit=1)
         if len(parts) == 1:
             artist_name = ""  # no 'artist - title' pattern: unknown
@@ -709,11 +775,12 @@ class Song(_EffectHelpersMixin, ABC):
         pass
 
     @abstractmethod
-    def save(self, fname: str, verbose: bool = False):
+    def save(self, fname: 'FileTarget', verbose: bool = False):
         """
         Saves the song to a file in its native format.
 
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object
+            (written at its current position and left open; see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         """
         pass
@@ -825,7 +892,7 @@ class Song(_EffectHelpersMixin, ABC):
         max_steps: int = 250_000,
         include_cells: bool = False,
         resolved: bool = True,
-    ):
+    ) -> Iterator[PlaybackRowView]:
         """Yield the rows that play, in order, with source coordinates and timing.
 
         Follows the order list, jumps, breaks, pattern loops and row delays the
@@ -876,7 +943,7 @@ class Song(_EffectHelpersMixin, ABC):
     # Channel memory for cells without a sample/instrument number: a function
     # (raw number, note, latched number) -> (number the cell plays, new latched
     # number), or None for formats without memory.
-    _resolve_cell_instrument = None
+    _resolve_cell_instrument: Callable[[int, str, int], tuple[int, int]] | None = None
 
     def get_song_duration(self) -> float:
         """
@@ -1039,7 +1106,7 @@ class Song(_EffectHelpersMixin, ABC):
             raise ValueError(f"{self._format_label()} files hold at most {self._MAX_PATTERNS} patterns.")
         self._check_order_count(len(self.pattern_seq) + new_orders)
 
-    _VOLUMES = _scaling._Volumes   # how scale_volume reads and writes volumes (XM, S3M, OKT and 669 their own)
+    _VOLUMES: type[_scaling._Volumes] = _scaling._Volumes   # how scale_volume reads and writes volumes (XM, S3M, OKT and 669 their own)
 
     def add_to_sequence(self, pattern_idx: int, sequence_position: int | None = None) -> None:
         """
@@ -1606,9 +1673,10 @@ class Song(_EffectHelpersMixin, ABC):
         """A copy of a sample's data: ``array('b')`` / ``array('h')``, or floats (see :mod:`nodmod.pcm`)."""
         data = sample.waveform
         if right:
-            if getattr(sample, 'waveform_right', None) is None:
+            right_data = getattr(sample, 'waveform_right', None)
+            if right_data is None:
                 raise ValueError("This sample is mono; it has no right channel.")
-            data = sample.waveform_right
+            data = right_data
         return pcm_to_floats(data) if normalized else array.array(data.typecode, data)
 
     def _sample_frame_limit(self, is_16bit: bool) -> int | None:
@@ -1677,7 +1745,7 @@ class Song(_EffectHelpersMixin, ABC):
 
     def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
         """Return a function that sets the scaled starting tempo, or note why it cannot be set in ``errors``."""
-        tempo = self.initial_tempo or 125
+        tempo = getattr(self, 'initial_tempo') or 125   # formats with no ``initial_tempo`` override this
         new = _scaling.scaled(tempo, factor)
         lo, hi = self._INITIAL_TEMPO_MIN, getattr(self, 'MAX_TEMPO', 255)
         if not lo <= new <= hi:
@@ -1791,7 +1859,7 @@ class Song(_EffectHelpersMixin, ABC):
             if isinstance(value, bool) or not isinstance(value, numbers.Integral):
                 raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
         effect = self._canonical_effect(effect)
-        self.get_note_raw(sequence_idx, row, channel).effect2 = effect
+        setattr(self.get_note_raw(sequence_idx, row, channel), 'effect2', effect)   # a cell with an effect2 column
         self._on_mutation()
 
     def set_effect2_rc(self, sequence_idx: int, row: int, channel: int, effect: str = '') -> None:
@@ -1828,7 +1896,7 @@ class Song(_EffectHelpersMixin, ABC):
             valid.append(index)
         return valid[0], valid[-1]
 
-    def _canonical_note(self, period: str) -> str:
+    def _canonical_note(self, period: object) -> str:
         """Return a note as cells store it (``'c-5'`` -> ``'C-5'``), or raise ValueError if the format has no such note."""
         if not isinstance(period, str):
             raise TypeError(f"A note must be a string such as 'C-5' (got {period!r}).")
@@ -1963,7 +2031,7 @@ class Song(_EffectHelpersMixin, ABC):
         return frames / (rate * 2 ** (semitones / 12))
 
     @staticmethod
-    def _note_number(note: str) -> int:
+    def _note_number(note: object) -> int:
         """``octave * 12 + semitone`` of a note from ``C-0`` (0) to ``B-9`` (119)."""
         text = note.strip().upper() if isinstance(note, str) else ''
         if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ or not text[2].isdigit():
@@ -2001,11 +2069,11 @@ class Song(_EffectHelpersMixin, ABC):
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
         """Mute (``False``) or unmute a channel, keeping its notes.
 
-        MOD, XM, MTM, DIGI, OKT, SFX, STP, STM, STX, 669 and PTM files have nowhere to store
-        a mute, so there it lives in memory only: :meth:`render` leaves the channel's notes out (keeping its
+        MOD, XM, MTM, DIGI, OKT, SFX, STP, STM, STX, 669, PTM, ULT, DBM and AMS files have nowhere
+        to store a mute, so there it lives in memory only: :meth:`render` leaves the channel's notes out (keeping its
         speed, tempo and jump effects, as a tracker's mute does), while
         :meth:`save`, the timing and the analysis calls still see every note.
-        Copies keep the mute. IT, S3M and FAR store the mute in the file.
+        Copies keep the mute. S3M, IT, MPTM, FAR, IMF and MDL store the mute in the file.
 
         :param channel: 0-based channel index.
         """

@@ -7,12 +7,14 @@ import itertools
 import math
 import sys
 import warnings
+from typing import TYPE_CHECKING, cast
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
 from .song import Song, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Pattern, XMNote, normalize_loop_type
+from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
 from . import _wav
 from . import scaling as _scaling
@@ -45,6 +47,9 @@ class XMSong(InstrumentMemoryMixin, Song):
     _MAX_ORDERS = 256
     _MAX_PATTERNS = 256     # orders are bytes
     _VOLUMES = _scaling._XMVolumes
+
+    if TYPE_CHECKING:
+        default_tempo: int   # for type checkers only: XM's tempo is a whole BPM
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_OCTAVES = (1, 8)
@@ -91,7 +96,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Convert a note string or index into a normalized numeric note index."""
         return Song.note_to_index(note)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty XM song with one default pattern and XM header defaults."""
         super().__init__()
         
@@ -295,16 +300,16 @@ class XMSong(InstrumentMemoryMixin, Song):
         if verbose:
             print('done.')
 
-    def save(self, fname: str, verbose: bool = False):
+    def save(self, fname: 'FileTarget', verbose: bool = False):
         """
         Saves the song as a standard XM file.
         
-        :param fname: Complete file path.
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :return: None.
         """
         if verbose:
-            print(f'Saving to {fname}... ', end='', flush=True)
+            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
 
         data = bytearray()
 
@@ -639,8 +644,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             data += tail
 
         # Write to file
-        with open(fname, 'wb') as f:
-            f.write(data)
+        self._write_module(fname, data)
         
         if verbose:
             print('done.')
@@ -714,22 +718,24 @@ class XMSong(InstrumentMemoryMixin, Song):
         return _encode_name(text, 20, pad=self._name_padding[kind])
 
     @staticmethod
-    def _padding_byte(field: bytes) -> int:
+    def _padding_byte(field: bytes | bytearray) -> int:
         """Return the byte that pads a fixed-width text field: 0x00 if it ends in zeros, else a space."""
         return 0x00 if field.endswith(b'\x00') else 0x20
 
-    def load(self, fname: str, verbose: bool = False):
+    def load(self, fname: 'FileSource', verbose: bool = False, *, filename: str | None = ""):
         """
         Loads a song from a standard XM file.
 
-        :param fname: The path to the module file.
+        :param fname: The module: a path, or a readable binary file object (read from its
+            current position to the end).
         :param verbose: True to print progress messages (default: quiet).
+        :param filename: For a file object, the name messages use (default: its ``name``).
         :return: None.
         """
         self._on_mutation()  # loading replaces all pattern data
         self.load_warnings = []
         if verbose:
-            print(f'Loading {fname}... ', end='', flush=True)
+            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
 
         with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
             if len(data) < 80:
@@ -1464,7 +1470,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
 
-        return pat.data[channel][row]
+        return cast(XMNote, pat.data[channel][row])   # an XM cell
 
     def iter_samples(self, *, include_empty: bool = True):
         """Yield immutable snapshots for XM samples flattened across instruments.
@@ -1793,7 +1799,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         inst = self.get_instrument(inst_idx)
         if sample_idx <= 0 or sample_idx > len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
-        return inst.samples[sample_idx - 1]
+        return cast(XMSample, inst.samples[sample_idx - 1])   # an XM sample
 
     def remove_sample(self, inst_idx: int, sample_idx: int) -> None:
         """Remove a sample and update the sample map accordingly."""
@@ -1828,7 +1834,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         inst = self.get_instrument(inst_idx)
         if len(inst.samples) != 1:
             return None
-        return inst.samples[0]
+        return cast(XMSample, inst.samples[0])   # an XM sample
 
     # XM has no sample rate: a sample with relative note 0 and finetune 0 plays
     # the note C-5 (FT2 calls it C-4) at 8363 Hz.
@@ -1926,7 +1932,7 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
 
-    def load_sample(self, inst_idx: int, fname: str) -> int:
+    def load_sample(self, inst_idx: int, fname: 'FileSource') -> int:
         """
         Load a WAV file as a new sample of an instrument and return its 1-based index.
 
@@ -2151,7 +2157,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         self,
         inst_idx: int,
         sample_idx: int,
-        fname: str,
+        fname: 'FileTarget',
         sample_rate: int | None = None,
         force_sample_rate: int | None = None,
     ):

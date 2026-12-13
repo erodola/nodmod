@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from .modsong import MODSong
+import io
 import os
 
+from . import _module_io
+from .types import FileSource
+from .song import Song
+from .modsong import MODSong
 from .probe import _detect_format_from_data, _probe_data
 from .itsong import ITSong
 from .s3msong import S3MSong
@@ -26,24 +30,42 @@ from .mdlsong import MDLSong
 from .amssong import AMSSong
 from .xmsong import XMSong
 
-__all__ = ["load_song"]
+__all__ = ["load_song", "load_song_from_bytes"]
 
 
-def load_song(path: str, *, verbose: bool = False):
-    """Detect file format, instantiate the matching Song subtype, and load it."""
-    path = os.fspath(path)
-    with open(path, 'rb') as handle:
-        data = handle.read()               # read once: detection, probe and loader share it
-    detected = _detect_format_from_data(path, data)
+def load_song(path: FileSource, *, verbose: bool = False, filename: str | None = "") -> Song:
+    """Detect file format, instantiate the matching Song subtype, and load it.
+
+    :param path: The module: a path, or a readable binary file object (an open
+        file, ``io.BytesIO``, a ``zipfile`` member...), read from its current
+        position to the end. Seeking is not needed. For raw bytes use
+        :func:`load_song_from_bytes`.
+    :param verbose: True to print progress messages (default: quiet).
+    :param filename: For a file object, the file name to go by (default: the
+        object's ``name``, if it has one). Only its extension matters here, for
+        modules without a signature (15-sample Soundtracker MODs are recognized
+        by their name). Ignored for paths.
+    """
+    if _module_io.is_reader(path):
+        data = _module_io.read(path)       # read once: detection, probe and loader share it
+        name = _module_io.stream_name(path, filename)
+        label = name or '<stream>'
+    else:
+        path = os.fspath(path)
+        with open(path, 'rb') as handle:
+            data = handle.read()           # read once: detection, probe and loader share it
+        name = label = os.fsdecode(path)
+    detected = _detect_format_from_data(name, data)
     if detected is None:
-        raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
+        raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")
 
-    probe = _probe_data(path, data)
+    probe = _probe_data(label, data, name)
     if not probe.supported:
         fmt = detected.upper()
         details = "; ".join(probe.errors) if probe.errors else "unsupported module variant."
         raise NotImplementedError(f"Unsupported {fmt} module: {details}")
 
+    song: Song
     if detected == "mod":
         song = MODSong()
     elif detected == "xm":
@@ -85,11 +107,22 @@ def load_song(path: str, *, verbose: bool = False):
     elif detected == "ams":
         song = AMSSong()
     else:
-        raise ValueError(f"Unsupported or unrecognized tracker module format: {path!r}.")
+        raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")
 
     song._preloaded = (path, data)
     try:
-        song.load(path, verbose=verbose)
+        song.load(path, verbose=verbose, filename=filename)
     finally:
         song.__dict__.pop('_preloaded', None)
     return song
+
+
+def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", verbose: bool = False) -> Song:
+    """:func:`load_song` for a module held in memory.
+
+    :param data: The module's bytes.
+    :param filename: The file name to go by (optional): only its extension
+        matters, for modules without a signature (15-sample Soundtracker MODs).
+    :param verbose: True to print progress messages (default: quiet).
+    """
+    return load_song(io.BytesIO(_module_io.as_payload(data)), verbose=verbose, filename=filename)

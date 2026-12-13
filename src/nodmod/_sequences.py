@@ -13,6 +13,13 @@ mixin before ``Song`` (or the class it builds on).
 from __future__ import annotations
 
 import dataclasses
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .song import Song
+    _Host = Song   # type checkers see the mixin as the song it is mixed into
+else:
+    _Host = object
 
 __all__: list[str] = []
 
@@ -27,12 +34,17 @@ def sequence_attribute(name: str, doc: str) -> property:
     return property(get, set_, doc=doc)
 
 
-class _MultiSequenceMixin:
+class _MultiSequenceMixin(_Host):
     """The ``sequences`` API, mixed in before ``Song``."""
 
     _SEQUENCE_CLASS: type
     _MAX_SEQUENCES: int
     _MAX_SEQUENCE_NAME: int | None = None   # characters a name can have (None: any)
+
+    if TYPE_CHECKING:
+        # For type checkers only: set up by _seq() (and the format's load) in the instance's __dict__.
+        sequences: list[Any]     # instances of _SEQUENCE_CLASS
+        _current_sequence: int
 
     def _seq(self):
         """The selected sequence (a first one is created on first use)."""

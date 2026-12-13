@@ -6,19 +6,30 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    name: tests (${{ matrix.os }}, ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        os:
+          - ubuntu-latest
         python-version:
           - "3.10"
           - "3.11"
           - "3.12"
           - "3.13"
           - "3.14"
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
 
     steps:
       - name: Checkout
@@ -29,11 +40,42 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install package
+      - name: Install package (standard library only)
         run: |
           python -m pip install --upgrade pip
-          pip install -e .[numpy] pytest
+          python -m pip install -e . pytest
 
-      - name: Run tests with pytest
+      - name: Check that NumPy is not installed
+        run: python -c "import importlib.util, sys; sys.exit('NumPy is installed' if importlib.util.find_spec('numpy') else 0)"
+
+      - name: Run tests without NumPy
+        run: python -m pytest -q tests
+
+      - name: Install NumPy
+        run: python -m pip install -e ".[numpy]"
+
+      - name: Run tests with NumPy
+        run: python -m pytest -q tests
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build distributions
         run: |
-          pytest -q tests
+          python -m pip install --upgrade pip
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+
+      - name: Check the wheel and sdist, install the wheel and smoke-test it
+        run: python .github/scripts/check_dist.py dist --typecheck
