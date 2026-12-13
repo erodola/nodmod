@@ -1,4 +1,4 @@
-"""Support for loading, editing, and saving PCM-based S3M modules."""
+"""Support for loading, editing, and saving S3M modules (PCM and Adlib samples)."""
 
 from __future__ import annotations
 

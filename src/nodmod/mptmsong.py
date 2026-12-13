@@ -1,4 +1,4 @@
-"""OpenMPT modules (``.mptm``) (#143).
+"""OpenMPT modules (``.mptm``).
 
 An MPTM file is an Impulse Tracker file that OpenMPT extends: the header and
 pattern layout are IT's, with up to 127 channels (the pattern channel byte

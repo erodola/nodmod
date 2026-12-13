@@ -4,6 +4,7 @@ IMF (Imago Orpheus)
 Format notes: `IMF in Supported formats <../formats.html#imf>`__ (what the format stores, how nodmod edits and times it).
 
 .. automodule:: nodmod.imfsong
+   :no-members:
 
 .. autoclass:: nodmod.IMFSong
    :members:

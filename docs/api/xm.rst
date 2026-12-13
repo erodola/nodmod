@@ -4,6 +4,7 @@ XM (FastTracker 2)
 Format notes: `XM in Supported formats <../formats.html#xm>`__ (what the format stores, how nodmod edits and times it).
 
 .. automodule:: nodmod.xmsong
+   :no-members:
 
 .. autoclass:: nodmod.XMSong
    :members:

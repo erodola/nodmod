@@ -6,6 +6,7 @@ integers, floats in ``[-1.0, 1.0)``, little-endian bytes and (optionally) NumPy 
 ``get_sample_pcm`` / ``set_sample_pcm`` song calls use them.
 
 .. automodule:: nodmod.pcm
+   :no-members:
 
 .. autofunction:: nodmod.as_pcm
 

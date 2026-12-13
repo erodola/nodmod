@@ -50,6 +50,7 @@ autodoc_preserve_defaults = True
 add_module_names = False
 python_display_short_literal_types = True
 
+html_baseurl = 'https://erodola.github.io/nodmod/'
 html_theme = 'furo'
 html_title = f'nodmod {release}'
 html_show_sourcelink = False

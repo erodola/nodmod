@@ -47,7 +47,7 @@ from . import scaling as _scaling
 from .song import Song, _InvalidNote, _cut_sample_text, _encode_latin1
 from .types import Note, Pattern, Sample
 
-__all__ = ['STPSong']
+__all__ = ['STPNote', 'STPSample', 'STPSong']
 
 _MAGIC = b'STP3'
 _HEADER_SIZE = 204

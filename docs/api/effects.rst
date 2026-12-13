@@ -5,6 +5,7 @@ Decoding and writing effect-column text in each format's own syntax. The ``Song.
 effect helpers (``set_vibrato``, ``set_tempo``, ...) use these tables.
 
 .. automodule:: nodmod.effects
+   :no-members:
 
 .. py:data:: EFFECT_CODES
    :module: nodmod
