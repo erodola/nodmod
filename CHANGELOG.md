@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-13
+
 ### Fixed
 - `copy()` on a subclass of `MODSong`, `S3MSong` or `XMSong` returns an instance of that subclass, as the other formats' `copy()` does (#229, from #232). These three now copy the whole song as `copy.deepcopy()` does, so a subclass's own attributes and `load_warnings` are kept and a subclass whose constructor takes arguments can be copied; their `copy()` is annotated to return the song's own class, so type checkers see `MySong().copy()` as a `MySong`.
 - MOD: a StarTrekker `FLT8` / `EXO8` song holds at most 64 patterns (#234). Its orders name 4-channel halves, pattern `n` as `2n`, so from pattern 64 on the saved order bytes were 128 and up: the file saved without an error (up to 128 patterns, order bytes up to 254), but a reload kept only 64 patterns and read the orders past them as patterns 128, 130, … `add_pattern`, `insert_pattern`, `duplicate_pattern` and `copy_pattern_from` now raise `ValueError` for the 65th pattern, and `save()` / `to_bytes()` raise `OverflowError` (as for more than 128 patterns in other MODs) for a song tagged `FLT8` / `EXO8` that has more than 64 patterns. Other 8-channel MODs (`8CHN`, `CD81`, `OCTA`, ...) keep their 128.
