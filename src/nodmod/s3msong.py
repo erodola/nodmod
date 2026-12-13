@@ -897,7 +897,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
 
     def copy(self) -> 'S3MSong':
         """Create a deep copy of the song, including S3M-specific header state."""
-        new_song = S3MSong()
+        new_song = type(self)()
         new_song.artist = self.artist
         new_song.songname = self.songname
         new_song.patterns = copy.deepcopy(self.patterns)
