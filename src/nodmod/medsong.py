@@ -1,27 +1,48 @@
-"""OctaMED modules, MMD0 and MMD1 (``.med``, ``.mmd0``, ``.mmd1``): load, edit, save, and time them.
+"""OctaMED modules, MMD0 to MMD3 (``.med``, ``.mmd0``-``.mmd3``): load, edit, save, and time them.
 
-MED and OctaMED (Amiga, 1989-1996) write modules signed ``MMD0`` (MED 3,
-OctaMED 1-4) and ``MMD1`` (OctaMED Professional 3-4): a header of pointers to
-a song structure, an array of blocks (patterns), an array of instruments and an
-optional expansion structure (instrument names and extra settings, the song
-name, an annotation). ``MEDSong`` shares MOD's cells, samples and editing API
-(not ``MODSong`` itself). What differs:
+MED and OctaMED (Amiga, 1989-1996; OctaMED SoundStudio, 1996-) write modules
+signed ``MMD0`` (MED 3, OctaMED 1-4), ``MMD1`` (OctaMED Professional 3-4),
+``MMD2`` (OctaMED Professional 5-6) and ``MMD3`` (OctaMED SoundStudio): a
+header of pointers to a song structure, an array of blocks (patterns), an
+array of instruments and an optional expansion structure (instrument names and
+extra settings, the song name, an annotation). ``MEDSong`` shares MOD's cells,
+samples and editing API (not ``MODSong`` itself). What differs:
 
-- Blocks have their own row count (``MMD0``: 1-256; ``MMD1``: 1-3200) and track
-  count (``MMD0``: up to 16; ``MMD1``: up to 64). The song has as many channels
+- Blocks have their own row count (``MMD0``: 1-256; later: 1-3200) and track
+  count (``MMD0``: up to 16; later: up to 64). The song has as many channels
   as its widest block; narrower blocks keep their own count while their extra
   channels stay empty.
 - Notes run from ``C-4`` (MED's 1, the lowest note of its first octave) to
-  ``D-9`` in ``MMD0`` (63) and ``B-9`` in ``MMD1`` (72). Cells name instruments
-  1-63.
+  ``D-9`` in ``MMD0`` (63) and ``B-9`` in ``MMD1`` and ``MMD2`` (72).
+  ``MMD3`` plays the same values two octaves lower: ``C-2`` to ``B-7``. Cells
+  name instruments 1-63.
 - Effects are four hex digits, a command byte and a parameter byte
   (``decode_effect(..., 'med')`` names them). ``MMD0`` cells store commands
-  ``00``-``0F``; ``MMD1`` cells a whole byte. ``09xx`` sets the speed (1-32
+  ``00``-``0F``; later cells a whole byte. ``09xx`` sets the speed (1-32
   ticks per row), ``0Fxx`` the tempo (``0F01``-``0FF0``; ``0F00`` breaks to the
   next block, ``0FF1``-``0FFF`` are note commands), ``0Bxx`` jumps, ``1Dxx``
   breaks to a row (in hex), ``16xx`` loops, ``1Exx`` repeats the row.
   ``0Cxx`` sets the volume in decimal digits (``0C64`` is 64) unless the
-  song's hexadecimal-volume flag is set.
+  song's hexadecimal-volume flag is set; then in hex, and in a block that
+  stores command data (``MMD3``) as a 7-bit volume (``0C7F`` the loudest).
+- Blocks of ``MMD1`` and later can have command pages: more commands for every
+  cell, played over the block's own. The first three are the cells'
+  ``effect2``-``effect4`` columns (``set_effect2``, ``set_effect(...,
+  column='effect3')``); later ones are kept as stored while the block keeps its
+  size. A cell plays one command and keeps a second one in a volume column: of
+  two commands, the page's takes the cell's place, and the cell keeps the one
+  it had too when one of the two can play from a volume column (a volume, most
+  slides, portamentos and vibratos, panning); otherwise the one of more weight
+  stays (a break, then a jump, a speed, a tempo, then the channel commands; a
+  loop or a row repeat weighs little). Two commands of one kind: the page's.
+  Extra command bytes (``MMD3`` command data) are kept for the cells that keep
+  their command.
+- ``MMD2`` and ``MMD3`` songs have play sequences (``sequences``,
+  :class:`MEDSequence`: a name, the blocks played, and commands that stop the
+  song or jump at a position) and sections (``sections``): the play sequences
+  the song plays, in turn. ``MMD0`` and ``MMD1`` songs have one play sequence
+  and ``sections == [0]``. ``MMD2`` and ``MMD3`` store each track's volume and
+  panning.
 - Tempos are not BPM. The header's tempo and ``0Fxx`` follow the song's
   tempo mode: by default a value above 10 plays at ``value / 0.264`` BPM and
   1-10 are SoundTracker-compatible speeds (``733.8 / value`` BPM); in BPM mode
@@ -29,12 +50,13 @@ name, an annotation). ``MEDSong`` shares MOD's cells, samples and editing API
   below 7: 111.5); in 8-channel mode (``flags & 0x40``) 1-10 pick a tempo from
   179 down to 99 BPM. A ``0Fxx`` command plays its tempo rounded to the whole
   BPM (``0F01`` and ``0F02`` play at 112). See :meth:`MEDSong.tempo_to_bpm`.
-- Up to 63 instruments, 8-bit samples (``MEDSample``): a volume (0-64), a
-  transpose, a finetune, loops in words (or in bytes, when the file's
-  instrument extension holds them). Multi-octave IFF instruments keep all their
-  octaves in ``waveform``. Synthetic and hybrid instruments, and samples stored
-  in other ways (16-bit, stereo, packed), are kept as stored: ``waveform`` is
-  empty and :attr:`MEDSample.is_opaque` is True.
+- Up to 63 instruments (``MEDSample``): 8-bit or 16-bit samples, mono or
+  stereo (``waveform_right``), with a volume (0-64), a transpose, a finetune,
+  loops in words (or in bytes, when the file's instrument extension holds
+  them). Delta-coded samples are decoded (and saved so while their data is
+  unchanged). Multi-octave IFF instruments keep all their octaves in
+  ``waveform``. Synthetic and hybrid instruments, and packed samples, are kept
+  as stored: ``waveform`` is empty and :attr:`MEDSample.is_opaque` is True.
 
 Unchanged files save back byte for byte. Edits that keep the size of every
 stored structure are written in place, keeping everything nodmod does not read
@@ -82,7 +104,8 @@ _MAX_ROWS = (256, 3200, 3200, 3200)
 _PSEQ_HEAD = 42                     # a play sequence: a 32-byte name, a command table pointer, 4 bytes, a length
 _SEQ_SKIP = 0x8000                  # play sequence entries from 0x8000 are skipped
 _SECTIONS_MAX = 0xFFFF
-_PAGE_COLUMNS = ('effect2', 'effect3', 'effect4')   # the first three command pages
+_PAGE_COLUMNS = ('effect2', 'effect3', 'effect4')
+_ALL_COLUMNS = ('effect',) + _PAGE_COLUMNS   # the first three command pages
 _CMD_STOP, _CMD_JUMP = 1, 2         # play sequence commands
 _MAX_LOADED_TRACKS = 64             # blocks with more tracks cannot be played: kept as stored
 _MAX_LOADED_ROWS = 4096
@@ -516,6 +539,8 @@ class MEDSample(Sample):
         if '_pending' in self.__dict__:
             self._decode_pending()
         self._waveform_right = value
+        if len(self.waveform):
+            self._data_given()
 
     def _decode_pending(self) -> None:
         decode, args, _ = self.__dict__.pop('_pending')
@@ -556,30 +581,44 @@ class MEDSample(Sample):
 class _MEDVolumes(_scaling._Volumes):
     """``scale_volume`` for MED: ``0Cxx`` sets the volume (in decimal digits unless the song's
     hexadecimal-volume flag is set); ``0Axy`` / ``0Dxy`` slide it, and so do ``05xy`` / ``06xy`` (with a
-    tone portamento or a vibrato); ``1Axx`` / ``1Bxx`` slide it once per row (by at most 15)."""
+    tone portamento or a vibrato); ``1Axx`` / ``1Bxx`` slide it once per row (by at most 15). Commands on
+    command pages count too."""
+
+    def __init__(self, song) -> None:
+        super().__init__(song)
+        # Cells of blocks storing 7-bit volumes (see MEDSong._is_vol7bit).
+        self.wide = {id(cell) for pat in song.patterns if song._is_vol7bit(pat) for column in pat.data
+                     for cell in column}
 
     def explicit(self, note) -> list[tuple[str, int]]:
-        effect = note.effect
-        if len(effect) == 4 and effect[:2] == '0C' and _is_hex(effect):
-            value = cast(MEDSong, self.song)._volume_of(int(effect[2:], 16))
-            return [('effect', value)] if value is not None else []
-        return []
+        out = []
+        for column in _ALL_COLUMNS:
+            effect = getattr(note, column)
+            if len(effect) == 4 and effect[:2] == '0C' and _is_hex(effect):
+                value = cast(MEDSong, self.song)._volume_of(int(effect[2:], 16), id(note) in self.wide)
+                if value is not None:
+                    out.append((column, value))
+        return out
 
     def write(self, note, where: str, value: int) -> None:
-        note.effect = cast(MEDSong, self.song)._volume_effect(value)
+        setattr(note, where, cast(MEDSong, self.song)._volume_effect(value, id(note) in self.wide))
 
     def slides(self, note, factor):
-        effect = note.effect
-        if len(effect) != 4 or effect[:2] not in ('05', '06', '0A', '0D', '1A', '1B') or not _is_hex(effect):
-            return []
-        command, param = effect[:2], int(effect[2:], 16)
-        if factor == 1:
-            new = effect
-        elif command in ('05', '06', '0A', '0D'):
-            new = f"{command}{_scaling.scale_slide_arg(param, factor, False):02X}"
-        else:
-            new = f"{command}{_scaling.scale_rate(min(param, 15), factor):02X}" if param else effect
-        return [lambda: setattr(note, 'effect', new)] if new != effect else [lambda: None]
+        out = []
+        for column in _ALL_COLUMNS:
+            effect = getattr(note, column)
+            if len(effect) != 4 or effect[:2] not in ('05', '06', '0A', '0D', '1A', '1B') or not _is_hex(effect):
+                continue
+            command, param = effect[:2], int(effect[2:], 16)
+            if factor == 1:
+                new = effect
+            elif command in ('05', '06', '0A', '0D'):
+                new = f"{command}{_scaling.scale_slide_arg(param, factor, False):02X}"
+            else:
+                new = f"{command}{_scaling.scale_rate(min(param, 15), factor):02X}" if param else effect
+            out.append((lambda column=column, new=new: setattr(note, column, new)) if new != effect
+                       else (lambda: None))
+        return out
 
 
 def _set_tempo(bpm: int) -> tuple[str, int]:
@@ -606,7 +645,6 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     _MAX_SEQUENCES = 0xFFFF
     _MAX_SEQUENCE_NAME = 31
     _ORDER_SKIP = _SEQ_SKIP
-    _EFFECT_COLUMNS = ('effect',) + _PAGE_COLUMNS
     _EFFECT_EXAMPLE = '0906'
     _CELL_INSTRUMENT_MAX = _SLOTS
     _SAMPLE_CLASS = MEDSample
@@ -762,16 +800,27 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64: ``0Cxx``, in decimal digits (``0C64``) unless the song's
-        hexadecimal-volume flag (``flags & 0x10``) is set."""
+        hexadecimal-volume flag (``flags & 0x10``) is set; then in hex, and in a block with command data
+        (MMD3) as a 7-bit volume, twice the value (``0C7F`` for 64)."""
         self._check_range("volume", volume, 0, 64)
-        name = 'hex_volume' if self.flags & FLAG_VOLHEX else 'volume'
-        return self._write_named_effect(sequence_idx, channel, row, name, volume, if_occupied=if_occupied)
+        if not self.flags & FLAG_VOLHEX:
+            return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
+        value = int(self._volume_effect(volume, self._is_vol7bit(self._get_sequence_pattern(sequence_idx)))[2:], 16)
+        return self._write_named_effect(sequence_idx, channel, row, 'hex_volume', value, if_occupied=if_occupied)
 
-    def _volume_of(self, param: int) -> int | None:
+    def _is_vol7bit(self, pat: Pattern) -> bool:
+        """Whether a block stores hex volumes of 0-127 (``0C7F`` the loudest): one with command data."""
+        data = getattr(pat, '_med_cmdext', None)
+        if data is None:
+            return self._vol7bit and getattr(pat, '_med_raw', None) is None    # (new blocks of such songs get it)
+        return bool(data) and data[0] is not None
+
+    def _volume_of(self, param: int, wide: bool = False) -> int | None:
         """The volume a ``0Cxx`` parameter sets, or None. In decimal digits a digit past 9 counts as
-        its value (``0C4A``: 50), and ``0C99`` and above set none."""
+        its value (``0C4A``: 50), and ``0C99`` and above set none. In hex, a block storing 7-bit
+        volumes (``wide``) sets half of ``xx & 0x7F``, rounded up."""
         if self.flags & FLAG_VOLHEX:
-            return min(param & 0x7F, 64)
+            return ((param & 0x7F) + 1) // 2 if wide else min(param & 0x7F, 64)
         if param >= 0x99:
             return None
         return min((param >> 4) * 10 + (param & 0x0F), 64)
@@ -792,13 +841,15 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         for view in super().iter_effects(*args, **kwargs):
             yield self._hex_volume(view) if view.command == '0C' else view
 
-    def _volume_effect(self, volume: int) -> str:
-        return f"0C{volume:02X}" if self.flags & FLAG_VOLHEX else f"0C{volume:02d}"
+    def _volume_effect(self, volume: int, wide: bool = False) -> str:
+        if self.flags & FLAG_VOLHEX:
+            return f"0C{min(2 * volume, 0x7F) if wide else volume:02X}"
+        return f"0C{volume:02d}"
 
     def scale_tempo(self, factor: float) -> list[str]:
         """Play the whole song ``factor`` times as fast: the header's tempo value and every ``0Fxx`` tempo
         become the values that play nearest to their tempo times ``factor`` (see :meth:`tempo_to_bpm`).
-        Speeds are not changed.
+        Speeds are not changed. Tempos on command pages are scaled too.
 
         A tempo is scaled from the tempo it plays at (a ``0Fxx`` past 255 BPM that plays at 255, see
         :meth:`_played_rows`, from 255). ``factor`` 1 changes nothing.
@@ -812,36 +863,49 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             return []
         before = self.get_song_duration()
         errors: list[str] = []
-        edits: list[tuple[Pattern, int, int, str]] = []
+        edits: list[tuple[Pattern, int, int, str, str]] = []
         commands = [min(_command_bpm(value, self.flags, self.flags2), self.MAX_TEMPO) for value in range(3, 241)]
         low, high = min(commands), max(commands)
         for p_idx, pat in enumerate(self.patterns):
             columns: dict[int, dict[int, Note]] = {}
             for ch, row, note in pat._cells_by_channel():
                 columns.setdefault(ch, {})[row] = note
+            n_ch = self._stored_tracks(pat)
+            more = self._more_pages(pat, n_ch)
             for ch, column in columns.items():
+                paged = self._paged_timing(pat, column, ch, n_ch, more) \
+                    if more or self._has_pages(column.values()) else None
                 for row, note in column.items():
-                    played = self._command_tempo(pat, column, row, note.effect)
-                    if played is None:
-                        continue
-                    bpm = played * factor
-                    if not low - 0.5 <= bpm <= high + 0.5:
-                        errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {note.effect.upper()} "
-                                      f"would play at {bpm:.1f} BPM (tempo commands play {low}-{high})")
-                        continue
-                    edits.append((pat, ch, row, f"0F{self._tempo_value(bpm, 3):02X}"))
+                    names = [name for name in self._EFFECT_COLUMNS if self.get_bpm(getattr(note, name))]
+                    for name in names:
+                        effect = getattr(note, name)
+                        if paged is None:
+                            played = self._command_tempo(pat, column, row, effect)
+                        else:
+                            # With command pages: the last tempo of the cell plays (if one does).
+                            playing = [value for letter, value in paged.get(row, []) if letter == 'T']
+                            played = playing[0] if playing and name == names[-1] else \
+                                min(int(self.get_bpm(effect) or 0), self.MAX_TEMPO)
+                        if played is None:
+                            continue
+                        bpm = played * factor
+                        if not low - 0.5 <= bpm <= high + 0.5:
+                            errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {effect.upper()} "
+                                          f"would play at {bpm:.1f} BPM (tempo commands play {low}-{high})")
+                            continue
+                        edits.append((pat, ch, row, name, f"0F{self._tempo_value(bpm, 3):02X}"))
         header = self.default_tempo * factor
         tempos = [self.tempo_to_bpm(value) for value in range(1, 241)]
         if not min(tempos) * 0.99 <= header <= max(tempos) * 1.01:
             errors.append(f"the starting tempo would be {header:.1f} BPM (this tempo mode plays "
                           f"{min(tempos):.1f}-{max(tempos):.1f})")
         if errors:
-            more = f"; and {len(errors) - 5} more" if len(errors) > 5 else ""
-            raise ValueError(f"Cannot scale the tempo by {factor:g}: " + "; ".join(errors[:5]) + more + ".")
-        for pat in {id(pat): pat for pat, _, _, _ in edits}.values():
+            rest = f"; and {len(errors) - 5} more" if len(errors) > 5 else ""
+            raise ValueError(f"Cannot scale the tempo by {factor:g}: " + "; ".join(errors[:5]) + rest + ".")
+        for pat in {id(pat): pat for pat, _, _, _, _ in edits}.values():
             pat._build_grid_for_edit()
-        for pat, ch, row, effect in edits:
-            pat.data[ch][row].effect = effect
+        for pat, ch, row, name, effect in edits:
+            setattr(pat.data[ch][row], name, effect)
         self.med_tempo = self._tempo_value(header)
         self._on_mutation()
         after = self.get_song_duration()
@@ -895,6 +959,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     # Cells -------------------------------------------------------------------------
 
     @property
+    def _EFFECT_COLUMNS(self) -> tuple[str, ...]:
+        """The main column, and the command pages of MMD1 and later."""
+        return ('effect',) if self.version == 0 else _ALL_COLUMNS
+
+    @property
     def _NOTE_OCTAVES(self) -> tuple[int, int]:
         return (2, 7) if self.version == 3 else (4, 9)
 
@@ -937,6 +1006,19 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             seq.order_list_raw = self._sequence_orders(seq)
         return super().remove_unused_patterns()
 
+    def add_sequence(self, name: str = '', *, copy_of: int | None = None) -> int:
+        """See :meth:`MPTMSong.add_sequence`: a new play sequence (MMD2 and MMD3; ``copy_of`` copies its
+        orders and commands). It plays once a section names it (see ``sections``).
+
+        :raises ValueError: An MMD0 or MMD1 song (they have one play sequence).
+        """
+        if self.version < 2:
+            raise ValueError(f"MMD{self.version} songs have one play sequence; set version = 2 (MMD2) or 3 "
+                             "for more.")
+        idx = super().add_sequence(name, copy_of=copy_of)
+        self.sequences[idx].commands = list(self.sequences[idx].commands)
+        return idx
+
     def remove_sequence(self, index: int) -> None:
         """Delete a play sequence (not the last one); later ones move down by one, and so do the sections
         naming them. Sections naming it are removed."""
@@ -976,6 +1058,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
             raise ValueError(f"Invalid channel count {count!r} (expected >=1).")
         self._check_tracks(self.n_channels + count)
+        for values, empty in ((self._track_vols, 64), (self._track_pans, 0)):
+            if self.version >= 2 and len(values) == self.n_channels:
+                values.extend([empty] * count)       # (MMD2/MMD3 store one per track)
         for pat in self.patterns:
             if pat._stored_cells() is None:
                 for _ in range(count):
@@ -1022,8 +1107,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                         (self.get_bpm(column[row - 1].effect) or 0) > 255 and \
                         not _keeps_tempo_byte(*_effect_bytes(note.effect), volhex):
                     effect = note.effect
-                kept.append(MEDNote(effect=effect))
+                kept.append(MEDNote(effect=effect, effect2=self._preserved_effect(note.effect2),
+                                    effect3=self._preserved_effect(note.effect3),
+                                    effect4=self._preserved_effect(note.effect4)))
             pat.data[channel] = kept
+            self._settle_track(pat, channel, column, set())
         self._on_mutation()
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
@@ -1117,10 +1205,30 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return count
 
     def set_note(self, sequence_idx: int, channel: int, row: int, sample_idx: int, period: str,
-                 effect: str | None = None):
-        """Write a note (see :meth:`Song.set_note`): ``C-4`` to ``B-9`` (MMD0: ``D-9``), an instrument
-        0-63 and a four-digit effect."""
+                 effect: str | None = None, *, effect2: str | None = None, effect3: str | None = None,
+                 effect4: str | None = None):
+        """Write a note (see :meth:`Song.set_note`): ``C-4`` to ``B-9`` (MMD0: ``D-9``; MMD3: ``C-2`` to
+        ``B-7``), an instrument 0-63 and four-digit effects, in the cell's main column and on its
+        command pages (``effect2``-``effect4``, MMD1 and later). An effect not given stays; ``''``
+        clears it unless it is a speed, tempo, jump, break, loop or row delay. Such a command that did
+        not play (a command of another column kept it from playing) is cleared when the call would
+        make it start playing."""
+        given = {'effect': effect, 'effect2': effect2, 'effect3': effect3, 'effect4': effect4}
+        values = {column: None if value is None else self._canonical_effect(value) for column, value in given.items()}
+        if self.version == 0 and any(values[column] for column in _PAGE_COLUMNS):
+            raise ValueError("MMD0 blocks have no command pages (effect2-effect4).")
+        pat = self._get_sequence_pattern(sequence_idx)
+        old = pat.data[channel][row] if 0 <= channel < pat.n_channels and 0 <= row < pat.n_rows else None
+        before = list(pat.data[channel]) if old is not None else []
         super().set_note(sequence_idx, channel, row, sample_idx, period, effect)
+        cell = pat.data[channel][row]
+        for column in _PAGE_COLUMNS:
+            value = values[column]
+            held = getattr(old, column, '')
+            setattr(cell, column, held if value is None else value or self._preserved_effect(held))
+        written = {(row, column) for column, value in values.items() if value}
+        self._settle_track(pat, channel, before, written)
+        self._on_mutation()
 
     # Samples -------------------------------------------------------------------------
 
@@ -1193,6 +1301,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         fields = super()._diff_fields()
         # Instruments kept as stored differ by their stored bytes.
         fields['opaque_instruments'] = [smp._med_opaque if smp.is_opaque else None for smp in self.samples]
+
+        def tracks(values: list[int], default: int) -> list[int]:     # (the song's channels)
+            return (list(values) + [default] * self.n_channels)[:self.n_channels]
+        fields['track_volumes'] = tracks(self._track_vols, 64)
+        fields['track_panning'] = tracks(self._track_pans, 0)
         return fields
 
     def set_sample_transpose(self, sample_idx: int, transpose: int) -> None:
@@ -1308,53 +1421,118 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def _played_paged_rows(self, pat: Pattern, columns: dict[int, dict[int, Note]], more: list[bytes],
                            n_ch: int) -> list[list[tuple[int, str, Any]]]:
         """:meth:`_played_rows` for a block with command pages (see ``_paged_track``)."""
-        n_rows = pat.n_rows
-        raw = getattr(pat, '_med_raw', None)
-        extra = getattr(pat, '_med_cmdext', None) if raw is not None and (n_rows, n_ch) == raw[:2] else None
-        volhex = bool(self.flags & FLAG_VOLHEX)
-        out: list[list[tuple[int, str, Any]]] = [[] for _ in range(n_rows)]
+        out: list[list[tuple[int, str, Any]]] = [[] for _ in range(pat.n_rows)]
         delays: dict[int, int] = {}
         for ch in range(n_ch):
-            column = columns.get(ch, {})
-            pages: list[dict[int, tuple[int, int, int]]] = []
-            for k, name in enumerate(('effect',) + _PAGE_COLUMNS):
-                bytes_k = extra[k] if extra is not None and k < len(extra) else None
-                page = {}
-                for row, note in column.items():
-                    effect = getattr(note, name, '')
-                    if len(effect) == 4 and _is_hex(effect) and row < n_rows:
-                        command, param = _effect_bytes(effect)
-                        page[row] = (command, param, bytes_k[row * n_ch + ch] if bytes_k else 0)
-                pages.append(page)
-            for k, data in enumerate(more):
-                bytes_k = extra[1 + len(_PAGE_COLUMNS) + k] if extra is not None and \
-                    1 + len(_PAGE_COLUMNS) + k < len(extra) else None
-                page = {}
-                for row in range(n_rows):
-                    at = row * n_ch + ch
-                    if data[2 * at] or data[2 * at + 1]:
-                        page[row] = (data[2 * at], data[2 * at + 1], bytes_k[at] if bytes_k else 0)
-                pages.append(page)
-            notes = {row for row, note in column.items() if note.period}
-            played = _paged_track(pages, notes, n_rows, volhex, self.flags, self.flags2)
-            for row, (kind, param) in played.items():
-                if kind == _K_SPEED:
-                    out[row].append((ch, 'A', param))
-                elif kind == _K_TEMPO:
-                    if param > 255 and played.get(row + 1, (_K_NONE,))[0] != _K_XPARAM:
-                        param >>= 8
-                    out[row].append((ch, 'T', min(param, self.MAX_TEMPO)))
-                elif kind == _K_BREAK:
-                    out[row].append((ch, 'C', param))
-                elif kind == _K_JUMP:
-                    out[row].append((ch, 'B', param))
-                elif kind == _K_EXTENDED and param >> 4 == 0x6:
-                    out[row].append((ch, 'S', 0xB0 | param & 0x0F))
-                elif kind == _K_EXTENDED and param >> 4 == 0xE:
-                    delays[row] = param                  # the rightmost one counts
+            for row, commands in self._paged_timing(pat, columns.get(ch, {}), ch, n_ch, more).items():
+                for letter, param in commands:
+                    if letter == 'S' and param >> 4 == 0xE:
+                        delays[row] = param              # the rightmost one counts
+                    else:
+                        out[row].append((ch, letter, param))
         for row, param in delays.items():
             out[row].append((n_ch, 'S', param))
         return out
+
+    def _paged_timing(self, pat: Pattern, column: dict[int, Note], ch: int, n_ch: int,
+                      more: list[bytes]) -> dict[int, list[tuple[str, int]]]:
+        """The timing commands ``(letter, parameter)`` each row of a track of a block with command pages
+        plays (``column``: its cells by row; ``more``: the block's pages past the third)."""
+        n_rows = pat.n_rows
+        raw = getattr(pat, '_med_raw', None)
+        extra = getattr(pat, '_med_cmdext', None) if raw is not None and (n_rows, n_ch) == raw[:2] else None
+        pages: list[dict[int, tuple[int, int, int]]] = []
+        for k, name in enumerate(('effect',) + _PAGE_COLUMNS):
+            bytes_k = extra[k] if extra is not None and k < len(extra) else None
+            page = {}
+            for row, note in column.items():
+                effect = getattr(note, name, '')
+                if len(effect) == 4 and _is_hex(effect) and row < n_rows:
+                    command, param = _effect_bytes(effect)
+                    page[row] = (command, param, bytes_k[row * n_ch + ch] if bytes_k else 0)
+            pages.append(page)
+        for k, data in enumerate(more):
+            bytes_k = extra[1 + len(_PAGE_COLUMNS) + k] if extra is not None and \
+                1 + len(_PAGE_COLUMNS) + k < len(extra) else None
+            page = {}
+            for row in range(n_rows):
+                at = row * n_ch + ch
+                if data[2 * at] or data[2 * at + 1]:
+                    page[row] = (data[2 * at], data[2 * at + 1], bytes_k[at] if bytes_k else 0)
+            pages.append(page)
+        notes = {row for row, note in column.items() if note.period}
+        played = _paged_track(pages, notes, n_rows, bool(self.flags & FLAG_VOLHEX), self.flags, self.flags2)
+        out: dict[int, list[tuple[str, int]]] = {}
+        for row, (kind, param) in played.items():
+            if kind == _K_SPEED:
+                out.setdefault(row, []).append(('A', param))
+            elif kind == _K_TEMPO:
+                if param > 255 and played.get(row + 1, (_K_NONE,))[0] != _K_XPARAM:
+                    param >>= 8
+                out.setdefault(row, []).append(('T', min(param, self.MAX_TEMPO)))
+            elif kind == _K_BREAK:
+                out.setdefault(row, []).append(('C', param))
+            elif kind == _K_JUMP:
+                out.setdefault(row, []).append(('B', param))
+            elif kind == _K_EXTENDED and param >> 4 == 0x6:
+                out.setdefault(row, []).append(('S', 0xB0 | param & 0x0F))
+            elif kind == _K_EXTENDED and param >> 4 == 0xE:
+                out.setdefault(row, []).append(('S', param))
+        return out
+
+    @staticmethod
+    def _has_pages(cells) -> bool:
+        return any(note.effect2 or note.effect3 or note.effect4 for note in cells)
+
+    def _settle_track(self, pat: Pattern, ch: int, before: list, kept: set[tuple[int, str]]) -> None:
+        """After an edit of a track of a block with command pages (``before``: its cells before), drop the
+        speed, tempo, jump, break, loop and row delay commands the edit would make start playing (a
+        command of another column kept one from playing), except those in ``kept`` (``(row, column)``:
+        written by the edit). A row that still plays other timing commands gets its cells back."""
+        after = pat.data[ch]
+        if not (self._has_pages(before) or self._has_pages(after)):
+            return
+        n_ch = self._stored_tracks(pat)
+        more = self._more_pages(pat, n_ch)
+        old = self._paged_timing(pat, dict(enumerate(before)), ch, n_ch, more)
+
+        def changed() -> list[int]:
+            new = self._paged_timing(pat, dict(enumerate(after)), ch, n_ch, more)
+            return [row for row in range(len(after)) if sorted(old.get(row, [])) != sorted(new.get(row, []))]
+        for row in changed():
+            cell = after[row]
+            if cell is before[row]:
+                continue
+            for column in self._EFFECT_COLUMNS:
+                if (row, column) not in kept and self._global_effect_kind(getattr(cell, column)):
+                    alone = MEDNote(effect=getattr(cell, column))
+                    if not set(self._paged_timing(pat, {row: alone}, ch, n_ch, []).get(row, [])) <= set(old.get(row, [])):
+                        setattr(cell, column, '')
+        rows = changed()
+        written = {row for row, _ in kept}
+        restored: set[int] = set()
+        while rows:
+            # A tempo past 255 BPM plays with the next row (see _paged_track): the rows next to it count.
+            near = {near for row in rows for near in (row - 1, row, row + 1) if 0 <= near < len(after)}
+            progress = False
+            for row in sorted(near):
+                if after[row] is before[row]:
+                    continue
+                if row not in restored:
+                    # First the effects the edit did not write, then (but on a row written) the whole cell.
+                    cell = copy.copy(after[row])
+                    for column in self._EFFECT_COLUMNS:
+                        if (row, column) not in kept:
+                            setattr(cell, column, getattr(before[row], column))
+                    after[row] = cell
+                    restored.add(row)
+                    progress = True
+                elif row not in written:
+                    after[row] = before[row]
+                    progress = True
+            if not progress:
+                return
+            rows = changed()
 
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (see :meth:`_played_rows` for the commands).
@@ -1949,6 +2127,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             if pat.n_rows > _MAX_ROWS[self.version] and self._pattern_is_stored(pat):
                 raise ValueError(f"Pattern {idx}: MMD{self.version} blocks have at most {_MAX_ROWS[self.version]} "
                                  f"rows ({pat.n_rows}).")
+        if self.version == 0:
+            for idx, pat in enumerate(self.patterns):
+                if self._pattern_is_stored(pat) and self._has_pages(note for _, _, note in pat._cells_by_channel()):
+                    raise ValueError(f"Pattern {idx}: MMD0 blocks have no command pages (effect2-effect4); clear "
+                                     "them or save as MMD1 or later.")
         for idx, smp in enumerate(self.samples, start=1):
             where = f"Sample {idx}: "
             self._check_name(smp.name, where)
@@ -2210,7 +2393,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def _track_settings(self) -> tuple[list[int], list[int] | None]:
         """MMD2/MMD3: the tracks' volumes and panning to store (None: no panning, as loaded)."""
         n = self.n_channels
-        vols = list(self._track_vols) if ('trackvols',) in self._regions else (list(self._track_vols) + [64] * n)[:n]
+        vols = list(self._track_vols) if ('trackvols',) in self._regions and self._track_vols \
+            else (list(self._track_vols) + [64] * n)[:n]
         pans: list[int] | None = list(self._track_pans)
         if ('trackpans',) not in self._regions:
             pans = None if self._image and not any(self._track_pans) else (list(self._track_pans) + [0] * n)[:n]

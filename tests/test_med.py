@@ -933,3 +933,339 @@ def test_malformed_effects_are_not_global() -> None:
     song = MEDSong()
     assert song._global_effect_kind('0FZZ') == '' and song._global_effect_kind('09ZZ') == ''
     assert song.get_bpm('0FZZ') is None and song.get_ticks_per_row('09ZZ') is None
+
+
+# MMD2 and MMD3 (#190) -----------------------------------------------------------------------
+
+def _mmd23(version: int, blocks, sequences, sections, instruments=(), *, tempo: int = 33, speed: int = 6,
+           flags: int = 0, flags2: int = 0, track_vols=None, track_pans=None) -> bytes:
+    """An MMD2/MMD3 module. ``blocks``: ``[(tracks, rows, cells, pages, cmdext)]`` (``pages``: a
+    ``{(row, track): (command, param)}`` per command page; ``cmdext``: None, or a byte per cell of the
+    block and of each page); ``sequences``: ``[(name, entries, commands)]`` (``commands``: ``[(offset,
+    command, extra bytes)]``); ``sections``: play sequence numbers."""
+    n_slots = len(instruments)
+    song = bytearray(788)
+    for slot in range(n_slots):
+        struct.pack_into('>HHBBBb', song, slot * 8, 0, 1, 0, 0, 64, 0)
+    tracks = max(block[0] for block in blocks)
+    struct.pack_into('>HH', song, 504, len(blocks), len(sections))
+    struct.pack_into('>HbBBB', song, 764, tempo, 0, flags, flags2, speed)
+    song[786], song[787] = 64, n_slots
+    out = bytearray(52) + song
+
+    def put(blob: bytes) -> int:
+        if len(out) % 2:
+            out.append(0)
+        at = len(out)
+        out.extend(blob)
+        return at
+
+    seq_ptrs = []
+    for name, entries, commands in sequences:
+        table = b''.join(struct.pack('>HBB', o, c, len(x)) + x for o, c, x in commands)
+        cmd_at = put(table + b'\xff\xff\x00\x00') if commands else 0
+        seq_ptrs.append(put(name.ljust(32, b'\x00') + struct.pack('>IIH', cmd_at, 0, len(entries))
+                            + struct.pack(f'>{len(entries)}H', *entries)))
+    seq_table = put(b''.join(struct.pack('>I', at) for at in seq_ptrs))
+    section_at = put(struct.pack(f'>{len(sections)}H', *sections))
+    vols_at = put(bytes(track_vols if track_vols is not None else [64] * tracks))
+    pans_at = put(bytes(value & 0xFF for value in track_pans)) if track_pans is not None else 0
+    struct.pack_into('>IIIHHI', out, 52 + 508, seq_table, section_at, vols_at, tracks, len(sequences), pans_at)
+    block_at = put(bytes(4 * len(blocks)))
+    for idx, (n, rows, cells, pages, cmdext) in enumerate(blocks):
+        at = put(_block(version, n, rows, cells))
+        struct.pack_into('>I', out, block_at + 4 * idx, at)
+        if pages or cmdext is not None:
+            page_ptrs = [put(b''.join(bytes(page.get((row, ch), (0, 0))) for row in range(rows) for ch in range(n)))
+                         for page in pages]
+            table = put(struct.pack('>HH', len(pages), 0) + b''.join(struct.pack('>I', p) for p in page_ptrs)) \
+                if pages else 0
+            ext = put(b''.join(struct.pack('>I', put(data)) for data in cmdext)) if cmdext is not None else 0
+            info = put(struct.pack('>IIIII', 0, 0, 0, table, ext) + bytes(16))
+            struct.pack_into('>I', out, at + 4, info)
+    smpl_at = put(bytes(4 * n_slots)) if n_slots else 0
+    for slot, instrument in enumerate(instruments):
+        struct.pack_into('>I', out, smpl_at + 4 * slot, put(instrument))
+    out[:4] = f'MMD{version}'.encode()
+    struct.pack_into('>IIIIIII', out, 4, len(out), 52, 0, block_at, 0, smpl_at, 0)
+    return bytes(out)
+
+
+def _pair(version: int = 2, **kwargs) -> bytes:
+    """Two blocks, two play sequences (one with a skipped entry), sections ``[0, 1, 0]``; block 0 has two
+    command pages."""
+    pages = [{(2, 0): (0x0F, 0x40)}, {(3, 1): (0x0C, 0x20)}]
+    cells = {(0, 0): (13, 1, 0x09, 0x05), (1, 1): (25, 1, 0, 0)}
+    return _mmd23(version, [(4, 16, cells, pages, None), (4, 32, {}, [], None)],
+                  [(b'intro', [0, 1], []), (b'loop', [1, 0x8000, 0], [])], [0, 1, 0], [_sample(PCM)], **kwargs)
+
+
+def test_mmd2_and_mmd3_load_and_save_byte_for_byte(tmp_path) -> None:
+    for version in (2, 3):
+        data = _pair(version, track_vols=[64, 50, 40, 30], track_pans=[0, -16, 16, 3])
+        path = tmp_path / f'pair.mmd{version}'
+        path.write_bytes(data)
+        assert detect_format(str(path)) == 'med' and detect_format_from_bytes(data) == 'med'
+        result = probe_file(str(path))
+        assert result.supported and result.metadata['version'] == f'MMD{version}'
+        assert (result.metadata['n_orders'], result.metadata['n_subsongs'], result.metadata['n_channels']) == (2, 2, 4)
+        song = load_song(str(path))
+        assert isinstance(song, MEDSong) and song.version == version and song.load_warnings == []
+        assert [seq.name for seq in song.sequences] == ['intro', 'loop'] and song.sections == [0, 1, 0]
+        assert song.pattern_seq == [0, 1] and song.sequences[1].pattern_seq == [1, 0]
+        assert song.sequences[1].order_list_raw == [1, 0x8000, 0]           # a skipped entry, kept
+        assert _at(song, 0, 0, 2).effect2 == '0F40' and _at(song, 0, 1, 3).effect3 == '0C20'
+        assert song.to_bytes() == data and song.diff(_load(data)) == []
+        song.set_effect(0, 2, 5, '0110')                          # in place
+        out = song.to_bytes()
+        assert len(out) == len(data) and _load(out).diff(song) == [] and _load(out).to_bytes() == out
+        song.add_pattern(8)                                       # stored anew
+        out = song.to_bytes()
+        again = _load(out)
+        assert again.diff(song) == [] and again.to_bytes() == out
+        assert again._track_vols == [64, 50, 40, 30] and again._track_pans == [0, -16, 16, 3]
+
+
+def test_mmd3_notes_are_two_octaves_lower() -> None:
+    data = _mmd23(3, [(4, 4, {(0, 0): (1, 1, 0, 0), (1, 0): (25, 1, 0, 0)}, [], None)], [(b'', [0], [])], [0],
+                  [_sample(PCM)])
+    song = _load(data)
+    assert _at(song, 0, 0, 0).period == 'C-2' and _at(song, 0, 0, 1).period == 'C-4'
+    song.version = 2                         # the same pitches: C-4 is MMD2's first note
+    with pytest.raises(ValueError, match='C-2'):
+        song.to_bytes()
+    song.set_note(0, 0, 0, 1, 'C-5')
+    again = _load(song.to_bytes())
+    assert (_at(again, 0, 0, 0).period, _at(again, 0, 0, 1).period) == ('C-5', 'C-4')
+    with pytest.raises(ValueError):
+        again.set_note(0, 0, 0, 1, 'C-3')
+
+
+def _big_endian(values) -> bytes:
+    return b''.join(struct.pack('>h', value) for value in values)
+
+
+def test_16_bit_stereo_and_delta_samples() -> None:
+    wide = [0, 1000, -1000, 32767, -32768, 5]
+    stereo = bytes([1, 2, 3, 4]) + bytes([0xFB, 0xFA, 0xF9, 0xF8])         # left, then right
+    delta = bytes([10, 5, 0xFB, 0x7F])                                     # 10, 15, 10, 137 -> -119
+    instruments = [struct.pack('>Ih', 12, 0x10) + _big_endian(wide), struct.pack('>Ih', 4, 0x20) + stereo,
+                   struct.pack('>Ih', 4, 0x40) + delta]
+    data = _mmd23(3, [(4, 4, {}, [], None)], [(b'', [0], [])], [0], instruments)
+    song = _load(data)
+    one, two, three = song.samples[:3]
+    assert (one.is_16bit, one.is_stereo, list(one.waveform)) == (True, False, wide)
+    assert two.is_stereo and list(two.waveform) == [1, 2, 3, 4] and list(two.waveform_right) == [-5, -6, -7, -8]
+    assert list(three.waveform) == [10, 15, 10, -119] and three.instrument_type == 0x40
+    assert song.to_bytes() == data
+    song.set_sample_name(1, 'wide')                               # stored anew, as loaded
+    song.add_pattern(4)
+    out = song.to_bytes()
+    again = _load(out)
+    assert again.diff(song) == [] and again.to_bytes() == out and again.samples[2].instrument_type == 0x40
+    song.samples[2].waveform = array.array('b', [10, 15, 10, -119])        # new data: not delta-coded
+    assert song.samples[2].instrument_type == 0
+    song.samples[1].waveform_right = None                         # mono
+    assert song.samples[1].instrument_type == 0 and not song.samples[1].is_stereo
+    song.set_sample_pcm(4, array.array('h', [1, -2, 3]))
+    assert song.samples[3].instrument_type == 0x10
+    again = _load(song.to_bytes())
+    assert again.diff(song) == [] and list(again.samples[3].waveform) == [1, -2, 3]
+    assert list(again.samples[2].waveform) == [10, 15, 10, -119]
+    song.samples[1].waveform_right = array.array('b', [9, 9, 9, 9])          # stereo again
+    assert song.samples[1].instrument_type == 0x20
+    assert list(_load(song.to_bytes()).samples[1].waveform_right) == [9, 9, 9, 9]
+
+
+def test_play_sequences_follow_the_sequences_api() -> None:
+    song = _load(_pair())
+    assert song.current_sequence == 0
+    song.select_sequence(1)
+    assert song.pattern_seq == [1, 0]
+    song.set_sequence_name(1, 'chorus')
+    with pytest.raises(ValueError):
+        song.set_sequence_name(1, 'x' * 32)                       # 31 characters at most
+    third = song.add_sequence('copy', copy_of=0)
+    assert song.sequences[third].pattern_seq == [0, 1] and song.current_sequence == 1
+    song.sections = [2, 1]
+    song.remove_sequence(0)                                       # sections naming later ones move down
+    assert song.sections == [1, 0] and [seq.name for seq in song.sequences] == ['chorus', 'copy']
+    again = _reload(song)
+    assert again.diff(song) == [] and again.sections == [1, 0]
+    old = MEDSong()
+    with pytest.raises(ValueError, match='one play sequence'):
+        old.add_sequence('more')
+    old.sections = [0, 0]
+    with pytest.raises(ValueError):
+        old.to_bytes()
+
+
+def test_unused_blocks_count_every_play_sequence() -> None:
+    song = _load(_mmd23(2, [(4, 4, {}, [], None)] * 4, [(b'a', [0], []), (b'b', [2], [])], [0], [_sample(PCM)]))
+    assert song.remove_unused_patterns() == {0: 0, 2: 1}
+    assert song.sequences[1].pattern_seq == [1] and _reload(song).diff(song) == []
+    song.remove_all_patterns(sequence_only=False)
+    assert all(seq.pattern_seq == [] for seq in song.sequences)
+
+
+def test_command_pages_are_effect_columns() -> None:
+    song = _load(_pair())
+    song.set_effect2(0, 3, 4, '0A10')
+    song.set_effect(0, 3, 4, '0905', column='effect4')
+    song.set_effect2_rc(0, 5, 3, '0110')
+    views = {(v.row, v.channel, v.column): v.raw for v in song.iter_effects()}
+    assert views[(4, 3, 'effect2')] == '0A10' and views[(4, 3, 'effect4')] == '0905'
+    assert views[(5, 3, 'effect2')] == '0110'
+    again = _reload(song)
+    assert again.diff(song) == [] and _at(again, 0, 3, 4).effect4 == '0905'
+    song.resize_pattern(0, 8)                                     # pages follow the block's size
+    again = _reload(song)
+    assert again.diff(song) == [] and _at(again, 0, 0, 2).effect2 == '0F40'
+    old = MEDSong()
+    old.version = 0
+    with pytest.raises(NotImplementedError):
+        old.set_effect2(0, 0, 0, '0905')
+    song.sections = [0]
+    song.remove_sequence(1)
+    song.version = 0
+    with pytest.raises(ValueError, match='command pages'):
+        song.to_bytes()
+
+
+def test_set_note_keeps_pages_and_their_timing() -> None:
+    song = _load(_pair())
+    song.set_note(0, 0, 2, 1, 'D-5')                              # the page's tempo stays
+    assert _at(song, 0, 0, 2).effect2 == '0F40'
+    song.set_note(0, 1, 3, 1, 'E-5', effect3='')                  # a channel command is cleared
+    assert _at(song, 0, 1, 3).effect3 == ''
+    song.set_note(0, 2, 0, 1, 'C-5', '0012', effect2='1603')      # an arpeggio keeps the loop from playing
+    before = song.get_song_duration()
+    song.set_note(0, 2, 0, 1, 'C-5', '')                          # clearing it would make the loop play
+    assert _at(song, 0, 2, 0).effect2 == '' and song.get_song_duration() == pytest.approx(before)
+    song.set_note(0, 2, 0, 1, 'C-5', '0012', effect2='1603')
+    song.clear_channel_notes(2)
+    assert _at(song, 0, 2, 0).effect2 == '' and song.get_song_duration() == pytest.approx(before)
+
+
+def _pages_song(main: str, page: str) -> MEDSong:
+    song = MEDSong()
+    song.version = 2
+    song.resize_pattern(0, 8)
+    song.set_note(0, 0, 2, 1, 'C-5', main)
+    song.set_effect2(0, 0, 2, page)
+    song.set_effect(0, 1, 5, '0903')
+    return _reload(song)
+
+
+# Lengths from openmpt123 --info (libopenmpt 0.8.10) for these songs (0F40 plays at 132 BPM, 0F60 at 198).
+PAGE_LENGTHS = [
+    ('0905', '0F40', 0.72), ('0F40', '0905', 0.72),       # a speed outweighs a tempo: the tempo is not played
+    ('0905', '0907', 0.84), ('0F40', '0F60', 0.4254),     # two of a kind: the page's
+    ('1603', '0012', 0.78), ('1603', '0110', 1.86),       # an arpeggio outweighs a loop; a portamento moves aside
+    ('0442', '1E02', 1.02), ('1E02', '0012', 0.78), ('0012', '1E02', 0.78),
+    ('0C20', '0B01', 0.36), ('0F00', '0905', 0.36), ('1D04', '0905', 0.66), ('0B01', '1D02', 0.36),
+    ('0A12', '0F40', 0.5189), ('0F40', '0C20', 0.5189)]
+
+
+@pytest.mark.parametrize('main, page, expected', PAGE_LENGTHS)
+def test_command_pages_play_by_octameds_rules(main, page, expected) -> None:
+    assert _pages_song(main, page).get_song_duration() == pytest.approx(expected, abs=0.0015)
+
+
+def test_sections_play_their_sequences_in_turn() -> None:
+    # Block 0: 16 rows, block 1: 32 rows, speed 6 at 125 BPM (0.12 s a row); sections [0, 1, 0].
+    song = _load(_mmd23(2, [(4, 16, {}, [], None), (4, 32, {}, [], None)],
+                        [(b'a', [0, 1], []), (b'b', [1, 0x8000, 0], [])], [0, 1, 0], [_sample(PCM)]))
+    assert song.get_song_duration() == pytest.approx(0.12 * (48 * 3))
+    song.sections = [1]
+    assert song.get_song_duration() == pytest.approx(0.12 * 48)
+    song.select_sequence(1)                                       # the sections play, whichever is selected
+    assert song.get_song_duration() == pytest.approx(0.12 * 48)
+
+
+@pytest.mark.parametrize('commands, sections, rows', [
+    ([(1, 1, b'')], [0], 16),                                     # stop at entry 1
+    ([(2, 2, b'\x00\x00')], [0], 16 + 32),                        # jump back to entry 0: the song loops
+    ([(0, 2, b'\x00\x02')], [0], 1 + 16),                         # from the first entry (a row of its own)
+    ([(0, 2, b'\x00\x01')], [0], 32 + 16),                        # to the next one
+    ([], [0, 0], 2 * (16 + 32 + 16)),
+])
+def test_play_sequence_commands(commands, sections, rows) -> None:
+    data = _mmd23(2, [(4, 16, {}, [], None), (4, 32, {}, [], None)], [(b'', [0, 1, 0], commands)], sections,
+                  [_sample(PCM)])
+    song = _load(data)
+    assert song.sequences[0].commands == commands and song.to_bytes() == data
+    assert song.get_song_duration() == pytest.approx(0.12 * rows)
+    song.sequences[0].commands = [(1, 1, b'')]                    # stored anew when changed
+    again = _reload(song)
+    assert again.sequences[0].commands == [(1, 1, b'')] and again.get_song_duration() == pytest.approx(0.12 * 16)
+
+
+def test_jumps_count_the_entries_between_sections() -> None:
+    # Section 2 starts at entry 3 (entries 0 and 1, then a skipped one between sections): 0B03 jumps there.
+    data = _mmd23(2, [(4, 16, {(15, 0): (0, 0, 0x0B, 0x03)}, [], None), (4, 32, {}, [], None)],
+                  [(b'', [0, 1], []), (b'', [1], [])], [0, 1], [_sample(PCM)])
+    assert _load(data).get_song_duration() == pytest.approx(0.12 * (16 + 32))
+
+
+def test_scale_tempo_and_volume_on_command_pages() -> None:
+    song = _pages_song('0C40', '0F40')
+    bpm = song.get_bpm('0F40')
+    song.scale_tempo(2)
+    assert song.get_bpm(_at(song, 0, 0, 2).effect2) == pytest.approx(2 * bpm, rel=0.05)
+    song.set_effect(0, 0, 3, '0C20', column='effect3')
+    song.scale_volume(0.5, channel=0)
+    assert _at(song, 0, 0, 2).effect == '0C20' and _at(song, 0, 0, 3).effect3 == '0C10'
+
+
+def test_blocks_with_command_data_store_7_bit_volumes() -> None:
+    data = _mmd23(3, [(4, 4, {(0, 0): (13, 1, 0x0C, 0x7F)}, [], [bytes(16)]),
+                      (4, 4, {(0, 0): (13, 1, 0x0C, 0x40)}, [], None)],
+                  [(b'', [0, 1], [])], [0], [_sample(PCM)], flags=0x10)
+    song = _load(data)
+    assert song.to_bytes() == data
+    song.scale_volume(0.5, channel=0)
+    assert (_at(song, 0, 0, 0).effect, _at(song, 1, 0, 0).effect) == ('0C40', '0C20')
+    song.set_volume(0, 0, 1, 64)
+    song.set_volume(1, 0, 1, 64)
+    assert (_at(song, 0, 0, 1).effect, _at(song, 1, 0, 1).effect) == ('0C7F', '0C40')
+    assert _reload(song).diff(song) == []
+
+
+def test_diff_sees_sequences_sections_and_pages() -> None:
+    a, b = _load(_pair()), _load(_pair())
+    b.sections = [0]
+    b.set_sequence_name(1, 'other')
+    b.set_effect2(0, 0, 0, '0110')
+    fields = {d.field.split('[')[0] for d in a.diff(b)}
+    assert {'sections', 'sequences', 'effect2'} <= fields
+
+
+def test_damaged_mmd2_files_load_or_refuse() -> None:
+    sources = [_pair(2), _pair(3, track_pans=[1, 2, 3, 4]),
+               _mmd23(2, [(4, 4, {}, [{(0, 0): (9, 3)}], [bytes(16), bytes(16)])],
+                      [(b'a', [0], [(0, 2, b'\x00\x00')])], [0], [_sample(PCM, 0x30)])]
+    variants = [src[:end] for src in sources for end in range(0, len(src), 5)]
+    rnd = random.Random(190)
+    for source in sources:
+        for _ in range(300):
+            damaged = bytearray(source)
+            for _ in range(rnd.randrange(1, 6)):
+                damaged[rnd.randrange(4, len(source))] = rnd.randrange(256)
+            variants.append(bytes(damaged))
+    for variant in variants:
+        probe_bytes(variant)
+        try:
+            song = _load(variant)
+        except NotImplementedError:
+            continue
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            song.get_song_duration()
+            for sample in song.samples:
+                sample.waveform
+            try:
+                out = song.to_bytes()
+            except ValueError:
+                continue
+            assert _load(out).to_bytes() == out
