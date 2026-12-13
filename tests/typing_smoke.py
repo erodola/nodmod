@@ -10,14 +10,18 @@ Running it (``python tests/typing_smoke.py``) exercises the same calls on the bu
 from __future__ import annotations
 
 import array
+import gzip
 import io
 import os
+import tempfile
+import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
 
 import nodmod
 from nodmod import (CellView, EffectInfo, EffectView, ITSong, MODSong, PlaybackRowView, ProbeResult, S3MSong,
                     SampleView, Song, SongView, XMSong)
+from nodmod.types import FileSource, FileTarget
 
 if TYPE_CHECKING:
     from typing_extensions import assert_type
@@ -37,6 +41,95 @@ def loading(path: Path) -> Song:
     assert_type(nodmod.load_song(io.BytesIO(data)), Song)
     assert_type(nodmod.load_song_from_bytes(data, filename=path.name), Song)
     return song
+
+
+class OwnReader:
+    """A reader of one's own: ``read()`` is all nodmod needs (#227)."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def read(self) -> bytes:
+        data, self._data = self._data, b""
+        return data
+
+
+class OwnWriter:
+    def __init__(self) -> None:
+        self.parts: list[bytes] = []
+
+    def write(self, data: bytes) -> None:
+        self.parts.append(bytes(data))
+
+
+def streams(path: Path, out: Path) -> None:
+    """Any binary reader or writer: ZIP members, gzip files, temporary files, one's own (#227)."""
+    archive = out / "music.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.write(path, path.name)
+    with zipfile.ZipFile(archive) as zf:
+        with zf.open(path.name) as member:
+            assert_type(nodmod.load_song(member), Song)
+        with zf.open(path.name) as member:
+            assert_type(nodmod.probe_file(member, filename=None), ProbeResult)
+        with zf.open(path.name) as member:
+            assert_type(nodmod.detect_format(member), "str | None")
+        with zf.open(path.name) as member:
+            MODSong().load(member, filename=path.name)
+    packed = out / (path.name + ".gz")
+    with gzip.open(packed, "wb") as gz_out:
+        nodmod.load_song(path).save(gz_out)
+    with gzip.open(packed, "rb") as gz_in:
+        song = nodmod.load_song(gz_in, filename=path.name)
+    with gzip.GzipFile(packed) as gz_file:
+        assert_type(nodmod.probe_file(gz_file), ProbeResult)
+    with tempfile.SpooledTemporaryFile() as spooled:
+        song.save(spooled)
+        spooled.seek(0)
+        nodmod.load_song(spooled)
+    assert_type(nodmod.load_song(OwnReader(path.read_bytes())), Song)
+    assert_type(nodmod.detect_format(OwnReader(path.read_bytes()), filename=None), "str | None")
+    writer = OwnWriter()
+    song.save(writer)
+    assert b"".join(writer.parts) == song.to_bytes()
+    source: FileSource = OwnReader(path.read_bytes())
+    target: FileTarget = io.BytesIO()
+    MODSong().load(source)
+    song.save(target)
+
+
+def samples(out: Path) -> None:
+    """Sample WAVs take what modules take: a path (``str``, ``bytes``, ``Path``) or a binary file object (#227)."""
+    mod = MODSong()
+    mod.load_sample_from_raw([0.0, 0.5, -0.5, 0.25] * 16, 1)
+    wav = out / "sample.wav"
+    mod.save_sample(1, wav)
+    mod.save_sample(1, str(wav))
+    mod.save_sample(1, os.fsencode(str(wav)))
+    buffer = io.BytesIO()
+    mod.save_sample(1, buffer)
+    assert_type(mod.load_sample(wav), "tuple[int, nodmod.Sample]")
+    mod.load_sample(io.BytesIO(buffer.getvalue()))
+    mod.load_sample(OwnReader(buffer.getvalue()))
+
+    xm = XMSong()
+    inst = xm.new_instrument()
+    assert_type(xm.load_sample(inst, wav), int)
+    xm.load_sample(inst, io.BytesIO(buffer.getvalue()))
+    xm.save_sample(inst, 1, wav)
+    xm.save_sample(inst, 1, io.BytesIO())
+
+    s3m = S3MSong()
+    s3m.save_sample(s3m.load_sample(wav), io.BytesIO())
+    it = ITSong()
+    it.save_sample(it.load_sample(io.BytesIO(buffer.getvalue())), wav)
+    with gzip.open(out / "sample.wav.gz", "wb") as gz_out:
+        it.save_sample(1, gz_out)
+    with gzip.open(out / "sample.wav.gz", "rb") as gz_in:
+        nodmod.DBMSong().load_sample(gz_in)
+    amsx = nodmod.AMSSong()
+    amsx.load_sample(amsx.new_instrument(), wav)
+    amsx.save_sample(1, 1, io.BytesIO())
 
 
 def probing(path: Path) -> None:
@@ -103,13 +196,13 @@ def pcm() -> None:
 
 
 def main() -> None:
-    import tempfile
-
     mod_path, xm_path, s3m_path = MUSIC / "spice_it_up.mod", MUSIC / "catch_22.xm", MUSIC / "celestial_lullabye.s3m"
     song = loading(mod_path)
     probing(xm_path)
     with tempfile.TemporaryDirectory() as folder:
         formats(mod_path, xm_path, s3m_path, Path(folder))
+        streams(mod_path, Path(folder))
+        samples(Path(folder))
     views(song)
     pcm()
     print("typing smoke: ok")

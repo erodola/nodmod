@@ -6,9 +6,9 @@ import dataclasses
 import os
 import struct
 from dataclasses import dataclass
-from typing import BinaryIO
 
 from . import _module_io
+from .types import FileSource
 from . import _ssb
 from . import soundtracker as _stk
 
@@ -208,7 +208,7 @@ def _sfx_signature(data: bytes) -> bool:
     return (data[60:64] == b'SONG' or data[124:128] == b'SO31') and sfx_header_problem(data) is None
 
 
-def detect_format(path: str | os.PathLike[str] | BinaryIO, *, filename: str = "") -> str | None:
+def detect_format(path: FileSource, *, filename: str | None = "") -> str | None:
     """Detect likely tracker format from lightweight file signatures.
 
     :param path: A path, or a readable binary file object (read from its current
@@ -222,12 +222,12 @@ def detect_format(path: str | os.PathLike[str] | BinaryIO, *, filename: str = ""
     return _detect_format_from_data(_detection_name(path, filename), data)
 
 
-def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str = "") -> str | None:
+def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> str | None:
     """:func:`detect_format` for a module held in memory (``filename``: optional, as there)."""
     return _detect_format_from_data(_module_io.name_hint(filename), _module_io.as_payload(data))
 
 
-def _detection_name(source, filename: str) -> str:
+def _detection_name(source, filename: str | None) -> str:
     """The file name detection goes by: a path's, or a file object's (see :func:`detect_format`)."""
     if _module_io.is_reader(source):
         return _module_io.stream_name(source, filename)
@@ -813,7 +813,7 @@ def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'mtm', True, 'MTMSong', (), (), metadata)
 
 
-def probe_file(path: str | os.PathLike[str] | BinaryIO, *, filename: str = "") -> ProbeResult:
+def probe_file(path: FileSource, *, filename: str | None = "") -> ProbeResult:
     """Probe module format, support, and lightweight metadata without full song loading.
 
     :param path: A path, or a readable binary file object (read from its current
@@ -834,7 +834,7 @@ def probe_file(path: str | os.PathLike[str] | BinaryIO, *, filename: str = "") -
     return _probe_data(resolved, data, os.fsdecode(resolved))
 
 
-def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str = "") -> ProbeResult:
+def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> ProbeResult:
     """:func:`probe_file` for a module held in memory (``filename``: optional, as there; ``path`` is it, or '')."""
     name = _module_io.name_hint(filename)
     return _probe_data(name, _module_io.as_payload(data), name)

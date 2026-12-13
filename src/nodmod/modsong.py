@@ -5,14 +5,13 @@ from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
 from .song import Song, _InvalidNote, _encode_name, _user_stacklevel
-from .types import Sample, Pattern, Note
+from .types import FileSource, FileTarget, Sample, Pattern, Note
 import array
 import contextlib
 import copy
-import os
 import struct
 import warnings
-from typing import Any, BinaryIO
+from typing import Any
 from . import _wav
 from .playback import TimingSetup, simulate
 from .probe import mod_tag_channels
@@ -82,7 +81,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return self._n_channels
 
 
-    def __init__(self):
+    def __init__(self) -> None:
         """
         Initializes the song with one empty pattern and an empty sample bank.
         This way, the song can be immediately saved as a valid module file.
@@ -201,7 +200,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     -------------------------------------
     '''
 
-    def load_sample(self, fname: str, sample_idx: int | None = None) -> tuple[int, Sample]:
+    def load_sample(self, fname: FileSource, sample_idx: int | None = None) -> tuple[int, Sample]:
         """
         Loads a sample from a WAV file, and stores it at the given sample index.
 
@@ -209,7 +208,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         resampled to the rate ``C-5`` plays samples at (8287 Hz in MOD, DIGI
         and OKT; 8363 Hz in MTM), so the note ``C-5`` plays it at its original pitch.
 
-        :param fname: The complete file path to the .wav file.
+        :param fname: The WAV file: a path or a readable binary file object.
         :param sample_idx: The destination 1-based sample index, or None to use the next empty slot.
         :return: A tuple (int, Sample) containing:
                  - the index of the added sample, 1 to ``SAMPLES``
@@ -438,7 +437,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
         return duration
 
-    def save_sample(self, sample_idx: int, fname: str, period: str | None = "C-5",
+    def save_sample(self, sample_idx: int, fname: FileTarget, period: str | None = "C-5",
                     force_sample_rate: int | None = None):
         """
         Save one MOD sample as a WAV file.
@@ -448,7 +447,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         can be used to resample the exported audio to a fixed output rate instead.
 
         :param sample_idx: The sample index to save, 1 to ``SAMPLES``.
-        :param fname: The complete file path to the output .wav file.
+        :param fname: The WAV file to write: a path or a writable binary file object.
         :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :param force_sample_rate: Optional output WAV rate to resample to.
         :return: None.
@@ -604,7 +603,7 @@ class MODSong(_ProTrackerSong):
     INV_PERIOD_TABLE = _INV_PERIOD_TABLE
     _SORTED_PERIODS = _SORTED_PERIODS
 
-    def __init__(self):
+    def __init__(self) -> None:
         """An empty 4-channel ProTracker module (``M.K.``) with one pattern: it can be saved as it is."""
         super().__init__()
         self._restart_position_raw = 127
@@ -769,8 +768,8 @@ class MODSong(_ProTrackerSong):
             return
         self._restart_position_raw = position
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
-             filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str | None = ""):
         """
         Loads a song from a standard MOD file.
 
@@ -1063,7 +1062,7 @@ class MODSong(_ProTrackerSong):
         if tempo is not None and round(tempo) != 125:
             self._set_first_row_f(max(32, min(255, round(tempo))), 32, 255, "tempo")
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """
         Saves the song as a standard MOD file.
 

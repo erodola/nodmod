@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import io
 import os
-from typing import BinaryIO
 
 from . import _module_io
+from .types import FileSource
 from .song import Song
 from .modsong import MODSong
 from .probe import _detect_format_from_data, _probe_data
@@ -33,7 +33,7 @@ from .xmsong import XMSong
 __all__ = ["load_song", "load_song_from_bytes"]
 
 
-def load_song(path: str | os.PathLike[str] | BinaryIO, *, verbose: bool = False, filename: str = "") -> Song:
+def load_song(path: FileSource, *, verbose: bool = False, filename: str | None = "") -> Song:
     """Detect file format, instantiate the matching Song subtype, and load it.
 
     :param path: The module: a path, or a readable binary file object (an open
@@ -117,7 +117,7 @@ def load_song(path: str | os.PathLike[str] | BinaryIO, *, verbose: bool = False,
     return song
 
 
-def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str = "", verbose: bool = False) -> Song:
+def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", verbose: bool = False) -> Song:
     """:func:`load_song` for a module held in memory.
 
     :param data: The module's bytes.

@@ -81,11 +81,10 @@ from __future__ import annotations
 import array
 import copy
 import functools
-import os
 import struct
 import sys
 import warnings
-from typing import Any, BinaryIO, Mapping, NamedTuple, cast
+from typing import Any, Mapping, NamedTuple, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -94,7 +93,7 @@ from .effects import format_named_effect
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
 from .song import Song, _frames_to_load, _user_stacklevel
-from .types import Note, Pattern, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
 __all__ = ['MDLEnvelope', 'MDLInstrument', 'MDLNote', 'MDLSample', 'MDLSong']
@@ -700,7 +699,7 @@ class MDLEnvelope:
     Points are 1-255 ticks apart.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.nodes: list[tuple[int, int]] = []
         self.sustain = False
         self.sustain_point = 0
@@ -723,7 +722,7 @@ class MDLEnvelope:
 class MDLInstrument:
     """A Digitrakker instrument: a name (32 characters) and up to 16 samples, each playing a range of notes."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.name = ''
         self.samples: list[MDLSample] = []
 
@@ -811,7 +810,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
     _VOLUMES = _MDLVolumes
     _SAMPLE_TUNING_FIELDS = ('rate',)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty 4-channel Digitrakker module (version 1.1) with one 64-row pattern."""
         super().__init__()
         self.songname = ''
@@ -1005,16 +1004,19 @@ class MDLSong(InstrumentMemoryMixin, Song):
         for pat in self.patterns:
             pat.data.pop(channel)
             pat.n_channels -= 1
-        for settings in (self.channel_names, self.channel_panning, self.channel_enabled):
-            settings.pop(channel)
-            settings.append(None)
+        for settings in self._channel_settings_lists():
+            settings.append(settings.pop(channel))   # the freed slot goes last, reset below
         self._reset_channel(31)
         self._n_channels -= 1
         self._channel_removed(channel)
         self._on_mutation()
 
+    def _channel_settings_lists(self) -> tuple[list[Any], ...]:
+        """The per-channel settings (names, pannings, switches), 32 entries each."""
+        return (self.channel_names, self.channel_panning, self.channel_enabled)
+
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
-        for settings in (self.channel_names, self.channel_panning, self.channel_enabled):
+        for settings in self._channel_settings_lists():
             settings[ch1], settings[ch2] = settings[ch2], settings[ch1]
 
     def clear_channel(self, channel: int) -> None:
@@ -1795,7 +1797,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """Append copies of several of another MDL song's samples to an instrument here; return their numbers."""
         return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
-    def load_sample(self, instrument_idx: int, fname, name: str | None = None) -> int:
+    def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
         """Load a WAV file as a new sample of an instrument and return its number within it.
 
         Stereo audio is mixed to mono, and 24- or 32-bit audio is reduced to 16
@@ -1839,7 +1841,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         smp.rate = rate
         return self.add_sample(instrument_idx, smp)
 
-    def save_sample(self, instrument_idx: int, sample_idx: int, fname, sample_rate: int | None = None,
+    def save_sample(self, instrument_idx: int, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
                     force_sample_rate: int | None = None) -> None:
         """Save a sample as a WAV file (at its rate unless ``sample_rate`` is given)."""
         smp = self.get_sample(instrument_idx, sample_idx)
@@ -2114,7 +2116,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load a Digitrakker module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -2977,7 +2979,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                           "Latin-1 bytes and may look different there.", UserWarning, stacklevel=_user_stacklevel())
         return bytes(out + self._trailer)
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Digitrakker module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

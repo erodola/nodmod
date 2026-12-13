@@ -21,15 +21,14 @@ from __future__ import annotations
 
 import array
 import copy
-import os
 import struct
-from typing import BinaryIO, cast
+from typing import cast
 
 from .playback import ORDER_END, TimingSetup, st2_tempo
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song
-from .types import Pattern, S3MNote, S3MSample
+from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['STMSong']
 
@@ -99,7 +98,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     GLOBAL_EFFECTS = frozenset({'A', 'B', 'C'})
     _INITIAL_TEMPO_MIN = 0
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.tracker_name = '!Scream!'
         self.tempo_byte = 0x60
@@ -355,7 +354,7 @@ class STMSong(_ScreamTracker2Song):
     def _sample_frame_limit(self, is_16bit: bool) -> int | None:
         return 0xFFFF
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load a Scream Tracker 2 module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -509,7 +508,7 @@ class STMSong(_ScreamTracker2Song):
         # the entries after the end marker are kept (a Bxx may jump there), as many as the file holds
         return (raw + [_ORDER_END] * n_orders)[:n_orders]
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Scream Tracker 2 module (the file's version and header bytes are kept).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

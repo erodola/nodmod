@@ -28,9 +28,8 @@ from __future__ import annotations
 
 import array
 import copy
-import os
 import struct
-from typing import BinaryIO, cast
+from typing import cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -38,7 +37,7 @@ from .playback import ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _encode_latin1
-from .types import Pattern, S3MNote, S3MSample
+from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['Composer669Song']
 
@@ -165,7 +164,7 @@ class Composer669Song(_ScreamTrackerSong):
     _INITIAL_TEMPO_MIN = _TEMPO
     _VOLUMES = _669Volumes
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty Composer 669 module: 8 channels and one pattern at speed 4."""
         self.__dict__['message'] = ''
         super().__init__()
@@ -478,7 +477,7 @@ class Composer669Song(_ScreamTrackerSong):
         self._fix_sample(self.get_sample(idx))
         return idx
 
-    def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
+    def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
         """Load a WAV file into a sample slot, resampled to 8363 Hz and reduced to 8 bits."""
         idx = super().load_sample(fname, sample_idx, name)
         self._fix_sample(self.get_sample(idx))
@@ -618,7 +617,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load a Composer 669 or UNIS 669 module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -783,7 +782,7 @@ class Composer669Song(_ScreamTrackerSong):
                 loop = _NO_LOOP
         return name_raw + struct.pack('<3I', length, *loop)
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a 669 module (the signature, message and unused table entries are kept).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

@@ -73,11 +73,10 @@ import array
 import copy
 import dataclasses
 import functools
-import os
 import struct
 import sys
 from dataclasses import dataclass, field
-from typing import BinaryIO, Mapping, NamedTuple, cast
+from typing import Mapping, NamedTuple, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -87,7 +86,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
-from .types import Note, Pattern, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import SampleView
 
 __all__ = ['DBMEnvelope', 'DBMInstrument', 'DBMNote', 'DBMSample', 'DBMSequence', 'DBMSong']
@@ -495,7 +494,7 @@ class DBMEnvelope:
     / ``sustain2``); ``loop_start``-``loop_end`` the points looped (when ``loop``).
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.enabled = True
         self.nodes: list[tuple[int, int]] = []
         self.sustain = False
@@ -522,7 +521,7 @@ class DBMInstrument:
     :class:`DBMEnvelope` objects, or None.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.name = ''
         self.panning = 0
         self.sample = DBMSample()
@@ -622,7 +621,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
     _SAMPLE_TUNING_FIELDS = ('rate',)
     _DIFF_SKIP_ITEM = Song._DIFF_SKIP_ITEM | {'sample'}
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty 4-channel DigiBooster Pro module with one 64-row pattern and no instruments."""
         super().__init__()
         self.songname = ''
@@ -638,7 +637,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         self._bank_free: frozenset[int] = frozenset()   # stored samples no instrument used when loaded
         self._bank_token = object()
         self._dspe: list | None = None
-        self._pnam_key = None
+        self._pnam_key: tuple | None = None
         self._trailer = b''
         self.add_pattern()
 
@@ -1221,7 +1220,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         self._on_mutation()
         return idx
 
-    def load_sample(self, fname, name: str | None = None, *, instrument_idx: int | None = None) -> int:
+    def load_sample(self, fname: FileSource, name: str | None = None, *, instrument_idx: int | None = None) -> int:
         """Load a WAV file as the sample of an instrument and return the instrument's number.
 
         The sample goes to ``instrument_idx`` (replacing its sample), or to a new
@@ -1262,7 +1261,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         smp.rate = rate
         return self._store_sample(smp, instrument_idx, name if instrument_idx is None or name else None)
 
-    def save_sample(self, sample_idx: int, fname, sample_rate: int | None = None,
+    def save_sample(self, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
                     force_sample_rate: int | None = None) -> None:
         """Save a sample as a WAV file (at the rate ``C-5`` plays it unless ``sample_rate`` is given)."""
         smp = self.get_sample(sample_idx)
@@ -1461,7 +1460,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load a DigiBooster Pro module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -2058,7 +2057,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             out += entry + struct.pack('>I', len(payload)) + payload
         return bytes(out + self._trailer)
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a DigiBooster Pro module.
 
         :param validate_samples: Refuse (ValueError) a sample whose loop runs past its end.

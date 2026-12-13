@@ -7,11 +7,11 @@ import array
 import os
 import struct
 import sys
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from . import _wav
 from . import scaling as _scaling
-from .types import Note, Pattern, S3MNote, S3MSample
+from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
 from .song import ORDER_END_MARKER, Song, _encode_name, _rebuild_order_list
@@ -58,7 +58,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     _FIXED_SAMPLE_RATE: int | None = None   # 669: every sample plays at 8363 Hz (WAVs are resampled to it)
     _DIFF_SKIP = Song._DIFF_SKIP | {'n_actual_samples'}   # derived from the samples
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.samples: list[S3MSample] = [S3MSample() for _ in range(self.MAX_SAMPLES)]
         self.n_actual_samples = 0
@@ -303,7 +303,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         self._on_mutation()
         return idx
 
-    def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
+    def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
         """Load a WAV file into a sample slot and return its 1-based index.
 
         ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
@@ -378,7 +378,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         sample.waveform = pcm
         return self._store_sample(sample, sample_idx)
 
-    def save_sample(self, sample_idx: int, fname) -> None:
+    def save_sample(self, sample_idx: int, fname: FileTarget) -> None:
         """Write a sample to a mono WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz).
 
         ``fname`` is a path, an ``os.PathLike`` or a binary file object.
@@ -825,7 +825,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
             self._resize_pattern_channels(pat, n)
         self._on_mutation()
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty S3M song with one 64-row pattern and 16 channels."""
         super().__init__()
 
@@ -854,7 +854,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         self.pattern_offsets: list[int] = []
 
         self._n_channels = 0
-        self.channel_settings: list[int] = []
+        self.channel_settings = []
         self.raw_channel_slots: list[int] = []
         self.compact_to_raw_channel: list[int] = []
         self.raw_to_compact_channel: dict[int, int] = {}
@@ -931,7 +931,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         new_song._rebuild_channel_mappings()
         return new_song
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a standard PCM S3M file.
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
@@ -1057,7 +1057,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         if verbose:
             print('done.')
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load an S3M file, preserving S3M-specific metadata where possible.
 
         ``fname`` is a path or a readable binary file object, read from its current position to

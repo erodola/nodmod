@@ -46,6 +46,14 @@ autodoc_default_options = {
     'show-inheritance': True,
 }
 autodoc_typehints = 'signature'
+# File arguments show their alias (documented in api/types), not its expanded union.
+autodoc_type_aliases = {
+    'FilePath': 'nodmod.types.FilePath',
+    'FileSource': 'nodmod.types.FileSource',
+    'FileTarget': 'nodmod.types.FileTarget',
+    '_ITSongT': 'nodmod.ITSong',     # ITSong.copy() returns the song's own class (MPTM's page lists its own members)
+}
+python_use_unqualified_type_names = True
 autodoc_preserve_defaults = True
 add_module_names = False
 python_display_short_literal_types = True

@@ -16,13 +16,12 @@ not an :class:`STMSong`, nor an :class:`S3MSong`). What differs:
 from __future__ import annotations
 
 import copy
-import os
 import struct
-from typing import BinaryIO, cast
+from typing import cast
 
 from .s3msong import _S3MSampleHeaders, _ScreamTrackerSong
 from .stmsong import _ORDER_END, _ScreamTracker2Song
-from .types import Pattern, S3MNote
+from .types import FileSource, FileTarget, Pattern, S3MNote
 
 __all__ = ['STXSong']
 
@@ -81,7 +80,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
     _STORES_SAMPLE_FILENAME = True   # S3M's sample headers
     _NOTE_OCTAVES = (0, 9)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty STX module: 4 channels, one pattern, speed 6 at 125 BPM."""
         super().__init__()
         self.sample_type = 1                  # STX sample data is signed (read by _S3MSampleHeaders)
@@ -109,7 +108,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load an STX module (whatever its file extension).
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -296,7 +295,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             raw = seq + [255] + raw[stop + 1:] if raw[:stop] == seq else seq + [255]
         return raw[:0x81]   # the entries after the end marker are kept (a Bxx may jump there)
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an STX module (in STM2STX's layout: tables, sample headers, patterns, sample data).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

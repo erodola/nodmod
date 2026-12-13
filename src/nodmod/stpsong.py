@@ -35,9 +35,8 @@ from __future__ import annotations
 import array
 import copy
 import math
-import os
 import struct
-from typing import BinaryIO, Callable, cast
+from typing import Callable, cast
 
 from .modsong import _ProTrackerSong, _INV_PERIOD_TABLE, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
@@ -45,7 +44,7 @@ from .effects import decode_effect
 from .playback import TimingSetup
 from . import scaling as _scaling
 from .song import Song, _InvalidNote, _cut_sample_text, _encode_latin1
-from .types import Note, Pattern, Sample
+from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['STPNote', 'STPSample', 'STPSong']
 
@@ -206,7 +205,7 @@ class STPSong(_ProTrackerSong):
     GLOBAL_EFFECTS = frozenset({'07', '08', '0F', '12', '14', '4E6', '4EE', '4F', 'F'})
     _VOLUMES = _STPVolumes
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty Soundtracker Pro II module (version 2): 4 channels, one 64-row pattern, speed 6, 125 BPM."""
         super().__init__()
         self.patterns = [Pattern(self.ROWS, 4, STPNote)]
@@ -614,7 +613,7 @@ class STPSong(_ProTrackerSong):
         if not isinstance(new, STPSample) and not keep_tuning and bool(getattr(new, 'finetune', 0)):
             raise ValueError("Replace with a Soundtracker Pro II sample, a WAV, or keep_tuning=True: other "
                              "formats' finetune values mean something else.")
-        if self.version < 2 and not keep_tuning and getattr(new, 'finetune', 0):
+        if self.version < 2 and not keep_tuning and bool(getattr(new, 'finetune', 0)):
             raise ValueError(f"The new sample has a finetune; version {self.version} files store none "
                              "(use keep_tuning=True).")
 
@@ -710,8 +709,8 @@ class STPSong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
-             filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str | None = ""):
         """Load a Soundtracker Pro II module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -1068,7 +1067,7 @@ class STPSong(_ProTrackerSong):
                 out += self._encode_cell(cell, f"Pattern {p_idx}, row {row}, channel {ch}")
         return bytes(out)
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Soundtracker Pro II module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

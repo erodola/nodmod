@@ -5,16 +5,16 @@ import contextlib
 import copy
 import itertools
 import math
-import os
 import sys
 import warnings
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import TYPE_CHECKING, cast
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
 from .song import Song, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Pattern, XMNote, normalize_loop_type
+from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
 from . import _wav
 from . import scaling as _scaling
@@ -96,7 +96,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Convert a note string or index into a normalized numeric note index."""
         return Song.note_to_index(note)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty XM song with one default pattern and XM header defaults."""
         super().__init__()
         
@@ -300,7 +300,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         if verbose:
             print('done.')
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False):
+    def save(self, fname: 'FileTarget', verbose: bool = False):
         """
         Saves the song as a standard XM file.
         
@@ -722,7 +722,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Return the byte that pads a fixed-width text field: 0x00 if it ends in zeros, else a space."""
         return 0x00 if field.endswith(b'\x00') else 0x20
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: 'FileSource', verbose: bool = False, *, filename: str | None = ""):
         """
         Loads a song from a standard XM file.
 
@@ -1932,7 +1932,7 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
 
-    def load_sample(self, inst_idx: int, fname: str) -> int:
+    def load_sample(self, inst_idx: int, fname: 'FileSource') -> int:
         """
         Load a WAV file as a new sample of an instrument and return its 1-based index.
 
@@ -2157,7 +2157,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         self,
         inst_idx: int,
         sample_idx: int,
-        fname: str,
+        fname: 'FileTarget',
         sample_rate: int | None = None,
         force_sample_rate: int | None = None,
     ):

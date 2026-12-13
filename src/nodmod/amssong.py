@@ -73,11 +73,10 @@ from __future__ import annotations
 import array
 import copy
 import itertools
-import os
 import struct
 import sys
 import warnings
-from typing import Any, BinaryIO, Mapping, NamedTuple, cast
+from typing import Any, Mapping, NamedTuple, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -85,7 +84,7 @@ from ._effect_helpers import _effect_helper
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
 from .song import Song, _frames_to_load, _user_stacklevel
-from .types import Note, Pattern, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
 __all__ = ['AMSEnvelope', 'AMSInstrument', 'AMSNote', 'AMSSample', 'AMSSong']
@@ -546,7 +545,7 @@ class AMSEnvelope:
     ``speed`` is stored but Velvet Studio does not use it.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.nodes: list[tuple[int, int]] = []
         self.curves: list[int] = []
         self.enabled = False
@@ -580,7 +579,7 @@ class AMSInstrument:
     0-4095, ``vibrato_amplify`` 0-3 (the vibrato envelope's depth, times 1, 2, 4 or 8).
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.name = ''
         self.samples: list[AMSSample] = []
         self.sample_map = [0] * _MAP_NOTES
@@ -713,14 +712,14 @@ class AMSSong(InstrumentMemoryMixin, Song):
     _VOLUMES = _AMSVolumes
     _SAMPLE_TUNING_FIELDS = ('rate', 'finetune', 'relative_note')
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty 4-channel Velvet Studio 2.02 module with one 64-row pattern."""
         super().__init__()
         self.songname = ''
         self.message = ''
         self.version = _DEFAULT_VERSION
         self.initial_speed = 6
-        self.initial_tempo = 125
+        self.initial_tempo: int | float = 125    # Velvet Studio 2.02: may be fractional
         self.linear_slides = False
         self.channel_names = [''] * 32
         self.pattern_names: list[str] = []
@@ -728,7 +727,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         self.load_warnings: list[str] = []
         self._n_channels = 4
         self._token = _Token()
-        self._loaded_version = None          # None: nothing loaded, nothing kept as stored
+        self._loaded_version: int | None = None   # None: nothing loaded, nothing kept as stored
         self._stored: dict = {}              # the loaded file's parts, to save unchanged ones as they were
         self._placeholders: list[Pattern] = []   # the empty patterns standing for those the file lacks
         self._non_ascii = False
@@ -1584,7 +1583,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"{what} has settings Extreme's Tracker 1.x files cannot store (a relative note, a "
                              "ping-pong loop or reversed playback).")
 
-    def load_sample(self, instrument_idx: int, fname, name: str | None = None) -> int:
+    def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
         """Load a WAV file as a new sample of an instrument and return its number within it.
 
         Stereo audio is mixed to mono, and 24- or 32-bit audio is reduced to 16
@@ -1629,7 +1628,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         smp.rate = smp.sampled_rate = rate
         return self.add_sample(instrument_idx, smp)
 
-    def save_sample(self, instrument_idx: int, sample_idx: int, fname, sample_rate: int | None = None,
+    def save_sample(self, instrument_idx: int, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
                     force_sample_rate: int | None = None) -> None:
         """Save a sample as a WAV file (at its rate unless ``sample_rate`` is given)."""
         smp = self.get_sample(instrument_idx, sample_idx)
@@ -1934,7 +1933,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load a Velvet Studio or Extreme's Tracker module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -2857,7 +2856,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             out += data
         return bytes(out)
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Velvet Studio or Extreme's Tracker module, as ``version`` says (unchanged parts
         keep their stored bytes).
 

@@ -27,10 +27,9 @@ from __future__ import annotations
 
 import array
 import copy
-import os
 import struct
 import sys
-from typing import Any, BinaryIO, cast
+from typing import Any, cast
 
 from . import scaling as _scaling
 from .modsong import _ProTrackerSong
@@ -38,7 +37,7 @@ from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
-from .types import Pattern, S3MNote, S3MSample, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample, Sample, normalize_loop_type
 
 __all__ = ['PTMSong']
 
@@ -452,7 +451,7 @@ class PTMSong(_ScreamTrackerSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load a PolyTracker module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -663,7 +662,7 @@ class PTMSong(_ScreamTrackerSong):
             header[48:76] = name.ljust(28, b'\x00')
         return bytes(header), body
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a PTM module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

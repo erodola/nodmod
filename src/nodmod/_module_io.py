@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import io
 import os
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING
+
+from .types import BinaryReader, BinaryWriter, FileSource, FileTarget
 
 if TYPE_CHECKING:
     from typing_extensions import TypeIs
@@ -18,12 +20,12 @@ if TYPE_CHECKING:
 __all__: list[str] = []
 
 
-def is_reader(source: object) -> TypeIs[BinaryIO]:
+def is_reader(source: object) -> TypeIs[BinaryReader]:
     """Whether ``source`` is a readable binary file object rather than a path."""
     return hasattr(source, 'read')
 
 
-def is_writer(target) -> bool:
+def is_writer(target: object) -> TypeIs[BinaryWriter]:
     """Whether ``target`` is a writable binary file object rather than a path."""
     return hasattr(target, 'write')
 
@@ -106,7 +108,7 @@ def as_read_bytes(data, stream) -> bytes:
                     f"{type(data).__name__} (open the file in binary mode, 'rb').")
 
 
-def read(source) -> bytes:
+def read(source: FileSource) -> bytes:
     """All the bytes of a module: a path's file, or a file object read from its current position.
 
     A path is ``str``, ``bytes`` or ``os.PathLike``; anything else (a file descriptor number)
@@ -119,7 +121,7 @@ def read(source) -> bytes:
         return handle.read()
 
 
-def peek(source) -> bytes:
+def peek(source: FileSource) -> bytes:
     """Like :func:`read`, but a seekable file object is put back where it was.
 
     A stream that says it can seek but fails to (see :func:`try_seek`) is read all the same and
@@ -136,7 +138,7 @@ def peek(source) -> bytes:
             try_seek(source, position)
 
 
-def write(target, data: bytes | bytearray) -> None:
+def write(target: FileTarget, data: bytes | bytearray) -> None:
     """Write a module's bytes to a path (the file is replaced) or a writable binary file object."""
     if not is_writer(target):
         with open(os.fspath(target), 'wb') as handle:
@@ -146,7 +148,7 @@ def write(target, data: bytes | bytearray) -> None:
     data = bytes(data)
     while data:
         written = target.write(data)
-        if written is None or written >= len(data):   # None: a writer that reports nothing took it all
+        if not isinstance(written, int) or written >= len(data):   # None: one that reports nothing took it all
             break
         if written <= 0:
             raise OSError(f"{type(target).__name__}.write() took none of the {len(data)} bytes left.")

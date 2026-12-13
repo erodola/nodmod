@@ -18,14 +18,14 @@ import sys
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterator, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
 from difflib import SequenceMatcher
 
 from .effects import EffectInfo, _unnamed_effect_command, decode_effect
 from . import effects as _effects
 from . import playback as _playback
 from .playback import TimingSetup, simulate
-from .types import Sample
+from .types import FileSource, FileTarget, Sample   # file types quoted below, so the docs show their names
 from .pcm import _integer_width, as_pcm, pcm_to_floats
 from . import scaling as _scaling
 from . import _diff
@@ -186,10 +186,10 @@ class Song(_EffectHelpersMixin, ABC):
         default_speed: int
         default_tempo: float   # fractional in some formats (SoundFX, Soundtracker Pro II, AMS)
         load_warnings: list[str]
-        _preloaded: tuple[str | os.PathLike[str] | BinaryIO, bytes]   # set by load_song for load() (#92)
+        _preloaded: tuple[FileSource, bytes]   # set by load_song for load() (#92)
 
-        def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *,
-                 filename: str = "") -> None: ...
+        def load(self, fname: FileSource, verbose: bool = False, *,
+                 filename: str | None = "") -> None: ...
         def copy(self) -> 'Song': ...
         def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note: ...
         def get_note(self, sequence_idx: int, row: int, channel: int, *, resolved: bool = True) -> Note: ...
@@ -676,7 +676,7 @@ class Song(_EffectHelpersMixin, ABC):
 
         return 2.5 / bpm  # the classic tracker rule: 125 BPM is 50 ticks per second (the Amiga's VBlank rate)
 
-    def _read_module(self, fname: str | os.PathLike[str] | BinaryIO) -> bytes:
+    def _read_module(self, fname: 'FileSource') -> bytes:
         """The bytes of the module to load: those :func:`load_song` already read (#92), or those of
         ``fname``, a path or a binary file object (read from its current position, #184)."""
         preloaded = self.__dict__.pop('_preloaded', None)
@@ -684,7 +684,7 @@ class Song(_EffectHelpersMixin, ABC):
             return preloaded[1]
         return _module_io.read(fname)
 
-    def _write_module(self, target: str | os.PathLike[str] | BinaryIO, data: bytes | bytearray) -> None:
+    def _write_module(self, target: 'FileTarget', data: bytes | bytearray) -> None:
         """Write a saved module's bytes to ``target``: a path (the file is replaced) or a writable
         binary file object, written at its current position and left open (#184)."""
         _module_io.write(target, data)
@@ -775,7 +775,7 @@ class Song(_EffectHelpersMixin, ABC):
         pass
 
     @abstractmethod
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False):
+    def save(self, fname: 'FileTarget', verbose: bool = False):
         """
         Saves the song to a file in its native format.
 

@@ -25,16 +25,15 @@ from __future__ import annotations
 
 import array
 import copy
-import os
 import struct
-from typing import Any, BinaryIO
+from typing import Any
 
 from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, TimingSetup
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import Song
-from .types import Note, Pattern, Sample
+from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['OKTSong']
 
@@ -363,8 +362,8 @@ class OKTSong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
-             filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str | None = ""):
         """Load an Oktalyzer module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -579,7 +578,7 @@ class OKTSong(_ProTrackerSong):
         return name_raw[:20].ljust(20, b'\x00') + struct.pack('>IHHHH', raw_length, loop_start, loop_length,
                                                               volume, sample_type)
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an Oktalyzer module.
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).

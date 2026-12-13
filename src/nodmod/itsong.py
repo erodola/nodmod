@@ -8,10 +8,11 @@ import os
 import struct
 import sys
 import warnings
-from typing import Any, BinaryIO
+from typing import Any, TypeVar, cast
 
 from . import _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
+from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -238,6 +239,9 @@ def _without_opl(smp: ITSample) -> ITSample:
     return plain
 
 
+_ITSongT = TypeVar('_ITSongT', bound='ITSong')   # copy() returns the song's own class (MPTMSong)
+
+
 class ITSong(InstrumentMemoryMixin, Song):
     """Impulse Tracker song.
 
@@ -339,7 +343,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         """True if tone portamento (Gxx) uses IT's "compatible Gxx" mode."""
         return bool(self.flags & 0x20)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty IT song (sample mode, 16 channels, one 64-row pattern)."""
         super().__init__()
         self.highlight_minor = 4
@@ -404,8 +408,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             return f"Impulse Tracker {(version >> 8) & 0x0F}.{version & 0xFF:02X}"
         return {1: "Schism Tracker", 5: "OpenMPT"}.get(version >> 12, f"unknown tracker 0x{version:04X}")
 
-    def copy(self) -> 'ITSong':
-        """Return a deep copy of the song."""
+    def copy(self: _ITSongT) -> _ITSongT:
+        """Return a deep copy of the song, of the song's own class (an ``MPTMSong`` for an ``MPTMSong``)."""
         return copy.deepcopy(self)
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -828,7 +832,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.name = name
         return self.add_sample(sample)
 
-    def load_sample(self, fname, name: str | None = None) -> int:
+    def load_sample(self, fname: FileSource, name: str | None = None) -> int:
         """Load a WAV file as a new sample and return its 1-based index.
 
         ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
@@ -891,7 +895,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.c5speed = c5speed
         return self.add_sample(sample)
 
-    def save_sample(self, sample_idx: int, fname) -> None:
+    def save_sample(self, sample_idx: int, fname: FileTarget) -> None:
         """Write a sample to a WAV file at its C-5 playback rate (stereo samples stay stereo).
 
         ``fname`` is a path, an ``os.PathLike`` or a binary file object.
@@ -1070,7 +1074,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         for what, value in (("vibrato speed", speed), ("vibrato depth", depth), ("vibrato rate", rate)):
             self._check_range(what, value, 0, 64)
         smp = self.get_sample(sample_idx)
-        smp.vibrato_type, smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate = wave_id, speed, depth, rate
+        smp.vibrato_type = cast(int, wave_id)                   # an int: _check_range refused anything else
+        smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate = speed, depth, rate
 
     # ------------------------------------------------------------------
     # instruments
@@ -1347,7 +1352,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False):
         """Save the song as an IT file.
 
         Samples are written uncompressed (signed PCM). The order list is
@@ -1799,7 +1804,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # loading
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load an IT file.
 
         ``fname`` is a path or a readable binary file object, read from its current position to

@@ -24,16 +24,15 @@ from __future__ import annotations
 
 import array
 import copy
-import os
 import struct
-from typing import Any, BinaryIO
+from typing import Any
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from ._effect_helpers import _effect_helper
 from .playback import TimingSetup
 from . import scaling as _scaling
 from .song import _cut_sample_text
-from .types import Note, Pattern, Sample
+from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['SFXSong']
 
@@ -444,8 +443,8 @@ class SFXSong(_ProTrackerSong):
     def _is_bond(self) -> bool:
         return len(self.samples) > 0 and self.samples[0].name in _BOND_FIRST_SAMPLES
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
-             filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str | None = ""):
         """Load a SoundFX module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -645,7 +644,7 @@ class SFXSong(_ProTrackerSong):
                 out += self._encode_cell(note, p_idx, row, ch, bond)
         return bytes(out)
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a SoundFX module (``SONG`` with 15 samples, ``SO31`` with 31).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).

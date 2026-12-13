@@ -14,10 +14,9 @@ of plugins. Layouts are the ones OpenMPT reads and writes.
 from __future__ import annotations
 
 import dataclasses
-import os
 import struct
 import warnings
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import Any
 from dataclasses import dataclass, field
 
 from . import _ssb
@@ -26,7 +25,7 @@ from .itsong import ITSong, _VOLUME_COLUMN
 from .effects import _unnamed_effect_command
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 from .song import _rebuild_order_list, _user_stacklevel
-from .types import Pattern
+from .types import FileSource, FileTarget, Pattern
 
 ORDER_SKIP_MPTM = 0xFFFE    # "+++" in an MPTM order list
 ORDER_END_MPTM = 0xFFFF     # "---"
@@ -244,10 +243,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     # Mixing rate to time songs in whole samples, as OpenMPT renders them (None: exact durations).
     _MIX_RATE: int | None = None
 
-    if TYPE_CHECKING:
-        def copy(self) -> MPTMSong: ...   # for type checkers only: ITSong.copy() returns the song's own class
-
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty MPTM song (sample mode, 16 channels, one 64-row pattern, classic tempo mode)."""
         super().__init__()
         self.created_with = 0x0891
@@ -586,7 +582,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     # ------------------------------------------------------------------
     # loading
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load an MPTM file.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -660,10 +656,10 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
             self.rows_per_beat, self.rows_per_measure = data[30], data[31]
         else:
             self.rows_per_beat, self.rows_per_measure = _DEFAULT_ROWS_PER_BEAT, _DEFAULT_ROWS_PER_MEASURE
-        if number(_RPB) is not None:
-            self.rows_per_beat = number(_RPB)
-        if number(_RPM) is not None:
-            self.rows_per_measure = number(_RPM)
+        if (rows_per_beat := number(_RPB)) is not None:
+            self.rows_per_beat = rows_per_beat
+        if (rows_per_measure := number(_RPM)) is not None:
+            self.rows_per_measure = rows_per_measure
         swing = _decode_swing(props[_SWING]) if _SWING in props and len(props[_SWING]) > 2 else []
         self.tempo_swing = _fitted_swing(swing, self.rows_per_beat)      # as OpenMPT fits it on load
         author = props.get(_AUTHOR)
@@ -851,7 +847,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False):
         """Save the song as an MPTM file (samples uncompressed; see the class for what is kept).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).

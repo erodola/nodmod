@@ -28,16 +28,15 @@ from __future__ import annotations
 import array
 import copy
 import functools
-import os
 import struct
 import sys
-from typing import Any, BinaryIO
+from typing import Any
 
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong
 from .playback import TimingSetup
 from .song import Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
-from .types import Note, Pattern, Sample
+from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['MTMSong']
 
@@ -150,7 +149,7 @@ class MTMSong(_ProTrackerSong):
     _MAX_PATTERNS = MAX_PATTERNS
     _DEFAULT_PANNING = (0x04, 0x0C)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty 4-channel MultiTracker module with one pattern."""
         super().__init__()
         self.version = 0x10
@@ -385,8 +384,8 @@ class MTMSong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
-             filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str | None = ""):
         """Load a MultiTracker module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -605,7 +604,7 @@ class MTMSong(_ProTrackerSong):
         return (_encode_name(smp.name, 22)
                 + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, max(0, min(64, smp.volume)), attribute))
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a MultiTracker module.
 
         Each distinct track is stored once. Samples of 2 bytes or less are saved

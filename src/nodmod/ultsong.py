@@ -34,10 +34,9 @@ import array
 import copy
 import functools
 import numbers
-import os
 import struct
 import sys
-from typing import BinaryIO, cast
+from typing import cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -46,7 +45,7 @@ from .modsong import _ProTrackerSong
 from .playback import ORDER_SKIP, TimingSetup
 from .s3msong import _ScreamTrackerSong
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
-from .types import Note, Pattern, S3MSample, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample, normalize_loop_type
 
 __all__ = ['ULTNote', 'ULTSong']
 
@@ -827,7 +826,7 @@ class ULTSong(_ScreamTrackerSong):
         self._as_ult_sample(self.get_sample(idx))
         return idx
 
-    def load_sample(self, fname, sample_idx: int | None = None, name: str | None = None) -> int:
+    def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
         """Load a WAV file into a sample slot (see :meth:`S3MSong.load_sample`); it plays at full volume (255).
 
         In version 1-3 files, which play every sample at 8363 Hz, the audio is resampled to 8363 Hz.
@@ -1012,7 +1011,7 @@ class ULTSong(_ScreamTrackerSong):
             lines.pop()
         return '\n'.join(lines)
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
         """Load an UltraTracker module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -1241,7 +1240,7 @@ class ULTSong(_ScreamTrackerSong):
             struct.pack_into('<h', header, 62, finetune)
         return bytes(header), body
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an UltraTracker module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

@@ -5,6 +5,7 @@ import dataclasses
 import gzip
 import io
 import os
+import typing
 import zipfile
 
 import pytest
@@ -421,3 +422,38 @@ def test_bytes_paths_are_decoded_in_messages(tmp_path, capsys) -> None:
     nodmod.MODSong().load(os.fsencode(str(good)), verbose=True)
     out = capsys.readouterr().out
     assert f"Loading {good}..." in out and "b'" not in out
+
+
+# Annotations (#227) ------------------------------------------------------------------------------------------------
+
+def test_file_arguments_are_annotated_as_the_runtime_takes_them() -> None:
+    """Every file argument resolves at runtime (help(), Sphinx) to FileSource or FileTarget."""
+    from nodmod.types import FileSource, FileTarget
+
+    def hint(func, name):
+        return typing.get_type_hints(func)[name]
+
+    for func in (load_song, probe_file, detect_format):
+        assert hint(func, "path") == FileSource and hint(func, "filename") == typing.Optional[str]
+    for func in (load_song_from_bytes, probe_bytes, detect_format_from_bytes):
+        assert hint(func, "filename") == typing.Optional[str]
+    for name in FORMATS:
+        cls = getattr(nodmod, name)
+        assert hint(cls.load, "fname") == FileSource, name
+        assert hint(cls.save, "fname") == FileTarget, name
+        assert hint(cls.load, "filename") == typing.Optional[str], name
+        assert hint(cls.load_sample, "fname") == FileSource, name
+        if hasattr(cls, "save_sample"):
+            assert hint(cls.save_sample, "fname") == FileTarget, name
+
+
+def test_copy_returns_the_songs_own_class() -> None:
+    returned = typing.get_type_hints(nodmod.MPTMSong.copy)["return"]
+    assert isinstance(returned, typing.TypeVar) and returned.__bound__ == typing.ForwardRef("ITSong")
+    assert typing.get_type_hints(nodmod.MPTMSong.copy)["self"] is returned
+    assert type(nodmod.MPTMSong().copy()) is nodmod.MPTMSong
+    for name in FORMATS:
+        cls = getattr(nodmod, name)
+        hinted = typing.get_type_hints(cls.copy)["return"]
+        assert hinted is cls or hinted is returned, name                # no copy() names another class
+        assert type(cls().copy()) is cls, name

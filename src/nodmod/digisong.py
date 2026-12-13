@@ -18,14 +18,13 @@ from __future__ import annotations
 
 import array
 import copy
-import os
 import struct
-from typing import Any, BinaryIO
+from typing import Any
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from .song import _cut_sample_text, _frames_to_load
 from .playback import TimingSetup
-from .types import Note, Pattern, Sample
+from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['DIGISong']
 
@@ -145,8 +144,8 @@ class DIGISong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
-             filename: str = ""):
+    def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
+             filename: str | None = ""):
         """Load a DigiBooster 1.x module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -324,7 +323,7 @@ class DIGISong(_ProTrackerSong):
             finetune = smp.finetune & 0x0F
         return length, loop_start, loop_length, volume, finetune
 
-    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a DigiBooster 1.x module (patterns packed when ``pack_patterns``).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
