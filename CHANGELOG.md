@@ -9,6 +9,9 @@ All notable changes to this project will be documented in this file.
 - DBM `save()` / `to_bytes()` raise `TypeError` for an `instrument_idx` of `False` or `0.0` on a cell holding something, as they do for `True` and `1.0` (#256). Only a non-zero instrument number was checked.
 - DBM `save()` keeps the pattern names (the `PNAM` chunk) once a pattern of 0 or more than 4096 rows, which players skip, is written into (#262). `PNAM` names the patterns played, in order (players read no name for a skipped one), so the names were dropped: kept as stored, they would have moved to the wrong patterns. The pattern written into now gets an empty name and the others keep theirs (checked with libopenmpt's pattern names). Names are still dropped once patterns are added, removed or reordered.
 
+### Changed
+- MDL `set_note` docs: the effects and the volume given are written as they are, so a volume given can stop a speed, tempo, jump, break, loop or row delay that the cell played (a cell with a volume plays one of its two effects); `set_volume` checks the volume it writes and refuses such a volume (#261).
+
 ## [1.2.3] - 2026-12-13
 
 ### Fixed
