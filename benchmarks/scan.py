@@ -60,13 +60,20 @@ def scan(path: str) -> tuple[float, float, float]:
     return t1 - t0, t2 - t1, t3 - t2
 
 
-def main() -> int:
+def _at_least_one(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {value}")
+    return value
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('folders', nargs='+')
-    parser.add_argument('--repeat', type=int, default=1, help="scan each file N times, keep the fastest")
+    parser.add_argument('--repeat', type=_at_least_one, default=1, help="scan each file N times, keep the fastest")
     parser.add_argument('--profile', metavar='FORMAT', choices=FORMATS,
                         help=f"profile one format ({', '.join(FORMATS)})")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     warnings.simplefilter('ignore')
     modules = find_modules(args.folders)
     if args.profile:
@@ -98,7 +105,8 @@ def main() -> int:
         load, length, used = (statistics.median(t[k] for t in times) * 1000 for k in range(3))
         total = sum(sum(t) for t in times)
         print(f"{fmt:6} {len(times):>6} {size / 1e6:>6.0f} {load:>8.1f} {length:>8.1f} {used:>8.1f} "
-              f"{statistics.median(sum(t) for t in times) * 1000:>8.1f} {60 * len(times) / total:>10.0f}"
+              f"{statistics.median(sum(t) for t in times) * 1000:>8.1f} "
+              f"{f'{60 * len(times) / total:.0f}' if total > 0 else '-':>10}"
               + (f"  ({refused} refused)" if refused else ''))
     return 0
 

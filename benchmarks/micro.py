@@ -607,7 +607,10 @@ def _codec_cases(data: Data) -> list[Case]:
 
         def skip(fmt: str = fmt) -> str | None:
             if data.packed_bytes(fmt) is None:
-                return f"no {' or '.join(PACKED[fmt])} under --corpus {data.corpus or '(unset)'}"
+                if not data.corpus:
+                    return "--corpus is unset"
+                where = '' if os.path.isdir(data.corpus) else ' (no such folder)'
+                return f"no {' or '.join(PACKED[fmt])} under --corpus {data.corpus}{where}"
             return None
 
         cases += [
@@ -643,16 +646,16 @@ def all_cases(data: Data) -> list[Case]:
             + _memory_cases(data))
 
 
-def select(cases: list[Case], patterns: list[str]) -> list[Case]:
-    """Cases matching any pattern: a glob (``*``, ``?``, ``[``) on the whole name, else a substring."""
-    if not patterns:
-        return cases
+def _selected(name: str, patterns: list[str]) -> bool:
+    """Whether a case name matches any pattern (all do when there is none): a glob (``*``, ``?``, ``[``)
+    on the whole name, else a substring."""
+    return not patterns or any(fnmatch.fnmatchcase(name, p) if any(c in p for c in '*?[') else p in name
+                               for p in patterns)
 
-    def matches(name: str, pattern: str) -> bool:
-        if any(c in pattern for c in '*?['):
-            return fnmatch.fnmatchcase(name, pattern)
-        return pattern in name
-    return [case for case in cases if any(matches(case.name, p) for p in patterns)]
+
+def select(cases: list[Case], patterns: list[str]) -> list[Case]:
+    """Cases matching any pattern (see :func:`_selected`)."""
+    return [case for case in cases if _selected(case.name, patterns)]
 
 
 # --------------------------------------------------------------------------------------------
@@ -874,12 +877,11 @@ def compare(old_path: str, new_path: str, patterns: list[str], markdown: bool) -
     changed_inputs = sorted(k for k in inputs_old.keys() & inputs_new.keys() if inputs_old[k] != inputs_new[k])
     if changed_inputs:
         print(f"note: test inputs built differently by the two versions: {', '.join(changed_inputs)}")
-    names = [n for n in old['cases'] if n in new['cases']]
-    names = [n for n in names if not patterns or any(
-        fnmatch.fnmatchcase(n, p) if any(c in p for c in '*?[') else p in n for p in patterns)]
+    names = [n for n in old['cases'] if n in new['cases'] and _selected(n, patterns)]
     head = ('case', 'old', 'new', 'old/new', 'check', 'lazy old -> new')
     rows = []
     ratios: dict[str, list[float]] = {}
+    by_kind: dict[str, list[float]] = {}            # time and memory ratios, summed up apart
     for name in names:
         a, b = old['cases'][name], new['cases'][name]
         va, vb = _value(a), _value(b)
@@ -887,6 +889,7 @@ def compare(old_path: str, new_path: str, patterns: list[str], markdown: bool) -
         ratio = va / vb if va and vb else None
         if ratio:
             ratios.setdefault(name.split('.', 1)[0], []).append(ratio)
+            by_kind.setdefault('memory' if a.get('kind') == 'memory' else 'time', []).append(ratio)
         same = '' if a.get('status') != 'ok' or b.get('status') != 'ok' else (
             '=' if a.get('check') == b.get('check') else 'DIFFERS')
         lazy = f"{a.get('lazy') or '-'} -> {b.get('lazy') or '-'}" if (a.get('lazy') or b.get('lazy')) else ''
@@ -896,13 +899,11 @@ def compare(old_path: str, new_path: str, patterns: list[str], markdown: bool) -
     _print_table(head, rows, markdown)
     print()
     summary = [(group, str(len(r)), f"{math.exp(statistics.fmean(map(math.log, r))):.2f}x",
-                f"{min(r):.2f}x", f"{max(r):.2f}x") for group, r in ratios.items()]
-    every = [x for r in ratios.values() for x in r]
-    if every:
-        summary.append(('all', str(len(every)), f"{math.exp(statistics.fmean(map(math.log, every))):.2f}x",
-                        f"{min(every):.2f}x", f"{max(every):.2f}x"))
+                f"{min(r):.2f}x", f"{max(r):.2f}x")
+               for group, r in [*ratios.items(), *((f'all {kind}', r) for kind, r in sorted(by_kind.items(),
+                                                                                         reverse=True))]]
     _print_table(('group', 'cases', 'geomean old/new', 'min', 'max'), summary, markdown)
-    only = sorted((old['cases'].keys() ^ new['cases'].keys()))
+    only = sorted(n for n in old['cases'].keys() ^ new['cases'].keys() if _selected(n, patterns))
     if only:
         print(f"\nin one run only: {', '.join(only)}")
     differs = [row[0] for row in rows if row[4] == 'DIFFERS']
@@ -979,7 +980,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            data = Data(tmpdir, corpus if corpus and os.path.isdir(corpus) else None)
+            data = Data(tmpdir, corpus)
             cases = select(all_cases(data), patterns)
             if args.list:
                 for case in cases:

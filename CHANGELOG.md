@@ -23,6 +23,10 @@ All notable changes to this project will be documented in this file.
 - Views pickled by nodmod 1.2.1 and earlier load with the fields added since then set to their defaults (#255). A `CellView` from 1.2.0 (without `effect3` and `effect4`), or an `EffectView` without `column`, loaded without an error but lacked those fields, so reading them, `repr()`, `==` and `hash()` raised `AttributeError`. Names in such a pickle that are not fields are dropped, as for cells.
 - Two internal checks in the sample encoders (#255): XM delta encoding reads an iterator of values once (it read it twice, which gave wrong deltas), and a PTM save takes the sample width of data that has not been decoded yet from it only when the PTM loader stored it. Songs loaded and edited through the API were not affected.
 
+### Changed
+- The README's Performance section describes what is read lazily since 1.2.2 (#257): patterns of every format keep only their stored cells while lengths, used samples, `iter_cells()`, `iter_effects()`, `to_ascii()`, `diff()`, `copy()` and an unchanged save read them; XM, PTM, DigiBooster Pro, Digitrakker, AMS and MED sample data, and compressed IT and MPTM samples, are decoded when first read; probing reads the first 64 KiB of a file. It named only XM, S3M and IT patterns and XM and IT samples.
+- `benchmarks/micro.py --compare` sums up time and memory ratios in rows of their own (`all time`, `all memory`) instead of one `all` row mixing speedups and memory reductions, and with `--filter` lists only the matching cases among those in one run only (#257). A `--corpus` folder that does not exist is named in the packed-sample cases' skip reason (it read `under --corpus (unset)`). `benchmarks/scan.py` refuses `--repeat` below 1 when parsing its arguments (with `--repeat 0` every file was reported refused), and prints `-` for the files per minute of a format scanned in no measurable time instead of dividing by zero.
+
 ## [1.2.3] - 2026-12-13
 
 ### Fixed
