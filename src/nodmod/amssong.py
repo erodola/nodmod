@@ -381,25 +381,31 @@ def _command_kind(code: int, param: int, kind: str) -> tuple[str, int]:
     return kind, param
 
 
+def _slot_step(kind: str, param: int, code: int, value: int) -> tuple[str, int, bool]:
+    """The effect slot ``(kind, param)`` after command ``(code, value)``, and whether the command set it (a
+    command ranked lower than the slot's is dropped)."""
+    new, new_param = _command_kind(code, value, kind)
+    old, old_param = kind, param
+    if new == 'volume_slide' and old in ('vibrato', 'tone_porta_volume') and old_param == 0:
+        new, old = ('vibrato_volume' if old == 'vibrato' else 'tone_porta_volume'), 'none'
+    elif old == 'volume_slide' and new in ('vibrato', 'tone_porta_volume') and new_param == 0:
+        new, new_param, old = ('vibrato_volume' if new == 'vibrato' else 'tone_porta_volume'), old_param, 'none'
+    elif new == 'offset' and old == 'extended' and old_param == 0x9F:
+        new, old = 'reverse_offset', 'none'
+    elif new == 'extended' and new_param == 0x9F and old == 'offset':
+        new, new_param, old = 'reverse_offset', old_param, 'none'
+    if _WEIGHTS[old] > _WEIGHTS[new]:
+        return kind, param, False             # the command ranked lower is dropped
+    return new, new_param, True
+
+
 def _played_effect(commands) -> tuple[str, int]:
     """The kind and parameter a cell's ``(code, param)`` commands leave in its effect slot."""
     kind, param = 'none', 0
     for code, value in commands:
         if code < 0:
             continue                          # a volume: the volume column
-        new, new_param = _command_kind(code, value, kind)
-        old, old_param = kind, param
-        if new == 'volume_slide' and old in ('vibrato', 'tone_porta_volume') and old_param == 0:
-            new, old = ('vibrato_volume' if old == 'vibrato' else 'tone_porta_volume'), 'none'
-        elif old == 'volume_slide' and new in ('vibrato', 'tone_porta_volume') and new_param == 0:
-            new, new_param, old = ('vibrato_volume' if new == 'vibrato' else 'tone_porta_volume'), old_param, 'none'
-        elif new == 'offset' and old == 'extended' and old_param == 0x9F:
-            new, old = 'reverse_offset', 'none'
-        elif new == 'extended' and new_param == 0x9F and old == 'offset':
-            new, new_param, old = 'reverse_offset', old_param, 'none'
-        if _WEIGHTS[old] > _WEIGHTS[new]:
-            continue                          # the command ranked lower is dropped
-        kind, param = new, new_param
+        kind, param, _ = _slot_step(kind, param, code, value)
     return kind, param
 
 
@@ -827,7 +833,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
         2.00 and 2.01 round it to the nearest BPM. Extreme's Tracker files store no
         starting tempo (they start at 125): when row 0 of the first pattern played
         sets none, ``0Fxx`` for ``125 * factor`` is written there, on a channel
-        whose effect columns are all free.
+        whose effect columns are all free: left of the cells that slide the tempo
+        there, if any (a tempo set on a later channel of the row stops the slide).
         """
         if not self._v1:
             tempo = self.initial_tempo
@@ -844,16 +851,25 @@ class AMSSong(InstrumentMemoryMixin, Song):
         if new == 125 or first is None:
             return None
         pat = self.patterns[first]
-        if any(kind == 'tempo' for kind, _ in map(_played_effect, self._row_commands(pat, 0))):
+        played = [(ch, _played_effect(cmds)) for ch, at, cmds in self._played_cells(pat) if at == 0]
+        if any(kind == 'tempo' and param >= 0x20 for _, (kind, param) in played):
             return None             # the first row sets the tempo: scaled with the other commands
         if not self._MIN_TEMPO_COMMAND <= new <= 255:
             errors.append(f"the starting tempo 125 would become {new} (expected {self._MIN_TEMPO_COMMAND}-255)")
             return None
-        free = next((cell for cell in (pat.data[ch][0] for ch in range(pat.n_channels))
+        # A tempo slide (a tempo below 0x20, through 2D-3F) slides from the starting tempo, which must be set
+        # on a channel before it: one set after it on the row stops the slide.
+        sliding = min((ch for ch, (kind, _) in played if kind == 'tempo'), default=pat.n_channels)
+        free = next((cell for cell in (pat.data[ch][0] for ch in range(sliding))
                      if not any(getattr(cell, column) for column in _EFFECTS)), None)
         if free is None:
-            errors.append(f"row 0 of pattern {first} (the first played) has effects on every channel: free one for "
-                          "the starting tempo (Extreme's Tracker files store none)")
+            if sliding < pat.n_channels:
+                errors.append(f"row 0 of pattern {first} (the first played) slides the tempo on channel {sliding}: "
+                              "free a channel left of it for the starting tempo (Extreme's Tracker files store "
+                              "none, and a tempo set after the slide on the row would stop it)")
+            else:
+                errors.append(f"row 0 of pattern {first} (the first played) has effects on every channel: free one "
+                              "for the starting tempo (Extreme's Tracker files store none)")
             return None
 
         def write() -> None:
@@ -966,15 +982,21 @@ class AMSSong(InstrumentMemoryMixin, Song):
 
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay, with the
-        ``2D``-``3F`` commands after them that change their parameter)."""
+        ``2D``-``3F`` commands that change their parameter: those after them in the cell while they hold its
+        effect slot, across empty columns and dropped channel effects)."""
         self._check_channel(channel)
         for pat in self.patterns:
             new_column: list[Note] = []
             for note in pat.data[channel]:
                 kept: list[str] = []
+                kind, param, slot_kept = 'none', 0, False     # the cell's effect slot so far, and if it stays
                 for text in (getattr(note, column) for column in _EFFECTS):
-                    keep = self._preserved_effect(text) or (
-                        kept and kept[-1] and len(text) == 4 and int(text[:2], 16) >= 0x2D)
+                    code, value = (int(text[:2], 16), int(text[2:], 16)) if text else (0, 0)
+                    modifier = code >= 0x2D
+                    keep = slot_kept if modifier else bool(self._preserved_effect(text))
+                    kind, param, took = _slot_step(kind, param, code, value)
+                    if took and not modifier:
+                        slot_kept = keep
                     kept.append(text if keep else '')
                 new_column.append(AMSNote(0, '', kept[0], kept[1], -1, kept[2], kept[3]))
             pat.data[channel] = new_column
@@ -1032,6 +1054,13 @@ class AMSSong(InstrumentMemoryMixin, Song):
             column.extend(AMSNote() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
         self._on_mutation()
+
+    def _on_mutation(self) -> None:
+        # A placeholder for a missing pattern that was written into is a pattern of the song's own from then
+        # on, played even once cleared again.
+        if getattr(self, '_placeholders', None):
+            self._placeholders = [pat for pat in self._placeholders if self._still_empty(pat)]
+        super()._on_mutation()
 
     @property
     def _missing_patterns(self) -> frozenset[int]:
@@ -1889,10 +1918,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
         for row in rows:
             row.sort(key=lambda item: item[0])
         return rows
-
-    def _row_commands(self, pat: Pattern, row: int) -> list[list[tuple[int, int]]]:
-        """The commands of each cell of a pattern's row that has some, as they play."""
-        return [cmds for _, at, cmds in self._played_cells(pat) if at == row]
 
     def _played_cells(self, pat: Pattern):
         """Yield ``(channel, row, commands)`` for each cell with commands: an unchanged loaded cell's as stored,
