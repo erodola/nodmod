@@ -941,11 +941,12 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         """Change the row count (1-1024) of the pattern at a sequence position; rows are cut or added at the end."""
         self._check_rows(n_rows)
         pat = self._get_sequence_pattern(sequence_idx)
-        for column in pat.data:
-            del column[n_rows:]
-            column.extend(DBMNote() for _ in range(n_rows - len(column)))
-        pat.n_rows = n_rows
-        self._own_pattern(pat)         # a resized placeholder is saved (and played), with its rows
+        if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing)
+            for column in pat.data:
+                del column[n_rows:]
+                column.extend(DBMNote() for _ in range(n_rows - len(column)))
+            pat.n_rows = n_rows
+            self._own_pattern(pat)     # a resized placeholder is saved (and played), with its rows
         self._on_mutation()
 
     @staticmethod

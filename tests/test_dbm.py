@@ -511,6 +511,16 @@ def test_an_unplayed_pattern_written_into_stays_played_once_cleared(tmp_path) ->
     assert back.get_song_duration() == pytest.approx((64 + 16) * 6 * 0.02)
 
 
+def test_a_resize_to_the_rows_it_has_changes_nothing(tmp_path) -> None:
+    song, data = _unplayed_first(tmp_path)
+    song.resize_pattern(0, song.patterns[0].n_rows)                     # the placeholder's 64 rows (#269)
+    assert song.get_effective_row_count(0) == 0 and _resave(tmp_path, song) == data
+    song.resize_pattern(1, 16)                                          # a loaded pattern stays lazy
+    assert song.patterns[1]._stored_cells() is not None and _resave(tmp_path, song) == data
+    song.resize_pattern(0, 32)
+    assert song.get_effective_row_count(0) == 32                        # another row count: played (#258)
+
+
 @pytest.mark.parametrize("how", ["duplicate", "insert", "copy_from"])
 def test_the_copy_of_an_unplayed_pattern_is_played(tmp_path, how) -> None:
     song, data = _unplayed_first(tmp_path)
