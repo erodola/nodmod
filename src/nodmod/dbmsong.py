@@ -1983,9 +1983,13 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         return _rebuild_order_list(seq.order_list_raw, seq.pattern_seq, _ORDER_SKIP, _ORDER_END)
 
     def _pattern_names_key(self) -> tuple:
-        """Which loaded patterns are where (pattern names are stored for the loaded patterns, in order)."""
-        return tuple((getattr(pat, '_dbm_index', None), self._skipped_bytes(pat) is not None)
-                     for pat in self.patterns)
+        """Which loaded patterns are where (pattern names are stored for the loaded patterns, in order).
+
+        Only the stored position counts: writing into a pattern that loaded as a
+        blank placeholder — a skipped one (0 rows, or more than 4096) — keeps its
+        name, since it keeps its slot (#262).
+        """
+        return tuple(getattr(pat, '_dbm_index', None) for pat in self.patterns)
 
     def _bank_plan(self) -> tuple[list[bytes], list[int]]:
         """The stored samples to save and each instrument's reference to them (1-based; 0: none).

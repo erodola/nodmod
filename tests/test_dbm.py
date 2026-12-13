@@ -983,3 +983,16 @@ def test_speed_and_tempo_of_a_cell(effect, effect2, speed, tempo) -> None:
     song = DBMSong()
     song.set_note(0, 0, 0, 0, '', effect, effect2)
     assert song.get_song_duration() == pytest.approx(64 * (speed or 6) * 2.5 / (tempo or 125))
+
+
+def test_pattern_names_survive_a_write_into_a_skipped_pattern(tmp_path):
+    """#262: a skipped pattern (0 rows here) that is written into keeps the PNAM names."""
+    empty = struct.pack('>HI', 0, 3) + b'\x00\x01\x02'
+    data = _module(songs=[(b'main', [0, 1])], patterns=[empty, _pattern({}, 16)],
+                   extra=[(b'PNAM', b'\x00\x02ab')])
+    song = _load(tmp_path, data)
+    assert b'PNAM' in song.to_bytes()
+
+    song.set_note(0, 0, 0, 1, 'C-5')
+
+    assert b'PNAM' in song.to_bytes(), 'writing into a skipped pattern must not drop the names'
