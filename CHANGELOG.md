@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- MDL effect helpers that write a cell's columns themselves no longer make the cell stop playing a loop, row delay, speed, tempo, jump or break in its other column (#214): the second-column helpers (`set_volume_slide`, `set_fine_volume_slide`, `set_retrigger_volume_slide`, `set_tremolo` and `set_tremor`, which write `G`-`K`), `set_sample_offset`, and `set_volume` / `set_volume_column` (a cell with a volume plays only one of its two effects) raise `ValueError` instead, as the other helpers have since 1.2.0. For example `set_tremor` next to an `EE2` wrote `K22` and the row delay was lost.
+- `MDLSong.save()` of a version 0 song (`version` below `0x10`) raises `ValueError` for empty instruments after the last one with a sample (#214): version 0 files store only samples, instrument `n` being sample `n`, so these were dropped and the reloaded song had fewer instruments. Empty instruments between ones with samples are kept, as before.
+- `MDLSong.save()` counts the empty track that keeps a trailing channel that is off and empty toward the file's 65535 tracks, raising `ValueError` past them rather than `struct.error` (#214). Songs within the 255-pattern, 32-channel limits need at most 8160 tracks, so no real song reached it.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added

@@ -322,6 +322,24 @@ def test_trailing_channels_that_are_off_and_empty_are_kept(tmp_path) -> None:
     assert again.n_channels == 6 and not again.is_channel_enabled(5)
 
 
+def test_the_empty_track_that_keeps_the_last_channel_counts_toward_the_track_limit(tmp_path, monkeypatch) -> None:
+    """#214: the TR chunk counts its tracks in 16 bits; the empty track that keeps a trailing channel that is off
+    and empty is one of them (it raised struct.error at exactly 65535 others)."""
+    song = MDLSong()
+    song.set_channel_enabled(3, False)                       # off and empty: an empty track keeps it
+    song.set_note(0, 0, 0, 0, 'C-4')
+    new_tracks, layout, _ = song._track_plan()
+    assert len(new_tracks) == 1
+    tracks = [bytes([1, n & 0xFF, n >> 8]) for n in range(0xFFFF)]  # as many distinct tracks as a file holds
+    with pytest.raises(ValueError, match="65536 distinct tracks .* at most 65535"):
+        song._encode_patterns((tracks, layout, False))
+    monkeypatch.setattr('nodmod.mdlsong._MAX_TRACKS', 1)    # the same through save(), with a lower limit
+    with pytest.raises(ValueError, match="2 distinct tracks"):
+        _resave(tmp_path, song)
+    song.set_channel_enabled(3, True)                        # no empty track needed: one track fits
+    assert _reload(tmp_path, song).get_note_raw(0, 0, 0).period == 'C-4'
+
+
 # The sample bank ---------------------------------------------------------------------------
 
 def test_changing_shared_data_stores_it_again(tmp_path) -> None:
@@ -712,6 +730,40 @@ def test_names_and_blank_instruments_round_trip(tmp_path) -> None:
     assert song.get_pattern_name(0) == ''
 
 
+def test_v0_refuses_empty_instruments_after_the_last_sample(tmp_path) -> None:
+    """#214: version 0 files store samples only (instrument n is sample n): an empty instrument with no sample
+    after it would be lost, so saving refuses it; empty instruments between samples round-trip."""
+    v0 = MDLSong()
+    v0.version = 0x07
+    v0.new_instrument()
+    with pytest.raises(ValueError, match="Instrument 1 has no sample; version 0"):
+        _resave(tmp_path, v0)
+    v0.load_sample_from_raw(1, bytes(4), 1)
+    v0.new_instrument()                                      # empty, between two samples: kept
+    third = v0.new_instrument()
+    v0.load_sample_from_raw(third, bytes(4), 1)
+    again = _reload(tmp_path, v0)
+    assert len(again.instruments) == 3 and not again.instruments[1].samples and again.diff(v0) == []
+    v0.new_instrument()
+    v0.new_instrument()
+    with pytest.raises(ValueError, match="Instruments 4-5 have no sample"):
+        _resave(tmp_path, v0)
+    v0.remove_unused_instruments()                           # no note names any: all go, the rest renumbered
+    assert v0.instruments == []
+    _resave(tmp_path, v0)
+    v1 = MDLSong()
+    inst = v1.new_instrument()
+    v1.load_sample_from_raw(inst, bytes(4), 1)
+    v1.new_instrument()                                      # fine in 1.x files ...
+    assert _reload(tmp_path, v1).diff(v1) == []
+    v1.version = 0x07                                        # ... not when converted to 0.x
+    with pytest.raises(ValueError, match="Instrument 2 has no sample"):
+        _resave(tmp_path, v1)
+    v1.remove_instrument(1)                                  # emptied, not renumbered: both empty now
+    with pytest.raises(ValueError, match="Instruments 1-2 have no sample"):
+        _resave(tmp_path, v1)
+
+
 def test_restart_position_and_starting_speed_edits_reach_the_reachable_rows() -> None:
     song = MDLSong()
     inst = song.new_instrument()
@@ -848,6 +900,44 @@ def test_second_column_writes_keep_the_offset_low_byte() -> None:
         song.set_tempo(0, 0, 3, 0x90)                                         # the tempo is replaced in place
     assert (song.get_note_raw(0, 3, 0).effect, song.get_note_raw(0, 3, 0).effect2) == ('EF1', '723')
     song.set_tempo(0, 0, 3, 0x23)                                             # the same parameter: fine
+
+
+@pytest.mark.parametrize("cell, write", [
+    (('EE2', '', 0), lambda s: s.set_tremor(0, 0, 0, 2, 2)),                       # K22: the delay is lost
+    (('EE2', '', 0), lambda s: s.set_tremor(0, 0, 0, 2, 2, if_occupied='second_column')),
+    (('E61', '', 0), lambda s: s.set_retrigger_volume_slide(0, 0, 0, 1, 2)),       # I12
+    (('E61', '', 100), lambda s: s.set_volume_slide(0, 0, 0, 2)),                  # G08 next to a volume
+    (('', 'E61', 0), lambda s: s.set_sample_offset(0, 0, 0, 0x161)),               # EF1 with E61's 61
+    (('E61', 'G08', 0), lambda s: s.set_volume(0, 0, 0, 100)),                     # then G08 plays, not E61
+    (('E61', 'G08', 0), lambda s: s.set_volume_column(0, 0, 0, 'volume', 100)),
+])
+def test_mdl_writes_do_not_keep_the_cells_timing_command_from_playing(cell, write) -> None:
+    """#214: the second-column (G-L) helpers, set_sample_offset and set_volume write MDL cells themselves; they
+    refuse what would stop the cell's other column playing its loop or row delay, as the other helpers do."""
+    song = MDLSong()
+    effect, effect2, volume = cell
+    song.set_note(0, 0, 0, 0, '', effect, effect2, volume=volume)
+    rows, duration = song.get_effective_row_count(0), song.get_song_duration()
+    assert rows in (65, 66)                                                        # the command plays
+    with pytest.raises(ValueError, match="from playing"):
+        write(song)
+    note = song.get_note_raw(0, 0, 0)
+    assert (note.effect, note.effect2, note.volume) == cell
+    assert song.get_effective_row_count(0) == rows and song.get_song_duration() == pytest.approx(duration)
+
+
+def test_mdl_writes_that_keep_the_timing_command_playing_go_ahead() -> None:
+    song = MDLSong()
+    song.set_effect(0, 0, 0, 'E61')
+    song.set_volume_slide(0, 0, 0, 2)                  # G08 moves to the volume column: E61 still plays
+    song.set_effect2(0, 0, 1, 'G62')
+    song.set_sample_offset(0, 0, 1, 0x162)             # no timing command to lose
+    song.set_effect(0, 0, 2, 'F03')
+    song.set_tremor(0, 0, 2, 2, 2)
+    song.set_effect(0, 0, 3, 'EE2')
+    song.set_volume(0, 0, 3, 100)                      # one effect: a volume changes nothing
+    cells = [(n.effect, n.effect2, n.volume) for n in (song.get_note_raw(0, r, 0) for r in range(4))]
+    assert cells == [('E61', 'G08', 0), ('EF1', 'G62', 0), ('F03', 'K22', 0), ('EE2', '', 100)]
 
 
 # Timing ------------------------------------------------------------------------------------
