@@ -541,6 +541,55 @@ def test_an_unplayed_pattern_written_into_from_another_song_stays_played(tmp_pat
     assert song.get_effective_row_count(1) == 64
 
 
+def _names(*names: bytes) -> bytes:
+    """A ``PNAM`` payload: an encoding byte, then each name with its length."""
+    return b'\x00' + b''.join(bytes([len(name)]) + name for name in names)
+
+
+def test_pattern_names_stay_once_an_unplayed_pattern_is_written_into(tmp_path) -> None:
+    # PNAM names the patterns played, in order: one of 0 rows takes none, so 'ab' is pattern 1's (#262).
+    data = _module(songs=[(b'main', [0, 1])], patterns=[_EMPTY_STORED, _pattern({}, 16)],
+                   extra=[(b'PNAM', _names(b'ab'))])
+    song = _load(tmp_path, data)
+    assert _resave(tmp_path, song) == data
+    song.set_note(0, 0, 0, 1, 'C-5')                    # pattern 0 is played now: it takes an empty name
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'', b'ab')
+    song.clear_pattern(0)
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'', b'ab')
+
+
+def test_pattern_names_with_unplayed_patterns_between_and_bytes_after(tmp_path) -> None:
+    big = struct.pack('>HI', 5000, 0)                   # more than 4096 rows: not played
+    patterns = [_pattern({}, 16), _EMPTY_STORED, _pattern({}, 16), big, _pattern({}, 8)]
+    data = _module(songs=[(b'main', [0, 1, 2, 3, 4])], patterns=patterns,
+                   extra=[(b'PNAM', _names(b'one', b'three', b'five', b'spare'))])
+    song = _load(tmp_path, data)
+    song.set_note(3, 0, 0, 1, 'C-5')
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'one', b'three', b'', b'five', b'spare')
+    song.set_note(1, 0, 0, 1, 'C-5')
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'one', b'', b'three', b'', b'five', b'spare')
+    song = _load(tmp_path, _module(songs=[(b'main', [0, 1, 2])], patterns=patterns[:3],
+                                   extra=[(b'PNAM', _names(b'one'))]))   # names for fewer patterns
+    song.set_note(1, 0, 0, 1, 'C-5')
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'one', b'')
+
+
+@pytest.mark.parametrize("edit", ["add", "remove", "cut name"])
+def test_pattern_names_are_dropped_once_patterns_are_added_or_removed(tmp_path, edit) -> None:
+    names = _names(b'one', b'two') if edit != "cut name" else _names(b'one', b'two')[:-1]
+    data = _module(songs=[(b'main', [0, 1, 2])], patterns=[_pattern({}, 16), _EMPTY_STORED, _pattern({}, 16)],
+                   extra=[(b'PNAM', names)])
+    song = _load(tmp_path, data)
+    if edit == "add":
+        song.add_pattern()
+    elif edit == "remove":
+        song.remove_pattern(0)
+        song.remove_unused_patterns()                   # pattern 0 goes: the others move down
+    else:
+        song.set_note(1, 0, 0, 1, 'C-5')                # names to move, but the last one is cut short
+    assert b'PNAM' not in _chunks(_resave(tmp_path, song))
+
+
 # Songs (sequences) ------------------------------------------------------------------------
 
 def test_songs_are_sequences(tmp_path) -> None:
