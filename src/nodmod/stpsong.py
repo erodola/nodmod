@@ -450,7 +450,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
             del column[n_rows:]
             column.extend(STPNote() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
-        pat._unstored = False                     # a resized placeholder is saved, with its rows
+        self._own_pattern(pat)                    # a resized placeholder is saved (and played), with its rows
         self._on_mutation()
 
     def _check_new_pattern(self, new_orders: int = 1) -> None:

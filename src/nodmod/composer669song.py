@@ -290,7 +290,10 @@ class Composer669Song(_ScreamTrackerSong):
     def set_pattern_speed(self, sequence_idx: int, speed: int) -> None:
         """Set the speed (ticks per row, 1-15) the pattern at this order-list position starts with."""
         self._check_range("speed", speed, 1, 15)
-        self._get_sequence_pattern(sequence_idx)._c669_speed = speed
+        pat = self._get_sequence_pattern(sequence_idx)
+        if speed != getattr(pat, '_c669_speed', _DEFAULT_SPEED):
+            pat._c669_speed = speed
+            self._own_pattern(pat)     # a placeholder given a speed is saved (and played)
         self._on_mutation()
 
     def get_break_row(self, sequence_idx: int) -> int:
@@ -300,7 +303,10 @@ class Composer669Song(_ScreamTrackerSong):
     def set_break_row(self, sequence_idx: int, row: int) -> None:
         """Make the pattern at this order-list position end after ``row`` (0-63; 63 plays all of it)."""
         self._check_range("break row", row, 0, _LAST_ROW)
-        self._get_sequence_pattern(sequence_idx)._c669_break = row
+        pat = self._get_sequence_pattern(sequence_idx)
+        if row != getattr(pat, '_c669_break', _LAST_ROW):
+            pat._c669_break = row
+            self._own_pattern(pat)     # a placeholder given a break row is saved (and played), with it
         self._on_mutation()
 
     # Cells ---------------------------------------------------------------------

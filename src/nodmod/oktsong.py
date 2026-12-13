@@ -263,7 +263,9 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         else:
             for c in range(pat.n_channels):
                 pat.data[c].extend(Note() for _ in range(n_rows - pat.n_rows))
-        pat.n_rows = n_rows
+        if n_rows != pat.n_rows:
+            pat.n_rows = n_rows
+            self._own_pattern(pat)     # a resized placeholder is saved (and played), with its rows
         self._on_mutation()
 
     def _pcm_set(self, target: Sample) -> None:

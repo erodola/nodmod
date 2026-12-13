@@ -2159,8 +2159,11 @@ class _PlaceholderPatterns(Song):
     A placeholder stands for a pattern the file lacks (an order naming a pattern
     past those stored): blank and flagged ``_unstored``, it is skipped by playback
     and not saved. Written into, it is a pattern of the song's own from then on:
-    saved and played even once cleared again. A copy of one (duplicate_pattern,
-    insert_pattern, copy_pattern_from) is a new pattern of the song's own too.
+    saved and played even once cleared again. Resized to another row count (or
+    given another value of its own, such as a 669 speed or break row) it is one
+    too, through ``_own_pattern``: a resize to the rows it has changes nothing.
+    A copy of one (duplicate_pattern, insert_pattern, copy_pattern_from) is a
+    new pattern of the song's own too.
     The placeholders are collected from the pattern flags when the pattern list
     changes, so edits of songs without placeholders scan nothing.
     """
