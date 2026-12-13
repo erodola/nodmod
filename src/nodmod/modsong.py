@@ -612,7 +612,10 @@ class MODSong(_ProTrackerSong):
         # nodmod.soundtracker guess, and whether Exy cells are auto volume slides. None for 31-sample MODs.
         self._stk_version: int | None = None
         self._stk_auto_slides = False
-        self._stk_order_tail = b''  # orders past the song length, kept for saving
+        # The order entries past the song length, as pattern numbers (FLT8: not doubled).
+        # They are never played, but they can name "hidden" patterns: saved back after
+        # the song's orders, so the file keeps storing those patterns.
+        self._order_tail = b''
 
     def set_default_speed(self, speed: int) -> None:
         """Make the song start at ``speed`` ticks per row (1-31) with an ``Fxx`` on its first row.
@@ -694,7 +697,7 @@ class MODSong(_ProTrackerSong):
         new_song._n_channels = self._n_channels
         new_song._stk_version = self._stk_version
         new_song._stk_auto_slides = self._stk_auto_slides
-        new_song._stk_order_tail = self._stk_order_tail
+        new_song._order_tail = self._order_tail
         new_song._muted_channels = self._muted_channels
 
         return new_song
@@ -726,14 +729,29 @@ class MODSong(_ProTrackerSong):
         return restart
 
     def _patterns_renumbered(self, mapping: dict[int, int]) -> None:
-        # Orders past a Soundtracker song's length: keep those whose pattern stays.
-        if self._stk_order_tail:
+        # Orders past the song length: keep those whose pattern stays, up to the first one whose pattern is gone.
+        if self._order_tail:
             tail = []
-            for order in self._stk_order_tail:
+            for order in self._order_tail:
                 if order not in mapping:
                     break
                 tail.append(mapping[order])
-            self._stk_order_tail = bytes(tail)
+            self._order_tail = bytes(tail)
+
+    def _drop_dangling_order_tail(self) -> None:
+        """Forget the orders past the song length if one names a pattern the file does not store (such as 0xFF)."""
+        if any(x >= len(self.patterns) for x in self._order_tail):
+            self._order_tail = b''  # saved as 0, as before; later patterns must not take their place
+
+    def remove_all_patterns(self, sequence_only: bool) -> None:
+        """
+        Removes all patterns from the song sequence.
+
+        :param sequence_only: If True, only the song sequence is cleared. The patterns are kept.
+        """
+        super().remove_all_patterns(sequence_only)
+        if not sequence_only:
+            self._order_tail = b''  # the patterns the orders past the song length named are gone
 
     def _refuse_soundtracker(self, what: str) -> None:
         if self._stk_version is not None:
@@ -803,6 +821,7 @@ class MODSong(_ProTrackerSong):
             n_channels = mod_tag_channels(magic_string)
             if n_channels is None and _stk.looks_like_soundtracker(data):
                 self._load_soundtracker(data)
+                self._drop_dangling_order_tail()
                 if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
                     self.artist, self.songname = named
                 self._on_mutation()
@@ -811,7 +830,7 @@ class MODSong(_ProTrackerSong):
                 return
             self._stk_version = None
             self._stk_auto_slides = False
-            self._stk_order_tail = b''
+            self._order_tail = b''
             if n_channels is None:  # non-standard mod file
                 raise NotImplementedError(f"Not a supported MOD file: the format tag at byte 1080 is {magic_string!r} "
                                           "(supported: 31-sample MODs tagged M.K., M!K!, M&K!, N.T., FLT4, FLT8, "
@@ -835,6 +854,7 @@ class MODSong(_ProTrackerSong):
                 orders = [x // 2 if x < 128 else x for x in orders]
             for p in range(song_length):
                 self.pattern_seq[p] = orders[p]
+            self._order_tail = bytes(orders[song_length:])  # never played; saved back as they are
 
             # The file stores patterns 0 to the highest one the order table names.
             # Count all 128 entries (entries past the song length can name
@@ -927,6 +947,7 @@ class MODSong(_ProTrackerSong):
                         grid[c][r] = MODSong._decode_cell(note_raw)
 
                 self.patterns.append(pat)
+            self._drop_dangling_order_tail()
 
             region = data[1084:1084 + n_unique_patterns * pattern_bytes]
             if any(b & 0xE0 for b in region[0::4]):
@@ -967,7 +988,7 @@ class MODSong(_ProTrackerSong):
         song_length = data[470]
         self._restart_position_raw = data[471]  # the tempo byte (see soundtracker_tempo)
         self.pattern_seq = list(data[472:472 + song_length])
-        self._stk_order_tail = bytes(data[472 + song_length:600])
+        self._order_tail = bytes(data[472 + song_length:600])
         self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
         offset = _stk.HEADER_SIZE + n_patterns * _stk.PATTERN_SIZE
         for i in range(15):
@@ -1055,8 +1076,7 @@ class MODSong(_ProTrackerSong):
                 smp.repeat_point = 0
         self._stk_version = None
         self._stk_auto_slides = False
-        self._stk_order_tail = b''
-        self._magic = 'M.K.'
+        self._magic = 'M.K.'  # the orders past the song length stay: a ProTracker file stores them too
         self._restart_position_raw = 127
         self._on_mutation()
         if tempo is not None and round(tempo) != 125:
@@ -1140,13 +1160,17 @@ class MODSong(_ProTrackerSong):
         data += int(self._restart_position_raw).to_bytes(1, byteorder='big', signed=False)
         tag = '' if stk else self._tag_for_save()
         flt8 = tag in ('FLT8', 'EXO8')
-        orders = [2 * x for x in self.pattern_seq] if flt8 else list(self.pattern_seq)
-        tail = list(self._stk_order_tail[:128 - len(orders)]) if stk else []
-        if any(x >= len(self.patterns) for x in tail):
-            tail = []  # the tail named patterns that are gone
-        data += bytearray(orders) + bytearray(tail) + bytearray(128 - len(orders) - len(tail))
+        # The orders past the song length follow the song's (never played, but they keep the
+        # patterns only they name stored), unless one names a pattern that is gone.
+        tail = list(self._order_tail[:128 - len(self.pattern_seq)])
+        if any(x >= min(len(self.patterns), 64 if flt8 else 128) for x in tail):
+            tail = []
+        orders = list(self.pattern_seq) + tail
+        last_pattern = max(orders)  # the file stores the patterns up to the highest one an order names
+        if flt8:
+            orders = [2 * x for x in orders]  # FLT8 orders name 4-channel halves
+        data += bytearray(orders) + bytearray(128 - len(orders))
         data += tag.encode('latin-1')
-        last_pattern = max(orders + tail) if not flt8 else max(self.pattern_seq)
 
         # ----------------------------
         # Write the pattern data
