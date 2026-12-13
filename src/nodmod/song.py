@@ -1731,11 +1731,17 @@ class Song(_EffectHelpersMixin, ABC):
         ``Fxx`` for ``125 * factor`` is written there (see ``set_default_tempo``),
         or on the first row with a free effect column.
 
+        In formats with several effect columns, a tempo command that another
+        column keeps from playing is scaled when the result fits the format's
+        range and left as it is otherwise (it never plays).
+
         :return: Notes on what did not scale exactly (empty when everything
             did): the song's duration is compared before and after.
         :raises ValueError: A tempo would leave the format's range (the song
-            is not changed), or a MOD file plays with VBlank timing (every
-            ``Fxx`` sets the speed, so it has no tempo).
+            is not changed), a MOD file plays with VBlank timing (every
+            ``Fxx`` sets the speed, so it has no tempo), or the scaled starting
+            tempo has nowhere to go (Extreme's Tracker 1.x files, which store
+            none: see ``AMSSong``).
         """
         return _scaling.scale_tempo(self, factor)
 
