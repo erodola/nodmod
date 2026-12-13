@@ -846,9 +846,13 @@ class MODSong(_ProTrackerSong):
             self.pattern_seq = [0] * song_length
 
             orders = list(data[952:952 + 128])
+            stored_limit = 128  # order values from here on name no stored pattern
+            past_flt8 = flt8 and any(x >= 128 for x in orders[:song_length])
             if flt8:
-                # FLT8 orders name 4-channel halves: 0, 2, 4, ... (values from 128 are not patterns)
-                orders = [x // 2 if x < 128 else x for x in orders]
+                # FLT8 orders name 4-channel halves: 0, 2, 4, ... An order byte from 128 on names
+                # pattern 64 or later, past the 64 such a file can store (see the warning below).
+                orders = [x // 2 for x in orders]
+                stored_limit = 64
             for p in range(song_length):
                 self.pattern_seq[p] = orders[p]
             self._order_tail = bytes(orders[song_length:])  # never played; saved back as they are
@@ -857,13 +861,20 @@ class MODSong(_ProTrackerSong):
             # Count all 128 entries (entries past the song length can name
             # "hidden" patterns), unless the file size fits only the patterns the song uses.
             used_patterns = max(self.pattern_seq, default=0) + 1
-            listed_patterns = max((x for x in orders if x < 128), default=0) + 1
+            listed_patterns = max((x for x in orders if x < stored_limit), default=0) + 1
             sample_bytes = sum(2 * int.from_bytes(data[42 + i * 30:44 + i * 30], byteorder='big', signed=False)
                                for i in range(MODSong.SAMPLES))
             fits_used = len(data) & ~1 == 1084 + used_patterns * pattern_bytes + sample_bytes  # (odd sizes: a stray byte)
             n_unique_patterns = used_patterns if fits_used else listed_patterns
             if 1084 + n_unique_patterns * pattern_bytes > len(data):
                 self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
+            if past_flt8:
+                stored = (f"the file stores {n_unique_patterns} patterns, which a {magic_string} song cannot "
+                          "save (see save())" if n_unique_patterns > 64
+                          else "the file does not store them, so these orders are skipped")
+                self.load_warnings.append(
+                    f"Some orders name patterns past the 64 a {magic_string} file can store (order bytes of "
+                    f"128 and up, as 4-channel halves pattern n is 2n): they are read as patterns 64-127, and {stored}.")
             
             self.patterns = []
 
@@ -1101,6 +1112,14 @@ class MODSong(_ProTrackerSong):
         if len(self.patterns) > 64 and self._is_flt8():
             raise OverflowError(f"Too many patterns ({len(self.patterns)}). A {self._tag_for_save()} MOD supports "
                                 "up to 64: its orders name 4-channel halves, pattern n as 2n.")
+        # An order byte holds 0-255 (FLT8 / EXO8: the 4-channel half 2n, so patterns 0-127); orders
+        # naming a pattern the song does not have are kept (players skip them) if they fit.
+        order_limit = 128 if self._is_flt8() else 256
+        for i, x in enumerate(self.pattern_seq):
+            if not 0 <= x < order_limit:
+                held = (f"a {self._tag_for_save()} order holds patterns 0-127 (as 4-channel halves, pattern n as 2n)"
+                        if order_limit == 128 else "a MOD order holds 0-255")
+                raise ValueError(f"Order {i} names pattern {x}, which cannot be saved: {held}.")
 
         data = bytearray()
 
