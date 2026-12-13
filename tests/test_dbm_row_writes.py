@@ -99,3 +99,30 @@ def test_rows_without_moved_commands_are_written_as_before() -> None:
     assert song.set_speed(0, 0, 0, 3) == 0
     assert song.set_pattern_delay(0, 3, 0, 2) == 3
     assert _commands(song) == [(0, 'A', 3), (1, 'S', 0xB0), (2, 'T', 0x80), (3, 'S', 0xE2)]
+
+
+def test_a_loop_already_in_the_cell_counts_only_where_it_plays() -> None:
+    song = _song((0, 0, 'B01', 'E62'))                # the jump plays; the E62 it loses plays from channel 1
+    assert _commands(song) == [(0, 'B', 1), (1, 'S', 0xB2)]
+    with pytest.raises(ValueError, match="E62 would not play on channel 0"):
+        song.set_pattern_loop(0, 0, 0, 2)
+    for policy in ('raise', 'second_column'):
+        with pytest.raises(ValueError, match="already holds B01"):
+            song.set_pattern_loop(0, 0, 0, 2, if_occupied=policy)
+    assert song.set_pattern_loop(0, 0, 0, 2, if_occupied='free_channel') == 1
+    assert _cells(song)[:2] == [('B01', 'E62'), ('E62', '')]
+    assert _commands(song) == [(0, 'B', 1), (1, 'S', 0xB2)]
+
+
+@pytest.mark.parametrize('policy', ['replace', 'raise', 'second_column', 'free_channel'])
+def test_a_row_delay_already_in_the_cell_that_does_not_count_is_not_taken_as_written(policy) -> None:
+    song = _song((0, 0, '', 'EE2'), (3, 0, 'EE1', ''))    # the rightmost row delay counts
+    with pytest.raises(ValueError, match="EE2 (would not play|on any free channel)"):
+        song.set_pattern_delay(0, 0, 0, 2, if_occupied=policy)
+    assert _commands(song) == [(3, 'S', 0xE1)]
+
+
+def test_a_command_already_playing_in_the_cell_is_still_taken_as_written() -> None:
+    song = _song((0, 0, '', 'E62'))
+    assert song.set_pattern_loop(0, 0, 0, 2, if_occupied='raise') == 0
+    assert _cells(song)[0] == ('', 'E62')

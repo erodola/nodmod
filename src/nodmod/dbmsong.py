@@ -34,7 +34,8 @@ The file is a series of IFF chunks (``NAME``, ``INFO``, ``SONG``, ``INST``,
   playing or a loop move to another channel (a loop uses its channel's loop
   start), nor where their own command would not play:
   ``if_occupied='free_channel'`` picks a channel where all of them play, and
-  the other policies raise ``ValueError``.
+  the other policies raise ``ValueError``. A command already in the cell
+  counts as written only where it plays on its row.
 - Notes run from ``C#1`` to ``B-9`` (the stored octave nibble plus 1), or ``'off'``.
   A sample's ``rate`` is DigiBooster's: the note ``C-5`` plays the sample at
   ``rate * 8303 / 8363`` Hz.
@@ -78,6 +79,7 @@ import array
 import copy
 import dataclasses
 import collections
+import contextvars
 import functools
 import struct
 import sys
@@ -456,6 +458,10 @@ def _timing_commands(row: dict[int, tuple[str, int]]) -> list[tuple[int, str, in
 _ROW_RULES = ("DBM moves a global command a cell cannot play to the first channel of its row whose effect is free, "
               "and drops it when the row already has that command (any Exx for an Exx); only the rightmost EEx of "
               "a row counts.")
+
+# The song and (sequence position, row) an effect helper is writing into, while it runs (see DBMSong._column_plays).
+_HELPER_ROW: contextvars.ContextVar[tuple[object, int, int] | None] = contextvars.ContextVar('_HELPER_ROW',
+                                                                                             default=None)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -1044,6 +1050,28 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         return DBMSong._played_f(note_or_effect, 'speed') or None
 
     # Where the effect helpers write: the row as playback reads it (see the module docstring)
+
+    def _write_named_effect(self, sequence_idx: int, channel: int, row: int, name: str, value: int,
+                            if_occupied: str = 'replace') -> int | None:
+        """Write the named effect as the base method does; a command already in the cell counts as written only
+        where it plays on its row (see :meth:`_column_plays`)."""
+        token = _HELPER_ROW.set((self, sequence_idx, row))
+        try:
+            return super()._write_named_effect(sequence_idx, channel, row, name, value, if_occupied=if_occupied)
+        finally:
+            _HELPER_ROW.reset(token)
+
+    def _column_plays(self, note, channel: int, column: str) -> bool:
+        """Whether ``note`` plays the timing commands its ``column`` plays on its own (see the base method); in
+        the cell an effect helper writes into, also on its row: a command the cell loses moves to another
+        channel or does not play, and of two row delays the rightmost counts (see :meth:`_row_conflict`)."""
+        plays = super()._column_plays(note, channel, column)
+        writing = _HELPER_ROW.get()
+        if plays and writing is not None and writing[0] is self:
+            _, sequence_idx, row = writing
+            if self._get_sequence_pattern(sequence_idx).data[channel][row] is note:
+                return self._row_conflict(sequence_idx, channel, row, column, getattr(note, column)) is None
+        return plays
 
     def _cell_bytes(self, effect: str, effect2: str, channel: int, row: int) -> tuple[int, int, int, int]:
         """A cell's effect bytes as :func:`_played_cell` takes them: ``(c1, p1, c2, p2)``, ``effect2`` first."""
