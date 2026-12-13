@@ -1084,7 +1084,7 @@ def test_play_sequences_follow_the_sequences_api() -> None:
     assert song.pattern_seq == [1, 0]
     song.set_sequence_name(1, 'chorus')
     with pytest.raises(ValueError):
-        song.set_sequence_name(1, 'x' * 32)                       # 31 characters at most
+        song.set_sequence_name(1, 'x' * 33)                       # 32 characters at most
     third = song.add_sequence('copy', copy_of=0)
     assert song.sequences[third].pattern_seq == [0, 1] and song.current_sequence == 1
     song.sections = [2, 1]
@@ -1269,3 +1269,11 @@ def test_damaged_mmd2_files_load_or_refuse() -> None:
             except ValueError:
                 continue
             assert _load(out).to_bytes() == out
+
+
+def test_a_play_sequence_name_can_fill_its_32_bytes() -> None:
+    data = _mmd23(2, [(4, 4, {}, [], None)], [(b'n' * 32, [0], [])], [0], [_sample(PCM)])
+    song = _load(data)
+    assert song.sequences[0].name == 'n' * 32 and song.to_bytes() == data
+    song.add_pattern(4)
+    assert _reload(song).sequences[0].name == 'n' * 32

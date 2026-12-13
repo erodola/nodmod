@@ -476,7 +476,7 @@ class MEDNote(Note):
 
 @dataclass
 class MEDSequence:
-    """One of an OctaMED song's play sequences (MMD2, MMD3; MMD0 and MMD1 songs have one): a name (31
+    """One of an OctaMED song's play sequences (MMD2, MMD3; MMD0 and MMD1 songs have one): a name (32
     characters) and an order list.
 
     ``order_list_raw`` holds the stored entries (block numbers; entries from ``0x8000`` are skipped);
@@ -643,7 +643,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     _FORMAT_NAME = 'MED'   # in error messages
     _SEQUENCE_CLASS = MEDSequence
     _MAX_SEQUENCES = 0xFFFF
-    _MAX_SEQUENCE_NAME = 31
+    _MAX_SEQUENCE_NAME = 32               # (the stored field: a NUL ends a shorter one)
     _ORDER_SKIP = _SEQ_SKIP
     _EFFECT_EXAMPLE = '0906'
     _CELL_INSTRUMENT_MAX = _SLOTS
