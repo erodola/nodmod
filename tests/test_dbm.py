@@ -956,10 +956,11 @@ def test_bools_and_floats_do_not_pass_for_stored_values(tmp_path) -> None:
         setattr(target, field, value)
         with pytest.raises(ValueError, match=repr(value)):
             _resave(tmp_path, song)
-    song = _load(tmp_path, data)
-    song.get_note_raw(0, 0, 0).instrument_idx = True
-    with pytest.raises(TypeError, match="True"):
-        _resave(tmp_path, song)
+    for value in (True, 1.0, False, 0.0):                # also when falsy, on a cell with a note (#256)
+        song = _load(tmp_path, data)
+        song.get_note_raw(0, 0, 0).instrument_idx = value
+        with pytest.raises(TypeError, match=repr(value)):
+            _resave(tmp_path, song)
     song = _load(tmp_path, data)
     song.patterns[0].n_rows = True
     with pytest.raises(ValueError, match="True"):

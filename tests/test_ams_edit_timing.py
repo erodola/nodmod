@@ -109,18 +109,66 @@ def test_set_note_clears_a_modifier_of_a_channel_effect_or_a_new_effect() -> Non
 
 # scale_tempo on an Extreme's Tracker song ---------------------------------------------------------
 
-def test_v1_scale_tempo_skips_a_missing_first_pattern(tmp_path) -> None:
+@pytest.mark.parametrize('version', [0x102, 0x130])
+def test_v1_scale_tempo_skips_a_missing_first_pattern(tmp_path, version) -> None:
     # A Velvet Studio file that ends before pattern 2, which the first order names: playback skips it. Saved
-    # as Extreme's Tracker 1.x, scale_tempo writes the starting tempo into the first pattern played.
+    # as Extreme's Tracker 1.x, scale_tempo writes the starting tempo into the first pattern played (#242, #256).
     full = _v2([(64, {}), (64, {}), (64, {})], [2, 1])
     song = _load(tmp_path, full[:-(4 + 3 + 64)])
     assert song.get_song_duration() == pytest.approx(64 * ROW)
-    song.version = 0x130
+    song.version = version
     song.scale_tempo(2.0)
     assert _effects(song, 0, sequence_idx=1) == ('0FFA', '', '', '')
     assert all(not any(_effects(song, row, ch, sequence_idx=0)) for row in range(64) for ch in range(4))
     assert song.get_effective_row_count(0) == 0                         # still not played
     assert song.get_song_duration() == pytest.approx(64 * ROW / 2)
+
+
+# scale_tempo on a cell with 2D-3F commands (#256) ------------------------------------------------
+
+def test_scale_tempo_scales_a_tempo_set_after_a_modifier() -> None:
+    # 0110 takes the effect slot and 2D05 changes its parameter; 0F80 then takes the slot (a tempo outranks a
+    # portamento) with its own parameter: the cell plays tempo 0x80, which 0F80 sets, not 2D05.
+    for factor, expected in [(1.0, '0F80'), (1.5, '0FC0'), (0.5, '0F40')]:
+        song = AMSSong()
+        song.set_note(0, 0, 0, 1, 'C-4', effect='0110', effect2='2D05', effect3='0F80')
+        before = song.get_song_duration()
+        song.scale_tempo(factor)
+        assert _effects(song, 0) == ('0110', '2D05', expected, '')
+        assert song.get_song_duration() == pytest.approx(before / factor, rel=0.01)
+    song = AMSSong()                                     # a 2D-3F after it gives the tempo: that one is scaled
+    song.set_note(0, 0, 0, 1, 'C-4', effect='0110', effect2='2D05', effect3='0F80', effect4='2D60')
+    song.scale_tempo(1.5)
+    assert _effects(song, 0) == ('0110', '2D05', '0F80', '2D90')
+    song = AMSSong()                                     # a portamento after the tempo is dropped: 2D80 sets it
+    song.set_note(0, 0, 0, 1, 'C-4', effect='0F60', effect2='0110', effect3='2D80')
+    song.scale_tempo(1.5)
+    assert _effects(song, 0) == ('0F60', '0110', '2DC0', '')
+
+
+def test_scale_tempo_of_random_cells_with_modifiers_scales_what_plays() -> None:
+    import random
+
+    from nodmod.amssong import _played_effect
+    rng = random.Random(256)
+    codes = [0x01, 0x0A, 0x0F, 0x0F, 0x2D, 0x2D, 0x30, 0x3F]
+    for _ in range(400):
+        texts = ['' if rng.random() < 0.2 else f"{rng.choice(codes):02X}{rng.randrange(0x20, 0x80):02X}"
+                 for _ in range(4)]
+        texts[rng.randrange(4)] = f"2D{rng.randrange(0x20, 0x80):02X}"
+        song = AMSSong()
+        song.set_note(0, 0, 0, 0, '', texts[0], texts[1], effect3=texts[2], effect4=texts[3])
+        cell = song.get_note_raw(0, 0, 0)
+        stored = [cell.effect, cell.effect2, cell.effect3, cell.effect4]
+        commands = [(int(text[:2], 16), int(text[2:], 16)) for text in stored if text]
+        kind, param = _played_effect(commands)
+        song.scale_tempo(1.0)
+        assert _effects(song, 0) == tuple(stored), texts
+        song.scale_tempo(1.5)
+        after = list(_effects(song, 0))
+        assert sum(a != b for a, b in zip(after, stored)) <= 1, texts
+        played = _played_effect([(int(text[:2], 16), int(text[2:], 16)) for text in after if text])
+        assert played == ((kind, param) if kind != 'tempo' else ('tempo', (param * 3 + 1) // 2)), texts
 
 
 # set_note that keeps or clears columns (#252) ---------------------------------------------------

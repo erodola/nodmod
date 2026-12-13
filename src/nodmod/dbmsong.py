@@ -2083,10 +2083,12 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
                 if cell.period:
                     flags |= 0x01
                     body.append(self._encode_note(cell.period, where))
-                if cell.instrument_idx:
-                    self._check_cell_instrument(cell.instrument_idx)
+                inst = cell.instrument_idx
+                if inst or type(inst) is not int:
+                    self._check_cell_instrument(inst)    # an int: False or 0.0 is refused as True is
+                if inst:
                     flags |= 0x02
-                    body.append(cell.instrument_idx)
+                    body.append(inst)
                 for text, bits in ((cell.effect, (0x04, 0x08)), (cell.effect2, (0x10, 0x20))):
                     command, param = self._encode_effect(text, where)
                     if command:
