@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import array
 import copy
+import dataclasses
 import math
 import struct
 import warnings
@@ -81,6 +82,7 @@ _DEFAULT_TEMPO = 33                 # 125 BPM
 _DEFAULT_SPEED = 6
 _NEW_EXT_SIZE = 18                  # instrument extension entries new files store (with loops in bytes)
 _NEW_INFO_SIZE = 42                 # instrument info entries: a 40-character name (and 2 bytes)
+_MAX_ENTRY_SIZE = 64                # extension and info entry bytes a new file keeps
 _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 
 # Song flags (``flags``) and ``flags2``.
@@ -153,7 +155,8 @@ def med_header_problem(data: bytes, size: int | None = None) -> str | None:
 
     The header must name a version (``MMD0``-``MMD3``), and its pointers must
     lie in the file, past the header: the song structure (788 bytes), the block
-    array, the instrument array (or none) and the expansion structure (or none).
+    array, the instrument array (or none) and the expansion structure (or none;
+    older files can end within its 80 bytes).
     """
     if len(data) < _HEADER_SIZE:
         return f"the header is cut short ({len(data)} bytes, expected {_HEADER_SIZE})"
@@ -167,7 +170,7 @@ def med_header_problem(data: bytes, size: int | None = None) -> str | None:
         return f"the block array (at {blocks}) is not in the file"
     if samples and (samples < _HEADER_SIZE or samples > size):
         return f"the instrument array (at {samples}) is not in the file"
-    if exp and (exp < _HEADER_SIZE or exp + _EXP_SIZE > size):
+    if exp and (exp < _HEADER_SIZE or exp >= size):
         return f"the expansion structure (at {exp}) is not in the file"
     return None
 
@@ -329,7 +332,8 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
 
     ``version`` is 0 (``MMD0``) or 1 (``MMD1``); new songs are MMD1. ``flags`` and
     ``flags2`` are the song's flags (the tempo mode among them, see
-    :meth:`tempo_to_bpm`); ``med_tempo`` is the header's tempo value.
+    :meth:`tempo_to_bpm`); ``med_tempo`` is the header's tempo value; ``play_transpose`` the
+    semitones every note is moved by (-128 to 127).
     """
 
     _FORMAT_NAME = 'MED'   # in error messages
@@ -375,6 +379,8 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         self._info_count = 0
         self._exp_extra: dict[str, bytes] = {}    # rgb, ninfo: kept as stored
         self._mmdinfo: list[bytes] = []          # the MMDInfo chain, as stored
+        self._track_vols = [64] * 16             # MMD0/MMD1: the first 16 tracks' volumes (1-64), as stored
+        self.play_transpose = 0
         self._med_ready = True
 
     _DIFF_PRIVATE = {**_ProTrackerSong._DIFF_PRIVATE, '_speed': 'default_speed', '_songname': 'songname'}
@@ -605,16 +611,23 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             if pat._stored_cells() is None:
                 for _ in range(count):
                     pat.data.append([MEDNote() for _ in range(pat.n_rows)])
+            if getattr(pat, '_med_tracks', None) == self.n_channels:
+                pat._med_tracks += count          # the widest blocks store the new tracks (the song keeps them)
             pat.n_channels += count
         self._n_channels += count
         self._on_mutation()
 
     def remove_channel(self, channel: int) -> None:
         """Remove a channel from every block (blocks storing it store one track fewer)."""
+        if isinstance(channel, bool) or not isinstance(channel, int):
+            raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        if channel < len(self._track_vols):          # the tracks after it move down, with their volumes
+            del self._track_vols[channel]
+            self._track_vols.append(64)
         for pat in self.patterns:
             pat.data.pop(channel)
             pat.n_channels -= 1
@@ -624,6 +637,19 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         self._n_channels -= 1
         self._channel_removed(channel)
         self._on_mutation()
+
+    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        vols = self._track_vols
+        a = vols[ch1] if ch1 < len(vols) else 64
+        b = vols[ch2] if ch2 < len(vols) else 64
+        if ch1 < len(vols):
+            vols[ch1] = b
+        if ch2 < len(vols):
+            vols[ch2] = a
+
+    def _patterns_renumbered(self, mapping: dict[int, int]) -> None:
+        super()._patterns_renumbered(mapping)
+        self._unplayable = [mapping[idx] for idx in getattr(self, '_unplayable', ()) if idx in mapping]
 
     def set_n_channels(self, n: int) -> None:
         """Add or remove channels at the end so the song has ``n`` (MMD0: 1-16; MMD1: 1-64)."""
@@ -753,14 +779,42 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             raise ValueError(f"{where}Invalid sample name {name!r}: OctaMED names have at most 40 characters, "
                              "without NULs.")
 
+    def set_sample_volume(self, sample_idx: int, volume: int) -> None:
+        """Set a sample's volume (0-64)."""
+        self._check_range("volume", volume, 0, 64)
+        self.get_sample(sample_idx).volume = volume
+
+    def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:
+        """Set a sample's finetune: 0-15, as in MOD (8-15 are -8 to -1)."""
+        self._check_range("finetune", finetune, 0, 15)
+        self.get_sample(sample_idx).finetune = finetune
+
+    def iter_samples(self, *, include_empty: bool = True):
+        """See :meth:`Song.iter_samples`; an instrument kept as stored (``is_opaque``) is not empty."""
+        for view in super().iter_samples(include_empty=True):
+            if include_empty or view.length or self.samples[view.sample_idx - 1].is_opaque:
+                yield view
+
+    def view(self):
+        """See :meth:`Song.view`; instruments kept as stored (``is_opaque``) count in ``n_samples``."""
+        out = super().view()
+        return dataclasses.replace(out, n_samples=sum(1 for smp in self.samples
+                                                      if smp._frame_count() or smp.is_opaque))
+
+    def _diff_fields(self) -> dict:
+        fields = super()._diff_fields()
+        # Instruments kept as stored differ by their stored bytes.
+        fields['opaque_instruments'] = [smp._med_opaque if smp.is_opaque else None for smp in self.samples]
+        return fields
+
     def set_sample_transpose(self, sample_idx: int, transpose: int) -> None:
         """Set the semitones a sample's notes are moved by (-128 to 127)."""
         self._check_range("transpose", transpose, -128, 127)
         self.get_sample(sample_idx).transpose = transpose
 
     def _get_effective_sample_rate(self, smp: Sample, period: str | None = "C-5") -> int:
-        """The rate a note plays a sample at: Amiga periods (``C-5`` at 8287 Hz), with the sample's
-        transpose and finetune (eighths of a semitone)."""
+        """The rate a note plays a sample at: Amiga periods (``C-5`` at 8287 Hz), with the song's and the
+        sample's transpose and the sample's finetune (eighths of a semitone)."""
         if period is None:
             period = "C-5"
         try:
@@ -770,7 +824,8 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         if not note:
             raise _InvalidNote(f"Invalid note {period!r} for a MEDSong sample (expected a note of the format, "
                                "e.g. 'C-5').")
-        index = Song.PERIOD_SEQ.index(note[:2]) + 12 * int(note[2]) + getattr(smp, 'transpose', 0)
+        index = Song.PERIOD_SEQ.index(note[:2]) + 12 * int(note[2]) + getattr(smp, 'transpose', 0) \
+            + self.play_transpose
         finetune = smp.finetune - 16 if smp.finetune > 7 else smp.finetune
         return int(_PAL_CLOCK / 856 * 2 ** ((index - 60) / 12 + finetune / 96))
 
@@ -931,6 +986,8 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         song = self._song_raw
         self.med_tempo = struct.unpack_from('>H', song, 764)[0]
         self.flags, self.flags2, self._speed = song[767], song[768], song[769]
+        self.play_transpose = struct.unpack_from('>b', song, 766)[0]
+        self._track_vols = list(song[770:786])
         self._n_slots = n_slots
         self._order_count = n_orders
         self.pattern_seq = list(song[508:508 + n_orders])
@@ -953,7 +1010,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
 
     def _exp_pointer(self, name: str) -> int:
         offset = next(at for at, field in _EXP_POINTERS.items() if field == name)
-        return struct.unpack_from('>I', self._exp_raw, offset)[0] if self._exp_raw else 0
+        return struct.unpack_from('>I', self._exp_raw.ljust(_EXP_SIZE, b'\x00'), offset)[0] if self._exp_raw else 0
 
     def _pointer_ok(self, at: int, size: int = 1) -> bool:
         return _HEADER_SIZE <= at and at + size <= len(self._image)
@@ -968,7 +1025,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         self._mmdinfo = []
         if not self._exp_raw:
             return
-        exp = self._exp_raw
+        exp = self._exp_raw.ljust(_EXP_SIZE, b'\x00')     # (one the end of the file cuts short: zeros)
         ext_at, ext_count, ext_size = struct.unpack_from('>IHH', exp, 4)
         if ext_at and ext_count and ext_size and self._pointer_ok(ext_at):
             self._ext_raw = self._region(('iext',), ext_at, ext_count * ext_size)
@@ -1167,9 +1224,10 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             return end
         for k, offset in enumerate(struct.unpack_from(f'>{count}I', data, at + _SYNTH_HEADER_SIZE)):
             where = at + offset
-            if offset < _SYNTH_HEADER_SIZE or not self._pointer_ok(where, 6):
+            hybrid_sample = kind == TYPE_HYBRID and k == 0       # an instrument header; else a waveform's length
+            if offset < _SYNTH_HEADER_SIZE or not self._pointer_ok(where, 6 if hybrid_sample else 2):
                 continue
-            if kind == TYPE_HYBRID and k == 0:
+            if hybrid_sample:
                 end = max(end, offset + _INSTR_HEADER_SIZE + struct.unpack_from('>I', data, where)[0])
             else:
                 end = max(end, offset + 2 + 2 * struct.unpack_from('>H', data, where)[0])
@@ -1239,11 +1297,17 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         self._check_range("speed", self._speed, 0, 255)                 # (0 plays as 1)
         self._check_range("flags", self.flags, 0, 255)
         self._check_range("flags2", self.flags2, 0, 255)
+        self._check_range("play transpose", self.play_transpose, -128, 127)
+        width = 3 if self.version == 0 else 4
         if self.n_channels > _MAX_TRACKS[self.version] and any(
-                self._stored_tracks(pat) > max(_MAX_TRACKS[self.version], getattr(pat, '_med_tracks', 0))
-                for pat in self.patterns if self._pattern_is_stored(pat)):      # (loaded blocks keep theirs)
+                self._stored_tracks(pat) > max(_MAX_TRACKS[self.version], getattr(pat, '_med_tracks', 0)
+                                               if getattr(pat, '_med_width', 0) == width else 0)
+                for pat in self.patterns if self._pattern_is_stored(pat)):    # (blocks loaded so keep theirs)
             raise ValueError(f"MMD{self.version} blocks have at most {_MAX_TRACKS[self.version]} tracks.")
         for idx, pat in enumerate(self.patterns):
+            loaded = getattr(pat, '_med_raw', None)
+            if loaded is not None and loaded[0] == pat.n_rows and getattr(pat, '_med_width', 0) == width:
+                continue                       # loaded so (up to 4096 rows): kept
             if pat.n_rows > _MAX_ROWS[self.version] and self._pattern_is_stored(pat):
                 raise ValueError(f"Pattern {idx}: MMD{self.version} blocks have at most {_MAX_ROWS[self.version]} "
                                  f"rows ({pat.n_rows}).")
@@ -1321,6 +1385,9 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             dropped.append(f"block(s) {', '.join(unplayable)} (too large to play)")
         if capped:
             dropped.append(f"instrument(s) {', '.join(capped)} (cut short by the end of the file)")
+        if (self._ext_count and self._ext_size > _MAX_ENTRY_SIZE) or (
+                self._info_count and self._info_size > _MAX_ENTRY_SIZE):
+            dropped.append(f"the instrument extension bytes past {_MAX_ENTRY_SIZE} per instrument")
         if dropped:
             warnings.warn(f"Saving this OctaMED file anew drops {', '.join(dropped)} (nodmod keeps them only "
                           "while every structure keeps its size).", UserWarning, stacklevel=_user_stacklevel())
@@ -1382,12 +1449,28 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         add(('header',), _HEADER_SIZE, header)
         add(('song',), _SONG_SIZE, lambda place, inplace: self._song_bytes(changes, n_blocks, slots, ext_size))
         if need_exp:
+            layout = (ext_size, ext_count, info_size, info_count)
+            # A new file stores entries of at most 64 bytes (a damaged size can claim 65535 per entry).
+            new_layout = (min(ext_size, _MAX_ENTRY_SIZE), ext_count, min(info_size, _MAX_ENTRY_SIZE), info_count)
+            kept = len(self._exp_raw) if self._exp_raw else _EXP_SIZE
+            if kept < _EXP_SIZE:
+                # The end of the file cuts the expansion structure short: kept so while what it lacks is zeros.
+                blob = self._exp_bytes({key: at for key, (at, _) in self._regions.items()}, True, layout, names, anno)
+                kept = _EXP_SIZE if any(blob[kept:]) else kept
             add(('exp',), _EXP_SIZE, lambda place, inplace: self._exp_bytes(
-                place, inplace, (ext_size, ext_count, info_size, info_count), names, anno))
-            if ext_count:
-                add(('iext',), ext_size * ext_count, fixed(self._ext_bytes(changes, ext_size, ext_count)))
-            if info_count:
-                add(('iinfo',), info_size * info_count, fixed(self._info_bytes(changes, info_size, info_count)))
+                place, inplace, layout if inplace else new_layout, names, anno)[:kept if inplace else _EXP_SIZE], kept)
+            for key, size, count, new_size, entries in (
+                    (('iext',), ext_size, ext_count, new_layout[0], self._ext_bytes(changes, ext_size, ext_count)),
+                    (('iinfo',), info_size, info_count, new_layout[2],
+                     self._info_bytes(changes, info_size, info_count))):
+                if count:
+                    cut = b''.join(entries[k:k + new_size] for k in range(0, len(entries), size)) \
+                        if new_size < size else entries
+                    loaded = self._regions.get(key)
+                    if loaded is not None and loaded[1] < len(entries) and not any(entries[loaded[1]:]):
+                        entries = entries[:loaded[1]]     # cut short by the end of the file: kept so in place
+                    add(key, len(cut), lambda place, inplace, entries=entries, cut=cut: entries if inplace else cut,
+                        len(entries))
             if names:
                 add(('songname',), len(names), fixed(names))
             if anno:
@@ -1522,9 +1605,17 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         count = self._n_slots
         for slot in range(self.SAMPLES - 1, count - 1, -1):
             smp = self.samples[slot]
-            if smp._frame_count() or smp.is_opaque or smp.name:
+            if smp._frame_count() or smp.is_opaque or smp.name or self._fields_set(smp, slot):
                 return slot + 1
         return count
+
+    def _fields_set(self, smp: MEDSample, slot: int) -> bool:
+        """Whether a sample without data has settings of its own to store (MIDI, hold, decay, ...): edited
+        since loaded, or set in a new one."""
+        if getattr(smp, '_med_slot', None) == slot:
+            return self._sample_changes(slot) != {}
+        return any((smp.midi_channel, smp.midi_preset, smp.hold, smp.decay, smp.finetune, smp.default_pitch,
+                    smp.transpose))
 
     def _plan_instrument(self, add: Callable, slot: int) -> None:
         smp = self.samples[slot]
@@ -1579,11 +1670,12 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
 
     @staticmethod
     def _needed_ext_size(smp: MEDSample) -> int:
-        """The instrument extension entry size a sample's fields need (0: none). A loop of odd bytes
-        or past 131070 bytes needs loops in bytes (a loaded one, cut to its sample, does not)."""
+        """The instrument extension entry size a sample's fields need (0: none). A loop of odd bytes,
+        of 2 bytes (a loop of one word plays as none) or past 131070 bytes needs loops in bytes (a loaded
+        one, cut to its sample, does not)."""
         loop = (smp.repeat_point, smp.repeat_len)
         if smp.repeat_len > 1 and loop != getattr(smp, '_med_loop', None) and (
-                smp.repeat_point % 2 or smp.repeat_len % 2 or max(loop) > 0x1FFFE):
+                smp.repeat_point % 2 or smp.repeat_len % 2 or smp.repeat_len == 2 or max(loop) > 0x1FFFE):
             return 18
         for size, value in ((5, smp.default_pitch), (4, smp.finetune), (2, smp.decay), (1, smp.hold)):
             if value:
@@ -1603,6 +1695,9 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             smp = self.samples[slot]
             if smp.name:
                 need_info = slot + 1
+                if len(smp.name) > min(info_size, 40):
+                    info_size = max(info_size, _NEW_INFO_SIZE)      # a longer name than the entries hold
+                    info_count = max(info_count, slots)
             size = self._needed_ext_size(smp)
             if size:
                 need_ext, needed = slot + 1, max(needed, size)
@@ -1698,10 +1793,11 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         struct.pack_into('>HH', out, 504, n_blocks, len(seq))
         if self._order_count is None or list(out[508:508 + self._order_count]) != seq:
             out[508:508 + len(seq)] = bytes(seq)
-        struct.pack_into('>H', out, 764, self.med_tempo)
+        struct.pack_into('>Hb', out, 764, self.med_tempo, self.play_transpose)
         out[767], out[768], out[769] = self.flags, self.flags2, self._speed
+        out[770:786] = bytes(self._track_vols)
         if not self._song_raw:
-            out[770:787] = bytes([64] * 17)       # track volumes and master volume
+            out[786] = 64                         # the master volume
         out[787] = slots
         return bytes(out)
 

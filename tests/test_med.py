@@ -1,6 +1,7 @@
 """OctaMED modules, MMD0 and MMD1 (#53): load, edit, save and time them."""
 from __future__ import annotations
 
+import array
 import io
 import random
 import struct
@@ -672,3 +673,160 @@ def test_bad_values_fail_cleanly_on_save(edit, error) -> None:
     edit(song)
     with pytest.raises(error):
         song.to_bytes()
+
+
+# v1.2.3 audit: loops, track counts, sample state, short structures, probes, extensions (#267) -------------
+
+def test_a_two_byte_loop_is_stored_in_bytes() -> None:
+    song = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)]))
+    song.set_sample_loop(1, 0, 2)
+    assert (song.samples[0].repeat_point, song.samples[0].repeat_len) == (0, 2)
+    back = _reload(song)
+    assert (back.samples[0].repeat_point, back.samples[0].repeat_len) == (0, 2)
+
+
+def test_mmd0_files_hold_16_tracks_even_when_loaded_wider() -> None:
+    song = _load(_mmd(1, [(32, 4, {(0, 31): (13, 1, 0, 0)})], [0], [_sample(PCM)]))
+    assert song.to_bytes()
+    song.version = 0
+    with pytest.raises(ValueError, match='16 tracks'):
+        song.to_bytes()
+
+
+@pytest.mark.parametrize('grow', [lambda s: s.set_n_channels(8), lambda s: s.add_channel(4)])
+def test_added_channels_are_kept_when_empty(grow) -> None:
+    song = _load(_mmd(1, [(4, 4, {(0, 0): (13, 1, 0, 0)}), (2, 4, {})], [0, 1], [_sample(PCM)]))
+    grow(song)
+    back = _reload(song)
+    assert back.n_channels == 8 and back.diff(song) == []
+
+
+def test_sample_data_makes_a_plain_sample() -> None:
+    song = _load(_mmd(1, [(4, 4, {})], [0], [_synth(2), _sample(bytes(124), kind=1)]))
+    song.set_sample_pcm(1, PCM)
+    assert song.samples[0].instrument_type == 0 and not song.samples[0].is_opaque
+    song.samples[0].waveform = array.array('b')
+    assert not song.samples[0].is_opaque                     # an empty slot now, not the synth again
+    song.set_sample_pcm(2, bytes(100))                       # no longer splits into 5 octaves
+    assert song.samples[1].instrument_type == 0
+    back = _reload(song)
+    assert back.diff(song) == [] and back.samples[1].instrument_type == 0
+
+
+def test_a_changed_instrument_type_is_saved_in_place() -> None:
+    song = _load(_mmd(1, [(4, 4, {})], [0], [_sample(bytes(124))]))
+    song.samples[0].instrument_type = 1                      # 124 bytes split into 5 octaves
+    out = song.to_bytes()
+    assert len(out) == len(_mmd(1, [(4, 4, {})], [0], [_sample(bytes(124))])) and _load(out).samples[0].instrument_type == 1
+
+
+def test_a_one_word_synth_waveform_at_the_end_of_the_file() -> None:
+    head = bytearray(struct.pack('>Ih', 0, -1) + bytes(272))
+    struct.pack_into('>H', head, 20, 1)
+    synth = bytes(head) + struct.pack('>I', 282) + struct.pack('>H', 1) + b'\x01\x02'
+    data = _mmd(1, [(4, 4, {})], [0], [synth])
+    assert data.endswith(synth)
+    song = _load(data)
+    assert song.samples[0]._med_extent == len(synth) and song.to_bytes() == data
+    song.add_pattern(4)
+    assert _load(song.to_bytes()).samples[0]._med_opaque == synth
+
+
+def test_an_expansion_structure_cut_short_by_the_end_of_the_file() -> None:
+    full = _mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp={})
+    exp_at = struct.unpack_from('>I', full, 32)[0]
+    assert exp_at + 80 == len(full)
+    data = full[:exp_at + 52]
+    assert med_header_problem(data) is None and probe_bytes(data).supported
+    song = _load(data)
+    assert song.to_bytes() == data
+    song.songname = 'named'
+    assert _reload(song).songname == 'named'
+
+
+def test_probe_reports_what_load_reads() -> None:
+    data = bytearray(_mmd(1, [(6, 4, {}), (4, 4, {})], [0, 1], [_sample(PCM)], tempo=0,
+                          exp={'songname': b'title'}))
+    blockarr = struct.unpack_from('>I', data, 16)[0]
+    struct.pack_into('>I', data, blockarr, 4)                 # block 0 points into the header
+    exp_at = struct.unpack_from('>I', data, 32)[0]
+    for name_at in (struct.unpack_from('>I', data, exp_at + 44)[0], 8):
+        struct.pack_into('>I', data, exp_at + 44, name_at)
+        meta, song = probe_bytes(bytes(data)).metadata, _load(bytes(data))
+        assert (meta['n_channels'], meta['songname'], meta['default_tempo']) == \
+            (song.n_channels, song.songname, song.default_tempo)
+    assert meta['default_tempo'] == 125.0 and meta['songname'] == ''
+
+
+def test_settings_of_instruments_past_the_stored_count_are_kept() -> None:
+    song = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)]))
+    song.samples[4].midi_channel = 3
+    song.samples[5].hold = 7
+    back = _reload(song)
+    assert back.samples[4].midi_channel == 3 and back.samples[5].hold == 7
+
+
+def test_damaged_entry_sizes_do_not_grow_a_new_file() -> None:
+    data = bytearray(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp={'iext': [_ext(1)], 'iinfo': [b'x']}))
+    exp_at = struct.unpack_from('>I', data, 32)[0]
+    struct.pack_into('>HH', data, exp_at + 8, 1, 0xFFFF)
+    struct.pack_into('>HH', data, exp_at + 24, 1, 0xFFFF)
+    song = _load(bytes(data))
+    assert song.to_bytes() == bytes(data)
+    song.add_pattern(4)
+    with pytest.warns(UserWarning, match='past 64'):
+        out = song.to_bytes()
+    assert len(out) < len(data) + 300 and _load(out).samples[0].hold == 1
+
+
+def test_names_longer_than_the_stored_entries() -> None:
+    data = bytearray(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp={'iinfo': [b'abc']}))
+    exp_at = struct.unpack_from('>I', data, 32)[0]
+    struct.pack_into('>H', data, exp_at + 26, 20)            # 20-byte entries
+    song = _load(bytes(data))
+    song.set_sample_name(1, 'a name of thirty characters ok')
+    assert _reload(song).samples[0].name == 'a name of thirty characters ok'
+
+
+def test_long_mmd1_blocks_save_while_unchanged() -> None:
+    song = _load(_mmd(1, [(1, 3300, {(0, 0): (13, 1, 0, 0)})], [0], [_sample(PCM)]))
+    assert song.patterns[0].n_rows == 3300 and _load(song.to_bytes()).patterns[0].n_rows == 3300
+
+
+def test_unplayable_blocks_follow_renumbering() -> None:
+    data = bytearray(_mmd(1, [(4, 4, {}), (4, 4, {}), (4, 4, {})], [0, 2], [_sample(PCM)]))
+    block2 = struct.unpack_from('>I', data, struct.unpack_from('>I', data, 16)[0] + 8)[0]
+    struct.pack_into('>H', data, block2, 0)                  # 0 tracks: cannot be played
+    song = _load(bytes(data))
+    assert song._unplayable == [2]
+    song.remove_unused_patterns()
+    assert song._unplayable == [1]
+
+
+def test_diff_sees_stored_instruments_and_the_song_transpose() -> None:
+    a = _load(_mmd(1, [(4, 4, {})], [0], [_synth(2)]))
+    b = _load(_mmd(1, [(4, 4, {})], [0], [_synth(3)]))
+    assert any(d.field.startswith('opaque_instruments') for d in a.diff(b))
+    a.play_transpose = -3
+    assert _reload(a).play_transpose == -3 and any(d.field == 'play_transpose' for d in a.diff(b))
+    assert a.view().n_samples == 1 and len(list(a.iter_samples(include_empty=False))) == 1
+
+
+def test_sample_settings_and_channels_refuse_bools_and_floats() -> None:
+    song = _load(_rich())
+    for call in (lambda: song.set_sample_volume(1, True), lambda: song.set_sample_volume(1, 10.5),
+                 lambda: song.set_sample_finetune(1, True), lambda: song.set_sample_finetune(1, 1.5)):
+        with pytest.raises(ValueError):
+            call()
+    with pytest.raises(TypeError):
+        song.remove_channel(True)
+
+
+def test_track_volumes_follow_their_channels() -> None:
+    data = bytearray(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)]))
+    data[52 + 770:52 + 774] = bytes([10, 20, 30, 40])
+    song = _load(bytes(data))
+    song.swap_channels(0, 1)
+    song.remove_channel(1)
+    out = _reload(song).to_bytes()
+    assert list(out[52 + 770:52 + 775]) == [20, 30, 40, 0, 0]

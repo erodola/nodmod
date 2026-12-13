@@ -925,24 +925,33 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
         return ProbeResult(path, 'med', False, None, (), (
             f"Damaged OctaMED module: {n_slots} instruments, {n_blocks} blocks, {n_orders} orders.",), metadata)
     ptrs = src.at(blocks_at, 4 * n_blocks).ljust(4 * n_blocks, b'\x00')
+    head_size = 2 if variant == 'MMD0' else 8
     tracks = []
-    for at in struct.unpack(f'>{n_blocks}I', ptrs):
-        block = src.at(at, 2) if at else b''
-        if len(block) == 2:
-            tracks.append(block[0] if variant == 'MMD0' else struct.unpack('>H', block)[0])
+    for at in struct.unpack(f'>{n_blocks}I', ptrs):     # the blocks the song loads (see MEDSong._load_blocks)
+        block = src.at(at, head_size) if at >= 52 else b''
+        if len(block) == head_size:
+            n, lines = (block[0], block[1]) if variant == 'MMD0' else struct.unpack_from('>HH', block)
+            if 1 <= n <= 64 and lines < 4096:
+                tracks.append(n)
     songname = ''
     warnings: list[str] = []
     if exp_at:
         exp = src.at(exp_at, 80).ljust(80, b'\x00')
         name_at, name_len = struct.unpack_from('>II', exp, 44)
-        if name_at and 0 < name_len <= 0x10000:
-            songname = src.at(name_at, name_len).split(b'\x00', 1)[0].decode('latin-1')
+        if name_at >= 52 and name_len:
+            name = b''
+            while len(name) < name_len and b'\x00' not in name:    # (read in steps: lengths can be damaged)
+                part = src.at(name_at + len(name), min(name_len - len(name), 0x10000))
+                if not part:
+                    break
+                name += part
+            songname = name.split(b'\x00', 1)[0].decode('latin-1')
         if head[51] or struct.unpack_from('>I', exp)[0]:
             warnings.append(f"The file holds {max(head[51], 1)} more song(s); the first one is loaded.")
-    metadata.update(songname=songname, n_channels=max([t for t in tracks if 0 < t <= 64] or [4]),
+    metadata.update(songname=songname, n_channels=max(tracks or [4]),
                     n_orders=n_orders, n_patterns=n_blocks, n_instruments=n_slots,
                     default_speed=min(32, max(1, song[769])),
-                    default_tempo=tempo_to_bpm(struct.unpack_from('>H', song, 764)[0], song[767], song[768]))
+                    default_tempo=tempo_to_bpm(struct.unpack_from('>H', song, 764)[0], song[767], song[768]) or 125.0)
     return ProbeResult(path, 'med', True, MEDSong.__name__, tuple(warnings), (), metadata)
 
 
