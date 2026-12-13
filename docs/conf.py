@@ -67,3 +67,19 @@ html_theme_options = {
     'source_branch': 'main',
     'source_directory': 'docs/',
 }
+
+
+def _skip_protocol_source(app, modname, fullname):
+    """No [source] page links for the nodmod.types protocols (BinaryReader, BinaryWriter).
+
+    viewcode links a module's source back to its docs under one name per module, taken from the
+    first object documented from it; types.py's other classes are documented as ``nodmod.X``, the
+    protocols as ``nodmod.types.X``, so their back-links would miss their anchors.
+    """
+    if modname == 'nodmod.types' and fullname.split('.')[0] in ('BinaryReader', 'BinaryWriter'):
+        return 'nodmod'          # the package, which does not define them: viewcode makes no link
+    return None
+
+
+def setup(app):
+    app.connect('viewcode-follow-imported', _skip_protocol_source)
