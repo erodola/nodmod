@@ -55,6 +55,13 @@ def _is_blank(note: Note) -> bool:
     return note.period == '' and note.effect == '' and type(note.instrument_idx) is int and note.instrument_idx == 0
 
 
+def _first_played_pattern(song: Song) -> Pattern | None:
+    """The pattern a song starts with, which its first row played is in (None if it plays none): orders
+    before it that players skip (naming a pattern the file does not store, or a placeholder) are passed over."""
+    first = next(iter(song._simulate()), None)
+    return None if first is None else song.patterns[first.pattern_idx]
+
+
 class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     """ProTracker-style cells, effects and samples: what MOD, MTM, DIGI, OKT, SFX and STP share (internal).
 
@@ -137,19 +144,22 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         """Make the song start at ``bpm`` (32-255) with an ``Fxx`` on its first row.
 
         The file stores no starting speed or tempo, so this writes the effect on
-        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
-        the tempo there, or uses the first channel with an empty effect. That
-        pattern sets the tempo again each time it is played.
+        row 0 of the first pattern played (orders before it that are skipped, such
+        as those naming a pattern the file does not store, are passed over): it
+        updates the ``Fxx`` already setting the tempo there, or uses the first
+        channel with an empty effect. That pattern sets the tempo again each time
+        it is played.
 
-        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds another effect.
+        :raises ValueError: ``bpm`` is out of range, the song plays no pattern, or every channel on that
+            row holds another effect.
         """
         self._set_first_row_f(bpm, 32, 255, "tempo")
 
 
     def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
-        if not self.pattern_seq:
+        pat = _first_played_pattern(self)
+        if pat is None:
             return None
-        pat = self._get_sequence_pattern(0)
         effects = [pat.data[ch][0].effect for ch in range(pat.n_channels)]
         if any(e[:1] == 'F' and int(e[1:], 16) >= 0x20 for e in effects if len(e) == 3):
             return None  # the first row sets the tempo: scaled with the other commands
@@ -177,7 +187,9 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
         if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
             raise ValueError(f"Invalid {self._FORMAT_NAME} {what} {value!r} (expected {lo}-{hi}).")
-        pat = self._get_sequence_pattern(0)
+        pat = _first_played_pattern(self)
+        if pat is None:
+            raise ValueError(f"The song plays no pattern; add one before setting its starting {what}.")
         same_kind = [ch for ch in range(pat.n_channels)
                      if pat.data[ch][0].effect[:1] == 'F' and lo <= int(pat.data[ch][0].effect[1:], 16) <= hi]
         free = [ch for ch in range(pat.n_channels) if pat.data[ch][0].effect == '']
@@ -640,11 +652,13 @@ class MODSong(_ProTrackerSong):
         """Make the song start at ``bpm`` (32-255) with an ``Fxx`` on its first row.
 
         MOD files store no starting speed or tempo, so this writes the effect on
-        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
-        the tempo there, or uses the first channel with an empty effect. That
-        pattern sets the tempo again each time it is played.
+        row 0 of the first pattern played (orders before it naming no stored
+        pattern, which are skipped, are passed over): it updates the ``Fxx``
+        already setting the tempo there, or uses the first channel with an empty
+        effect. That pattern sets the tempo again each time it is played.
 
-        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds another effect.
+        :raises ValueError: ``bpm`` is out of range, the song plays no pattern, or every channel on that
+            row holds another effect.
         :raises NotImplementedError: A 15-sample Soundtracker module (see :meth:`convert_to_31_samples`).
         """
         self._refuse_soundtracker("set_default_tempo")
@@ -734,16 +748,19 @@ class MODSong(_ProTrackerSong):
             self._order_tail = bytes(tail)
 
     def _names_no_pattern(self, order: int) -> bool:
-        """True for an order byte past the song length that names no pattern the song can store, kept as it is:
-        128-255 in a 31-sample MOD other than FLT8 / EXO8 (from the pattern count up, past 128 patterns)."""
-        return order >= max(128, len(self.patterns)) and self._stk_version is None and not self._is_flt8()
+        """True for an order past the song length that names no pattern the song can store, kept as it is,
+        from the pattern count up: in a 31-sample MOD, 128-255 (FLT8 / EXO8, whose orders name 4-channel
+        halves: 64-127, order bytes of 128 and up)."""
+        if self._stk_version is not None:
+            return False
+        return order >= max(64 if self._is_flt8() else 128, len(self.patterns))
 
     def _timing_orders(self) -> list[int]:
         """The played orders for the playback simulation. In a 31-sample MOD other than FLT8 / EXO8,
         an order byte of 0xFF that names no stored pattern ends the song, as the end of the order
         list does (a jump past it plays on); other bytes naming none, 0xFE included, are skipped."""
         orders = list(self.pattern_seq)
-        if 0xFF in orders and self._names_no_pattern(0xFF):
+        if 0xFF in orders and self._names_no_pattern(0xFF) and not self._is_flt8():
             orders = [ORDER_END if x == 0xFF else x for x in orders]
         return orders
 
@@ -756,7 +773,7 @@ class MODSong(_ProTrackerSong):
 
     def _drop_dangling_order_tail(self) -> None:
         """Forget the orders past the song length if one names a pattern the file does not store (an order
-        byte of 128 and up names none in most MODs: those are kept, see ``_names_no_pattern``)."""
+        byte of 128 and up names none in 31-sample MODs: those are kept, see ``_names_no_pattern``)."""
         if any(x >= len(self.patterns) and not self._names_no_pattern(x) for x in self._order_tail):
             self._order_tail = b''  # saved as 0, as before; later patterns must not take their place
 
