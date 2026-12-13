@@ -36,7 +36,7 @@ import functools
 import numbers
 import struct
 import sys
-from typing import cast
+from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -431,6 +431,9 @@ class _ULTVolumes(_scaling._Volumes):
         return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
 
 
+_ULTSongT = TypeVar('_ULTSongT', bound='ULTSong')   # copy() returns the song's own class
+
+
 class ULTSong(_ScreamTrackerSong):
     """An UltraTracker module (``.ult``). See the module docstring for how it differs from S3M."""
 
@@ -487,7 +490,7 @@ class ULTSong(_ScreamTrackerSong):
     def _tracker_text(self) -> str:
         return f"UltraTracker {('<1.4', '1.4', '1.5', '1.6')[self.version - 1]}"
 
-    def copy(self) -> 'ULTSong':
+    def copy(self: _ULTSongT) -> _ULTSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

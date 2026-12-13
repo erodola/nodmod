@@ -88,7 +88,7 @@ import functools
 import struct
 import sys
 import warnings
-from typing import Any, Mapping, NamedTuple, cast
+from typing import Any, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -856,6 +856,9 @@ class _MDLVolumes(_scaling._Volumes):
 
 # The song -------------------------------------------------------------------------------------
 
+_MDLSongT = TypeVar('_MDLSongT', bound='MDLSong')   # copy() returns the song's own class
+
+
 class MDLSong(InstrumentMemoryMixin, Song):
     """A Digitrakker module (``.mdl``). See the module docstring for the format."""
 
@@ -931,7 +934,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
     def _tracker_text(self) -> str:
         return f"Digitrakker (format {self.version >> 4}.{self.version & 0x0F})"
 
-    def copy(self) -> 'MDLSong':
+    def copy(self: _MDLSongT) -> _MDLSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

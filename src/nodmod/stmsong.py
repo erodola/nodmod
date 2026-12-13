@@ -22,7 +22,7 @@ from __future__ import annotations
 import array
 import copy
 import struct
-from typing import cast
+from typing import TypeVar, cast
 
 from .playback import ORDER_END, TimingSetup, cell_columns, row_cells, st2_tempo
 from .s3msong import _ScreamTrackerSong
@@ -310,6 +310,9 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
         self.order_list_raw = list(self.pattern_seq) + raw[stop:]
 
 
+_STMSongT = TypeVar('_STMSongT', bound='STMSong')   # copy() returns the song's own class
+
+
 class STMSong(_ScreamTracker2Song):
     """A Scream Tracker 2 module (``.stm``). See the module docstring for how it differs from S3M."""
 
@@ -325,7 +328,7 @@ class STMSong(_ScreamTracker2Song):
     _MAX_SAMPLE_NAME = 12        # the sample header's name field
     _MAX_SAMPLE_RATE = 0xFFFF    # a 16-bit rate field
 
-    def copy(self) -> 'STMSong':
+    def copy(self: _STMSongT) -> _STMSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

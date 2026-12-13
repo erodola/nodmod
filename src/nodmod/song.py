@@ -18,7 +18,7 @@ import sys
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator, TypeVar
 from difflib import SequenceMatcher
 
 from .effects import EffectInfo, _unnamed_effect_command, decode_effect
@@ -154,6 +154,9 @@ def _encode_latin1(text: str, what: str = 'Name') -> bytes:
     return raw
 
 
+_SongT = TypeVar('_SongT', bound='Song')   # copy() returns the song's own class
+
+
 class Song(_EffectHelpersMixin, ABC):
     """
     A song is a collection of patterns played in a specific sequence, possibly with repetitions.
@@ -193,7 +196,7 @@ class Song(_EffectHelpersMixin, ABC):
 
         def load(self, fname: FileSource, verbose: bool = False, *,
                  filename: str | None = "") -> None: ...
-        def copy(self) -> 'Song': ...
+        def copy(self: _SongT) -> _SongT: ...
         def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note: ...
         def get_note(self, sequence_idx: int, row: int, channel: int, *, resolved: bool = True) -> Note: ...
         get_sample: Callable[..., Sample]   # MOD, S3M, IT, DBM: (sample); XM, IMF, MDL, AMS: (instrument, sample)

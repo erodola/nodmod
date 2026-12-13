@@ -36,7 +36,7 @@ import array
 import copy
 import math
 import struct
-from typing import Callable, Iterable, cast
+from typing import Callable, Iterable, TypeVar, cast
 
 from .modsong import _ProTrackerSong, _INV_PERIOD_TABLE, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
@@ -194,6 +194,9 @@ class _STPVolumes(_scaling._Volumes):
         return [lambda: setattr(note, 'effect', new)] if new != info.raw else [lambda: None]
 
 
+_STPSongT = TypeVar('_STPSongT', bound='STPSong')   # copy() returns the song's own class
+
+
 class STPSong(_PlaceholderPatterns, _ProTrackerSong):
     """A Soundtracker Pro II module (``.stp``). See the module docstring for how it differs from MOD."""
 
@@ -253,7 +256,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
     def _tracker_text(self) -> str:
         return f"Soundtracker Pro II v{self.version}"
 
-    def copy(self) -> 'STPSong':
+    def copy(self: _STPSongT) -> _STPSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

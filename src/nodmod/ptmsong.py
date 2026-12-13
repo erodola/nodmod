@@ -31,7 +31,7 @@ import itertools
 import operator
 import struct
 import sys
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from . import scaling as _scaling
 from .modsong import _ProTrackerSong
@@ -200,6 +200,9 @@ class _PTMVolumes(_scaling._S3MVolumes):
             super().write(note, where, value)
 
 
+_PTMSongT = TypeVar('_PTMSongT', bound='PTMSong')   # copy() returns the song's own class
+
+
 class PTMSong(_ScreamTrackerSong):
     """A PolyTracker module (``.ptm``). See the module docstring for how it differs from S3M."""
 
@@ -248,7 +251,7 @@ class PTMSong(_ScreamTrackerSong):
     def _tracker_text(self) -> str:
         return f"PolyTracker {self.version >> 8}.{self.version & 0xFF:02x}"
 
-    def copy(self) -> 'PTMSong':
+    def copy(self: _PTMSongT) -> _PTMSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

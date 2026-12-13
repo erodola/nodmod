@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import copy
 import struct
-from typing import cast
+from typing import TypeVar, cast
 
 from .s3msong import _S3MSampleHeaders, _ScreamTrackerSong
 from .playback import cell_columns
@@ -69,6 +69,9 @@ def _read_u16(data: bytes, pos: int) -> int:
     """A little-endian word, or 0 past the end of the data (a cut file reads as zeros)."""
     return struct.unpack_from('<H', data, pos)[0] if pos + 2 <= len(data) else 0
 
+_STXSongT = TypeVar('_STXSongT', bound='STXSong')   # copy() returns the song's own class
+
+
 class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
     """A Scream Tracker Music Interface Kit module (``.stx``). See the module docstring."""
 
@@ -93,7 +96,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
         self._order_extra: list[bytes] = []   # the 4 bytes after each order, which players ignore
         self._n_sample_headers = 0
 
-    def copy(self) -> 'STXSong':
+    def copy(self: _STXSongT) -> _STXSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

@@ -180,10 +180,22 @@ class MyXM(XMSong):
     pass
 
 
-def subclass_copies() -> None:
+class MyDBM(nodmod.DBMSong):
+    pass
+
+
+class MyAMS(nodmod.AMSSong):
+    pass
+
+
+def subclass_copies(song: Song) -> None:
     assert_type(MyMOD().copy(), MyMOD)
     assert_type(MyS3M().copy(), MyS3M)
     assert_type(MyXM().copy(), MyXM)
+    assert_type(MyDBM().copy(), MyDBM)
+    assert_type(MyAMS().copy(), MyAMS)
+    assert_type(nodmod.ULTSong().copy(), nodmod.ULTSong)
+    assert_type(song.copy(), Song)
 
 
 def views(song: Song) -> None:
@@ -226,7 +238,7 @@ def main() -> None:
         streams(mod_path, Path(folder))
         samples(Path(folder))
     views(song)
-    subclass_copies()
+    subclass_copies(song)
     pcm()
     print("typing smoke: ok")
 

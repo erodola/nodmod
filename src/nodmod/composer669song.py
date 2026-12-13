@@ -29,7 +29,7 @@ from __future__ import annotations
 import array
 import copy
 import struct
-from typing import cast
+from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -129,6 +129,9 @@ class _669Volumes(_scaling._S3MVolumes):
 
     MAX = 15
     SAMPLE_DEFAULTS = False
+
+
+_Composer669SongT = TypeVar('_Composer669SongT', bound='Composer669Song')   # copy() returns the song's own class
 
 
 class Composer669Song(_ScreamTrackerSong):
@@ -277,7 +280,7 @@ class Composer669Song(_ScreamTrackerSong):
         out['break_rows'] = [getattr(p, '_c669_break', _LAST_ROW) for p in self.patterns]
         return out
 
-    def copy(self) -> 'Composer669Song':
+    def copy(self: _Composer669SongT) -> _Composer669SongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

@@ -86,7 +86,7 @@ import itertools
 import struct
 import sys
 import warnings
-from typing import Any, Mapping, NamedTuple, cast
+from typing import Any, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -768,6 +768,9 @@ class _AMSVolumes(_scaling._Volumes):
 
 # The song -------------------------------------------------------------------------------------
 
+_AMSSongT = TypeVar('_AMSSongT', bound='AMSSong')   # copy() returns the song's own class
+
+
 class AMSSong(InstrumentMemoryMixin, Song):
     """A Velvet Studio (2.x) or Extreme's Tracker (1.x) module (``.ams``). See the module docstring."""
 
@@ -824,7 +827,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             return f"Extreme's Tracker {_version_text(self.version)}"
         return f"Velvet Studio {_version_text(self.version)}"
 
-    def copy(self) -> 'AMSSong':
+    def copy(self: _AMSSongT) -> _AMSSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

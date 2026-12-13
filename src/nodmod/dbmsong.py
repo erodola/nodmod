@@ -89,7 +89,7 @@ import functools
 import struct
 import sys
 from dataclasses import dataclass, field
-from typing import Mapping, NamedTuple, cast
+from typing import Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -657,6 +657,9 @@ class _DBMVolumes(_scaling._Volumes):
         return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
 
 
+_DBMSongT = TypeVar('_DBMSongT', bound='DBMSong')   # copy() returns the song's own class
+
+
 class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """A DigiBooster Pro module (``.dbm``). See the module docstring for the format."""
 
@@ -719,7 +722,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     def _tracker_text(self) -> str:
         return f"DigiBooster Pro {self.version >> 8:x}.{self.version & 0xFF:02x}"
 
-    def copy(self) -> 'DBMSong':
+    def copy(self: _DBMSongT) -> _DBMSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

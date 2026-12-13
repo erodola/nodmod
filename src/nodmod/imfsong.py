@@ -33,7 +33,7 @@ import copy
 import functools
 import struct
 import sys
-from typing import Any, Iterable, cast
+from typing import Any, Iterable, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -470,6 +470,9 @@ class _IMFVolumes(_scaling._Volumes):
         return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
 
 
+_IMFSongT = TypeVar('_IMFSongT', bound='IMFSong')   # copy() returns the song's own class
+
+
 class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
     """An Imago Orpheus module (``.imf``). See the module docstring for the format."""
 
@@ -530,7 +533,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
     def _tracker_text(self) -> str:
         return 'Imago Orpheus'
 
-    def copy(self) -> 'IMFSong':
+    def copy(self: _IMFSongT) -> _IMFSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 
