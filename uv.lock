@@ -9,7 +9,7 @@ resolution-markers = [
 
 [[package]]
 name = "nodmod"
-version = "1.2.0"
+version = "1.2.1"
 source = { editable = "." }
 
 [package.optional-dependencies]
