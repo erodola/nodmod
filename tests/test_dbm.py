@@ -491,6 +491,56 @@ def test_unplayed_patterns_are_kept_and_skipped(tmp_path) -> None:
     assert _resave(tmp_path, song) == data
 
 
+_EMPTY_STORED = struct.pack('>HI', 0, 3) + b'\x00\x01\x02'          # a pattern of 0 rows: not played
+
+
+def _unplayed_first(tmp_path) -> tuple[DBMSong, bytes]:
+    data = _module(songs=[(b'main', [0, 1])], patterns=[_EMPTY_STORED, _pattern({}, 16)])
+    return _load(tmp_path, data), data
+
+
+def test_an_unplayed_pattern_written_into_stays_played_once_cleared(tmp_path) -> None:
+    song, data = _unplayed_first(tmp_path)
+    song.clear_pattern(0)                                               # writes nothing into it
+    assert song.get_effective_row_count(0) == 0 and _resave(tmp_path, song) == data
+    song.set_note(0, 0, 0, 1, 'C-5')
+    song.clear_pattern(0)
+    assert [song.get_effective_row_count(i) for i in range(2)] == [64, 16]   # an ordinary pattern now (#258)
+    back = _reloaded(tmp_path, song)
+    assert back.patterns[0].n_rows == 64 and back.get_effective_row_count(0) == 64
+    assert back.get_song_duration() == pytest.approx((64 + 16) * 6 * 0.02)
+
+
+@pytest.mark.parametrize("how", ["duplicate", "insert", "copy_from"])
+def test_the_copy_of_an_unplayed_pattern_is_played(tmp_path, how) -> None:
+    song, data = _unplayed_first(tmp_path)
+    if how == "duplicate":
+        new = song.duplicate_pattern(0)
+    elif how == "insert":
+        new = song.insert_pattern(0)
+    else:
+        new = song.copy_pattern_from(_load(tmp_path, data, 'src.dbm'), 0)
+    seq_idx = song.pattern_seq.index(new)
+    assert song.get_effective_row_count(seq_idx) == 64 and song.get_effective_row_count(0) == 0   # (#258)
+    back = _reloaded(tmp_path, song)
+    assert back.patterns[new].n_rows == 64 and back.get_effective_row_count(seq_idx) == 64
+    assert back._skipped_bytes(back.patterns[0]) == _EMPTY_STORED                            # the original: as stored
+
+
+def test_an_unplayed_pattern_written_into_from_another_song_stays_played(tmp_path) -> None:
+    data = _module(songs=[(b'main', [1]), (b'b side', [0, 1])], patterns=[_EMPTY_STORED, _pattern({}, 16)])
+    song = _load(tmp_path, data)
+    song.select_sequence(1)
+    song.set_note(0, 0, 0, 1, 'C-5')
+    song.select_sequence(0)
+    song.add_to_sequence(0)                                             # an edit while the other song is selected
+    song.select_sequence(1)
+    song.clear_pattern(0)
+    assert song.get_effective_row_count(0) == 64
+    song.select_sequence(0)
+    assert song.get_effective_row_count(1) == 64
+
+
 # Songs (sequences) ------------------------------------------------------------------------
 
 def test_songs_are_sequences(tmp_path) -> None:

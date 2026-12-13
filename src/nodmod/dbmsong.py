@@ -56,6 +56,9 @@ The file is a series of IFF chunks (``NAME``, ``INFO``, ``SONG``, ``INST``,
   patterns of 1-4096 rows play, so a loaded one of 1025-4096 rows is played,
   edited and saved with its rows. A pattern of 0 or more than 4096 rows is not
   played: it loads as a blank 64-row placeholder and saves back as stored.
+  Once written into (or resized) it is an ordinary pattern, saved and played
+  even when cleared again; a copy of one (duplicate_pattern, insert_pattern,
+  copy_pattern_from) is an ordinary pattern too.
 - Several instruments can share one stored sample. Each instrument gets its
   own copy of the data; on save, an instrument whose sample data is unchanged
   keeps sharing it, a changed one is stored again (in its old place if no other
@@ -93,7 +96,7 @@ from ._sequences import _MultiSequenceMixin
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
-from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
+from .song import Song, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -652,7 +655,7 @@ class _DBMVolumes(_scaling._Volumes):
         return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
 
 
-class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
+class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """A DigiBooster Pro module (``.dbm``). See the module docstring for the format."""
 
     ROWS = 64
@@ -940,11 +943,19 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             del column[n_rows:]
             column.extend(DBMNote() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
-        pat._dbm_skipped = None        # a resized placeholder is saved (and played), with its rows
+        self._own_pattern(pat)         # a resized placeholder is saved (and played), with its rows
         self._on_mutation()
 
+    @staticmethod
+    def _is_placeholder(pat: Pattern) -> bool:
+        # A stored pattern of 0 or more than 4096 rows (see _skipped_bytes).
+        return getattr(pat, '_dbm_skipped', None) is not None
+
+    def _own_pattern(self, pat: Pattern) -> None:
+        pat._dbm_skipped = None        # an ordinary pattern from now on: saved and played even when blank
+
     def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
-        pat._dbm_skipped = None        # a copied placeholder is saved (and played)
+        super()._check_copied_pattern(pat, src_pattern_idx)   # the copy of a placeholder is saved (and played)
         pat.__dict__.pop('_dbm_index', None)
 
     def clear_pattern(self, sequence_idx: int) -> None:
@@ -960,7 +971,8 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         Such a pattern loads as a blank 64-row placeholder and saves back as
         stored (one cut short by the end of the file: with the size of what is
         left, or as an empty pattern of 0 rows if its header is cut); once
-        written into (or resized) it is an ordinary pattern.
+        written into (or resized) it is an ordinary pattern, even when cleared
+        again, and so is a copy of one.
         """
         raw = getattr(pat, '_dbm_skipped', None)
         if raw is None:
