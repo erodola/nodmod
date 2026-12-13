@@ -67,7 +67,7 @@ def _generated(cls):
 @pytest.mark.parametrize("cls_name", ["MODSong", "XMSong", "S3MSong", "ITSong", "MPTMSong", "STMSong", "STXSong",
                                       "MTMSong", "Composer669Song", "DIGISong", "OKTSong", "SFXSong", "PTMSong",
                                       "FARSong", "STPSong", "ULTSong", "IMFSong", "DBMSong", "MDLSong",
-                                      "AMSSong"])
+                                      "AMSSong", "MEDSong"])
 def test_resaving_a_generated_song_keeps_every_byte(cls_name: str, tmp_path) -> None:
     """Every format: a song written through the API saves, reloads unchanged and saves the same bytes (#176)."""
     import nodmod

@@ -175,6 +175,9 @@ def _detect_from(path: str, src: _module_io.Peek) -> str | None:
     imf_signature = len(data) >= 64 and data[60:64] == b'IM10'
     if imf_signature and _passes(_imf_header_problem(data), src):
         return 'imf'
+    med_signature = data[:3] == b'MMD' and data[3:4] in (b'0', b'1', b'2', b'3', b'C')
+    if med_signature and _med_header_problem(data, src.size) is None:
+        return 'med'
     for name, signature in (('dbm', dbm_signature), ('mdl', mdl_signature), ('ams', ams_signature)):
         if signature and _passes(_start_header_problem(name, data), src):
             return name
@@ -218,6 +221,8 @@ def _detect_from(path: str, src: _module_io.Peek) -> str | None:
         return 'mdl'  # a damaged one
     if ams_signature:
         return 'ams'  # a damaged one
+    if med_signature:
+        return 'med'  # a damaged one
     if lower.endswith('.mod'):
         return 'mod'
     if lower.endswith('.xm'):
@@ -258,7 +263,17 @@ def _detect_from(path: str, src: _module_io.Peek) -> str | None:
         return 'mdl'
     if lower.endswith('.ams'):
         return 'ams'
+    if lower.endswith(('.med', '.mmd0', '.mmd1', '.mmd2', '.mmd3', '.mmdc')):
+        return 'med'
     return None
+
+
+def _med_header_problem(data: bytes, size: int) -> str | None:
+    """What is wrong with an OctaMED header (MMD0-MMD3, or MMDC), its pointers checked against the file's size."""
+    from .medsong import med_header_problem
+    if data[:4] == b'MMDC':
+        data = b'MMD0' + data[4:]           # packed by MMDC: the same header
+    return med_header_problem(data, size)
 
 
 def _sfx_signature(data: bytes) -> bool:
@@ -869,6 +884,51 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
     return ProbeResult(path, 'ams', True, AMSSong.__name__, tuple(song.load_warnings), (), metadata)
 
 
+def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
+    """Probe an OctaMED module: its header, song structure, block headers and song name."""
+    from .medsong import MEDSong, tempo_to_bpm
+    head = src.head
+    problem = _med_header_problem(head, src.size)
+    if problem:
+        return ProbeResult(path, 'med', False, None, (), (f"Not an OctaMED module: {problem}.",), {})
+    variant = head[:4].decode('latin-1')
+    metadata: dict[str, object] = {'version': variant}
+    if variant == 'MMDC':
+        return ProbeResult(path, 'med', False, None, (), (
+            "OctaMED modules packed with MMDC are not supported; nodmod loads MMD0 and MMD1.",), metadata)
+    if variant not in ('MMD0', 'MMD1'):
+        return ProbeResult(path, 'med', False, None, (), (
+            f"{variant} modules (OctaMED Professional 5 and later, OctaMED SoundStudio) are not supported yet; "
+            "nodmod loads MMD0 and MMD1.",), metadata)
+    song_at, blocks_at, exp_at = (struct.unpack_from('>I', head, at)[0] for at in (8, 16, 32))
+    song = src.at(song_at, 788)
+    n_blocks, n_orders = struct.unpack_from('>HH', song, 504)
+    n_slots = song[787]
+    if n_slots > 63 or n_blocks > 0x7FFF or n_orders > 256:
+        return ProbeResult(path, 'med', False, None, (), (
+            f"Damaged OctaMED module: {n_slots} instruments, {n_blocks} blocks, {n_orders} orders.",), metadata)
+    ptrs = src.at(blocks_at, 4 * n_blocks).ljust(4 * n_blocks, b'\x00')
+    tracks = []
+    for at in struct.unpack(f'>{n_blocks}I', ptrs):
+        block = src.at(at, 2) if at else b''
+        if len(block) == 2:
+            tracks.append(block[0] if variant == 'MMD0' else struct.unpack('>H', block)[0])
+    songname = ''
+    warnings: list[str] = []
+    if exp_at:
+        exp = src.at(exp_at, 80).ljust(80, b'\x00')
+        name_at, name_len = struct.unpack_from('>II', exp, 44)
+        if name_at and 0 < name_len <= 0x10000:
+            songname = src.at(name_at, name_len).split(b'\x00', 1)[0].decode('latin-1')
+        if head[51] or struct.unpack_from('>I', exp)[0]:
+            warnings.append(f"The file holds {max(head[51], 1)} more song(s); the first one is loaded.")
+    metadata.update(songname=songname, n_channels=max([t for t in tracks if 0 < t <= 64] or [4]),
+                    n_orders=n_orders, n_patterns=n_blocks, n_instruments=n_slots,
+                    default_speed=min(32, max(1, song[769])),
+                    default_tempo=tempo_to_bpm(struct.unpack_from('>H', song, 764)[0], song[767], song[768]))
+    return ProbeResult(path, 'med', True, MEDSong.__name__, tuple(warnings), (), metadata)
+
+
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     from .mtmsong import mtm_header_problem
     problem = mtm_header_problem(data)
@@ -957,5 +1017,5 @@ _HEAD_PROBES: dict[str | None, Callable[[str, bytes], ProbeResult]] = {
 }
 # Probes that read the headers they need where the module's tables point.
 _SEEKING_PROBES: dict[str | None, Callable[[str, _module_io.Peek], ProbeResult]] = {
-    's3m': _probe_s3m, 'it': _probe_it, 'mptm': _probe_mptm, 'dbm': _probe_dbm,
+    's3m': _probe_s3m, 'it': _probe_it, 'mptm': _probe_mptm, 'dbm': _probe_dbm, 'med': _probe_med,
 }

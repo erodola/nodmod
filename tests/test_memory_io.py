@@ -18,7 +18,7 @@ from .test_save_stability import _generated
 
 FORMATS = ["MODSong", "XMSong", "S3MSong", "ITSong", "MPTMSong", "STMSong", "STXSong", "MTMSong", "Composer669Song",
            "DIGISong", "OKTSong", "SFXSong", "PTMSong", "FARSong", "STPSong", "ULTSong", "IMFSong", "DBMSong",
-           "MDLSong", "AMSSong"]
+           "MDLSong", "AMSSong", "MEDSong"]
 NO_VALIDATE_SAMPLES = {"XMSong", "ITSong", "MPTMSong"}         # their save() takes no validate_samples
 METADATA_FROM_FILENAME = {"MODSong": True, "MTMSong": True, "DIGISong": True,   # True: artist and title
                           "OKTSong": False, "SFXSong": False, "STPSong": False}  # False: the artist only

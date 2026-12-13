@@ -117,8 +117,8 @@ def test_format_named_effect_lookup() -> None:
     with pytest.raises(NotImplementedError):
         format_named_effect('mod', 'reverb', 9)
     with pytest.raises(ValueError):
-        format_named_effect('med', 'vibrato', 0)
-    assert_true(set(EFFECT_CODES) == {'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'mtm', '669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm', 'mdl', 'ams'}, "formats")
+        format_named_effect('xyz', 'vibrato', 0)
+    assert_true(set(EFFECT_CODES) == {'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'mtm', '669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm', 'mdl', 'ams', 'med'}, "formats")
 
 
 def test_speed_and_tempo_getters_follow_the_format() -> None:
