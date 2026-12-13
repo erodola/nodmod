@@ -7,11 +7,11 @@ import array
 import os
 import struct
 import sys
-from typing import BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 
 from . import _wav
 from . import scaling as _scaling
-from .types import Pattern, S3MNote, S3MSample
+from .types import Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
 from .song import ORDER_END_MARKER, Song, _encode_name, _rebuild_order_list
@@ -37,7 +37,7 @@ def _flip_sign(raw: bytes, is_16bit: bool) -> bytes:
     return bytes(flipped)
 
 
-_UNPARSED = object()  # cache-miss marker
+_UNPARSED: Any = object()  # cache-miss marker (it stands in for a cached value)
 
 class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     """Scream Tracker cells, effects and samples: what S3M, STM, STX, 669, PTM and FAR share (internal).
@@ -49,10 +49,10 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     _FORMAT_NAME = 'S3M'   # in error messages
     _MAX_ORDERS = 256       # order-list entries the format stores
     _MAX_SPEED = 255        # Axx
-    _VOLUMES = _scaling._S3MVolumes
+    _VOLUMES: type[_scaling._Volumes] = _scaling._S3MVolumes
     # What a sample header stores: S3M (and STX) samples are 8- or 16-bit, with 28-character
     # names and 32-bit rates; STM and 669 narrow these.
-    _SAMPLE_WIDTHS = (1, 2)
+    _SAMPLE_WIDTHS: tuple[int, ...] = (1, 2)
     _MAX_SAMPLE_NAME = 28
     _MAX_SAMPLE_RATE = 0xFFFFFFFF
     _FIXED_SAMPLE_RATE: int | None = None   # 669: every sample plays at 8363 Hz (WAVs are resampled to it)
@@ -64,7 +64,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         self.n_actual_samples = 0
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
-    _NOTE_SPECIALS = ('off',)
+    _NOTE_SPECIALS: tuple[str, ...] = ('off',)
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
     _FIRST_EFFECT_COMMAND = 1  # A = 1
     _EFFECT_EXAMPLE = 'A06'
@@ -255,8 +255,11 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         """An empty slot that is not an Adlib instrument (which has no waveform)."""
         return len(sample.waveform) == 0 and sample.instrument_type in (0, 1)
 
-    _SAMPLE_CLASS = S3MSample
-    _NOTE_CLASS = S3MNote
+    _SAMPLE_CLASS: Callable[[], S3MSample] = S3MSample
+    _NOTE_CLASS: type[Note] = S3MNote
+
+    if TYPE_CHECKING:
+        def get_sample(self, sample_idx: int) -> S3MSample: ...   # for type checkers only: S3M's samples
 
     @property
     def _bank_size(self) -> int:
@@ -388,7 +391,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         rate = smp.c2spd if smp.c2spd > 0 else 8363   # a rate of 0 plays at 8363 Hz
         _wav.write_wav(fname, _wav.WavAudio(list(pcm), width, 1, rate))
 
-    _SAMPLE_TUNING_FIELDS = ('c2spd',)
+    _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ('c2spd',)
 
     def _check_sample_name(self, name: str) -> None:
         if not isinstance(name, str):
@@ -561,7 +564,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"
 
     @staticmethod
-    def _decode_text(raw: bytes) -> str:
+    def _decode_text(raw: bytes | bytearray) -> str:
         """Decode an S3M fixed-width text field."""
         return raw.split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
 
@@ -928,7 +931,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         new_song._rebuild_channel_mappings()
         return new_song
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a standard PCM S3M file.
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
@@ -1054,7 +1057,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         if verbose:
             print('done.')
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load an S3M file, preserving S3M-specific metadata where possible.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -1380,7 +1383,8 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
             self._decode_pattern_data(cells, memoryview(data)[pat_offset + 2:])  # no copy
             self.patterns.append(Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, cells))
 
-    def _decode_pattern_data(self, cells: dict[int, dict[int, S3MNote]], packed_data: bytes) -> None:
+    def _decode_pattern_data(self, cells: dict[int, dict[int, S3MNote]],
+                             packed_data: bytes | memoryview) -> None:
         """Decode one packed S3M pattern block into ``cells`` (channel -> row -> note)."""
         row = 0
         pos = 0

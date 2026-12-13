@@ -29,7 +29,10 @@ song that never jumps back ends there.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable, Iterator, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Sequence
+
+if TYPE_CHECKING:
+    from .types import Pattern
 
 # Order-list entry that is skipped (Scream/Impulse Tracker's "+++").
 ORDER_SKIP = -1
@@ -105,20 +108,20 @@ class TimingSetup:
 
     family: str
     orders: Sequence[int]
-    patterns: Sequence[object | None]
-    commands: Callable[[object, int], Iterable[tuple[int, str, int]]]
+    patterns: Sequence[Pattern | None]
+    commands: Callable[[Pattern, int], list[tuple[int, str, int]]]
     speed: int
-    tempo: int
+    tempo: float
     restart: int = 0
     vblank: bool = False
-    tick_duration: Callable[[int], float] | None = None
+    tick_duration: Callable[[float], float] | None = None
     tempo_slide_per_tick: bool = True
     hex_break: bool = False
     reset_loops_on_jump: bool = False
     loop_skips_delayed_row: bool = False
     max_tempo: int | None = None
     loop_rules: tuple[bool, bool, bool, bool] | None = None
-    row_seconds: Callable[[int, int, int, list], float] | None = None
+    row_seconds: Callable[[Pattern, int, int, list], float] | None = None
     tempo_command: Callable[[int], tuple[str, int]] | None = None
 
 
@@ -133,11 +136,11 @@ class PlayedRow(NamedTuple):
     start: float        # seconds
     end: float          # seconds
     speed: int          # ticks per row at the start of the row
-    tempo: int          # tempo on the row's first tick
+    tempo: float        # tempo on the row's first tick (fractional in some formats)
     jumped: bool        # reached by a jump, break or loop rather than by moving on one row
 
 
-def tick_seconds(tempo: int) -> float:
+def tick_seconds(tempo: float) -> float:
     """Duration of one tick at ``tempo`` BPM, in seconds."""
     return _TICK_SECONDS_AT_TEMPO_1 / tempo
 
@@ -231,7 +234,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
     loop_start = [0] * n_ch
     loop_count = [0] * n_ch
     loops_key: tuple = ()          # the running pattern loops, part of a row's state (() if none)
-    seconds_at: dict[int, float] = {}   # tick_duration per tempo, for rows with one tempo
+    seconds_at: dict[float, float] = {}   # tick_duration per tempo, for rows with one tempo
     next_pattern_start_row = 0     # FT2 E60 quirk (XM)
     visited: set[tuple] = set()
     elapsed = 0.0
@@ -270,6 +273,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
             order_idx += 1
         pat_idx = orders[order_idx]
         pat = patterns[pat_idx]
+        assert pat is not None               # playable() checked it
         n_rows = pat.n_rows
         if row >= n_rows:
             row = 0
@@ -299,7 +303,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         # First pass: speed and delays decide how many ticks the row lasts.
         row_delay = None          # extra repeats of the row
         fine_delay = 0            # extra ticks per repeat
-        resolved = []
+        resolved: list[tuple[int, str, Any]] = []   # (channel, letter, param): STM's tempos are floats
         for channel, letter, param in commands:
             if mod_like:
                 if letter == 'F':
@@ -337,7 +341,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         jump_order = None
         break_row = None
         loop_target = None
-        tempo_cmds: list[tuple[str, int]] = []
+        tempo_cmds: list[tuple[str, float]] = []   # ('set', bpm) and ('slide', param)
         for channel, letter, param in resolved:
             if letter == 'B':
                 next_pattern_start_row = 0
@@ -416,9 +420,9 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         do_jump, do_break, do_loop = jump_order is not None, break_row is not None, loop_target is not None
         break_to_row = False
         if (do_jump or do_break) and (not do_loop or family == 'xm' or (jump_during_loop and do_jump)):
-            if not do_jump:
+            if jump_order is None:               # not do_jump
                 jump_order = order_idx + 1
-            if not do_break:
+            if break_row is None:                # not do_break
                 break_row = 0
             if jump_order >= len(orders):
                 jump_order = restart
@@ -427,7 +431,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                 loops_key = ()
             next_order, next_row = jump_order, break_row
             break_to_row = True
-        elif do_loop:
+        elif loop_target is not None:            # do_loop
             next_order, next_row = order_idx, loop_target
             if row_delay is not None and (mod_like or setup.loop_skips_delayed_row):
                 next_row += 1                    # FT2/ProTracker skip the loop's first row after a row delay
@@ -472,15 +476,15 @@ def _pattern_loop(family: str, channel: int, row: int, x: int,
     return loop_start[slot]
 
 
-def _row_tempos(tempo: int, n_ticks: int, ticks_per_repeat: int, tempo_cmds: list[tuple[str, int]],
-                min_tempo: int, max_tempo: int, per_tick: bool) -> list[int]:
+def _row_tempos(tempo: float, n_ticks: int, ticks_per_repeat: int, tempo_cmds: list[tuple[str, float]],
+                min_tempo: float, max_tempo: float, per_tick: bool) -> list[float]:
     """Return the tempo in effect on each tick of a row.
 
     ``tempo_cmds`` holds ``('set', bpm)`` and ``('slide', param)`` in channel
     order. Sets act on the first tick of every repeat (row delay), slides
     (``T0x`` down, ``T1x`` up) on every other tick.
     """
-    def slide(t: int, param: int) -> int:
+    def slide(t: float, param: int) -> float:
         delta = param & 0x0F
         t = t + delta if param & 0xF0 == 0x10 else t - delta
         return min(max_tempo, max(min_tempo, t))
@@ -494,7 +498,7 @@ def _row_tempos(tempo: int, n_ticks: int, ticks_per_repeat: int, tempo_cmds: lis
                 tempo = min(max_tempo, value)
             else:
                 for _ in range(slide_ticks):
-                    tempo = slide(tempo, value)
+                    tempo = slide(tempo, int(value))   # slide parameters are ints
         return [tempo] * n_ticks
 
     tempos = []
@@ -504,6 +508,6 @@ def _row_tempos(tempo: int, n_ticks: int, ticks_per_repeat: int, tempo_cmds: lis
             if kind == 'set' and first:
                 tempo = min(max_tempo, value)
             elif kind == 'slide' and not first:
-                tempo = slide(tempo, value)
+                tempo = slide(tempo, int(value))   # slide parameters are ints
         tempos.append(tempo)
     return tempos

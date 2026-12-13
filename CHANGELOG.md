@@ -6,6 +6,17 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - In-memory module I/O, in every format (#184). `load_song`, every format's `load()`, `probe_file` and `detect_format` take a readable binary file object (`io.BytesIO`, an open file, a `zipfile` member, an HTTP body) besides a path, read from its current position; `probe_file` and `detect_format` put a seekable one back where it was, and streams that cannot seek are never asked to. Every format's `save()` takes a writable binary file object, written at its current position and left open; `save_ascii()` stays path-only. These calls take a keyword-only `filename` naming a file object, for the formats told apart by file name only (untagged 15-sample Soundtracker MODs), for `metadata_from_filename` and in messages; by default a file object's `name` is used, and a nameless stream leaves `metadata_from_filename` metadata as loaded. New functions for bytes, since a `bytes` argument stays a path: `load_song_from_bytes(data, *, filename="", verbose=False)`, `probe_bytes(data, *, filename="")` and `detect_format_from_bytes(data, *, filename="")`, plus `Song.to_bytes(**kwargs)`, which returns the bytes `save()` writes (keyword arguments go to `save()`). `ProbeResult.path` is a file object's or bytes' name, or `''`.
+- The package ships a `py.typed` marker (PEP 561), so type checkers read nodmod's annotations (#185). mypy checks the package with the configuration in `pyproject.toml` (mypy 2.4.1: `mypy src/nodmod` reports no errors), and `tests/typing_smoke.py` checks the public API as an installed package's users see it.
+- Package metadata: project URLs (homepage, repository, issues, changelog), keywords, and the `Typing :: Typed`, `Topic`, `Intended Audience` and `Operating System` classifiers (#185).
+
+### Changed
+- `requires-python` is `>=3.10`, with no upper bound (it was `<3.15`) (#185).
+- The license is declared the PEP 639 way (`license = "MIT"`, `license-files = ["LICENSE"]`); building needs setuptools 77 or later (#185).
+- Annotations, for type checkers (#185): path arguments are `str | os.PathLike[str] | BinaryIO`; `load_song` and `load_song_from_bytes` return `Song`; `iter_cells`, `iter_rows`, `iter_effects`, `iter_samples`, `iter_playback_rows` and `Song.decode_effect` have return types; tempos are `float` where formats store fractional ones (`SongView.default_tempo`, `PlaybackRowView.tempo`, `TimingSetup.tempo`); `CellView.sequence_idx` is `int | None` (None for the played rows `iter_rows(reachable_only=True)` gives past the end marker); `MPTMSong.copy()` returns `MPTMSong`; `MODSong.get_sample_from_note` and its siblings take `bytes` as well as `bytearray`. Behaviour is unchanged.
+
+### Fixed
+- MPTM `save()` / `to_bytes()` checks what the file cannot store again (#185): more than 3999 samples or 255 instruments, a tempo mode other than `'classic'`, `'alternative'` or `'modern'`, and a sequence speed outside 1-255 or tempo outside 32-1000 raise `ValueError`. Since 1.1.9 these were saved anyway, speeds and tempos clamped, and an unknown tempo mode failed with `tuple.index(x): x not in tuple`.
+- `ITSong.set_sample_for_note` and `set_sample_map_range` raise `TypeError` for a note that is neither text nor an int (a bool, a float, None); it raised `AttributeError` (#185).
 
 ## [1.2.0] - 2026-12-13
 

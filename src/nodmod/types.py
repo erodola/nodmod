@@ -9,6 +9,7 @@ This module contains all the data classes used across different tracker formats:
 """
 
 import array
+from typing import TYPE_CHECKING, Mapping
 
 __all__ = [
     'Pattern', 'Sample', 'XMSample', 'S3MSample', 'ITSample', 'EnvelopePoint', 'Instrument',
@@ -265,13 +266,16 @@ class Pattern:
         # use it as data[channel][row]
         self._data = [[self._note_class() for _ in range(n_rows)] for _ in range(n_channels)]
 
+    if TYPE_CHECKING:
+        _cells: Mapping[int, Mapping[int, Note]]   # for type checkers only: see below
+
     # A loaded pattern can keep only its stored cells, ``_cells = {channel: {row: note}}``
     # (rows in increasing order), and build the grid of ``data`` when it is first used.
     # Scans (song lengths, used samples) read the stored cells and never build it.
 
     @classmethod
     def _from_cells(cls, n_rows: int, n_channels: int, note_class: type,
-                    cells: dict[int, dict[int, Note]]) -> 'Pattern':
+                    cells: Mapping[int, Mapping[int, Note]]) -> 'Pattern':
         """A pattern holding ``cells`` (channel -> row -> note, rows in increasing order); other cells are empty."""
         pat = cls.__new__(cls)
         pat.n_rows = n_rows
@@ -312,7 +316,7 @@ class Pattern:
                         column[row] = note
         self._data = grid
 
-    def _stored_cells(self) -> dict[int, dict[int, Note]] | None:
+    def _stored_cells(self) -> Mapping[int, Mapping[int, Note]] | None:
         """``{channel: {row: note}}`` while the grid is not built (rows in increasing order), else None."""
         return self.__dict__.get('_cells')
 
@@ -431,9 +435,10 @@ class Sample:
         from .pcm import pcm_to_numpy
         data = self.waveform
         if right:
-            data = getattr(self, 'waveform_right', None)
-            if data is None:
+            right_data = getattr(self, 'waveform_right', None)
+            if right_data is None:
                 raise ValueError("This sample is mono; it has no right channel.")
+            data = right_data
         return pcm_to_numpy(data, normalized=normalized, dtype=dtype)
 
     def _frame_count(self) -> int:

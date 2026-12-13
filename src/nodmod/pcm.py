@@ -137,11 +137,12 @@ def floats_to_pcm(values: Iterable[float], sample_width: int) -> array.array:
     :raises ValueError: A value is not a finite number.
     """
     typecode = _check_width(sample_width)
-    if _ndarray(values) is not None and values.dtype.kind == 'f':
-        return _numpy_to_pcm(values, sample_width)
+    ndarray = _ndarray(values)
+    if ndarray is not None and ndarray.dtype.kind == 'f':
+        return _numpy_to_pcm(ndarray, sample_width)
     scale = _SCALE[typecode]
     lo, hi = -scale, scale - 1
-    out = []
+    out: list[int] = []
     for value in values:
         if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
             raise ValueError(f"Invalid sample value {value!r} (expected a finite number in [-1.0, 1.0]).")

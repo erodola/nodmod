@@ -260,7 +260,7 @@ def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
         return info.x >= 1
     if info.name == 'speed' and info.value == 0 and _check_format(fmt) == 'ult':
         return True                                      # UltraTracker F00: speed 6 and tempo 125
-    return info.name == 'speed' and info.value >= 1
+    return info.name == 'speed' and info.value is not None and info.value >= 1
 
 
 def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
@@ -274,13 +274,13 @@ def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
     """
     info = decode_effect(effect, fmt)
     if _check_format(fmt) == 'stm':
-        return info.name == 'speed' and info.value >= 1
+        return info.name == 'speed' and info.value is not None and info.value >= 1
     if info.name == 'speed' and info.value == 0 and _check_format(fmt) == 'ult':
         return True
     if info.name == 'cia_tempo':                         # STP Fxyz: a CIA timer value (F000 does nothing)
         return info.value != 0
     lowest = 1 if _check_format(fmt) == 'mdl' else 0x20
-    return info.name == 'tempo' and info.value >= lowest  # 669 and Oktalyzer have no tempo command
+    return info.name == 'tempo' and info.value is not None and info.value >= lowest  # 669 and Oktalyzer have no tempo command
 
 
 # ---------------------------------------------------------------------------

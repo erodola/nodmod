@@ -8,7 +8,7 @@ import os
 import struct
 import sys
 import warnings
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from . import _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
@@ -160,7 +160,7 @@ def _decompress_it_channel(
         n_bits = len(block) * 8
         p = 0
         mem1 = mem2 = 0
-        values = []
+        values: list[int] = []
         append = values.append
         produced = 0
         # Per-width constants, recomputed only when the width changes.
@@ -224,7 +224,7 @@ def _decompress_it_channel(
     return out, pos
 
 
-_UNPARSED = object()  # cache-miss marker
+_UNPARSED: Any = object()  # cache-miss marker (it stands in for a cached value)
 _NOTE_STOPS = frozenset({'off', 'cut', 'fade'})
 # Note text -> IT note number (C-0 = 0), as ITSong.note_index gives it for well-formed notes.
 _NOTE_INDEX = {f"{name}{octave}": index * 1 + 12 * octave
@@ -273,7 +273,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     MAX_CHANNELS = 64
 
     # What the file layout stores (MPTMSong extends them).
-    _VOLUME_COLUMN = _VOLUME_COLUMN
+    _VOLUME_COLUMN: tuple[tuple[str, int, int, int], ...] = _VOLUME_COLUMN
     _CHANNEL_OF_BYTE = tuple((value - 1) & 63 for value in range(256))  # pattern channel byte -> channel
     GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'S6', 'V', 'W'})  # see Song.GLOBAL_EFFECTS
 
@@ -691,6 +691,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             value = 100
         else:
             self._check_range("channel panning", panning, 0, 64)
+            assert isinstance(panning, int)        # _check_range checked it
             value = panning
         self.channel_panning[channel] = (self.channel_panning[channel] & 0x80) | value
 
@@ -912,7 +913,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.samples[sample_idx - 1] = ITSample()
         self._on_mutation()
 
-    _SAMPLE_TUNING_FIELDS = ('c5speed',)
+    _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ('c5speed',)
 
     def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False, right: bool = False):
         """Return a sample's data (8- or 16-bit); ``right=True``: a stereo sample's right channel.
@@ -1232,6 +1233,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             if not 0 <= note < 120:
                 raise ValueError(f"Invalid IT note number {note} (expected 0-119).")
             return note
+        if not isinstance(note, str):
+            raise TypeError(f"A note must be a string such as 'C-5' (got {note!r}).")
         return ITSong.note_index(note)
 
     def set_sample_for_note(self, instrument_idx: int, note: str | int, sample_idx: int,
@@ -1344,7 +1347,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False):
         """Save the song as an IT file.
 
         Samples are written uncompressed (signed PCM). The order list is
@@ -1417,7 +1420,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         for row in range(pat.n_rows):
             for channel in range(pat.n_channels):
                 note = pat.data[channel][row]
-                fields = [None, None, None, None]  # note, instrument, volume column, effect
+                fields: list[tuple[int, ...] | None] = [None, None, None, None]  # note, instrument, volume column, effect
                 try:
                     if note.period != '':
                         fields[0] = (self._encode_note(note.period),)
@@ -1796,7 +1799,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # loading
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load an IT file.
 
         ``fname`` is a path or a readable binary file object, read from its current position to

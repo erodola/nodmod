@@ -39,7 +39,7 @@ def check_factor(factor: Any, what: str, allow_zero: bool) -> float:
     return value
 
 
-def scaled(value: int, factor: float) -> int:
+def scaled(value: float, factor: float) -> int:
     """``value * factor`` rounded to the nearest integer (halves up)."""
     return math.floor(value * factor + 0.5)
 
@@ -129,7 +129,7 @@ def scale_tempo(song, factor: float) -> list[str]:
     song._check_tempo_scalable()
     notes: list[str] = []
     before = song.get_song_duration()
-    edits: list[tuple[Any, str]] = []
+    edits: list[tuple[Any, str, str]] = []   # (note, effect column, new effect)
     errors: list[str] = []
     columns = song._EFFECT_COLUMNS
     lowest = song._MIN_TEMPO_COMMAND
@@ -369,7 +369,7 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
     capped = 0
     ambiguous: list[tuple[int, int, int]] = []
     no_room: list[tuple[int, int, int]] = []
-    edits: list[Callable[[], None]] = []
+    edits: list[Callable[..., None]] = []   # each called with no arguments
 
     def scale_value(value: int, top: int = vol.MAX) -> int:
         nonlocal capped

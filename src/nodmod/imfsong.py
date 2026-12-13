@@ -34,7 +34,7 @@ import functools
 import os
 import struct
 import sys
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -835,7 +835,8 @@ class IMFSong(InstrumentMemoryMixin, Song):
                 effects[idx] = current
             elif effects[idx] == '':
                 effects[idx] = self._preserved_effect(current)
-        self._get_sequence_pattern(sequence_idx).data[channel][row] = IMFNote(instrument_idx, period, *effects)
+        self._get_sequence_pattern(sequence_idx).data[channel][row] = IMFNote(
+            instrument_idx, period, *cast('list[str]', effects))   # each one set above
         self._on_mutation()
 
     def set_note_rc(self, sequence_idx: int, row: int, channel: int, instrument_idx: int, period: str,
@@ -1023,7 +1024,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
         top = self._ENVELOPE_TOP[kind]
-        nodes = []
+        nodes: list[tuple[int, int]] = []
         for point in points:
             tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
             self._check_range("envelope tick", tick, 0, 0xFFFF)
@@ -1398,7 +1399,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load an Imago Orpheus module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -1592,9 +1593,10 @@ class IMFSong(InstrumentMemoryMixin, Song):
             return skipped
         stored = getattr(pat, '_imf_raw', None)
         n_channels = self.n_channels
+        data = cast('list[list[IMFNote]]', pat.data)   # IMF cells
         cells = {}
         for ch in range(pat.n_channels):
-            rows = {row: key for row, cell in enumerate(pat.data[ch]) if (key := self._cell_key(cell)) != _EMPTY_CELL}
+            rows = {row: key for row, cell in enumerate(data[ch]) if (key := self._cell_key(cell)) != _EMPTY_CELL}
             if rows:
                 cells[ch] = rows
         if stored is not None and stored[1:] == (n_channels, pat.n_rows, cells):
@@ -1603,7 +1605,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
         out = bytearray()
         for row in range(pat.n_rows):
             for ch in range(pat.n_channels):
-                cell = pat.data[ch][row]
+                cell = data[ch][row]
                 key = self._cell_key(cell)
                 if key == _EMPTY_CELL:
                     continue
@@ -1707,7 +1709,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
         header[32], header[33], header[48] = smp.volume, smp.panning, flags
         return bytes(header) + body
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an Imago Orpheus module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

@@ -12,7 +12,7 @@ import copy
 import os
 import struct
 import warnings
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from . import _wav
 from .playback import TimingSetup, simulate
 from .probe import mod_tag_channels
@@ -22,7 +22,7 @@ from .scaling import scaled as _scaling_scaled
 __all__ = ['MODSong']
 
 
-_UNPARSED = object()  # cache-miss marker
+_UNPARSED: Any = object()  # cache-miss marker (it stands in for a cached value)
 
 _PAL_CLOCK = 7093789.2  # Hz, classic Amiga PAL clock used by ProTracker-style MOD timing and period math.
 _NTSC_SR = 8287  # Hz, reference C-5 playback rate from the standard MOD period table.
@@ -299,7 +299,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
         return sample_idx, self.samples[sample_idx - 1]
     
-    def _get_effective_sample_rate(self, smp: Sample, period: str = "C-5") -> int:
+    def _get_effective_sample_rate(self, smp: Sample, period: str | None = "C-5") -> int:
         """
         Return the effective playback sample rate of a MOD sample.
 
@@ -438,7 +438,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
         return duration
 
-    def save_sample(self, sample_idx: int, fname: str, period: str | None = "C-5", force_sample_rate: int = None):
+    def save_sample(self, sample_idx: int, fname: str, period: str | None = "C-5",
+                    force_sample_rate: int | None = None):
         """
         Save one MOD sample as a WAV file.
 
@@ -767,7 +768,7 @@ class MODSong(_ProTrackerSong):
             return
         self._restart_position_raw = position
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
              filename: str = ""):
         """
         Loads a song from a standard MOD file.
@@ -791,7 +792,7 @@ class MODSong(_ProTrackerSong):
             if len(data) < 1084 and not _stk.looks_like_soundtracker(data):
                 raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
 
-            def _decode_header_bytes(raw: bytes) -> str:
+            def _decode_header_bytes(raw: bytes | bytearray) -> str:
                 # 8-bit text, as trackers read it; save() writes it back byte for byte.
                 return bytes(raw).decode('latin-1')
 
@@ -951,7 +952,7 @@ class MODSong(_ProTrackerSong):
             note.effect = f"{e_type:X}{e_param:02X}"
         return note
 
-    def _load_soundtracker(self, data: bytes) -> None:
+    def _load_soundtracker(self, data: bytes | bytearray) -> None:
         """Read a 15-sample Soundtracker module (see ``nodmod.soundtracker``)."""
         total = sum(2 * _stk.sample_header(data, i)[1] for i in range(15))
         n_patterns = _stk.pattern_count(data, total)
@@ -1038,12 +1039,14 @@ class MODSong(_ProTrackerSong):
         self.__dict__.update(converted.__dict__)
 
     def _convert_soundtracker(self) -> None:
+        version = self._stk_version
+        assert version is not None   # convert_soundtracker() checked it
         tempo = self.soundtracker_tempo
         for pat in self.patterns:
             for column in pat.data:
                 for note in column:
                     if note.effect:
-                        effect = _stk.played_effect(note.effect, self._stk_version, self._stk_auto_slides)
+                        effect = _stk.played_effect(note.effect, version, self._stk_auto_slides)
                         note.effect = '' if effect in ('F00',) else effect
         for smp in self.samples:
             smp.finetune = 0  # Soundtracker has no finetune: the byte does not play
@@ -1059,7 +1062,7 @@ class MODSong(_ProTrackerSong):
         if tempo is not None and round(tempo) != 125:
             self._set_first_row_f(max(32, min(255, round(tempo))), 32, 255, "tempo")
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """
         Saves the song as a standard MOD file.
 
@@ -1308,7 +1311,9 @@ class MODSong(_ProTrackerSong):
                     out.append((channel, *parsed))
             return out
 
-        tempo = self.soundtracker_tempo if stk is not None else 125
+        tempo = self.soundtracker_tempo   # None unless a 15-sample module (stk)
+        if tempo is None:
+            tempo = 125
         return TimingSetup(family='mod', orders=list(self.pattern_seq), patterns=self.patterns,
                            commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=tempo, restart=restart, vblank=vblank)
 
@@ -1401,7 +1406,7 @@ class MODSong(_ProTrackerSong):
         return f"{self.n_channels}CHN" if self.n_channels < 10 else f"{self.n_channels}CH"
 
     @staticmethod
-    def get_sample_from_note(note: bytearray) -> int:
+    def get_sample_from_note(note: bytes | bytearray) -> int:
         """
         Returns the sample number from a 4-byte note.
 
@@ -1413,7 +1418,7 @@ class MODSong(_ProTrackerSong):
         return (note[0] & 0x10) | (note[2] >> 4)
 
     @staticmethod
-    def get_effect_from_note(note: bytearray) -> tuple[int, int]:
+    def get_effect_from_note(note: bytes | bytearray) -> tuple[int, int]:
         """
         Returns the effect type and parameter from a note.
         Effects follow a hex format, e.g. E60 means (15,96) in decimal.
@@ -1424,7 +1429,7 @@ class MODSong(_ProTrackerSong):
         return note[2] & 0x0F, note[3]
 
     @staticmethod
-    def get_period_from_note(note: bytearray) -> str:
+    def get_period_from_note(note: bytes | bytearray) -> str:
         """
         Returns the note period (pitch) from a 4-byte note.
 

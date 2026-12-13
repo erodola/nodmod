@@ -37,7 +37,7 @@ import numbers
 import os
 import struct
 import sys
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -615,7 +615,8 @@ class ULTSong(_ScreamTrackerSong):
                 effects[idx] = current
             elif effects[idx] == '':
                 effects[idx] = self._preserved_effect(current)
-        self._get_sequence_pattern(sequence_idx).data[channel][row] = ULTNote(instrument_idx, period, *effects)
+        self._get_sequence_pattern(sequence_idx).data[channel][row] = ULTNote(
+            instrument_idx, period, *cast('list[str]', effects))   # each one set above
         self._on_mutation()
 
     def set_note_rc(self, sequence_idx: int, row: int, channel: int, instrument_idx: int, period: str,
@@ -987,7 +988,7 @@ class ULTSong(_ScreamTrackerSong):
         columns, starts = [], []
         stored = getattr(pat, '_ult_tracks', None) or []
         for ch in range(pat.n_channels):
-            column = pat.data[ch]
+            column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
             keys = [self._cell_key(cell) for cell in column]
             track = stored[ch] if ch < len(stored) else None
             if track is not None and track[1] == {row: key for row, key in enumerate(keys) if key != _EMPTY_CELL}:
@@ -1011,7 +1012,7 @@ class ULTSong(_ScreamTrackerSong):
             lines.pop()
         return '\n'.join(lines)
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load an UltraTracker module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -1169,7 +1170,7 @@ class ULTSong(_ScreamTrackerSong):
 
     def _encode_track(self, pat: Pattern, p_idx: int, ch: int) -> bytes:
         stored = pat._ult_tracks[ch] if getattr(pat, '_ult_tracks', None) and ch < len(pat._ult_tracks) else None
-        column = pat.data[ch]
+        column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
         current = {row: key for row in range(64) if (key := self._cell_key(column[row])) != _EMPTY_CELL}
         if stored is not None and stored[1] == current:
             return stored[0]   # unchanged: the stored bytes, runs and ignored values included
@@ -1240,7 +1241,7 @@ class ULTSong(_ScreamTrackerSong):
             struct.pack_into('<h', header, 62, finetune)
         return bytes(header), body
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an UltraTracker module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

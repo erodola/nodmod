@@ -9,11 +9,15 @@ since ``bytes`` is also a valid path.
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING, BinaryIO
+
+if TYPE_CHECKING:
+    from typing_extensions import TypeIs
 
 __all__: list[str] = []
 
 
-def is_reader(source) -> bool:
+def is_reader(source: object) -> TypeIs[BinaryIO]:
     """Whether ``source`` is a readable binary file object rather than a path."""
     return hasattr(source, 'read')
 

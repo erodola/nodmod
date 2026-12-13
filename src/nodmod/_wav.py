@@ -45,7 +45,8 @@ def _pydub_chunks(data: bytes) -> tuple[bytes, bytes] | None:
     It scans at most 10 chunks from byte 12, without pad bytes, stops at the
     data chunk and takes the first fmt chunk; it does not check the RIFF header.
     """
-    pos, chunks = 12, []
+    pos = 12
+    chunks: list[tuple[bytes, int, int]] = []   # (id, data start, size)
     while pos + 8 <= len(data) and len(chunks) < 10:
         chunk_id = data[pos:pos + 4]
         size = struct.unpack_from('<I', data, pos + 4)[0]
@@ -112,6 +113,8 @@ def read_wav(fname) -> WavAudio:
     """
     data = _read_bytes(fname)
     found = None if data[:4] == b'RF64' else _pydub_chunks(data)   # pydub read RF64 audio to the end
+    fmt: bytes | None
+    audio: bytes | None
     if found is not None:
         fmt, audio = found
     else:
@@ -213,7 +216,7 @@ def resample(audio: WavAudio, rate: int) -> WavAudio:
     g = gcd(audio.rate, rate)
     inrate, outrate = audio.rate // g, rate // g
     up = 32 - 8 * audio.width          # samples are interpolated as 32-bit values
-    out = []
+    out: list[int] = []
     append = out.append
     d = -outrate
     prev = cur = 0

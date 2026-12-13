@@ -27,7 +27,7 @@ import copy
 import os
 import struct
 import sys
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -526,7 +526,7 @@ class FARSong(_ScreamTrackerSong):
 
     # Loading -------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load a Farandole Composer module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -705,7 +705,7 @@ class FARSong(_ScreamTrackerSong):
             raw = None     # resized: the rows are written anew
         for row in range(n_rows):
             for ch in range(16):
-                cell = pat.data[ch][row]
+                cell = cast(S3MNote, pat.data[ch][row])   # a FAR cell
                 if raw is not None:
                     at = 2 + (row * 16 + ch) * 4
                     old = raw[at:at + 4]
@@ -753,7 +753,7 @@ class FARSong(_ScreamTrackerSong):
         header[47] = (header[47] & ~0x08) | (0x08 if looped else 0)
         return bytes(header) + body
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a FAR module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

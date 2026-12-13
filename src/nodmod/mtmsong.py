@@ -31,7 +31,7 @@ import functools
 import os
 import struct
 import sys
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong
@@ -178,7 +178,7 @@ class MTMSong(_ProTrackerSong):
 
     # Notes ---------------------------------------------------------------------
 
-    def _canonical_note(self, period: str) -> str:
+    def _canonical_note(self, period: object) -> str:
         note = super()._canonical_note(period)
         if note and not _FIRST_NOTE <= _note_index(note) <= _LAST_NOTE:
             raise ValueError(f"Invalid MTM note {period!r}: expected a note from C#3 to D#8, or '' for none.")
@@ -385,7 +385,7 @@ class MTMSong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
              filename: str = ""):
         """Load a MultiTracker module.
 
@@ -588,7 +588,7 @@ class MTMSong(_ProTrackerSong):
         width = 2 if wide else 1
         frames = length // width
         loop = getattr(smp, '_mtm_loop', None)
-        stored = getattr(smp, '_mtm_length', None)
+        stored: Any = getattr(smp, '_mtm_length', None)   # the length as loaded
         unchanged = (stored is not None and (stored & ~1 if wide else stored) == length
                      and bool(getattr(smp, '_mtm_attribute', 0) & 0x01) == wide)
         if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and unchanged:
@@ -605,7 +605,7 @@ class MTMSong(_ProTrackerSong):
         return (_encode_name(smp.name, 22)
                 + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, max(0, min(64, smp.volume)), attribute))
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a MultiTracker module.
 
         Each distinct track is stored once. Samples of 2 bytes or less are saved

@@ -17,7 +17,7 @@ import dataclasses
 import os
 import struct
 import warnings
-from typing import BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 from dataclasses import dataclass, field
 
 from . import _ssb
@@ -77,7 +77,8 @@ def _version(text: str) -> int:
 def _timing_behaviours(stored: bytes | None, saved_with: int) -> set[int]:
     """The timing flags OpenMPT plays a file with: the stored ones, upgraded by the version that saved it."""
     bits = set()
-    for i in range(min(len(stored or b''), _N_BEHAVIOURS // 8 + 1) * 8):
+    stored = stored or b''               # none stored: no flags
+    for i in range(min(len(stored), _N_BEHAVIOURS // 8 + 1) * 8):
         if i < _N_BEHAVIOURS and stored[i >> 3] >> (i & 7) & 1:
             bits.add(i)
     if not saved_with:
@@ -135,7 +136,7 @@ def _stable_swing(factors: list[int]) -> list[int]:
     return factors
 
 
-def _fitted_swing(factors: list[int], rows_per_beat: int) -> list[int]:
+def _fitted_swing(factors: list[int] | None, rows_per_beat: int) -> list[int]:
     """Swing as OpenMPT loads and plays it: one factor per row of a beat (missing ones are 1, extra ones
     dropped), normalized again to average 1."""
     if not factors:
@@ -242,6 +243,9 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     _FORMAT_NAME = 'MPTM'
     # Mixing rate to time songs in whole samples, as OpenMPT renders them (None: exact durations).
     _MIX_RATE: int | None = None
+
+    if TYPE_CHECKING:
+        def copy(self) -> MPTMSong: ...   # for type checkers only: ITSong.copy() returns the song's own class
 
     def __init__(self):
         """Create an empty MPTM song (sample mode, 16 channels, one 64-row pattern, classic tempo mode)."""
@@ -582,7 +586,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     # ------------------------------------------------------------------
     # loading
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load an MPTM file.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -641,13 +645,14 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
 
         # Tempo (header, then the int and fraction entries), speed and restart: the legacy defaults of every sequence.
         tempo_raw = max(31, data[0x33]) * _TEMPO_FRACTION
-        if number(_TEMPO) is not None:
-            tempo_raw = number(_TEMPO) * _TEMPO_FRACTION + tempo_raw % _TEMPO_FRACTION
-        if number(_TEMPO_FRACT) is not None:
-            tempo_raw = tempo_raw - tempo_raw % _TEMPO_FRACTION + number(_TEMPO_FRACT)
+        tempo, tempo_fract = number(_TEMPO), number(_TEMPO_FRACT)
+        if tempo is not None:
+            tempo_raw = tempo * _TEMPO_FRACTION + tempo_raw % _TEMPO_FRACTION
+        if tempo_fract is not None:
+            tempo_raw = tempo_raw - tempo_raw % _TEMPO_FRACTION + tempo_fract
         if self._stpm:
             tempo_raw = min(max(tempo_raw, 32 * _TEMPO_FRACTION), self.MAX_TEMPO * _TEMPO_FRACTION)
-        legacy = dict(initial_tempo=_tempo_value(tempo_raw), initial_speed=data[0x32] or 6,
+        legacy: dict[str, Any] = dict(initial_tempo=_tempo_value(tempo_raw), initial_speed=data[0x32] or 6,
                       restart_position=number(_RESTART) or 0)
         mode = number(_TEMPO_MODE) or 0
         self.tempo_mode = _TEMPO_MODES[mode] if mode < len(_TEMPO_MODES) else 'classic'
@@ -667,8 +672,9 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
 
         # Channels: OpenMPT's count, and the settings of channels 65 and up.
         n_channels = self._n_channels
-        if number(_CHANNELS) is not None:
-            n_channels = min(max(n_channels, number(_CHANNELS)), self.MAX_CHANNELS)
+        stored_channels = number(_CHANNELS)
+        if stored_channels is not None:
+            n_channels = min(max(n_channels, stored_channels), self.MAX_CHANNELS)
         settings = props.get(_CHANNEL_SETTINGS, b'')
         if settings and len(settings) % 2 == 0 and len(settings) <= 2 * (self.MAX_CHANNELS - 64):
             n_channels = min(max(n_channels, 64 + len(settings) // 2), self.MAX_CHANNELS)
@@ -811,7 +817,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     @staticmethod
     def _decode_pc_events(raw: bytes, n_rows: int, n_channels: int) -> dict[tuple[int, int], tuple]:
         """``{(row, channel): (note, plugin, volcmd, vol, command, param)}`` of the PC notes in ``raw``."""
-        events = {}
+        events: dict[tuple[int, int], tuple] = {}
         last: dict[int, list[int]] = {}
         pos = row = 0
         while row < n_rows and pos < len(raw):
@@ -845,7 +851,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False):
         """Save the song as an MPTM file (samples uncompressed; see the class for what is kept).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
@@ -878,7 +884,8 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _header_extra_bytes(self) -> bytes:
         return self._plugin_data
 
-    def _build_file(self) -> bytes:
+    def _check_saveable(self) -> None:
+        """Raise ValueError for what an MPTM file cannot store."""
         if len(self.instruments) > self.MAX_INSTRUMENTS:
             raise ValueError(f"MPTM songs hold at most {self.MAX_INSTRUMENTS} instruments.")
         if len(self.samples) > self.MAX_SAMPLES:
@@ -891,7 +898,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
             if not 32 <= seq.initial_tempo <= self.MAX_TEMPO:
                 raise ValueError(f"Invalid tempo {seq.initial_tempo} in sequence {seq.name!r} "
                                  f"(expected 32-{self.MAX_TEMPO}).")
-        return super()._build_file()
 
     def _stpm_bytes(self) -> bytes:
         """The ``STPM`` block: the loaded entries in their order, with the modelled ones brought up to date."""
@@ -930,27 +936,28 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                 if code in written:
                     continue
                 written.add(code)
-                value = modelled[code]
-                if value is None and code in (_RPB, _RPM):   # kept as loaded (values up to date)
-                    value = struct.pack('<I', self.rows_per_beat if code == _RPB else self.rows_per_measure)
-                if value is None and code in (_TEMPO, _RESTART, _TEMPO_MODE):
-                    value = {_TEMPO: struct.pack('<I', tempo // _TEMPO_FRACTION), _RESTART: struct.pack('<H', 0),
+                new = modelled[code]
+                if new is None and code in (_RPB, _RPM):   # kept as loaded (values up to date)
+                    new = struct.pack('<I', self.rows_per_beat if code == _RPB else self.rows_per_measure)
+                if new is None and code in (_TEMPO, _RESTART, _TEMPO_MODE):
+                    new = {_TEMPO: struct.pack('<I', tempo // _TEMPO_FRACTION), _RESTART: struct.pack('<H', 0),
                              _TEMPO_MODE: b'\x00'}[code]
-                if value is not None:
-                    entry(code, value)
+                if new is not None:
+                    entry(code, new)
             elif code == _CUES and not cues_kept:
                 dropped_cues = True
             else:
                 entry(code, value)
-        for code, value in modelled.items():
-            if code not in loaded and value is not None:
-                entry(code, value)
+        for code, new in modelled.items():
+            if code not in loaded and new is not None:
+                entry(code, new)
         if dropped_cues:
             warnings.warn("OpenMPT's sample cue points were stored for another sample list: they are not saved.",
                           stacklevel=_user_stacklevel())
         return bytes(out)
 
     def _build_file(self) -> bytes:
+        self._check_saveable()
         # A file whose MPTM block starts before offset 0x100 is read as IT (by OpenMPT too): a small song is
         # padded with zero bytes after the header, where readers take nonzero bytes as mix-plugin data.
         with warnings.catch_warnings(record=True) as caught:

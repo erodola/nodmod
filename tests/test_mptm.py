@@ -399,3 +399,22 @@ def test_an_empty_sequence_keeps_restart_position_0(tmp_path) -> None:
     song.add_sequence('empty')
     again = _roundtrip(song, tmp_path)
     assert [s.restart_position for s in again.sequences] == [1, 0]
+
+
+# Found by mypy (#185): a second _build_file hid the checks of the first, so these were saved changed
+# (speed and tempo clamped) or failed with an unhelpful message.
+@pytest.mark.parametrize('change, message', [
+    (lambda song: setattr(song, 'tempo_mode', 'fast'), 'Invalid tempo mode'),
+    (lambda song: setattr(song.sequences[0], 'initial_speed', 0), 'Invalid speed 0'),
+    (lambda song: setattr(song.sequences[0], 'initial_speed', 300), 'Invalid speed 300'),
+    (lambda song: setattr(song.sequences[0], 'initial_tempo', 20), 'Invalid tempo 20'),
+    (lambda song: setattr(song.sequences[0], 'initial_tempo', MPTMSong.MAX_TEMPO + 1), 'Invalid tempo'),
+    (lambda song: setattr(song, 'samples', [ITSample() for _ in range(MPTMSong.MAX_SAMPLES + 1)]), 'samples'),
+    (lambda song: setattr(song, 'instruments', [ITInstrument() for _ in range(MPTMSong.MAX_INSTRUMENTS + 1)]),
+     'instruments'),
+])
+def test_saving_refuses_what_the_file_cannot_store(change, message) -> None:
+    song = MPTMSong()
+    change(song)
+    with pytest.raises(ValueError, match=message):
+        song.to_bytes()

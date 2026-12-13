@@ -18,7 +18,7 @@ from __future__ import annotations
 import copy
 import os
 import struct
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 from .s3msong import _S3MSampleHeaders, _ScreamTrackerSong
 from .stmsong import _ORDER_END, _ScreamTracker2Song
@@ -109,7 +109,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load an STX module (whatever its file extension).
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -236,7 +236,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
                 command &= 0x0F                   # only the low four bits name the command
                 cell.effect = f"{self._EFFECT_LETTERS[command - 1]}{param:02X}" if command else ''
         pat._stx_raw = (bytes(data[start:pos]),
-                        tuple(self._cell_key(c) for column in pat.data for c in column))
+                        tuple(self._cell_key(c) for column in cast('list[list[S3MNote]]', pat.data) for c in column))
 
     # Saving --------------------------------------------------------------------
 
@@ -244,7 +244,8 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
         if pat.n_rows != 64 or pat.n_channels != 4:
             raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; STX patterns are 64 x 4.")
         raw = getattr(pat, '_stx_raw', None)
-        if raw is not None and raw[1] == tuple(self._cell_key(c) for column in pat.data for c in column):
+        cells = cast('list[list[S3MNote]]', pat.data)   # STX cells
+        if raw is not None and raw[1] == tuple(self._cell_key(c) for column in cells for c in column):
             return raw[0]   # unchanged: the stored bytes (cells on channels past 3 included)
         out = bytearray()
         for row in range(64):
@@ -295,7 +296,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             raw = seq + [255] + raw[stop + 1:] if raw[:stop] == seq else seq + [255]
         return raw[:0x81]   # the entries after the end marker are kept (a Bxx may jump there)
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as an STX module (in STM2STX's layout: tables, sample headers, patterns, sample data).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

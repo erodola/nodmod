@@ -23,7 +23,7 @@ import array
 import copy
 import os
 import struct
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 from .playback import ORDER_END, TimingSetup, st2_tempo
 from .s3msong import _ScreamTrackerSong
@@ -355,7 +355,7 @@ class STMSong(_ScreamTracker2Song):
     def _sample_frame_limit(self, is_16bit: bool) -> int | None:
         return 0xFFFF
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load a Scream Tracker 2 module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -509,7 +509,7 @@ class STMSong(_ScreamTracker2Song):
         # the entries after the end marker are kept (a Bxx may jump there), as many as the file holds
         return (raw + [_ORDER_END] * n_orders)[:n_orders]
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Scream Tracker 2 module (the file's version and header bytes are kept).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
@@ -549,9 +549,10 @@ class STMSong(_ScreamTracker2Song):
             if pat.n_rows != 64 or pat.n_channels != 4:
                 raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; "
                                  "STM patterns are 64 x 4.")
+            cells = cast('list[list[S3MNote]]', pat.data)   # STM cells
             for row in range(64):
                 for ch in range(4):
-                    out += self._encode_cell(pat.data[ch][row], p_idx, row, ch)
+                    out += self._encode_cell(cells[ch][row], p_idx, row, ch)
 
         for idx, smp in enumerate(self.samples, start=1):
             data = bytes(array.array('b', smp.waveform)) if len(smp.waveform) else b''

@@ -25,16 +25,23 @@ nodmod mutator calls. Code that edits ``pattern.data`` directly should call
 from __future__ import annotations
 
 import copy
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator, Sequence
 
 from .views import PlaybackRowView, RowView
+
+if TYPE_CHECKING:
+    from .song import Song
+    from .types import Pattern
+    _Host = Song   # type checkers see the mixin as the song it is mixed into
+else:
+    _Host = object
 
 __all__: list[str] = []
 
 _NON_TRIGGER_PERIODS = frozenset({'', 'off', 'cut', 'fade', 'stp', 'brk'})   # SoundFX stp / brk play no sample
 
 
-class InstrumentMemoryMixin:
+class InstrumentMemoryMixin(_Host):
     """Resolved instrument-memory read APIs for formats with per-channel instrument recall.
 
     Mix in before ``Song`` (``class XMSong(InstrumentMemoryMixin, Song)``). The
@@ -174,7 +181,8 @@ class InstrumentMemoryMixin:
         """
         if scope == "sequence":
             # Runs of consecutive rows: every row of each pattern in the order list.
-            runs = [(self.patterns[pattern_idx], range(self.patterns[pattern_idx].n_rows))
+            runs: list[tuple[Pattern, Sequence[int]]] = [
+                (self.patterns[pattern_idx], range(self.patterns[pattern_idx].n_rows))
                     for _, pattern_idx in self._iter_pattern_entries(sequence_only=True)]
         else:
             runs = [(self.patterns[played.pattern_idx], (played.row,)) for played in self._memory_valid_played_rows()]
@@ -215,9 +223,9 @@ class InstrumentMemoryMixin:
                             first[pair] = where
                     position = base + len(rows)
                     continue
-                column = pat.data[channel]
+                cells = pat.data[channel]
                 for row in rows:
-                    note = column[row]
+                    note = cells[row]
                     instrument = note.instrument_idx
                     if instrument:
                         latched = instrument

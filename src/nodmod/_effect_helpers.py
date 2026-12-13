@@ -11,8 +11,13 @@ import collections
 import copy
 import functools
 import warnings
+from typing import TYPE_CHECKING, Any
 
 from .effects import _DECIMAL_PATTERN_BREAK, _FINE_SLIDES_IN_COMMAND, EFFECT_CODES, format_named_effect
+
+if TYPE_CHECKING:
+    from .playback import TimingSetup
+    from .types import Note, Pattern
 
 __all__: list[str] = []
 
@@ -125,6 +130,26 @@ def _kinds_overlap(a: str, b: str) -> bool:
 
 class _EffectHelpersMixin:
     """Named effect helpers, mixed into ``Song`` (which provides the cell access they use)."""
+
+    if TYPE_CHECKING:
+        # For type checkers only: what the helpers use of the song they are mixed into (see Song).
+        _EFFECT_COLUMNS: tuple[str, ...]
+        _MIN_TEMPO_COMMAND: int
+        patterns: list[Pattern]
+        n_channels: int
+
+        @property
+        def file_extension(self) -> str: ...
+        @property
+        def _effect_format(self) -> str: ...
+        def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note: ...
+        def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = "", *,
+                       column: str = 'effect') -> None: ...
+        def set_n_channels(self, n: int) -> None: ...
+        def _global_effect_kind(self, effect) -> str: ...
+        def _timing_setup(self) -> TimingSetup: ...
+        def _format_label(self) -> str: ...
+        def _on_mutation(self) -> None: ...
 
     # Effect helpers
     #
@@ -264,8 +289,8 @@ class _EffectHelpersMixin:
         """The timing commands ``(letter, param)`` a cell plays on its own: alone on a row of an empty song of this
         format (whichever channel of the row a command ends up on)."""
         scratch = type(self)()
-        if hasattr(self, 'version'):
-            scratch.version = self.version
+        if hasattr(self, 'version'):     # formats with several file versions
+            setattr(scratch, 'version', self.version)
         if scratch.n_channels != self.n_channels:
             scratch.set_n_channels(self.n_channels)
         pat = scratch.patterns[0]
@@ -361,7 +386,7 @@ class _EffectHelpersMixin:
         return name in EFFECT_CODES.get(self._effect_format, {})
 
     @staticmethod
-    def _check_range(what: str, value: int, lo: int, hi: int) -> None:
+    def _check_range(what: str, value: object, lo: int, hi: int) -> None:
         """Raise ValueError unless ``lo <= value <= hi``."""
         if not isinstance(value, int) or isinstance(value, bool) or value < lo or value > hi:
             raise ValueError(f"Invalid {what} {value!r} (expected {lo}-{hi}).")
@@ -538,7 +563,7 @@ class _EffectHelpersMixin:
         """
         fmt = self._effect_format
         name = self.file_extension.upper()
-        note = self.get_note_raw(sequence_idx, row, channel)
+        note: Any = self.get_note_raw(sequence_idx, row, channel)   # the format's cell: volume columns differ
         if command is None:
             if hasattr(note, 'vol_cmd'):
                 note.vol_cmd, note.vol_val = '', -1

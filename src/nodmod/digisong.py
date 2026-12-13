@@ -20,7 +20,7 @@ import array
 import copy
 import os
 import struct
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from .song import _cut_sample_text, _frames_to_load
@@ -131,7 +131,7 @@ class DIGISong(_ProTrackerSong):
                 effect = data[channel][row].effect
                 if not effect:
                     continue
-                parsed = parsed_effects.get(effect, False)
+                parsed: Any = parsed_effects.get(effect, False)   # False: not parsed yet
                 if parsed is False:
                     parsed = self._timing_effect(effect)
                     parsed = parsed_effects[effect] = parsed if parsed and parsed[0] in 'BDEF' else None
@@ -145,7 +145,7 @@ class DIGISong(_ProTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, metadata_from_filename: bool = False,
              filename: str = ""):
         """Load a DigiBooster 1.x module.
 
@@ -324,7 +324,7 @@ class DIGISong(_ProTrackerSong):
             finetune = smp.finetune & 0x0F
         return length, loop_start, loop_length, volume, finetune
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a DigiBooster 1.x module (patterns packed when ``pack_patterns``).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).

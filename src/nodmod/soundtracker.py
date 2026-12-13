@@ -58,7 +58,7 @@ def _name_kind(raw: bytes) -> str:
     return 'valid' if found_text else 'empty'
 
 
-def malformed_cells(block: bytes, extended: bool) -> int:
+def malformed_cells(block: bytes | bytearray, extended: bool) -> int:
     """Count unlikely bytes in 4-byte pattern cells (sample numbers past 15/31, odd periods)."""
     mask = 0xE0 if extended else 0xF0
     count = 0
@@ -72,14 +72,14 @@ def malformed_cells(block: bytes, extended: bool) -> int:
     return count
 
 
-def sample_header(data: bytes, index: int) -> tuple[bytes, int, int, int, int, int]:
+def sample_header(data: bytes | bytearray, index: int) -> tuple[bytes, int, int, int, int, int]:
     """``(name, length_words, finetune, volume, loop_start_bytes, loop_length_words)`` of sample ``index`` (0-14)."""
     h = data[20 + 30 * index:50 + 30 * index]
     return (bytes(h[:22]), int.from_bytes(h[22:24], 'big'), h[24], h[25],
             int.from_bytes(h[26:28], 'big'), int.from_bytes(h[28:30], 'big'))
 
 
-def looks_like_soundtracker(data: bytes) -> bool:
+def looks_like_soundtracker(data: bytes | bytearray) -> bool:
     """Return True if ``data`` passes the plausibility checks for a 15-sample Soundtracker module.
 
     The title and sample names must be mostly text; volumes, sample lengths, the
@@ -116,7 +116,7 @@ def looks_like_soundtracker(data: bytes) -> bool:
     return malformed_cells(data[HEADER_SIZE:HEADER_SIZE + PATTERN_SIZE], False) <= 16
 
 
-def pattern_count(data: bytes, total_sample_bytes: int) -> int | None:
+def pattern_count(data: bytes | bytearray, total_sample_bytes: int) -> int | None:
     """Number of stored patterns, or None if the file is too short to be a module.
 
     Patterns named only by orders past the song length ("hidden" ones) count
@@ -137,7 +137,7 @@ def pattern_count(data: bytes, total_sample_bytes: int) -> int | None:
     return n_patterns
 
 
-def guess_version(data: bytes, n_patterns: int) -> tuple[int, bool]:
+def guess_version(data: bytes | bytearray, n_patterns: int) -> tuple[int, bool]:
     """Guess which Soundtracker wrote the file from its samples and effects.
 
     :return: ``(version index into VERSIONS, uses_auto_slides)``. ``uses_auto_slides``:

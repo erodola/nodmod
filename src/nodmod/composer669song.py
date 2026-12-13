@@ -30,7 +30,7 @@ import array
 import copy
 import os
 import struct
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -306,7 +306,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     # Cells ---------------------------------------------------------------------
 
-    def _canonical_note(self, period: str) -> str:
+    def _canonical_note(self, period: object) -> str:
         text = super()._canonical_note(period)
         if text and _note_index(text) > 63:
             raise ValueError(f"Invalid 669 note {period!r}: expected a note from C-3 to D#8, or '' for none.")
@@ -536,7 +536,7 @@ class Composer669Song(_ScreamTrackerSong):
         rows: list[list[tuple[int, str, int]]] = [[] for _ in range(pat.n_rows)]
         taken = [[False] * pat.n_channels for _ in range(pat.n_rows)]
         has_speed = [False] * pat.n_rows
-        held = [None] * pat.n_channels        # the effect carried to the next rows (G only)
+        held: list[tuple[int, int] | None] = [None] * pat.n_channels   # the effect carried to the next rows (G only)
         for row in range(pat.n_rows):
             for ch in range(pat.n_channels):
                 cell = pat.data[ch][row]
@@ -546,8 +546,8 @@ class Composer669Song(_ScreamTrackerSong):
                 if len(effect) == 3 and effect[0] in _EFFECT_LETTERS:
                     command, param = _EFFECT_LETTERS.index(effect[0]), int(effect[2], 16)
                     held[ch] = None
-                elif held[ch] is not None:
-                    command, param = held[ch]
+                elif (carried := held[ch]) is not None:
+                    command, param = carried
                 else:
                     continue
                 if command >= 8:
@@ -618,7 +618,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     # Loading -------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load a Composer 669 or UNIS 669 module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -751,10 +751,11 @@ class Composer669Song(_ScreamTrackerSong):
             raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; "
                              "669 patterns are 64 x 8.")
         raw = getattr(pat, '_c669_raw', None)
+        data = cast('list[list[S3MNote]]', pat.data)   # 669 cells
         out = bytearray()
         for row in range(64):
             for ch in range(8):
-                cell = pat.data[ch][row]
+                cell = data[ch][row]
                 if raw is not None:
                     at = (row * 8 + ch) * 3
                     stored = raw[at:at + 3]
@@ -782,7 +783,7 @@ class Composer669Song(_ScreamTrackerSong):
                 loop = _NO_LOOP
         return name_raw + struct.pack('<3I', length, *loop)
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a 669 module (the signature, message and unused table entries are kept).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

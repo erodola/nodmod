@@ -85,7 +85,7 @@ import os
 import struct
 import sys
 import warnings
-from typing import BinaryIO, NamedTuple
+from typing import Any, BinaryIO, Mapping, NamedTuple, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -717,7 +717,7 @@ class MDLEnvelope:
     def __eq__(self, other) -> bool:
         return isinstance(other, MDLEnvelope) and self._fields() == other._fields()
 
-    __hash__ = None
+    # Unhashable: defining __eq__ without __hash__ sets __hash__ to None.
 
 
 class MDLInstrument:
@@ -1203,7 +1203,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
             elif effects[idx] == '':
                 effects[idx] = self._preserved_effect(current)
         self._get_sequence_pattern(sequence_idx).data[channel][row] = MDLNote(
-            instrument_idx, period, effects[0], effects[1], cur.volume if volume is None else volume)
+            instrument_idx, period, cast(str, effects[0]), cast(str, effects[1]),   # each one set above
+            cur.volume if volume is None else volume)
         self._on_mutation()
 
     def set_note_rc(self, sequence_idx: int, row: int, channel: int, instrument_idx: int, period: str,
@@ -1580,7 +1581,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
         span = self._note_spans(inst)[self._local_sample(inst, sample_idx)]
         if span is None:
             return None
-        return tuple(f"{Song.PERIOD_SEQ[n % 12]}{n // 12}" for n in span)
+        first, last = (f"{Song.PERIOD_SEQ[n % 12]}{n // 12}" for n in span)
+        return first, last
 
     def set_sample_map_range(self, instrument_idx: int, sample_idx: int, note_low: str | int,
                              note_high: str | int) -> None:
@@ -1663,7 +1665,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                       sample_idx: int | None, number: int | None) -> int:
         inst = self.get_instrument(instrument_idx)
         targets = inst.samples if sample_idx is None else [inst.samples[self._local_sample(inst, sample_idx)]]
-        nodes = []
+        nodes: list[tuple[int, int]] = []
         for point in points:
             tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
             self._check_range(f"{kind} envelope value", value, 0, 63)
@@ -2106,13 +2108,13 @@ class MDLSong(InstrumentMemoryMixin, Song):
                 found = _timing_command(*_played(bool(note.volume), note.effect, note.effect2))
                 if found is not None:
                     rows[row].append((ch, *found))
-        for row in rows:
-            row.sort(key=lambda item: item[0])
+        for commands in rows:
+            commands.sort(key=lambda item: item[0])
         return rows
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load a Digitrakker module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -2545,14 +2547,14 @@ class MDLSong(InstrumentMemoryMixin, Song):
     @staticmethod
     def _column_keys(pat: Pattern) -> list[dict[int, tuple]]:
         """Each channel's non-empty cells as ``{row: key}``."""
-        stored = pat._stored_cells()
+        stored = cast('Mapping[int, Mapping[int, MDLNote]] | None', pat._stored_cells())   # MDL cells
         columns: list[dict[int, tuple]] = [{} for _ in range(pat.n_channels)]
         if stored is not None:
             for ch, rows in stored.items():
                 if ch < pat.n_channels:
                     columns[ch] = {row: key for row, note in rows.items() if (key := _cell_key(note)) != _EMPTY_CELL}
             return columns
-        for ch, column in enumerate(pat.data):
+        for ch, column in enumerate(cast('list[list[MDLNote]]', pat.data)):
             columns[ch] = {row: key for row, note in enumerate(column) if (key := _cell_key(note)) != _EMPTY_CELL}
         return columns
 
@@ -2565,7 +2567,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         # Stored tracks by the cells they give, to store edited channels equal to one as it is.
         stored_tracks: dict[tuple, int] = {}
         for pat in self.patterns:
-            stored = getattr(pat, '_mdl_stored', None)
+            stored: Any = getattr(pat, '_mdl_stored', None)   # the pattern as loaded
             if stored is None or stored[0] is not token:
                 continue
             for ch, cells in stored[5].items():
@@ -2975,7 +2977,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                           "Latin-1 bytes and may look different there.", UserWarning, stacklevel=_user_stacklevel())
         return bytes(out + self._trailer)
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a Digitrakker module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

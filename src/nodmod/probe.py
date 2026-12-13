@@ -208,7 +208,7 @@ def _sfx_signature(data: bytes) -> bool:
     return (data[60:64] == b'SONG' or data[124:128] == b'SO31') and sfx_header_problem(data) is None
 
 
-def detect_format(path: str | os.PathLike | BinaryIO, *, filename: str = "") -> str | None:
+def detect_format(path: str | os.PathLike[str] | BinaryIO, *, filename: str = "") -> str | None:
     """Detect likely tracker format from lightweight file signatures.
 
     :param path: A path, or a readable binary file object (read from its current
@@ -368,7 +368,7 @@ def _probe_s3m(path: str, data: bytes) -> ProbeResult:
             fmt = '<' + 'H' * instrument_count
             instrument_ptrs = struct.unpack_from(fmt, data, instrument_ptr_offset)
         else:
-            instrument_ptrs = []
+            instrument_ptrs = ()
 
         for inst_idx, para in enumerate(instrument_ptrs, start=1):
             inst_offset = para << 4
@@ -586,7 +586,7 @@ def _probe_669(path: str, data: bytes) -> ProbeResult:
     problem = _c669_header_problem(data)
     if problem:
         return ProbeResult(path, '669', False, None, (), (f"Not a 669 module: {problem}.",), {})
-    metadata = {
+    metadata: dict[str, object] = {
         'tracker': 'UNIS 669' if data[:2] == b'JN' else 'Composer 669',
         'n_samples': data[110],
         'n_patterns': data[111],
@@ -616,7 +616,8 @@ def _probe_okt(path: str, data: bytes) -> ProbeResult:
     if problem:
         return ProbeResult(path, 'okt', False, None, (), (f"Not an Oktalyzer module: {problem}.",), {})
     split = okt_channel_split(data)
-    metadata = {'n_channels': 4 + sum(1 for c in split if c), 'channel_split': list(split)}
+    assert split is not None              # okt_header_problem checked it
+    metadata: dict[str, object] = {'n_channels': 4 + sum(1 for c in split if c), 'channel_split': list(split)}
     return ProbeResult(path, 'okt', True, 'OKTSong', (), (), metadata)
 
 
@@ -626,9 +627,10 @@ def _probe_sfx(path: str, data: bytes) -> ProbeResult:
     if problem:
         return ProbeResult(path, 'sfx', False, None, (), (f"Not a SoundFX module: {problem}.",), {})
     n_samples = _variant(data)
+    assert n_samples is not None          # sfx_header_problem checked it
     orders_at = _HEADER_AT[n_samples] + _HEADER_SIZE + _SAMPLE_HEADER_SIZE * n_samples
     n_orders = data[orders_at]
-    metadata = {
+    metadata: dict[str, object] = {
         'n_samples': n_samples,
         'n_channels': 4,
         'n_orders': n_orders,
@@ -726,7 +728,7 @@ def _probe_dbm(path: str, data: bytes) -> ProbeResult:
     problem = dbm_header_problem(data)
     if problem:
         return ProbeResult(path, 'dbm', False, None, (), (f"Not a DigiBooster Pro module: {problem}.",), {})
-    chunks = {}
+    chunks: dict[bytes, bytes] = {}
     for tag, _, payload in _read_chunks(data)[0]:
         chunks.setdefault(tag, payload)
     n_instruments, n_samples, n_songs, n_patterns, n_channels = struct.unpack_from('>5H', chunks[b'INFO'])
@@ -811,7 +813,7 @@ def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'mtm', True, 'MTMSong', (), (), metadata)
 
 
-def probe_file(path: str | os.PathLike | BinaryIO, *, filename: str = "") -> ProbeResult:
+def probe_file(path: str | os.PathLike[str] | BinaryIO, *, filename: str = "") -> ProbeResult:
     """Probe module format, support, and lightweight metadata without full song loading.
 
     :param path: A path, or a readable binary file object (read from its current

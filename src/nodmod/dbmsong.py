@@ -77,7 +77,7 @@ import os
 import struct
 import sys
 from dataclasses import dataclass, field
-from typing import BinaryIO, NamedTuple
+from typing import BinaryIO, Mapping, NamedTuple, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -709,7 +709,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         if first is None:
             raise ValueError("The selected song plays no pattern; add one before setting its starting speed or tempo.")
         pat = self.patterns[first]
-        return [pat.data[ch][0] for ch in range(pat.n_channels)]
+        return cast('list[DBMNote]', [pat.data[ch][0] for ch in range(pat.n_channels)])
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
         if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
@@ -734,7 +734,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         new = _scaling.scaled(125, factor)
         if new == 125:
             return None
-        targets = []
+        targets: list[tuple[Note, int]] = []
         for idx, seq in enumerate(self.sequences):
             first = self._first_played_pattern(seq)
             if first is None:
@@ -921,7 +921,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         """Return the stored cell at a sequence position, row and channel (instrument as stored, 0 = none)."""
         return self._cell(sequence_idx, channel, row)
 
-    def _canonical_note(self, period: str) -> str:
+    def _canonical_note(self, period: object) -> str:
         text = super()._canonical_note(period)
         if text == 'C-1':
             raise ValueError("Invalid DBM note 'C-1': DigiBooster's lowest note is 'C#1' (its C-1 byte means "
@@ -951,7 +951,8 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
                 effects[idx] = current
             elif effects[idx] == '':
                 effects[idx] = self._preserved_effect(current)
-        self._get_sequence_pattern(sequence_idx).data[channel][row] = DBMNote(instrument_idx, period, *effects)
+        self._get_sequence_pattern(sequence_idx).data[channel][row] = DBMNote(
+            instrument_idx, period, *cast('list[str]', effects))   # each one set above
         self._on_mutation()
 
     def set_note_rc(self, sequence_idx: int, row: int, channel: int, instrument_idx: int, period: str,
@@ -1076,6 +1077,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
                 nodes.append((tick, value * 4 - 128 if to_signed else (value + 128) // 4))
         copied = copy.deepcopy(inst, memo)
         if nodes is not None:
+            assert copied.panning_envelope is not None   # nodes come from it
             copied.panning_envelope.nodes = nodes
             copied.panning_envelope.__dict__.pop('_dbm_raw', None)
         return copied
@@ -1124,7 +1126,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, sustain2, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
         lo, hi = self._envelope_range(kind)
-        nodes = []
+        nodes: list[tuple[int, int]] = []
         for point in points:
             tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
             self._check_range("envelope tick", tick, 0, 0xFFFF)
@@ -1459,7 +1461,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
 
     # Loading --------------------------------------------------------------------------
 
-    def load(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, filename: str = ""):
+    def load(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, filename: str = ""):
         """Load a DigiBooster Pro module.
 
         ``fname`` is a path or a readable binary file object, read from its current position to
@@ -1541,6 +1543,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
                                               "are not loaded.")
                 whole = False
                 break
+            assert raw is not None   # size is 0 without it
             name_raw = raw[pos:pos + _SONG_NAME]
             count = struct.unpack_from('>H', raw, pos + _SONG_NAME)[0]
             pos += 46
@@ -1678,6 +1681,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
                 self._bank.append(_BankEntry(_EMPTY_BANK_ENTRY, 0, 0, b''))   # read as no data, saved as such
                 pos = size
                 continue
+            assert raw is not None   # size is 0 without it
             flags, length = struct.unpack_from('>2I', raw, pos)
             width = 0 if not flags & 7 else 4 if flags & 4 else 2 if flags & 2 else 1
             start = pos + 8
@@ -1828,12 +1832,12 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         raw, n_rows, n_channels, keys = stored
         if (pat.n_rows, pat.n_channels, self.n_channels) != (n_rows, n_channels, n_channels):
             return None
-        cells = pat._stored_cells()
+        cells = cast('Mapping[int, Mapping[int, DBMNote]] | None', pat._stored_cells())   # DBM cells
         if cells is not None:
             current = {ch: {row: _cell_key(note) for row, note in rows.items()} for ch, rows in cells.items()}
         else:
             current = {}
-            for ch, column in enumerate(pat.data):
+            for ch, column in enumerate(cast('list[list[DBMNote]]', pat.data)):
                 rows = {row: key for row, note in enumerate(column) if (key := _cell_key(note)) != _EMPTY_CELL}
                 if rows:
                     current[ch] = rows
@@ -2054,7 +2058,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             out += entry + struct.pack('>I', len(payload)) + payload
         return bytes(out + self._trailer)
 
-    def save(self, fname: str | os.PathLike | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: str | os.PathLike[str] | BinaryIO, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a DigiBooster Pro module.
 
         :param validate_samples: Refuse (ValueError) a sample whose loop runs past its end.
