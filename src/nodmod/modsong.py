@@ -11,7 +11,7 @@ import contextlib
 import copy
 import struct
 import warnings
-from typing import Any
+from typing import Any, TypeVar
 from . import _wav
 from .playback import TimingSetup, pattern_notes, row_cells, simulate
 from .probe import mod_tag_channels
@@ -601,6 +601,9 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return pat.data[channel][row]
 
 
+_MODSongT = TypeVar('_MODSongT', bound='MODSong')   # copy() returns the song's own class
+
+
 class MODSong(_ProTrackerSong):
     """A ProTracker MOD module (``.mod``): 4 channels, or 1-32 in multi-channel variants (``6CHN``, ``8CHN``, ...)."""
 
@@ -687,28 +690,9 @@ class MODSong(_ProTrackerSong):
     _DIFF_PRIVATE = {**Song._DIFF_PRIVATE, '_magic': 'format_tag', '_restart_position_raw': 'restart_position_raw',
                      '_stk_version': 'soundtracker_version', '_stk_auto_slides': 'soundtracker_auto_slides'}
 
-    def copy(self) -> MODSong:
-        """
-        Creates a deep copy of this song.
-        
-        :return: A new MODSong instance with all data copied.
-        """
-        new_song = type(self)()
-        new_song.artist = self.artist
-        new_song.songname = self.songname
-        new_song.patterns = copy.deepcopy(self.patterns)
-        new_song.pattern_seq = copy.deepcopy(self.pattern_seq)
-        new_song.samples = copy.deepcopy(self.samples)
-        new_song.n_actual_samples = self.n_actual_samples
-        new_song._restart_position_raw = self._restart_position_raw
-        new_song._magic = self._magic
-        new_song._n_channels = self._n_channels
-        new_song._stk_version = self._stk_version
-        new_song._stk_auto_slides = self._stk_auto_slides
-        new_song._order_tail = self._order_tail
-        new_song._muted_channels = self._muted_channels
-
-        return new_song
+    def copy(self: _MODSongT) -> _MODSongT:
+        """Return a deep copy of the song, of the song's own class (a subclass's copy is of that subclass)."""
+        return copy.deepcopy(self)
 
     @property
     def restart_position(self) -> int | None:

@@ -7,7 +7,7 @@ import array
 import os
 import struct
 import sys
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
 from . import _wav
 from . import scaling as _scaling
@@ -766,6 +766,9 @@ class _S3MSampleHeaders:
         return unsigned_waveform.tobytes()
 
 
+_S3MSongT = TypeVar('_S3MSongT', bound='S3MSong')   # copy() returns the song's own class
+
+
 class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
@@ -895,41 +898,9 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         'instrument_offsets', 'pattern_offsets', 'n_actual_samples', 'compact_to_raw_channel', 'raw_to_compact_channel',
     }
 
-    def copy(self) -> 'S3MSong':
-        """Create a deep copy of the song, including S3M-specific header state."""
-        new_song = type(self)()
-        new_song.artist = self.artist
-        new_song.songname = self.songname
-        new_song.patterns = copy.deepcopy(self.patterns)
-        new_song.pattern_seq = copy.deepcopy(self.pattern_seq)
-        new_song.samples = copy.deepcopy(self.samples)
-        new_song.n_actual_samples = self.n_actual_samples
-        new_song.sig1 = self.sig1
-        new_song.song_type = self.song_type
-        new_song.tracker_version = self.tracker_version
-        new_song.flags = self.flags
-        new_song.global_volume = self.global_volume
-        new_song.initial_speed = self.initial_speed
-        new_song.initial_tempo = self.initial_tempo
-        new_song.master_volume = self.master_volume
-        new_song.ultra_click_removal = self.ultra_click_removal
-        new_song.sample_type = self.sample_type
-        new_song.default_pan_flag = self.default_pan_flag
-        new_song.special = self.special
-        new_song.reserved1 = self.reserved1
-        new_song.reserved2 = self.reserved2
-        new_song.default_panning = copy.deepcopy(self.default_panning)
-        new_song.order_count = self.order_count
-        new_song.instrument_count = self.instrument_count
-        new_song.pattern_count = self.pattern_count
-        new_song.order_list_raw = list(self.order_list_raw)
-        new_song.instrument_parapointers = list(self.instrument_parapointers)
-        new_song.pattern_parapointers = list(self.pattern_parapointers)
-        new_song.instrument_offsets = list(self.instrument_offsets)
-        new_song.pattern_offsets = list(self.pattern_offsets)
-        new_song.channel_settings = list(self.channel_settings)
-        new_song._rebuild_channel_mappings()
-        return new_song
+    def copy(self: _S3MSongT) -> _S3MSongT:
+        """Return a deep copy of the song, including S3M-specific header state, of the song's own class."""
+        return copy.deepcopy(self)
 
     def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a standard PCM S3M file.

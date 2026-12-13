@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- `copy()` on a subclass of `MODSong`, `S3MSong` or `XMSong` returns an instance of that subclass, as the other formats' `copy()` does (#229, from #232). These three now copy the whole song as `copy.deepcopy()` does, so a subclass's own attributes and `load_warnings` are kept and a subclass whose constructor takes arguments can be copied; their `copy()` is annotated to return the song's own class, so type checkers see `MySong().copy()` as a `MySong`.
+
 ## [1.2.2] - 2026-12-13
 
 ### Fixed

@@ -164,6 +164,24 @@ def formats(mod_path: Path, xm_path: Path, s3m_path: Path, out: Path) -> None:
     assert_type(nodmod.MPTMSong().copy(), nodmod.MPTMSong)
 
 
+class MyMOD(MODSong):
+    pass
+
+
+class MyS3M(S3MSong):
+    pass
+
+
+class MyXM(XMSong):
+    pass
+
+
+def subclass_copies() -> None:
+    assert_type(MyMOD().copy(), MyMOD)
+    assert_type(MyS3M().copy(), MyS3M)
+    assert_type(MyXM().copy(), MyXM)
+
+
 def views(song: Song) -> None:
     view = assert_type(song.view(), SongView)
     assert_type(view.n_channels, int)
@@ -204,6 +222,7 @@ def main() -> None:
         streams(mod_path, Path(folder))
         samples(Path(folder))
     views(song)
+    subclass_copies()
     pcm()
     print("typing smoke: ok")
 

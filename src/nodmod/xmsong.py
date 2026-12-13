@@ -8,7 +8,7 @@ import math
 import operator
 import sys
 import warnings
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypeVar, cast
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
@@ -32,6 +32,9 @@ _FIELD_COUNT = [bin(flags).count('1') for flags in range(32)]
 
 # Effect letters the playback simulation acts on (speed/tempo, jumps, breaks, E6x / EEx).
 _TIMING_LETTERS = frozenset('BDEF')
+
+_XMSongT = TypeVar('_XMSongT', bound='XMSong')   # copy() returns the song's own class
+
 
 class XMSong(InstrumentMemoryMixin, Song):
     """
@@ -245,35 +248,9 @@ class XMSong(InstrumentMemoryMixin, Song):
         
     _DIFF_SKIP = Song._DIFF_SKIP | {'n_instruments'}
 
-    def copy(self) -> 'XMSong':
-        """
-        Creates a deep copy of this song.
-        
-        :return: A new XMSong instance with all data copied.
-        """
-        new_song = type(self)()
-        
-        # Base Song attributes
-        new_song.artist = self.artist
-        new_song.songname = self.songname
-        new_song.patterns = copy.deepcopy(self.patterns)
-        new_song.pattern_seq = copy.deepcopy(self.pattern_seq)
-        
-        # XM-specific attributes
-        new_song.instruments = copy.deepcopy(self.instruments)
-        new_song.n_instruments = len(new_song.instruments)
-        new_song.tracker_name = self.tracker_name
-        new_song._name_padding = dict(self._name_padding)
-        new_song._name_fields = dict(getattr(self, '_name_fields', {}))
-        new_song.song_restart = self.song_restart
-        new_song.flags = self.flags
-        new_song.default_speed = self.default_speed
-        new_song.default_tempo = self.default_tempo
-        new_song.n_channels = self.n_channels
-        new_song._muted_channels = self._muted_channels
-        new_song._openmpt_ext = getattr(self, '_openmpt_ext', None)   # never changed in place
-
-        return new_song
+    def copy(self: _XMSongT) -> _XMSongT:
+        """Return a deep copy of the song, of the song's own class (a subclass's copy is of that subclass)."""
+        return copy.deepcopy(self)
 
     '''
     -------------------------------------
