@@ -1565,7 +1565,9 @@ class Song(_EffectHelpersMixin, ABC):
 
         A pattern counts as used when an order names it, including orders after the
         end marker that S3M and IT keep (IT subsongs). The order list is renumbered
-        to match, so the song plays the same.
+        to match, so the song plays the same. In MOD, the order entries past the song
+        length do not count: patterns only they name are removed, and those entries
+        are kept up to the first one whose pattern is gone.
         """
         n = len(self.patterns)
         raw = getattr(self, 'order_list_raw', None)
