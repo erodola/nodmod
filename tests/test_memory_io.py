@@ -18,7 +18,7 @@ from .test_save_stability import _generated
 
 FORMATS = ["MODSong", "XMSong", "S3MSong", "ITSong", "MPTMSong", "STMSong", "STXSong", "MTMSong", "Composer669Song",
            "DIGISong", "OKTSong", "SFXSong", "PTMSong", "FARSong", "STPSong", "ULTSong", "IMFSong", "DBMSong",
-           "MDLSong", "AMSSong"]
+           "MDLSong", "AMSSong", "MEDSong"]
 NO_VALIDATE_SAMPLES = {"XMSong", "ITSong", "MPTMSong"}         # their save() takes no validate_samples
 METADATA_FROM_FILENAME = {"MODSong": True, "MTMSong": True, "DIGISong": True,   # True: artist and title
                           "OKTSong": False, "SFXSong": False, "STPSong": False}  # False: the artist only
@@ -455,7 +455,13 @@ def test_copy_returns_the_songs_own_class() -> None:
     for name in FORMATS:
         cls = getattr(nodmod, name)
         hinted = typing.get_type_hints(cls.copy)["return"]
-        assert hinted is cls or hinted is returned, name                # no copy() names another class
+        if isinstance(hinted, typing.TypeVar):                         # copy(self: T) -> T, bound to a class of cls's MRO
+            bound = hinted.__bound__
+            bound_name = bound.__forward_arg__ if isinstance(bound, typing.ForwardRef) else bound.__name__
+            assert bound_name in {k.__name__ for k in cls.__mro__}, name
+            assert typing.get_type_hints(cls.copy)["self"] is hinted, name
+        else:
+            assert hinted is cls, name                                  # no copy() names another class
         assert type(cls().copy()) is cls, name
 
 

@@ -7,14 +7,14 @@ import array
 import os
 import struct
 import sys
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
 from . import _wav
 from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import ORDER_END_MARKER, Song, _encode_name, _rebuild_order_list
+from .song import ORDER_END_MARKER, Song, _PlaceholderPatterns, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, is_blank, row_cells
@@ -39,7 +39,7 @@ def _flip_sign(raw: bytes, is_16bit: bool) -> bytes:
 
 _UNPARSED: Any = object()  # cache-miss marker (it stands in for a cached value)
 
-class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
+class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPatterns):
     """Scream Tracker cells, effects and samples: what S3M, STM, STX, 669, PTM and FAR share (internal).
 
     Not a format: S3MSong adds S3M's channel table, header and file layout; STMSong,
@@ -106,9 +106,10 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         When the order list names patterns past the ones a file stores, the
         loader adds blank placeholder patterns so they can be edited. Players
         skip those orders, so a placeholder counts as unstored (skipped by
-        playback, not saved) until something is written into it, or until a
-        pattern is stored after it: the file then has to store it too, and
-        players play it as an empty 64-row pattern.
+        playback, not saved) until something is written into it (it stays a
+        pattern of the song's own once cleared again: see _PlaceholderPatterns),
+        or until a pattern is stored after it: the file then has to store it
+        too, and players play it as an empty 64-row pattern.
         """
         count = len(self.patterns)
         while count and getattr(self.patterns[count - 1], '_unstored', False) and \
@@ -766,6 +767,9 @@ class _S3MSampleHeaders:
         return unsigned_waveform.tobytes()
 
 
+_S3MSongT = TypeVar('_S3MSongT', bound='S3MSong')   # copy() returns the song's own class
+
+
 class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
@@ -895,41 +899,9 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         'instrument_offsets', 'pattern_offsets', 'n_actual_samples', 'compact_to_raw_channel', 'raw_to_compact_channel',
     }
 
-    def copy(self) -> 'S3MSong':
-        """Create a deep copy of the song, including S3M-specific header state."""
-        new_song = S3MSong()
-        new_song.artist = self.artist
-        new_song.songname = self.songname
-        new_song.patterns = copy.deepcopy(self.patterns)
-        new_song.pattern_seq = copy.deepcopy(self.pattern_seq)
-        new_song.samples = copy.deepcopy(self.samples)
-        new_song.n_actual_samples = self.n_actual_samples
-        new_song.sig1 = self.sig1
-        new_song.song_type = self.song_type
-        new_song.tracker_version = self.tracker_version
-        new_song.flags = self.flags
-        new_song.global_volume = self.global_volume
-        new_song.initial_speed = self.initial_speed
-        new_song.initial_tempo = self.initial_tempo
-        new_song.master_volume = self.master_volume
-        new_song.ultra_click_removal = self.ultra_click_removal
-        new_song.sample_type = self.sample_type
-        new_song.default_pan_flag = self.default_pan_flag
-        new_song.special = self.special
-        new_song.reserved1 = self.reserved1
-        new_song.reserved2 = self.reserved2
-        new_song.default_panning = copy.deepcopy(self.default_panning)
-        new_song.order_count = self.order_count
-        new_song.instrument_count = self.instrument_count
-        new_song.pattern_count = self.pattern_count
-        new_song.order_list_raw = list(self.order_list_raw)
-        new_song.instrument_parapointers = list(self.instrument_parapointers)
-        new_song.pattern_parapointers = list(self.pattern_parapointers)
-        new_song.instrument_offsets = list(self.instrument_offsets)
-        new_song.pattern_offsets = list(self.pattern_offsets)
-        new_song.channel_settings = list(self.channel_settings)
-        new_song._rebuild_channel_mappings()
-        return new_song
+    def copy(self: _S3MSongT) -> _S3MSongT:
+        """Return a deep copy of the song, including S3M-specific header state, of the song's own class."""
+        return copy.deepcopy(self)
 
     def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a standard PCM S3M file.
@@ -1177,6 +1149,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         self._load_patterns(data, self._module_label(fname, filename))
         for pat in self.patterns[stored_count:]:
             pat._unstored = True  # see _stored_pattern_count
+        self._placeholder_scan = None  # collected from the new patterns on the next edit (see _on_mutation)
 
         if verbose:
             print('done.')

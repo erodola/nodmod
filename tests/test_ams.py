@@ -998,7 +998,7 @@ def test_clear_channel_notes_drops_parameter_commands_of_dropped_effects() -> No
     # 0A02 ranks below the tempo, so 2D15 changes the tempo: it stays.
     assert _effects(song, 0) == ('0F60', '', '', '2D15')
     assert _effects(song, 1) == ('', '', '', '')
-    assert _effects(song, 2) == ('0E60', '', '', '')
+    assert _effects(song, 2) == ('', '', '', '')     # the portamento held the slot: the loop start never played (#242)
 
 
 def test_extremes_tracker_scale_tempo_with_a_tempo_slide_on_row_0() -> None:

@@ -1,0 +1,19 @@
+MED (OctaMED MMD0, MMD1)
+========================
+
+Format notes: `MED in Supported formats <../formats.html#med>`__ (what the format stores, how nodmod edits and times it).
+
+.. automodule:: nodmod.medsong
+   :no-members:
+
+.. autoclass:: nodmod.MEDSong
+   :members:
+   :inherited-members: Song
+
+.. autoclass:: nodmod.MEDNote
+   :members:
+
+.. autoclass:: nodmod.MEDSample
+   :members:
+
+.. autofunction:: nodmod.medsong.tempo_to_bpm

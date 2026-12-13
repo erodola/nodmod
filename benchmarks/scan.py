@@ -28,12 +28,13 @@ import warnings
 
 from nodmod import load_song
 
-# The 20 formats nodmod reads, as load_song / detect_format name them.
+# The 21 formats nodmod reads, as load_song / detect_format name them.
 FORMATS = ('mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp',
-           'ult', 'imf', 'mptm', 'dbm', 'mdl', 'ams')
-# Extensions naming another format's files: OKT's .okta, SoundFX's .sfx2 and .mms, and the untagged
-# 15-sample Soundtracker modules (MOD) that nodmod recognizes by their .stk / .m15 name.
-_FORMAT_OF = {'.okta': 'okt', '.sfx2': 'sfx', '.mms': 'sfx', '.stk': 'mod', '.m15': 'mod'}
+           'ult', 'imf', 'mptm', 'dbm', 'mdl', 'ams', 'med')
+# Extensions naming another format's files: OKT's .okta, SoundFX's .sfx2 and .mms, OctaMED's .mmd0 and
+# .mmd1, and the untagged 15-sample Soundtracker modules (MOD) that nodmod recognizes by their .stk / .m15 name.
+_FORMAT_OF = {'.okta': 'okt', '.sfx2': 'sfx', '.mms': 'sfx', '.mmd0': 'med', '.mmd1': 'med', '.stk': 'mod',
+              '.m15': 'mod'}
 EXTENSIONS = tuple(f'.{fmt}' for fmt in FORMATS) + tuple(_FORMAT_OF)
 
 

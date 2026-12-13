@@ -19,7 +19,7 @@ Case groups (``group.subject.operation``):
 - ``fx``: the bundled modules (``fx.xm`` catch_22.xm, ``fx.s3m`` celestial_lullabye.s3m,
   ``fx.mod`` spice_it_up.mod): probing, loading, scans, views, copies, diffs, edits, saving.
 - ``syn``: 32 channels x 32 patterns x 64 rows songs (about a quarter of the cells set,
-  fixed seed) in MOD, XM, S3M, IT, MPTM, PTM, ULT, IMF, DBM, MDL and AMS: creation,
+  fixed seed) in MOD, XM, S3M, IT, MPTM, PTM, ULT, IMF, DBM, MDL, AMS and MED: creation,
   ``set_note`` / ``set_vibrato`` loops, loading, saving, copies, diffs, bulk edits, views.
 - ``big``: ``detect_format`` / ``probe_file`` on files holding about 2 MB of sample data.
 - ``codec``: one 500 KB 16-bit or 64 KB 8-bit sample per song: lazy load, load and decode,
@@ -75,7 +75,7 @@ MUSIC = os.path.join(os.path.dirname(HERE), 'music')
 
 CHANNELS, ROWS, PATTERNS, MEM_PATTERNS = 32, 64, 32, 64
 SEED = 189
-SYN_FORMATS = ('mod', 'xm', 's3m', 'it', 'mptm', 'ptm', 'ult', 'imf', 'dbm', 'mdl', 'ams')
+SYN_FORMATS = ('mod', 'xm', 's3m', 'it', 'mptm', 'ptm', 'ult', 'imf', 'dbm', 'mdl', 'ams', 'med')
 FIXTURES = {'xm': 'catch_22.xm', 's3m': 'celestial_lullabye.s3m', 'mod': 'spice_it_up.mod'}
 CODEC_FORMATS = ('xm', 'ptm', 'it', 's3m', 'ult', 'imf', 'dbm', 'mdl', 'ams')
 CODEC_SIZES = {'16bit_500k': (2, 250_000), '8bit_64k': (1, 65_536)}
@@ -86,6 +86,7 @@ PACKED = {
     'ams': ('ams/condictate.ams',),                               # Velvet Studio packed, 8- and 16-bit
 }
 NOTES = ('C-4', 'D-4', 'E-4', 'F-4', 'G-4', 'A-4', 'B-3', 'C-5')
+MED_NOTES = NOTES[:6] + ('B-4', 'C-5')        # OctaMED's notes start at C-4
 EFFECTS = (('set_vibrato', (4, 8)), ('set_volume_slide', (2,)), ('set_arpeggio', (3, 7)), ('set_portamento', (2,)))
 MODES = {  # warmup, repeats, min-time (s), tracemalloc runs per mem case
     'default': (1, 7, 0.02, 3),
@@ -161,7 +162,7 @@ def _environment(mode: str, warmup: int, repeats: int, min_time: float) -> dict:
 def _song_class(fmt: str) -> Any:
     return {'mod': nm.MODSong, 'xm': nm.XMSong, 's3m': nm.S3MSong, 'it': nm.ITSong, 'mptm': nm.MPTMSong,
             'ptm': nm.PTMSong, 'ult': nm.ULTSong, 'imf': nm.IMFSong, 'dbm': nm.DBMSong, 'mdl': nm.MDLSong,
-            'ams': nm.AMSSong}[fmt]
+            'ams': nm.AMSSong, 'med': nm.MEDSong}[fmt]
 
 
 _WAVES: dict = {}
@@ -185,7 +186,7 @@ def _wave(frames: int, width: int, seed: int) -> bytes:
 
 def _add_sample(song: Any, fmt: str, raw: bytes, width: int) -> int:
     """Add one sample (and an instrument, where notes name instruments); return the number notes use."""
-    if fmt == 'mod':
+    if fmt in ('mod', 'med'):
         scale = 1 / 32768 if width == 2 else 1 / 128
         floats = [v * scale for v in array.array('h' if width == 2 else 'b', raw)]
         return song.load_sample_from_raw(floats)[0]
@@ -210,13 +211,14 @@ def _empty_song(fmt: str, n_patterns: int = PATTERNS, samples: bool = True) -> t
 def _build_song(fmt: str, n_patterns: int) -> Any:
     """A song of CHANNELS x n_patterns x ROWS: notes in about a quarter of the cells, some effects."""
     song, instruments = _empty_song(fmt, n_patterns)
+    notes = MED_NOTES if fmt == 'med' else NOTES
     rng = random.Random(SEED)
     for p in range(n_patterns):
         for row in range(ROWS):
             for ch in range(CHANNELS):
                 x = rng.random()
                 if x < 0.25:
-                    song.set_note(p, ch, row, rng.choice(instruments), rng.choice(NOTES))
+                    song.set_note(p, ch, row, rng.choice(instruments), rng.choice(notes))
                     if x < 0.08:
                         name, args = rng.choice(EFFECTS)
                         getattr(song, name)(p, ch, row, *args)
@@ -518,12 +520,13 @@ def _synthetic_cases(data: Data) -> list[Case]:
                 song.add_pattern()
             return song
 
-        def note_loop(arg: Any) -> Any:
+        def note_loop(arg: Any, fmt: str = fmt) -> Any:
             song, instruments = arg
             set_note = song.set_note
+            notes = MED_NOTES if fmt == 'med' else NOTES
             for row in range(ROWS):
                 for ch in range(CHANNELS):
-                    set_note(0, ch, row, instruments[(row + ch) % 4], NOTES[(row * 3 + ch) % 8])
+                    set_note(0, ch, row, instruments[(row + ch) % 4], notes[(row * 3 + ch) % 8])
             return song
 
         def vibrato_loop(arg: Any) -> Any:

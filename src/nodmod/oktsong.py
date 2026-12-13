@@ -32,7 +32,7 @@ from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, TimingSetup, cell_columns, is_blank, row_cells
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import Song
+from .song import Song, _PlaceholderPatterns
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['OKTSong']
@@ -86,7 +86,7 @@ def _decode_cell(raw: bytes | bytearray) -> tuple[str, int, str]:
     return period, sample, effect
 
 
-class OKTSong(_ProTrackerSong):
+class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
     """An Oktalyzer module (``.okt``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'Oktalyzer'   # in error messages
@@ -263,7 +263,9 @@ class OKTSong(_ProTrackerSong):
         else:
             for c in range(pat.n_channels):
                 pat.data[c].extend(Note() for _ in range(n_rows - pat.n_rows))
-        pat.n_rows = n_rows
+        if n_rows != pat.n_rows:
+            pat.n_rows = n_rows
+            self._own_pattern(pat)     # a resized placeholder is saved (and played), with its rows
         self._on_mutation()
 
     def _pcm_set(self, target: Sample) -> None:

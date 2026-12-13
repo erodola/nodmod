@@ -6,11 +6,12 @@ import os
 
 import pytest
 
-from nodmod import (AMSSong, Composer669Song, DBMSong, DIGISong, FARSong, IMFSong, ITSong, MDLSong, MODSong, MPTMSong, MTMSong, OKTSong,
+from nodmod import (AMSSong, Composer669Song, DBMSong, DIGISong, FARSong, IMFSong, ITSong, MDLSong, MEDSong, MODSong, MPTMSong, MTMSong, OKTSong,
                     PTMSong, S3MSong, SFXSong, STMSong, STPSong, STXSong, ULTSong, XMSong)
 
 
-_SAVE_WITH_VALIDATION = [S3MSong, STMSong, STXSong, Composer669Song, PTMSong, FARSong, ULTSong, IMFSong, DBMSong, MDLSong, AMSSong]
+_SAVE_WITH_VALIDATION = [S3MSong, STMSong, STXSong, Composer669Song, PTMSong, FARSong, ULTSong, IMFSong, DBMSong, MDLSong, AMSSong,
+                         MEDSong]
 
 
 def _song_with_bad_loop(cls):
@@ -20,6 +21,9 @@ def _song_with_bad_loop(cls):
         inst = song.new_instrument()
         smp = song.get_sample(inst, song.load_sample_from_raw(inst, [0.0, 0.1, -0.1, 0.0], 1))
         smp.loop_type = smp.LOOP_FORWARD          # IMF and MDL check a loop only when it is on, as XM does
+    elif cls is MEDSong:
+        song.set_sample_pcm(1, bytes(4))
+        smp = song.get_sample(1)
     else:
         smp = song.get_sample(song.load_sample_from_raw([0.0, 0.1, -0.1, 0.0], 1))
     if cls is DBMSong:
@@ -97,7 +101,7 @@ def test_resize_pattern_still_takes_the_old_keyword(cls) -> None:
 # set_sample_loop takes integer loop points everywhere (#172) -------------------------
 
 _LOOP_FORMATS = [MODSong, MTMSong, DIGISong, OKTSong, SFXSong, STPSong, S3MSong, STMSong, STXSong, Composer669Song,
-                 FARSong, PTMSong, ULTSong, ITSong, XMSong, IMFSong, MPTMSong, DBMSong, MDLSong, AMSSong]
+                 FARSong, PTMSong, ULTSong, ITSong, XMSong, IMFSong, MPTMSong, DBMSong, MDLSong, AMSSong, MEDSong]
 
 
 def _looped(cls):

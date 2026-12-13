@@ -130,6 +130,10 @@ def samples(out: Path) -> None:
     amsx = nodmod.AMSSong()
     amsx.load_sample(amsx.new_instrument(), wav)
     amsx.save_sample(1, 1, io.BytesIO())
+    med = nodmod.MEDSong()
+    med_idx, _ = med.load_sample(wav)
+    med.save_sample(med_idx, io.BytesIO())
+    assert_type(med.tempo_to_bpm(33), float)
 
 
 def probing(path: Path) -> None:
@@ -162,6 +166,24 @@ def formats(mod_path: Path, xm_path: Path, s3m_path: Path, out: Path) -> None:
     it.save(out / "new.it")
     assert_type(it.copy(), ITSong)
     assert_type(nodmod.MPTMSong().copy(), nodmod.MPTMSong)
+
+
+class MyMOD(MODSong):
+    pass
+
+
+class MyS3M(S3MSong):
+    pass
+
+
+class MyXM(XMSong):
+    pass
+
+
+def subclass_copies() -> None:
+    assert_type(MyMOD().copy(), MyMOD)
+    assert_type(MyS3M().copy(), MyS3M)
+    assert_type(MyXM().copy(), MyXM)
 
 
 def views(song: Song) -> None:
@@ -204,6 +226,7 @@ def main() -> None:
         streams(mod_path, Path(folder))
         samples(Path(folder))
     views(song)
+    subclass_copies()
     pcm()
     print("typing smoke: ok")
 

@@ -28,6 +28,7 @@ from .mptmsong import MPTMSong
 from .dbmsong import DBMSong
 from .mdlsong import MDLSong
 from .amssong import AMSSong
+from .medsong import MEDSong
 from .xmsong import XMSong
 
 __all__ = ["load_song", "load_song_from_bytes"]
@@ -84,7 +85,7 @@ _SONG_TYPES: dict[str, type[Song]] = {
     'mod': MODSong, 'xm': XMSong, 's3m': S3MSong, 'it': ITSong, 'stm': STMSong, 'stx': STXSong,
     'mtm': MTMSong, '669': Composer669Song, 'digi': DIGISong, 'okt': OKTSong, 'sfx': SFXSong,
     'ptm': PTMSong, 'far': FARSong, 'stp': STPSong, 'ult': ULTSong, 'imf': IMFSong, 'mptm': MPTMSong,
-    'dbm': DBMSong, 'mdl': MDLSong, 'ams': AMSSong,
+    'dbm': DBMSong, 'mdl': MDLSong, 'ams': AMSSong, 'med': MEDSong,
 }
 
 

@@ -48,7 +48,10 @@ API: samples are numbered within their instrument (``get_sample(instrument, samp
 - A cell plays one of its effects, and the other as a volume command when it
   fits there (and the cell has no volume); when it does not, the lower-ranked
   one is lost. The timing follows: a speed, tempo, jump or break that loses does
-  not play. ``EEx``: the leftmost of a row counts.
+  not play. ``EEx``: the leftmost of a row counts. Edits that keep or clear a
+  cell's columns (``set_note``, ``clear_channel_notes``) do not make a speed,
+  tempo, jump, break, loop or row delay the cell did not play start playing: it
+  is dropped instead.
 - The song has a title (32 characters), a composer (``artist``, 20), a message,
   a starting speed (1-255), tempo (4-255) and global volume (0-255), a restart
   position, and for each channel a name (8 characters), a panning (0-127) and an
@@ -753,11 +756,45 @@ class MDLInstrument:
         return not self.name and not self.samples
 
 
+def _played_timing(volume: int, effect: str, effect2: str) -> tuple[str, int] | None:
+    """The timing command (speed, tempo, jump, break, loop or row delay) a cell plays, or None."""
+    return _timing_command(*_played(bool(volume), effect, effect2)) if effect or effect2 else None
+
+
+def _keep_timing(old: tuple[str, int] | None, volume: int, effects: list[str], written) -> list[str]:
+    """``effects``, a cell's new columns (``written``: the effects an edit writes, non-empty), without a command
+    that would start playing: a speed, tempo, jump, break, loop or row delay the cell did not play (``old``:
+    the one it played) is dropped when no column the edit writes holds it."""
+    for _ in range(2):
+        new = _played_timing(volume, *effects)
+        if new is None or new == old:
+            break
+        sources = [idx for idx in (0, 1) if effects[idx] and _played_timing(
+            0, *(text if other == idx else '' for other, text in enumerate(effects))) == new]
+        if not sources or any(written[idx] for idx in sources):
+            break
+        for idx in sources:
+            effects[idx] = ''
+    return effects
+
+
 class _MDLVolumes(_scaling._Volumes):
-    """``scale_volume`` for MDL: the cells' volumes (1-255) and ``Gxx``/``Hxx`` slides; samples by (instrument, sample)."""
+    """``scale_volume`` for MDL: the cells' volumes (1-255) and ``Gxx``/``Hxx`` slides; samples by (instrument, sample).
+
+    A cell's two effects play depending on its volume and on the slide's size (one
+    that fits the volume column moves there), so neither a scaled slide nor a
+    volume written into the cell may change the timing command the cell plays
+    (``E61`` next to ``G08``, scaled by 0.1: ``G01`` would keep the loop from
+    playing). Such a slide stops at the value nearest the scaled one that keeps it
+    (``G04``), with a note; such a volume is not written (a note with no free column).
+    """
 
     MAX = 255
     DEFAULT_MAX = 255
+
+    def __init__(self, song):
+        super().__init__(song)
+        self.held_back = 0            # slides written short of their scaled value, to keep the cell's timing
 
     def key(self, instrument, period):
         if instrument < 1 or instrument > len(self.song.instruments):
@@ -787,11 +824,34 @@ class _MDLVolumes(_scaling._Volumes):
         else:
             low = param & 0x0F
             new = (param & 0xF0) | (min(15, max(1, round(low * factor))) if low else 0)
+        if new == param:
+            return [lambda: None]
+        timing = _played_timing(note.volume, note.effect, text)
+        held_back = _played_timing(note.volume, note.effect, f"{text[0]}{new:02X}") != timing
+        if held_back:
+            step = 1 if new < param else -1           # back toward the slide as it is, which keeps the timing
+            new = next(value for value in range(new + step, param + step, step)
+                       if _played_timing(note.volume, note.effect, f"{text[0]}{value:02X}") == timing)
         new_text = f"{text[0]}{new:02X}"
-        return [(lambda: setattr(note, 'effect2', new_text)) if new_text != text else (lambda: None)]
+
+        def edit() -> None:
+            self.held_back += held_back
+            note.effect2 = new_text
+        return [edit]
 
     def free_place(self, note):
-        return 'volume' if not note.volume else None
+        if note.volume or _played_timing(1, note.effect, note.effect2) != _played_timing(0, note.effect, note.effect2):
+            return None              # with a volume, the cell would play the other of its two effects
+        return 'volume'
+
+    def extra_notes(self) -> list[str]:
+        if not self.held_back:
+            return []
+        many = self.held_back > 1
+        whose = "their cells'" if many else "its cell's"
+        return [f"{self.held_back} volume slide{'s' if many else ''} next to a speed, tempo, jump, break, loop or "
+                f"row delay {'were' if many else 'was'} scaled less than asked: the scaled value would have changed "
+                f"which of {whose} two effects plays"]
 
 
 # The song -------------------------------------------------------------------------------------
@@ -1042,12 +1102,21 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self._on_mutation()
 
     def clear_channel_notes(self, channel: int) -> None:
-        """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay)."""
+        """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay).
+
+        A speed, tempo, jump, break, loop or row delay a cell did not play (its other effect, or its volume,
+        kept it from playing) goes too: kept alone, it would start playing. ``('E61', 'G01')`` plays the volume
+        slide, and becomes empty."""
         self._check_channel(channel)
         for pat in self.patterns:
-            pat.data[channel] = [MDLNote(effect=self._preserved_effect(note.effect),
-                                         effect2=self._preserved_effect(note.effect2))
-                                 for note in pat.data[channel]]
+            new_column: list[Note] = []
+            for note in pat.data[channel]:
+                effects = [self._preserved_effect(note.effect), self._preserved_effect(note.effect2)]
+                if (effects[0] or effects[1]) and (note.volume or effects != [note.effect, note.effect2]):
+                    effects = _keep_timing(_played_timing(note.volume, note.effect, note.effect2), 0, effects,
+                                           [False, False])
+                new_column.append(MDLNote(effect=effects[0], effect2=effects[1]))
+            pat.data[channel] = new_column
         self._on_mutation()
 
     def set_channel_enabled(self, channel: int, enabled: bool) -> None:
@@ -1206,6 +1275,15 @@ class MDLSong(InstrumentMemoryMixin, Song):
         none). Without ``effect`` / ``effect2`` / ``volume`` the cell keeps its
         current one; an effect of ``''`` clears it unless it is a global effect
         (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
+
+        A speed, tempo, jump, break, loop or row delay the cell did not play, in
+        a column the call keeps or clears, is dropped when the call would make it
+        start playing (by clearing the other column or the volume):
+        ``set_note(..., '', '')`` on ``('E61', 'G01')``, whose volume slide keeps
+        the loop from playing, leaves the cell empty. So the cell starts playing
+        one of these commands only through the effects the call writes (a volume
+        it gives can still stop one: a cell with a volume plays one of its two
+        effects).
         """
         period = self._canonical_note(period)
         self._check_cell_instrument(instrument_idx)
@@ -1214,14 +1292,18 @@ class MDLSong(InstrumentMemoryMixin, Song):
         if volume is not None:
             self._check_range("volume", volume, 0, 255)
         cur = self._cell(sequence_idx, channel, row)
+        given = (effects[0], effects[1])
         for idx, current in enumerate((cur.effect, cur.effect2)):
             if effects[idx] is None:
                 effects[idx] = current
             elif effects[idx] == '':
                 effects[idx] = self._preserved_effect(current)
+        texts = cast('list[str]', effects)                     # each one set above
+        new_volume = cur.volume if volume is None else volume
+        if (cur.effect or cur.effect2) and not (given[0] and given[1]):   # a column kept or cleared may start playing
+            texts = _keep_timing(_played_timing(cur.volume, cur.effect, cur.effect2), new_volume, texts, given)
         self._get_sequence_pattern(sequence_idx).data[channel][row] = MDLNote(
-            instrument_idx, period, cast(str, effects[0]), cast(str, effects[1]),   # each one set above
-            cur.volume if volume is None else volume)
+            instrument_idx, period, texts[0], texts[1], new_volume)
         self._on_mutation()
 
     def set_note_rc(self, sequence_idx: int, row: int, channel: int, instrument_idx: int, period: str,

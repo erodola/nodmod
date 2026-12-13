@@ -46,7 +46,11 @@ numbered within their instrument (``get_sample(instrument, sample)``).
   low. So ``0F87`` then ``0F06`` in one cell sets the speed and drops the tempo,
   and a volume slide after ``0EE2`` drops the row delay. Commands from ``2D``
   up change the parameter of the command before them. ``0EEx``: the leftmost
-  of a row counts. Pattern loops follow Impulse Tracker's rules (a finished
+  of a row counts. Edits that keep or clear a cell's columns
+  (``set_note``, ``clear_channel_notes``) change the speed, tempo, jump,
+  break, loop or row delay it plays only through the effects they write: one
+  the cell did not play is dropped where it would start playing, and one it
+  played stays. Pattern loops follow Impulse Tracker's rules (a finished
   loop's next start is the row after it; a break on a row whose loop jumps back
   is not taken, a jump is), except that a loop jumping back from a row with a
   row delay continues one row after its start.
@@ -65,13 +69,19 @@ numbered within their instrument (``get_sample(instrument, sample)``).
   trackers show it in code page 437, so ``save`` warns when it writes characters
   outside ASCII.
 
-An unchanged file saves back byte for byte.
+An unchanged file saves back byte for byte. A Velvet Studio file that ends
+before patterns its orders name plays without them (players skip orders naming
+a pattern the file does not store); they load as empty patterns, played once
+written into. While they stay empty, saving leaves them out of the file, or,
+when a stored pattern comes after them, stores them empty and writes the
+orders naming them as patterns past those stored, so they stay unplayed.
 """
 
 from __future__ import annotations
 
 import array
 import copy
+import functools
 import itertools
 import struct
 import sys
@@ -440,6 +450,56 @@ def _note_name(index: int) -> str:
 
 def _effect_text(code: int, param: int) -> str:
     return f"{code:02X}{param:02X}"
+
+
+_MODIFIERS = frozenset(f"{code:02X}" for code in range(0x2D, 0x40))   # 2D-3F: change the slot's parameter
+
+
+def _text_command(text: str) -> tuple[int, int]:
+    """A cell effect's ``(code, param)``; ``(0, 0)`` (no effect) for ``''`` or text that is not an AMS effect."""
+    if len(text) == 4 and all(c in _HEX for c in text.upper()) and int(text[:2], 16) <= 0x3F:
+        return int(text[:2], 16), int(text[2:], 16)
+    return 0, 0
+
+
+@functools.lru_cache(maxsize=4096)
+def _slot_columns(texts: tuple[str, ...]) -> tuple[tuple[str, int] | None, tuple[int, ...]]:
+    """The timing command a cell's effect columns play (see :func:`_timing_command`), and the columns setting
+    its effect slot: the command holding it, then the ``2D``-``3F`` commands after it."""
+    kind, param = 'none', 0
+    columns: tuple[int, ...] = ()
+    for idx, text in enumerate(texts):
+        if not text:
+            continue                              # no command: it never takes the slot from one
+        code, value = _text_command(text)
+        kind, param, took = _slot_step(kind, param, code, value)
+        if took:
+            columns = columns + (idx,) if code >= 0x2D else (idx,)
+    return _timing_command(kind, param), columns
+
+
+def _keep_timing(currents: list[str], given: list, texts: list[str]) -> list[str]:
+    """``texts``, a cell's new effect columns (``given``: those an edit writes, non-empty; the others kept or
+    cleared from ``currents``), changed so that the cell plays the timing command it played unless a command
+    written changes it. One it did not play is dropped (with the ``2D``-``3F`` after it) when it would start
+    playing; one it played that a cleared column made it play keeps that column."""
+    old, old_columns = _slot_columns(tuple(currents))
+    for _ in range(8):
+        new, columns = _slot_columns(tuple(texts))
+        if new == old or any(given[idx] for idx in columns):
+            break                                 # the same, or what the call writes plays
+        if new is not None and (not old_columns or not columns or columns[0] != old_columns[0]):
+            for idx in columns:                   # a command that did not play would start: none written
+                texts[idx] = ''
+            continue
+        if any(given[idx] for idx in old_columns):
+            break                                 # what it played was overwritten
+        cleared = [idx for idx in old_columns if texts[idx] != currents[idx]]
+        if not cleared:
+            break
+        for idx in cleared:                       # what it played stops for a cleared column: that one stays
+            texts[idx] = currents[idx]
+    return texts
 
 
 def _parse_body(body: bytes, has_note: bool) -> tuple[int, int, list[tuple[int, int]]]:
@@ -862,7 +922,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 return None
             return lambda: setattr(self, 'initial_tempo', new)
         new = _scaling.scaled(125, factor)
-        first = next((p for p in self.pattern_seq if 0 <= p < len(self.patterns)), None)
+        missing = self._missing_patterns       # skipped by playback (a Velvet Studio file saved as 1.x keeps them)
+        first = next((p for p in self.pattern_seq if 0 <= p < len(self.patterns) and p not in missing), None)
         if new == 125 or first is None:
             return None
         pat = self.patterns[first]
@@ -998,21 +1059,33 @@ class AMSSong(InstrumentMemoryMixin, Song):
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay, with the
         ``2D``-``3F`` commands that change their parameter: those after them in the cell while they hold its
-        effect slot, across empty columns and dropped channel effects)."""
+        effect slot, across empty columns and dropped channel effects). A cell whose effect slot a channel
+        effect holds plays none of its global effects, so they go too: kept alone, they would start playing
+        (``('0E62', '0110')``: the portamento drops the loop, and the cell becomes empty). A channel effect
+        that ``2D``-``3F`` commands make a speed, tempo, jump, break, loop or row delay stays with them
+        (``('0E31', '3FEE')`` plays a row delay)."""
         self._check_channel(channel)
         for pat in self.patterns:
             new_column: list[Note] = []
             for note in pat.data[channel]:
                 kept: list[str] = []
+                texts = [getattr(note, column) for column in _EFFECTS]
                 kind, param, slot_kept = 'none', 0, False     # the cell's effect slot so far, and if it stays
-                for text in (getattr(note, column) for column in _EFFECTS):
-                    code, value = (int(text[:2], 16), int(text[2:], 16)) if text else (0, 0)
+                holder = 0                                    # the column of the command holding the slot
+                for idx, text in enumerate(texts):
+                    code, value = _text_command(text)
                     modifier = code >= 0x2D
                     keep = slot_kept if modifier else bool(self._preserved_effect(text))
                     kind, param, took = _slot_step(kind, param, code, value)
                     if took and not modifier:
-                        slot_kept = keep
+                        slot_kept, holder = keep, idx
                     kept.append(text if keep else '')
+                if not slot_kept:
+                    # None of the cell's global effects played: they go. What it played stays if it is a timing
+                    # command: its command and the 2D-3F after it (all of which change its parameter).
+                    timing = _timing_command(kind, param) is not None
+                    kept = [text if timing and (idx == holder or (idx > holder and text[:2].upper() in _MODIFIERS))
+                            else '' for idx, text in enumerate(texts)]
                 new_column.append(AMSNote(0, '', kept[0], kept[1], -1, kept[2], kept[3]))
             pat.data[channel] = new_column
         self._on_mutation()
@@ -1185,7 +1258,18 @@ class AMSSong(InstrumentMemoryMixin, Song):
         (0: none); ``volume`` 0-63 (-1: none). Without an effect or the volume the
         cell keeps its current one; an effect of ``''`` clears it unless it is a
         global effect (speed, tempo, jump, break, pattern loop or delay, global
-        volume), which is kept.
+        volume), which is kept, or a ``2D``-``3F`` command changing the parameter
+        of a global effect the cell keeps (one before it that holds the cell's
+        effect slot, as in :meth:`clear_channel_notes`), which is kept with it:
+        ``('0F60', '2D80')`` plays 128 BPM, and stays.
+
+        The speed, tempo, jump, break, loop or row delay the cell plays changes
+        only through the effects the call writes. One the cell did not play (a
+        command ranked higher dropped it), in a column the call keeps or clears,
+        is dropped with the ``2D``-``3F`` commands after it when the call would
+        make it start playing: ``effect2=''`` on ``('0E62', '0110')`` leaves the
+        cell empty, since the loop would play. One the cell played stays:
+        ``('0E31', '3FEE')`` plays a row delay, and ``''`` keeps both.
         """
         period = self._canonical_note(period)
         self._check_cell_instrument(instrument_idx)
@@ -1193,10 +1277,30 @@ class AMSSong(InstrumentMemoryMixin, Song):
         if volume is not None:
             self._check_range("volume", volume, -1, 63)
         cur = self._cell(sequence_idx, channel, row)
-        texts = []
-        for column, text in zip(_EFFECTS, given):
-            current = getattr(cur, column)
-            texts.append(current if text is None else (self._preserved_effect(current) if text == '' else text))
+        currents = [getattr(cur, column) for column in _EFFECTS]
+        if not any(text == '' and current[:2].upper() in _MODIFIERS for text, current in zip(given, currents)):
+            texts = [current if text is None else (self._preserved_effect(current) if text == '' else text)
+                     for text, current in zip(given, currents)]
+        else:
+            # A cleared 2D-3F stays if it changes a global effect the cell keeps: one holding the effect slot.
+            texts = []
+            kind, param, slot_kept = 'none', 0, False   # the new cell's effect slot so far, and if a kept global holds it
+            for text, current in zip(given, currents):
+                if text is None:
+                    new, kept_global = current, bool(self._preserved_effect(current))
+                elif text == '':
+                    modifier = current[:2].upper() in _MODIFIERS
+                    new = (current if slot_kept else '') if modifier else self._preserved_effect(current)
+                    kept_global = bool(new)
+                else:
+                    new, kept_global = text, False
+                code, value = _text_command(new)
+                kind, param, took = _slot_step(kind, param, code, value)
+                if took and code < 0x2D:
+                    slot_kept = kept_global
+                texts.append(new)
+        if any([current for text, current in zip(given, currents) if not text]):
+            texts = _keep_timing(currents, given, texts)      # a column kept or cleared may change what plays
         self._get_sequence_pattern(sequence_idx).data[channel][row] = AMSNote(
             instrument_idx, period, texts[0], texts[1], cur.volume if volume is None else volume, texts[2], texts[3])
         self._on_mutation()
@@ -2112,8 +2216,9 @@ class AMSSong(InstrumentMemoryMixin, Song):
         for p_idx in range(n_patterns):
             if r.left() < 4:
                 if not missing:
-                    self.load_warnings.append(f"The file ends before pattern {p_idx}; the missing patterns are "
-                                              "not played (they are saved as empty ones).")
+                    self.load_warnings.append(f"The file ends before pattern {p_idx}; the orders naming the "
+                                              "missing patterns are skipped, and saving keeps them skipped while "
+                                              "those patterns stay empty.")
                 missing.append(self._new_pattern(64))
                 self.patterns.append(missing[-1])
                 self.pattern_names.append('')
@@ -2767,18 +2872,32 @@ class AMSSong(InstrumentMemoryMixin, Song):
                           stacklevel=_user_stacklevel())
         return data + self._stored.get('trailer', b'')
 
-    def _patterns_out(self, v1: bool, rows: list | None = None) -> bytes:
-        """The patterns as stored; ``rows``: each one's ``_pattern_rows`` if already made."""
+    def _saved_patterns(self) -> tuple[list[Pattern], list[int]]:
+        """The patterns a file stores, and its orders. Patterns standing for those the loaded file lacks (still
+        empty, so not played) are left out when no stored pattern comes after them: the orders naming them then
+        name patterns past those stored, which players skip, as in the file loaded. One before a stored pattern
+        is stored (empty), and the orders naming it name a pattern past those stored instead."""
+        missing = self._missing_patterns
+        if not missing:
+            return self.patterns, self.pattern_seq
+        count = len(self.patterns)
+        while count > 1 and count - 1 in missing:
+            count -= 1                        # the file stores one pattern at least
+        past = {idx: len(self.patterns) + rank for rank, idx in enumerate(sorted(i for i in missing if i < count))}
+        return self.patterns[:count], [past.get(order, order) for order in self.pattern_seq]
+
+    def _patterns_out(self, v1: bool, patterns: list[Pattern], rows: list | None = None) -> bytes:
+        """``patterns`` as stored; ``rows``: each one's ``_pattern_rows`` if already made."""
         out = bytearray()
         if rows is None:
-            rows = [self._pattern_rows(pat) for pat in self.patterns]
+            rows = [self._pattern_rows(pat) for pat in patterns]
         if v1:
             for data, _, _ in rows:
                 out += struct.pack('<I', len(data)) + data
             return bytes(out)
         n_channels = self.n_channels
         headers = []
-        for pat, (data, used, most) in zip(self.patterns, rows):
+        for pat, (data, used, most) in zip(patterns, rows):
             stored = self._valid_stored(pat)
             if stored is not None:
                 channels, commands = stored.header & 0x1F, stored.header >> 5
@@ -2791,7 +2910,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         if max(header & 0x1F for header in headers) + 1 < n_channels:
             headers[0] = (headers[0] & 0xE0) | (n_channels - 1)
         names = self.pattern_names
-        for idx, (pat, (data, _, _)) in enumerate(zip(self.patterns, rows)):
+        for idx, (pat, (data, _, _)) in enumerate(zip(patterns, rows)):
             stored = self._valid_stored(pat)
             name = names[idx] if idx < len(names) else ''
             raw_name = self._put_text(stored.name if stored is not None and stored.name else None, name,
@@ -2805,7 +2924,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
         out = bytearray(_V2_MAGIC)
         out += self._put_text(stored.get('name'), self.songname, 'Song name')
         low = self.version & 0xFF
-        out += bytes([low, 2, len(self.instruments)]) + struct.pack('<HH', len(self.patterns), len(self.pattern_seq))
+        patterns, orders = self._saved_patterns()
+        out += bytes([low, 2, len(self.instruments)]) + struct.pack('<HH', len(patterns), len(orders))
         tempo_raw, tempo_model = stored.get('tempo', (None, None))
         speed_raw, speed_model = stored.get('speed', (None, None))
         speed = speed_raw if speed_model == self.initial_speed and speed_raw is not None else self.initial_speed
@@ -2830,8 +2950,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
         for ch in range(32):          # all 32 names: set_n_channels clears those of the channels it drops
             out += self._put_text(channel_raw[ch], self.channel_names[ch], 'Channel name')
         out += self._encode_message(2)
-        out += struct.pack(f'<{len(self.pattern_seq)}H', *self.pattern_seq)
-        out += self._patterns_out(False)
+        out += struct.pack(f'<{len(orders)}H', *orders)
+        out += self._patterns_out(False, patterns)
         for idx, inst in enumerate(self.instruments):
             if shadows[idx]:
                 continue
@@ -2842,16 +2962,17 @@ class AMSSong(InstrumentMemoryMixin, Song):
     def _build_v1(self) -> bytes:
         stored = self._stored
         config, midi, extra = stored.get('v1_head', (None, 0, b''))
-        rows = [self._pattern_rows(pat) for pat in self.patterns]
+        patterns, orders = self._saved_patterns()
+        rows = [self._pattern_rows(pat) for pat in patterns]
         # The most commands a cell has: kept as stored unless rewritten patterns have more.
-        most = max((m for pat, (data, _, m) in zip(self.patterns, rows)
+        most = max((m for pat, (data, _, m) in zip(patterns, rows)
                     if (kept := self._valid_stored(pat)) is None or data != kept.data), default=0)
         commands = max(config >> 5, min(7, most)) if config is not None else min(7, max(1, most))
         config = commands << 5 | (self.n_channels - 1)
         samples = [inst.samples[0] if inst.samples else None for inst in self.instruments]
         out = bytearray(_V1_MAGIC)
         out += bytes([self.version & 0xFF, 1, config, len(samples)])
-        out += struct.pack('<HHBH', len(self.patterns), len(self.pattern_seq), midi, len(extra)) + extra
+        out += struct.pack('<HHBH', len(patterns), len(orders), midi, len(extra)) + extra
         plan = []
         for smp in samples:
             if smp is None:
@@ -2874,7 +2995,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             old = channel_raw[ch] if ch < len(channel_raw) else None
             out += self._put_text(old, self.channel_names[ch], 'Channel name')
         pattern_raw = stored.get('pattern_names') or []
-        for idx in range(len(self.patterns)):
+        for idx in range(len(patterns)):
             old = pattern_raw[idx] if idx < len(pattern_raw) else None
             name = self.pattern_names[idx] if idx < len(self.pattern_names) else ''
             out += self._put_text(old, name, 'Pattern name')
@@ -2883,8 +3004,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"The song message takes {len(message)} bytes; Extreme's Tracker files hold at most "
                              "65535.")
         out += struct.pack('<H', len(message)) + message
-        out += struct.pack(f'<{len(self.pattern_seq)}H', *self.pattern_seq)
-        out += self._patterns_out(True, rows)
+        out += struct.pack(f'<{len(orders)}H', *orders)
+        out += self._patterns_out(True, patterns, rows)
         for data, _, _, _ in plan:
             out += data
         return bytes(out)

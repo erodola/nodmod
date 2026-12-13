@@ -9,7 +9,7 @@
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
 [![Formats](https://img.shields.io/badge/formats-20-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
 
-NodMOD is a Python library for reading, editing, and writing tracker modules, in 20 formats from ProTracker MOD to OpenMPT's MPTM.
+NodMOD is a Python library for reading, editing, and writing tracker modules, in 21 formats from ProTracker MOD to OpenMPT's MPTM.
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk or to memory. It needs nothing outside the Python standard library.
 
@@ -39,14 +39,15 @@ The project is built around direct programmatic editing. You load or create a so
 | DBM | `DBMSong` | `.dbm` | 1-128 | instruments of one sample | — | 2 | forward, ping-pong | — | yes (up to 50) |
 | MDL | `MDLSong` | `.mdl` | 1-32 | instruments of up to 16 samples | volume 1-255 | 2 | forward, ping-pong | yes | — |
 | AMS | `AMSSong` | `.ams` | 1-32 | instruments of up to 16 samples | volume 0-63 | 4 | forward, ping-pong | — | — |
+| MED | `MEDSong` | `.med`, `.mmd0`, `.mmd1` | 1-16 (MMD0), 1-64 (MMD1) | 63 samples (synthetic and hybrid kept as stored) | — | 1 | forward | — | — |
 
-MOD covers ProTracker, the 15-sample Soundtrackers and multi-channel variants; 669 covers Composer 669 and UNIS 669, SFX SoundFX 1.x and 2.0 and MultiMedia Sound, AMS Velvet Studio and Extreme's Tracker. The format is detected from the file's content, so the extensions are only the usual ones. A "full" volume column holds a volume or a command; the other formats with one hold only a volume. A mute kept in the file is saved by `set_channel_enabled`; elsewhere it lives in memory and only `render()` honours it.
+MOD covers ProTracker, the 15-sample Soundtrackers and multi-channel variants; 669 covers Composer 669 and UNIS 669, SFX SoundFX 1.x and 2.0 and MultiMedia Sound, AMS Velvet Studio and Extreme's Tracker, MED OctaMED's MMD0 and MMD1 modules (MMD2, MMD3 and packed MMDC files are refused). The format is detected from the file's content, so the extensions are only the usual ones. A "full" volume column holds a volume or a command; the other formats with one hold only a volume. A mute kept in the file is saved by `set_channel_enabled`; elsewhere it lives in memory and only `render()` honours it.
 
 Each format's details (limits, effects, timing rules, what is kept as stored) are in [docs/formats.md](https://github.com/erodola/nodmod/blob/main/docs/formats.md), also in the [hosted docs](https://erodola.github.io/nodmod/formats.html).
 
 ## What It Does
 
-- Load and save all 20 formats, edited or newly created (including IT compressed and stereo samples, and S3M Adlib instruments), from and to files or memory
+- Load and save all 21 formats, edited or newly created (including IT compressed and stereo samples, and S3M Adlib instruments), from and to files or memory
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, and XM, IT, MPTM, IMF, DBM, MDL and AMS instruments and their envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
@@ -83,7 +84,7 @@ uv pip install -e .
 ```python
 from nodmod import load_song
 
-song = load_song("music/spice_it_up.mod")   # any of the 20 formats, detected from the file
+song = load_song("music/spice_it_up.mod")   # any of the 21 formats, detected from the file
 print(song.songname, song.get_song_duration())
 
 # Channels and rows are 0-based. Remove the notes of channels 2 and 3, keeping
@@ -283,7 +284,7 @@ for row in song.iter_playback_rows(include_cells=True):   # cells in the order t
 
 ### Timing & verification
 
-Playback timing is checked against `openmpt123` (libopenmpt) as an external reference. Song lengths match `openmpt123 --info` on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 296 S3M (5 with Adlib instruments), 528 IT, 231 STM, 10 STX, 206 MTM, 150 669, 149 DigiBooster, 150 Oktalyzer, 42 SoundFX, 59 PolyTracker, 37 Farandole, 3 Soundtracker Pro II, 91 UltraTracker, 9 Imago Orpheus, 70 MPTM, 39 DigiBooster Pro, 47 Digitrakker and 27 Velvet Studio / Extreme's Tracker files from The Mod Archive, the Moduli collection, modland and OpenMPT's player test cases; each also saves and reloads with nothing changed (`diff` finds no difference), and saving nodmod's own file again gives the same bytes. `tests/test_local_corpus.py` checks all of this for a folder of your own modules (`NODMOD_CORPUS_DIR=... pytest tests/test_local_corpus.py`; the length check needs `openmpt123`). The files nodmod refuses are formats it does not support yet: IT ADPCM samples. The reference rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos and with STM's fractional tempos (the STM, STX, MTM, 669, DigiBooster, Oktalyzer, SoundFX, PolyTracker, Farandole, Soundtracker Pro II, UltraTracker, Imago Orpheus, MPTM, DigiBooster Pro, Digitrakker and Velvet Studio comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; the reference times a tempo-slide row at its final tempo, and the comparison does the same. nodmod plays every IT file with Impulse Tracker's rules, so pattern-loop edge cases can differ from the reference in IT files made with old ModPlug Tracker versions, which it plays with legacy ModPlug rules. For S3M, nodmod reads which tracker wrote the file from the header and follows that tracker's rules.
+Playback timing is checked against `openmpt123` (libopenmpt) as an external reference. Song lengths match `openmpt123 --info` on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 296 S3M (5 with Adlib instruments), 528 IT, 231 STM, 10 STX, 206 MTM, 150 669, 149 DigiBooster, 150 Oktalyzer, 42 SoundFX, 59 PolyTracker, 37 Farandole, 3 Soundtracker Pro II, 91 UltraTracker, 9 Imago Orpheus, 70 MPTM, 39 DigiBooster Pro, 47 Digitrakker, 27 Velvet Studio / Extreme's Tracker and 160 OctaMED (80 MMD0, 80 MMD1) files from The Mod Archive, the Moduli collection, modland and OpenMPT's player test cases; each also saves and reloads with nothing changed (`diff` finds no difference), and saving nodmod's own file again gives the same bytes. `tests/test_local_corpus.py` checks all of this for a folder of your own modules (`NODMOD_CORPUS_DIR=... pytest tests/test_local_corpus.py`; the length check needs `openmpt123`). The files nodmod refuses are formats it does not support yet: IT ADPCM samples. The reference rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos and with STM's fractional tempos (the STM, STX, MTM, 669, DigiBooster, Oktalyzer, SoundFX, PolyTracker, Farandole, Soundtracker Pro II, UltraTracker, Imago Orpheus, MPTM, DigiBooster Pro, Digitrakker, Velvet Studio and OctaMED comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; the reference times a tempo-slide row at its final tempo, and the comparison does the same. nodmod plays every IT file with Impulse Tracker's rules, so pattern-loop edge cases can differ from the reference in IT files made with old ModPlug Tracker versions, which it plays with legacy ModPlug rules. For S3M, nodmod reads which tracker wrote the file from the header and follows that tracker's rules.
 
 ## Writing Effects
 
@@ -418,7 +419,7 @@ python3 benchmarks/micro.py --profile fx.s3m.iter_effects            # cProfile 
 
 ## Project Status
 
-nodmod reads, edits, writes and times 20 tracker formats with one API: editing cells, writing effects by name, moving sample data, scanning what a song uses and computing its timing go through the same calls in every format, and each format's own features have their own calls. Song lengths are checked against libopenmpt, and every file of the test corpus that nodmod loads saves and reloads unchanged (see "Timing & verification"). Formats not in the table above, and IT ADPCM-compressed samples, are not supported. Each release's changes, deprecations included, are listed in the [changelog](https://github.com/erodola/nodmod/blob/main/CHANGELOG.md).
+nodmod reads, edits, writes and times 21 tracker formats with one API: editing cells, writing effects by name, moving sample data, scanning what a song uses and computing its timing go through the same calls in every format, and each format's own features have their own calls. Song lengths are checked against libopenmpt, and every file of the test corpus that nodmod loads saves and reloads unchanged (see "Timing & verification"). Formats not in the table above, and IT ADPCM-compressed samples, are not supported. Each release's changes, deprecations included, are listed in the [changelog](https://github.com/erodola/nodmod/blob/main/CHANGELOG.md).
 
 ## Contributing
 
@@ -426,7 +427,7 @@ Useful contributions include:
 
 - bug reports with a module that loads, saves, times or renders wrong (`tests/test_local_corpus.py` runs the round-trip and length checks on a folder of your own files)
 - bug fixes and behavioral cleanup
-- round-trip and timing coverage for more files in any of the 20 formats
+- round-trip and timing coverage for more files in any of the 21 formats
 - better public examples and documentation
 - support for more tracker operations and formats
 

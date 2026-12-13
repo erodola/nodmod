@@ -165,10 +165,11 @@ _EFFECT_COMMANDS = {
     'dbm': '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',  # DigiBooster Pro: commands 0-35, in two effect columns per cell
     'mdl': '0123456789ABCDEFGHIJKL',  # Digitrakker: 1-F in the first effect column, G-L and 7-F in the second
     'ams': '0123456789ABCDEF',  # Velvet Studio / Extreme's Tracker: a command byte (00-3F) and a parameter byte
+    'med': '0123456789ABCDEF',  # OctaMED: a command byte and a parameter byte, four hex digits
 }
 _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'mptm': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
                       'okt': '', 'sfx': '', 'ptm': 'E', 'far': '', 'stp': ('4E',),
-                      'ult': 'E', 'imf': 'X', 'dbm': 'E', 'mdl': 'E', 'ams': ('0E', '1E')}
+                      'ult': 'E', 'imf': 'X', 'dbm': 'E', 'mdl': 'E', 'ams': ('0E', '1E'), 'med': ()}
 
 
 # Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
@@ -180,17 +181,18 @@ def _check_format(fmt: str) -> str:
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
         raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'stx', 'mtm', "
-                         "'669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm', 'mdl' or 'ams').")
+                         "'669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm', 'mdl', 'ams' or "
+                         "'med').")
     return key
 
 
 def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
-    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'mptm'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'``, ``'imf'``, ``'dbm'``, ``'mdl'`` or ``'ams'``).
+    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'mptm'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'``, ``'imf'``, ``'dbm'``, ``'mdl'``, ``'ams'`` or ``'med'``).
 
     Effects are a command character and two hex digits, except in Soundtracker
-    Pro II (``'stp'``) and Velvet Studio / Extreme's Tracker (``'ams'``): four hex
-    digits, a command byte and a parameter byte (``'4F06'``; ``command`` is
-    ``'4F'``; AMS commands go from ``00`` to ``3F``). In STP ``Fxyz`` sets a
+    Pro II (``'stp'``), Velvet Studio / Extreme's Tracker (``'ams'``) and OctaMED
+    (``'med'``): four hex digits, a command byte and a parameter byte (``'4F06'``;
+    ``command`` is ``'4F'``; AMS commands go from ``00`` to ``3F``). In STP ``Fxyz`` sets a
     12-bit CIA tempo (``command`` ``'F'`` followed by its first digit).
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
@@ -220,7 +222,7 @@ def _decode_effect(effect: str, fmt: str) -> EffectInfo:
     if not isinstance(effect, str):
         raise TypeError(f"Invalid effect type {type(effect).__name__} (expected str).")
     raw = effect.strip()
-    if key in ('stp', 'ams'):
+    if key in ('stp', 'ams', 'med'):
         return _decode_byte_pair_effect(effect, raw, key)
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
@@ -250,9 +252,10 @@ def _decode_effect(effect: str, fmt: str) -> EffectInfo:
 
 
 def _decode_byte_pair_effect(effect: str, raw: str, key: str) -> EffectInfo:
-    """``decode_effect`` for Soundtracker Pro II and AMS: a command byte and a parameter byte, as four hex digits."""
+    """``decode_effect`` for Soundtracker Pro II, AMS and OctaMED: a command byte and a parameter byte, as four
+    hex digits."""
     text = raw.upper()
-    example = '4F06' if key == 'stp' else '0F06'
+    example = {'stp': '4F06', 'ams': '0F06', 'med': '0906'}[key]
     if len(text) != 4 or any(c not in '0123456789ABCDEF' for c in text):
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected four hex digits: a command byte and a "
                          f"parameter byte, e.g. '{example}').")
@@ -269,19 +272,20 @@ def _decode_byte_pair_effect(effect: str, raw: str, key: str) -> EffectInfo:
 def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM/DBM, ``A01``-``AFF`` in
     S3M/IT/STM, ``4F01``-``4F1F`` and ``0Fxy`` (``x`` from 1) in STP, ``F00``-``F2F`` in ULT, ``F01``-``FFF`` in MDL,
-    ``0F01``-``0F1F`` in AMS."""
+    ``0F01``-``0F1F`` in AMS, ``0901``-``0920`` in MED."""
     info = decode_effect(effect, fmt)
     if info.name == 'fractional_speed':                  # STP 0Fxy: speed x (0 keeps it)
         return info.x >= 1
     if info.name == 'speed' and info.value == 0 and _check_format(fmt) == 'ult':
         return True                                      # UltraTracker F00: speed 6 and tempo 125
-    return info.name == 'speed' and info.value is not None and info.value >= 1
+    return info.name == 'speed' and info.value is not None and info.value >= 1   # (MED: 0901-0920)
 
 
 def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the tempo (BPM): ``F20``-``FFF`` in MOD/XM/DBM, ``T20``-``TFF`` in S3M/IT,
     ``4F20``-``4FFF`` and ``F001``-``FFFF`` (a CIA timer value) in STP, ``F30``-``FFF`` in ULT, ``701``-``7FF``
-    in MDL (Digitrakker sets any tempo from 1; ``700`` sets none), ``0F20``-``0FFF`` in AMS.
+    in MDL (Digitrakker sets any tempo from 1; ``700`` sets none), ``0F20``-``0FFF`` in AMS, ``0F01``-``0FF0`` in
+    MED (a MED tempo value, not BPM: see ``MEDSong.tempo_to_bpm``).
 
     S3M/IT tempo slides (``T0x``, ``T1x``) are not counted. STM ``Axx`` sets the
     speed and, with it, the tick length (so the tempo): it counts as both, and
@@ -294,7 +298,7 @@ def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
         return True
     if info.name == 'cia_tempo':                         # STP Fxyz: a CIA timer value (F000 does nothing)
         return info.value != 0
-    lowest = 1 if _check_format(fmt) == 'mdl' else 0x20
+    lowest = 1 if _check_format(fmt) in ('mdl', 'med') else 0x20
     return info.name == 'tempo' and info.value is not None and info.value >= lowest  # 669 and Oktalyzer have no tempo command
 
 
@@ -679,6 +683,38 @@ _AMS_CODES: dict[str, str] = {
     'global_volume': '2C{:02X}',          # 0-127
 }
 
+# OctaMED (MMD0, MMD1): a command byte (MMD0: 00-0F) and a parameter byte. ``0Fxx`` sets a MED tempo
+# value (1-240; how many BPM it plays at depends on the song's tempo mode, see MEDSong.tempo_to_bpm);
+# ``0F00`` breaks to the next block and ``0FF1``-``0FFF`` are note commands. ``0Cxx`` is a volume in
+# decimal digits unless the song stores volumes in hex. ``04xy`` vibrates twice as deep as
+# ProTracker's ``4xy`` (``14xy`` as deep). ``1Fx0`` delays the note, ``1F0y`` retriggers it.
+_MED_CODES: dict[str, str] = {
+    'arpeggio': '00{:02X}',
+    'portamento_up': '01{:02X}',
+    'portamento_down': '02{:02X}',
+    'tone_portamento': '03{:02X}',
+    'vibrato': '04{:02X}',
+    'tone_portamento_volume_slide': '05{:02X}',
+    'vibrato_volume_slide': '06{:02X}',
+    'tremolo': '07{:02X}',
+    'speed': '09{:02X}',                  # 1-32
+    'position_jump': '0B{:02X}',
+    'volume': '0C{:02X}',
+    'volume_slide': '0D{:02X}',           # x = up, y = down (0Axy too)
+    'tempo': '0F{:02X}',                  # a MED tempo value, 1-240
+    'fine_portamento_up': '11{:02X}',     # 0-15
+    'fine_portamento_down': '12{:02X}',
+    'pattern_loop': '16{:02X}',           # 0-15
+    'note_cut': '18{:02X}',
+    'sample_offset': '19{:02X}',
+    'fine_volume_slide_up': '1A{:02X}',   # 0-15
+    'fine_volume_slide_down': '1B{:02X}',
+    'pattern_break': '1D{:02X}',          # row in hex
+    'pattern_delay': '1E{:02X}',          # repeat the row 0-15 times
+    'note_delay': '1F{:X}0',
+    'retrigger': '1F0{:X}',
+}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
@@ -699,6 +735,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
     'dbm': _DBM_CODES,
     'mdl': _MDL_CODES,
     'ams': _AMS_CODES,
+    'med': _MED_CODES,
 }
 
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
@@ -757,6 +794,9 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
             'fine_tempo': '1F0{:X}', 'all_octaves_portamento_up': '21{:02X}',
             'all_octaves_portamento_down': '22{:02X}', 'volume_envelope_position': '23{:02X}',
             'panning_envelope_position': '24{:02X}', 'vibrato_envelope_position': '25{:02X}'},
+    'med': {'hold_decay': '08{:02X}', 'protracker_volume_slide': '0A{:02X}', 'synth_jump': '0E{:02X}',
+            'next_pattern': '0F0{:X}', 'midi_message': '10{:02X}', 'protracker_vibrato': '14{:02X}',
+            'sample_finetune': '15{:02X}', 'midi_program': '1C{:02X}'},
 }
 
 
@@ -788,7 +828,11 @@ _FINE_SLIDES_IN_COMMAND = frozenset(key for key, codes in EFFECT_CODES.items()
                                     and key != 'ams')   # AMS 0EAx / 0EBx are commands of their own
 
 # Named effects that take one value only.
-_FIXED_VALUES = {'stop_sample': 0, 'break_sample_loop': 0}
+_FIXED_VALUES = {'stop_sample': 0, 'break_sample_loop': 0, 'next_pattern': 0}
+
+# OctaMED's ``0FF1``-``0FFF``: note commands.
+_MED_NOTE_COMMANDS = {0xF1: 'play_twice', 0xF2: 'delay_half_row', 0xF3: 'play_three_times', 0xF8: 'filter_off',
+                      0xF9: 'filter_on', 0xFA: 'pedal_on', 0xFB: 'pedal_off', 0xFE: 'end_song', 0xFF: 'note_off'}
 
 
 def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
@@ -801,6 +845,15 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
     if key == 'stp':
         if raw[:2] == '4F':
             return ('speed' if int(raw[2:], 16) < 0x20 else 'tempo'), int(raw[2:], 16)
+        return _template_meaning(raw, key)
+    if key == 'med':
+        param = int(raw[2:], 16)
+        if raw[:2] == '0F':
+            if param == 0:
+                return 'next_pattern', 0
+            return ('tempo', param) if param <= 0xF0 else (_MED_NOTE_COMMANDS.get(param), None)
+        if raw[:2] == '09' and param > 0x20:
+            return None, None                     # speeds past 32 do nothing
         return _template_meaning(raw, key)
     if key == 'ams':
         if raw[:2] == '0F':

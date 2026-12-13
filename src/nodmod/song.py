@@ -1387,7 +1387,8 @@ class Song(_EffectHelpersMixin, ABC):
         Copy a full row between sequence patterns.
 
         Destination cells are cleared first and then overwritten for the channel
-        range common to both source and destination patterns.
+        range common to both source and destination patterns. A row copied onto
+        itself (the same pattern and row) stays as it is.
 
         :param src_sequence_idx: Source 0-based sequence index.
         :param src_row: Source 0-based row index.
@@ -1400,6 +1401,10 @@ class Song(_EffectHelpersMixin, ABC):
             raise IndexError(f"Invalid source row index {src_row} (expected 0-{src_pat.n_rows-1}).")
         if dst_row < 0 or dst_row >= dst_pat.n_rows:
             raise IndexError(f"Invalid destination row index {dst_row} (expected 0-{dst_pat.n_rows-1}).")
+        if src_pat is dst_pat and src_row == dst_row:
+            # Onto itself (also from another order playing the same pattern): clearing it first would erase it.
+            self._on_mutation()     # (as after every edit call; nothing changes)
+            return
         dst_data = dst_pat.data
         for channel in range(dst_pat.n_channels):
             dst_data[channel][dst_row] = type(dst_data[channel][dst_row])()
@@ -1431,6 +1436,8 @@ class Song(_EffectHelpersMixin, ABC):
     def copy_channel_data(self, src_sequence_idx: int, src_channel: int, dst_sequence_idx: int, dst_channel: int):
         """
         Copies one channel's note data to another channel, across the same or different patterns.
+
+        A channel copied onto itself (the same pattern and channel) stays as it is.
         """
         src_pat = self._get_sequence_pattern(src_sequence_idx)
         dst_pat = self._get_sequence_pattern(dst_sequence_idx)
@@ -1438,6 +1445,10 @@ class Song(_EffectHelpersMixin, ABC):
             raise IndexError(f"Invalid source channel index {src_channel} (expected 0-{src_pat.n_channels-1}).")
         if dst_channel < 0 or dst_channel >= dst_pat.n_channels:
             raise IndexError(f"Invalid destination channel index {dst_channel} (expected 0-{dst_pat.n_channels-1}).")
+        if src_pat is dst_pat and src_channel == dst_channel:
+            # Onto itself (also from another order playing the same pattern): clearing it first would erase it.
+            self._on_mutation()     # (as after every edit call; nothing changes)
+            return
         dst_data = dst_pat.data
         dst_data[dst_channel] = [type(dst_data[dst_channel][row])() for row in range(dst_pat.n_rows)]
         src_column, dst_column = src_pat.data[src_channel], dst_data[dst_channel]
@@ -1543,7 +1554,8 @@ class Song(_EffectHelpersMixin, ABC):
         end marker that S3M and IT keep (IT subsongs). The order list is renumbered
         to match, so the song plays the same. In MOD, the order entries past the song
         length do not count: patterns only they name are removed, and those entries
-        are kept up to the first one whose pattern is gone.
+        are kept up to the first one whose pattern is gone (bytes of 128 and up, which
+        name no pattern outside FLT8 / EXO8 files, are kept as they are).
         """
         n = len(self.patterns)
         raw = getattr(self, 'order_list_raw', None)
@@ -2140,3 +2152,60 @@ class Song(_EffectHelpersMixin, ABC):
         """Return ``effect`` if it is a global effect (see ``GLOBAL_EFFECTS``), else ``''``."""
         effect = self._effect_text(effect)
         return effect if self._global_effect_kind(effect) else ''
+
+
+class _PlaceholderPatterns(Song):
+    """A song whose loader can add placeholder patterns (S3M family, DIGI, OKT, IMF, STP).
+
+    A placeholder stands for a pattern the file lacks (an order naming a pattern
+    past those stored): blank and flagged ``_unstored``, it is skipped by playback
+    and not saved. Written into, it is a pattern of the song's own from then on:
+    saved and played even once cleared again. Resized to another row count (or
+    given another value of its own, such as a 669 speed or break row) it is one
+    too, through ``_own_pattern``: a resize to the rows it has changes nothing.
+    A copy of one (duplicate_pattern, insert_pattern, copy_pattern_from) is a
+    new pattern of the song's own too.
+    The placeholders are collected from the pattern flags when the pattern list
+    changes, so edits of songs without placeholders scan nothing.
+    """
+
+    # (the pattern list, its length, its placeholders still blank): collected again when the list changes.
+    _placeholder_scan: tuple | None = None
+
+    @staticmethod
+    def _is_placeholder(pat: 'Pattern') -> bool:
+        return getattr(pat, '_unstored', False)
+
+    def _own_pattern(self, pat: 'Pattern') -> None:
+        """Make a placeholder a pattern of the song's own."""
+        setattr(pat, '_unstored', False)
+
+    def _on_mutation(self) -> None:
+        patterns = getattr(self, 'patterns', None)
+        if patterns is not None:
+            scan = self._placeholder_scan
+            if scan is None or scan[0] is not patterns or scan[1] != len(patterns):
+                blank = [pat for pat in patterns if self._is_placeholder(pat)]
+            else:
+                blank = scan[2]
+            if blank:
+                for pat in blank:
+                    if not _playback.is_blank(pat):
+                        self._own_pattern(pat)
+                blank = [pat for pat in blank if self._is_placeholder(pat)]
+            self._placeholder_scan = (patterns, len(patterns), blank)
+        super()._on_mutation()
+
+    def _check_copied_pattern(self, pat: 'Pattern', src_pattern_idx: int) -> None:
+        super()._check_copied_pattern(pat, src_pattern_idx)
+        self._own_pattern(pat)
+
+    def insert_pattern(self, sequence_idx: int, after: bool = True) -> int:
+        new_idx = super().insert_pattern(sequence_idx, after)
+        self._own_pattern(self.patterns[new_idx])
+        return new_idx
+
+    def duplicate_pattern(self, sequence_idx: int) -> int:
+        new_idx = super().duplicate_pattern(sequence_idx)
+        self._own_pattern(self.patterns[new_idx])
+        return new_idx

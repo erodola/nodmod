@@ -22,7 +22,7 @@ import struct
 from typing import Any
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
-from .song import _cut_sample_text, _frames_to_load
+from .song import _PlaceholderPatterns, _cut_sample_text, _frames_to_load
 from .playback import TimingSetup, cell_columns, is_blank, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
@@ -58,7 +58,7 @@ def _grid_keys(pat: Pattern) -> list[list[tuple]]:
     return [[_cell_key(c) for c in col] for col in cell_columns(pat, Note())]
 
 
-class DIGISong(_ProTrackerSong):
+class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
     """A DigiBooster 1.x module (``.digi``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'DigiBooster'   # in error messages
@@ -109,7 +109,8 @@ class DIGISong(_ProTrackerSong):
     # Patterns the file stores ----------------------------------------------------
 
     def _stored_patterns(self) -> list[Pattern]:
-        """The patterns to store: all but trailing placeholders still blank (see _ScreamTrackerSong._stored_pattern_count)."""
+        """The patterns to store: all but trailing placeholders still blank (see _ScreamTrackerSong._stored_pattern_count
+        and _PlaceholderPatterns)."""
         count = len(self.patterns)
         while count and getattr(self.patterns[count - 1], '_unstored', False) and \
                 is_blank(self.patterns[count - 1]):

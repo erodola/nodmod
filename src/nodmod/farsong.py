@@ -254,6 +254,7 @@ class FARSong(_ScreamTrackerSong):
             del column[n_rows:]
             column.extend(S3MNote() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
+        self._own_pattern(pat)         # a resized placeholder is saved (and played), with its rows
         self._on_mutation()
 
     def _pattern_is_stored(self, pat: Pattern) -> bool:

@@ -177,11 +177,11 @@ def test_remove_all_patterns_drops_hidden_orders() -> None:
 
 def test_hidden_orders_naming_missing_patterns_are_dropped() -> None:
     data = bytearray(_hidden_file(n_patterns=2, song_length=2))
-    data[954:956] = bytes([0xFF, 1])  # not patterns: saved as 0, as before
+    data[954:956] = bytes([0xFF, 1])  # 0xFF names no stored pattern: saved as it is (#260)
     song = _load(bytes(data))
     assert_true(len(song.patterns) == 2, f"{len(song.patterns)}")
     out = _save(song)
-    assert_true(_orders(out) == [0, 1] + [0] * 126 and len(_load(out).patterns) == 2, f"{_orders(out)[:4]}")
+    assert_true(out == bytes(data) and len(_load(out).patterns) == 2, f"{_orders(out)[:4]}")
 
     data = bytearray(_hidden_file(n_patterns=2, song_length=2))
     data[954] = 5  # past the end: pattern 5, which the file (sized for patterns 0 and 1) does not store

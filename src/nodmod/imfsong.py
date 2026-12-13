@@ -41,7 +41,7 @@ from ._effect_helpers import _effect_helper
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup, is_blank
-from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
+from .song import Song, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -470,7 +470,7 @@ class _IMFVolumes(_scaling._Volumes):
         return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
 
 
-class IMFSong(InstrumentMemoryMixin, Song):
+class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
     """An Imago Orpheus module (``.imf``). See the module docstring for the format."""
 
     ROWS = 64
@@ -776,16 +776,21 @@ class IMFSong(InstrumentMemoryMixin, Song):
         """Change the row count (1-256) of the pattern at a sequence position; rows are cut or added at the end."""
         self._check_rows(n_rows)
         pat = self._get_sequence_pattern(sequence_idx)
-        for column in pat.data:
-            del column[n_rows:]
-            column.extend(IMFNote() for _ in range(n_rows - len(column)))
-        pat.n_rows = n_rows
-        pat._unstored = False          # a resized placeholder is saved (and played), with its rows
-        pat._imf_skipped = None
+        if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing)
+            for column in pat.data:
+                del column[n_rows:]
+                column.extend(IMFNote() for _ in range(n_rows - len(column)))
+            pat.n_rows = n_rows
+            self._own_pattern(pat)     # a resized placeholder is saved (and played), with its rows
         self._on_mutation()
 
-    def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
-        pat._unstored = False          # a copied placeholder is saved (and played)
+    @staticmethod
+    def _is_placeholder(pat: Pattern) -> bool:
+        # Also a stored pattern of 0 or more than 4096 rows (see _skipped_bytes).
+        return getattr(pat, '_unstored', False) or getattr(pat, '_imf_skipped', None) is not None
+
+    def _own_pattern(self, pat: Pattern) -> None:
+        super()._own_pattern(pat)
         pat._imf_skipped = None
 
     def clear_pattern(self, sequence_idx: int) -> None:
@@ -800,7 +805,7 @@ class IMFSong(InstrumentMemoryMixin, Song):
 
         Such a pattern loads as a blank 64-row placeholder that is not played,
         and saves back as stored; once written into (or resized) it is an
-        ordinary pattern.
+        ordinary pattern, even when cleared again (see _PlaceholderPatterns).
         """
         raw = getattr(pat, '_imf_skipped', None)
         if raw is None or not is_blank(pat):
