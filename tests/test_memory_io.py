@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import gzip
 import io
 import os
 import zipfile
@@ -294,3 +295,129 @@ def test_metadata_from_filename_on_streams(cls_name: str, tmp_path) -> None:
     by_path.load(str(path), metadata_from_filename=True)
     assert named.artist == by_path.artist == "Named"
     assert named.songname == by_path.songname == ("Piece" if with_title else stored.songname)
+    by_bytes_path = cls()
+    by_bytes_path.load(os.fsencode(str(path)), metadata_from_filename=True)   # #226: it raised TypeError
+    assert (by_bytes_path.artist, by_bytes_path.songname) == (by_path.artist, by_path.songname)
+
+
+# Streams and paths at the edges (#226) -----------------------------------------------------------------------------
+
+class _UnseekableRaw(io.RawIOBase):
+    """A pipe or an HTTP body: readable, cannot seek."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return False
+
+    def readinto(self, b) -> int:
+        return self._data.readinto(b)
+
+
+def test_probe_and_detect_on_a_gzip_file_over_a_pipe(made) -> None:
+    """``gzip.GzipFile`` says it can seek even when what it reads cannot, and fails going back."""
+    cls, song, data, path = made
+    packed = gzip.compress(data)
+    fmt = detect_format(str(path))
+
+    def stream() -> gzip.GzipFile:
+        return gzip.GzipFile(fileobj=_UnseekableRaw(packed), mode="rb")
+
+    gz = stream()
+    assert gz.seekable()
+    result = probe_file(gz, filename="x." + song.file_extension)      # the bytes were read: no error
+    assert result.supported and result.loader == cls.__name__
+    assert detect_format(stream()) == fmt
+    assert type(load_song(stream())) is cls
+
+
+class _FailingTell(io.BytesIO):
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("tell")
+
+
+class _FailingSeek(io.BytesIO):
+    def __init__(self, data: bytes, error: type[Exception]) -> None:
+        super().__init__(data)
+        self.error = error
+
+    def seek(self, *args) -> int:
+        raise self.error("seek")
+
+
+def test_probe_and_detect_on_streams_whose_tell_or_seek_fails() -> None:
+    data = _generated(nodmod.XMSong).to_bytes()
+    assert detect_format(_FailingTell(data)) == "xm" and probe_file(_FailingTell(data)).supported
+    for error in (io.UnsupportedOperation, OSError, ValueError):
+        stream = _FailingSeek(data, error)
+        assert probe_file(stream).supported
+        assert stream.tell() == len(data)                               # left where the read left it
+        assert detect_format(_FailingSeek(data, error)) == "xm"
+
+
+def test_text_files_are_refused_before_decoding(made, tmp_path) -> None:
+    """A real module in text mode: refused before reading, not with the decoder's UnicodeDecodeError."""
+    cls, song, data, path = made
+    with pytest.raises(UnicodeDecodeError):
+        path.read_text(encoding="utf-8")                                # what reading it first ran into
+    for call in (load_song, probe_file, detect_format, lambda h: cls().load(h)):
+        with open(path, encoding="utf-8") as handle, pytest.raises(TypeError, match="binary mode, 'rb'"):
+            call(handle)
+    with open(tmp_path / "out.bin", "w", encoding="utf-8") as handle, \
+            pytest.raises(TypeError, match="binary mode, 'wb'"):
+        song.save(handle)
+    with pytest.raises(TypeError, match="binary mode, 'wb'"):
+        song.save(io.StringIO())
+
+
+def test_file_descriptors_are_refused_everywhere(made, tmp_path) -> None:
+    """An int is not a path: every entry point refuses it as ``os.fspath`` does, and leaves it open."""
+    cls, song, data, path = made
+    fd = os.open(path, os.O_RDWR)
+    try:
+        calls = (load_song, probe_file, detect_format, lambda f: cls().load(f), song.save)
+        for call in calls:
+            with pytest.raises(TypeError, match="PathLike"):
+                call(fd)
+            os.fstat(fd)                                                # still open
+        assert path.read_bytes() == data                                # nothing written to it
+    finally:
+        os.close(fd)
+
+
+def test_filename_none_is_no_name(made) -> None:
+    cls, song, data, path = made
+    loaded = load_song(io.BytesIO(data), filename=None)
+    assert type(loaded) is cls and loaded.diff(song) == []
+    assert load_song_from_bytes(data, filename=None).diff(song) == []
+    direct = cls()
+    direct.load(io.BytesIO(data), filename=None)
+    assert direct.diff(song) == []
+    fmt = detect_format(str(path))
+    assert detect_format(io.BytesIO(data), filename=None) == detect_format_from_bytes(data, filename=None) == fmt
+    assert probe_file(io.BytesIO(data), filename=None) == probe_bytes(data, filename=None) == probe_bytes(data)
+    assert probe_file(path, filename=None).path == str(path)
+
+
+def test_bytes_paths_are_decoded_in_messages(tmp_path, capsys) -> None:
+    broken = tmp_path / "broken.it"
+    broken.write_bytes(b"IMPM" + bytes(100))
+    with pytest.raises(NotImplementedError, match=r"IMPM header\): broken\.it\.$"):
+        nodmod.ITSong().load(os.fsencode(str(broken)))
+    cut = tmp_path / "cut.s3m"
+    cut.write_bytes(_generated(nodmod.S3MSong).to_bytes()[:0x70])
+    with pytest.raises(NotImplementedError, match=r"in cut\.s3m\.?\)?$"):
+        nodmod.S3MSong().load(os.fsencode(str(cut)))
+    unknown = tmp_path / "unknown.bin"
+    unknown.write_bytes(b"\x00" * 2000)
+    with pytest.raises(ValueError, match=r"format: '[^']*unknown\.bin'\.$"):
+        load_song(os.fsencode(str(unknown)))
+    good = tmp_path / "good.mod"
+    good.write_bytes(_generated(nodmod.MODSong).to_bytes())
+    nodmod.MODSong().load(os.fsencode(str(good)), verbose=True)
+    out = capsys.readouterr().out
+    assert f"Loading {good}..." in out and "b'" not in out

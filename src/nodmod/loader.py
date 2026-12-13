@@ -54,8 +54,7 @@ def load_song(path: str | os.PathLike[str] | BinaryIO, *, verbose: bool = False,
         path = os.fspath(path)
         with open(path, 'rb') as handle:
             data = handle.read()           # read once: detection, probe and loader share it
-        name = os.fsdecode(path)
-        label = path
+        name = label = os.fsdecode(path)
     detected = _detect_format_from_data(name, data)
     if detected is None:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")

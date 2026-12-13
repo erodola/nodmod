@@ -690,7 +690,7 @@ class Song(_EffectHelpersMixin, ABC):
         _module_io.write(target, data)
 
     @staticmethod
-    def _filename_metadata(source, filename: str = '') -> tuple[str, str] | None:
+    def _filename_metadata(source, filename: str | None = '') -> tuple[str, str] | None:
         """``(artist, title)`` for ``metadata_from_filename``, from a path as given or, for a file
         object, from the ``filename`` hint, else its ``name``; None when it has no name (#184)."""
         if _module_io.is_reader(source):
@@ -700,8 +700,8 @@ class Song(_EffectHelpersMixin, ABC):
         return Song.artist_songname_from_filename(source)
 
     @staticmethod
-    def _module_label(source, filename: str = ''):
-        """What progress and error messages call a module: a path as given, a file object by its name."""
+    def _module_label(source, filename: str | None = '') -> str:
+        """What progress and error messages call a module: a path as text, a file object by its name."""
         return _module_io.label(source, filename)
 
     def to_bytes(self, **kwargs) -> bytes:
@@ -751,9 +751,10 @@ class Song(_EffectHelpersMixin, ABC):
 
 
     @staticmethod
-    def artist_songname_from_filename(filename: str):
-        """Split a filename of the form 'artist - title.ext' into metadata fields."""
-        filename = os.path.basename(filename)
+    def artist_songname_from_filename(filename: str | bytes | os.PathLike[str] | os.PathLike[bytes]):
+        """Split a filename of the form 'artist - title.ext' into metadata fields (a ``bytes`` or
+        ``os.PathLike`` path is decoded as :func:`os.fsdecode` does)."""
+        filename = os.path.basename(os.fsdecode(filename))
         parts = filename.split(' - ', maxsplit=1)
         if len(parts) == 1:
             artist_name = ""  # no 'artist - title' pattern: unknown

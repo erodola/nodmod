@@ -224,7 +224,7 @@ def detect_format(path: str | os.PathLike[str] | BinaryIO, *, filename: str = ""
 
 def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str = "") -> str | None:
     """:func:`detect_format` for a module held in memory (``filename``: optional, as there)."""
-    return _detect_format_from_data(os.fsdecode(filename), _module_io.as_payload(data))
+    return _detect_format_from_data(_module_io.name_hint(filename), _module_io.as_payload(data))
 
 
 def _detection_name(source, filename: str) -> str:
@@ -836,7 +836,7 @@ def probe_file(path: str | os.PathLike[str] | BinaryIO, *, filename: str = "") -
 
 def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str = "") -> ProbeResult:
     """:func:`probe_file` for a module held in memory (``filename``: optional, as there; ``path`` is it, or '')."""
-    name = os.fsdecode(filename)
+    name = _module_io.name_hint(filename)
     return _probe_data(name, _module_io.as_payload(data), name)
 
 

@@ -8,6 +8,7 @@ since ``bytes`` is also a valid path.
 """
 from __future__ import annotations
 
+import io
 import os
 from typing import TYPE_CHECKING, BinaryIO
 
@@ -27,35 +28,76 @@ def is_writer(target) -> bool:
     return hasattr(target, 'write')
 
 
-def _seekable(stream) -> bool:
+def seekable(stream) -> bool:
     """Whether ``stream`` can seek: ``seekable()`` says so (a ZIP member has ``seek`` but cannot)."""
-    seekable = getattr(stream, 'seekable', None)
-    if seekable is None:
+    method = getattr(stream, 'seekable', None)
+    if method is None:
         return False
     try:
-        return bool(seekable())
+        return bool(method())
     except (OSError, ValueError):
         return False
 
 
-def stream_name(stream, filename: str = '') -> str:
+def tell(stream) -> int | None:
+    """Where a seekable ``stream`` is, or None: it cannot seek, or says it can but ``tell()`` fails."""
+    if not seekable(stream):
+        return None
+    try:
+        return stream.tell()
+    except (OSError, ValueError):                  # io.UnsupportedOperation is both
+        return None
+
+
+def try_seek(stream, position: int) -> bool:
+    """Move a seekable ``stream`` to ``position``; False if it cannot seek, or says it can but fails.
+
+    Some streams say they can seek and cannot: a ``gzip.GzipFile`` reading a pipe or an HTTP body
+    can only seek forward, and fails going back. Such a stream is left wherever the failure left it.
+    """
+    if not seekable(stream):
+        return False
+    try:
+        stream.seek(position)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def check_binary(stream, mode: str) -> None:
+    """Refuse a text stream before using it, with the binary ``mode`` to open the file in.
+
+    Reading one first would fail inside its decoder (``UnicodeDecodeError``) on a module's bytes.
+    """
+    if isinstance(stream, io.TextIOBase):
+        raise TypeError(f"Expected a binary file object, got a text stream ({type(stream).__name__}): "
+                        f"open the file in binary mode, '{mode}'.")
+
+
+def name_hint(filename) -> str:
+    """A ``filename`` hint as text ('' for None or '')."""
+    return os.fsdecode(filename) if filename else ''
+
+
+def stream_name(stream, filename: str | None = '') -> str:
     """The name of a file object: the ``filename`` hint, else its ``name`` if that is a path, else ''."""
     if filename:
-        return os.fsdecode(filename)
+        return name_hint(filename)
     name = getattr(stream, 'name', None)
     if isinstance(name, (str, bytes, os.PathLike)):
         return os.fsdecode(name)
     return ''                                      # in memory (BytesIO), or a file descriptor number
 
 
-def label(source, filename: str = ''):
-    """What messages call a module: a path as given, a file object by its name (``'<stream>'`` if it has none)."""
+def label(source, filename: str | None = '') -> str:
+    """What messages call a module: a path as text, a file object by its name (``'<stream>'`` if it has none)."""
     if is_reader(source) or is_writer(source):
         return stream_name(source, filename) or '<stream>'
-    return source
+    return os.fsdecode(source)
 
 
-def _as_bytes(data, stream) -> bytes:
+def as_read_bytes(data, stream) -> bytes:
+    """What ``stream.read()`` returned, as ``bytes``; ``TypeError`` if it is not binary data."""
     if isinstance(data, bytes):
         return data
     if isinstance(data, (bytearray, memoryview)):
@@ -65,31 +107,42 @@ def _as_bytes(data, stream) -> bytes:
 
 
 def read(source) -> bytes:
-    """All the bytes of a module: a path's file, or a file object read from its current position."""
+    """All the bytes of a module: a path's file, or a file object read from its current position.
+
+    A path is ``str``, ``bytes`` or ``os.PathLike``; anything else (a file descriptor number)
+    raises ``TypeError``, as :func:`os.fspath` does.
+    """
     if is_reader(source):
-        return _as_bytes(source.read(), source)
-    with open(source, 'rb') as handle:
+        check_binary(source, 'rb')
+        return as_read_bytes(source.read(), source)
+    with open(os.fspath(source), 'rb') as handle:
         return handle.read()
 
 
 def peek(source) -> bytes:
-    """Like :func:`read`, but a seekable file object is put back where it was."""
+    """Like :func:`read`, but a seekable file object is put back where it was.
+
+    A stream that says it can seek but fails to (see :func:`try_seek`) is read all the same and
+    its bytes returned; it is left wherever the read and the failed seek left it.
+    """
     if not is_reader(source):
         return read(source)
-    position = source.tell() if _seekable(source) else None
+    check_binary(source, 'rb')
+    position = tell(source)
     try:
-        return _as_bytes(source.read(), source)
+        return as_read_bytes(source.read(), source)
     finally:
         if position is not None:
-            source.seek(position)
+            try_seek(source, position)
 
 
 def write(target, data: bytes | bytearray) -> None:
     """Write a module's bytes to a path (the file is replaced) or a writable binary file object."""
     if not is_writer(target):
-        with open(target, 'wb') as handle:
+        with open(os.fspath(target), 'wb') as handle:
             handle.write(data)
         return
+    check_binary(target, 'wb')
     data = bytes(data)
     while data:
         written = target.write(data)

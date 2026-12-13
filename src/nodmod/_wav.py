@@ -16,6 +16,7 @@ Samples are lists of signed integers at a given width in bytes (1, 2 or 4).
 from __future__ import annotations
 
 import array
+import io
 import math
 import os
 import struct
@@ -23,6 +24,8 @@ import sys
 import wave
 from dataclasses import dataclass
 from math import gcd
+
+from . import _module_io
 
 _WAVE_FORMAT_PCM = 0x0001
 _WAVE_FORMAT_IEEE_FLOAT = 0x0003
@@ -97,10 +100,12 @@ def source_name(source) -> str:
 
 
 def _read_bytes(source) -> bytes:
-    if hasattr(source, 'read'):
-        if hasattr(source, 'seek'):
-            source.seek(0)                             # as pydub did
-        return source.read()
+    """A WAV source's bytes: a path's file, or a binary file object read from its start, as pydub
+    did, if it can seek (else from where it is: a ZIP member or an HTTP body cannot go back)."""
+    if _module_io.is_reader(source):
+        _module_io.check_binary(source, 'rb')
+        _module_io.try_seek(source, 0)
+        return _module_io.as_read_bytes(source.read(), source)
     with open(os.fspath(source), 'rb') as handle:
         return handle.read()
 
@@ -244,9 +249,13 @@ def write_wav(fname, audio: WavAudio) -> None:
         if sys.byteorder == 'big':
             values.byteswap()
         data = values.tobytes()
-    with wave.open(fname if hasattr(fname, 'write') else os.fspath(fname), 'wb') as out:
+    buffer = io.BytesIO()
+    with wave.open(buffer, 'wb') as out:
         out.setnchannels(audio.channels)
         out.setsampwidth(audio.width)
         out.setframerate(audio.rate)
         out.setnframes(len(audio.samples) // audio.channels)
         out.writeframesraw(data)
+    # Written whole, as modules are: a path (wave.open() took a bytes path for a file object), or
+    # a file object that needs only write() (wave also calls flush()), however much each call takes.
+    _module_io.write(fname, buffer.getvalue())
