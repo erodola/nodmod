@@ -290,6 +290,10 @@ class _Volumes:
         """Where a set-volume value can be added to a cell that has none, or None."""
         return 'effect' if not note.effect else None
 
+    def extra_notes(self) -> list[str]:
+        """Notes of the format's own on what the edits made did not scale exactly (once they are made)."""
+        return []
+
 
 class _XMVolumes(_Volumes):
     def key(self, instrument, period):
@@ -484,4 +488,4 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
     if no_room:
         notes.append(f"{len(no_room)} note{'s' if len(no_room) > 1 else ''} with an instrument number had no free "
                      f"column for a volume; left at the default volume: {_where(no_room)}")
-    return notes
+    return notes + vol.extra_notes()

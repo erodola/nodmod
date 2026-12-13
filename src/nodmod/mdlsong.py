@@ -753,11 +753,28 @@ class MDLInstrument:
         return not self.name and not self.samples
 
 
+def _played_timing(volume: int, effect: str, effect2: str) -> tuple[str, int] | None:
+    """The timing command (speed, tempo, jump, break, loop or row delay) a cell plays, or None."""
+    return _timing_command(*_played(bool(volume), effect, effect2)) if effect or effect2 else None
+
+
 class _MDLVolumes(_scaling._Volumes):
-    """``scale_volume`` for MDL: the cells' volumes (1-255) and ``Gxx``/``Hxx`` slides; samples by (instrument, sample)."""
+    """``scale_volume`` for MDL: the cells' volumes (1-255) and ``Gxx``/``Hxx`` slides; samples by (instrument, sample).
+
+    A cell's two effects play depending on its volume and on the slide's size (one
+    that fits the volume column moves there), so neither a scaled slide nor a
+    volume written into the cell may change the timing command the cell plays
+    (``E61`` next to ``G08``, scaled by 0.1: ``G01`` would keep the loop from
+    playing). Such a slide stops at the value nearest the scaled one that keeps it
+    (``G04``), with a note; such a volume is not written (a note with no free column).
+    """
 
     MAX = 255
     DEFAULT_MAX = 255
+
+    def __init__(self, song):
+        super().__init__(song)
+        self.held_back = 0            # slides written short of their scaled value, to keep the cell's timing
 
     def key(self, instrument, period):
         if instrument < 1 or instrument > len(self.song.instruments):
@@ -787,11 +804,34 @@ class _MDLVolumes(_scaling._Volumes):
         else:
             low = param & 0x0F
             new = (param & 0xF0) | (min(15, max(1, round(low * factor))) if low else 0)
+        if new == param:
+            return [lambda: None]
+        timing = _played_timing(note.volume, note.effect, text)
+        held_back = _played_timing(note.volume, note.effect, f"{text[0]}{new:02X}") != timing
+        if held_back:
+            step = 1 if new < param else -1           # back toward the slide as it is, which keeps the timing
+            new = next(value for value in range(new + step, param + step, step)
+                       if _played_timing(note.volume, note.effect, f"{text[0]}{value:02X}") == timing)
         new_text = f"{text[0]}{new:02X}"
-        return [(lambda: setattr(note, 'effect2', new_text)) if new_text != text else (lambda: None)]
+
+        def edit() -> None:
+            self.held_back += held_back
+            note.effect2 = new_text
+        return [edit]
 
     def free_place(self, note):
-        return 'volume' if not note.volume else None
+        if note.volume or _played_timing(1, note.effect, note.effect2) != _played_timing(0, note.effect, note.effect2):
+            return None              # with a volume, the cell would play the other of its two effects
+        return 'volume'
+
+    def extra_notes(self) -> list[str]:
+        if not self.held_back:
+            return []
+        many = self.held_back > 1
+        whose = "their cells'" if many else "its cell's"
+        return [f"{self.held_back} volume slide{'s' if many else ''} next to a speed, tempo, jump, break, loop or "
+                f"row delay {'were' if many else 'was'} scaled less than asked: the scaled value would have changed "
+                f"which of {whose} two effects plays"]
 
 
 # The song -------------------------------------------------------------------------------------
