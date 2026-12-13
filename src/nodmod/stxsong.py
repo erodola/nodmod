@@ -20,6 +20,7 @@ import struct
 from typing import cast
 
 from .s3msong import _S3MSampleHeaders, _ScreamTrackerSong
+from .playback import cell_columns
 from .stmsong import _ORDER_END, _ScreamTracker2Song
 from .types import FileSource, FileTarget, Pattern, S3MNote
 
@@ -158,9 +159,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
                 self._pattern_format = 0
         self.patterns = []
         for p_idx, ptr in enumerate(pattern_ptrs):
-            pat = self._new_pattern()
-            self._read_stx_pattern(data, ptr << 4, pat, p_idx)
-            self.patterns.append(pat)
+            self.patterns.append(self._read_stx_pattern(data, ptr << 4, p_idx))
         while len(self.patterns) <= max(seq, default=-1):
             placeholder = self._new_pattern()
             placeholder._unstored = True
@@ -193,8 +192,16 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
     def _cell_key(cell: S3MNote) -> tuple:
         return cell.period, cell.instrument_idx, cell.volume, cell.effect
 
-    def _read_stx_pattern(self, data: bytes, start: int, pat: Pattern, p_idx: int) -> None:
+    def _grid_keys(self, pat: Pattern) -> tuple:
+        """Every cell's key, channel by channel (from the stored cells while the grid is not built)."""
+        columns = cast('list[list[S3MNote]]', cell_columns(pat, S3MNote()))
+        return tuple(self._cell_key(c) for column in columns for c in column)
+
+    def _read_stx_pattern(self, data: bytes, start: int, p_idx: int) -> Pattern:
         """Decode one packed pattern (channels past 3 are ignored)."""
+        cells: dict[int, dict[int, S3MNote]] = {}
+        # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+        pat = Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, cells)
         pos = start
         if self._pattern_format == 0:
             if _read_u16(data, pos) > _MAX_PATTERN_BYTES:
@@ -206,7 +213,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             if pos >= end:
                 self.load_warnings.append(f"The file ends inside pattern {p_idx}; the rest of it is empty.")
                 pat._stx_raw = None           # incomplete: saved packed again, with its 64 rows
-                return
+                return pat
             info = data[pos]
             pos += 1
             if info == 0:
@@ -215,9 +222,9 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             if pos + 2 * bool(info & 0x20) + bool(info & 0x40) + 2 * bool(info & 0x80) > end:
                 self.load_warnings.append(f"The file ends inside pattern {p_idx}; the rest of it is empty.")
                 pat._stx_raw = None
-                return
+                return pat
             channel = info & 0x1F
-            cell = pat.data[channel][row] if channel < 4 else S3MNote()
+            cell = cells.setdefault(channel, {}).setdefault(row, S3MNote()) if channel < 4 else S3MNote()
             if info & 0x20:
                 note, instrument = data[pos:pos + 2]
                 pos += 2
@@ -234,8 +241,8 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
                 pos += 2
                 command &= 0x0F                   # only the low four bits name the command
                 cell.effect = f"{self._EFFECT_LETTERS[command - 1]}{param:02X}" if command else ''
-        pat._stx_raw = (bytes(data[start:pos]),
-                        tuple(self._cell_key(c) for column in cast('list[list[S3MNote]]', pat.data) for c in column))
+        pat._stx_raw = (bytes(data[start:pos]), self._grid_keys(pat))
+        return pat
 
     # Saving --------------------------------------------------------------------
 
@@ -243,8 +250,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
         if pat.n_rows != 64 or pat.n_channels != 4:
             raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; STX patterns are 64 x 4.")
         raw = getattr(pat, '_stx_raw', None)
-        cells = cast('list[list[S3MNote]]', pat.data)   # STX cells
-        if raw is not None and raw[1] == tuple(self._cell_key(c) for column in cells for c in column):
+        if raw is not None and raw[1] == self._grid_keys(pat):
             return raw[0]   # unchanged: the stored bytes (cells on channels past 3 included)
         out = bytearray()
         for row in range(64):

@@ -1,11 +1,12 @@
-"""Sample data loaded from XM and compressed IT files is decoded when first read (#82)."""
+"""Sample data loaded from XM, compressed IT and PTM files is decoded when first read (#82, #199)."""
 from __future__ import annotations
 
+import array
 import copy
 import os
 import pickle
 
-from nodmod import load_song
+from nodmod import PTMSong, load_song, load_song_from_bytes
 from .test_helpers import assert_true
 
 MUSIC = os.path.join(os.path.dirname(__file__), '..', 'music')
@@ -41,3 +42,30 @@ def test_xm_samples_decode_on_first_read(tmp_dir: str) -> None:
     back = load_song(out)
     assert_true(len(back.instruments[0].samples[0].waveform) == 10, "edited sample saved")
     assert_true(list(back.instruments[1].samples[0].waveform) == eager[(1, 0)], "other samples saved")
+
+
+def test_ptm_samples_decode_on_first_read(tmp_dir: str) -> None:
+    """#199: PolyTracker sample data (8- and 16-bit) is decoded when first read; an untouched save keeps it."""
+    song = PTMSong()
+    narrow = song.load_sample_from_raw(bytes(range(0, 256, 3)), 1)
+    wide = song.load_sample_from_raw(array.array('h', range(-30000, 30000, 997)).tobytes(), 2)
+    song.set_note(0, 0, 0, narrow, 'C-4')
+    song.set_note(0, 1, 0, wide, 'C-4')
+    data = song.to_bytes()
+    loaded = load_song_from_bytes(data)
+    samples = [loaded.samples[narrow - 1], loaded.samples[wide - 1]]
+    assert_true(all('_pending' in vars(smp) for smp in samples), "load leaves sample data undecoded")
+    loaded.get_song_duration()
+    loaded.get_used_samples()
+    lengths = [smp.length for smp in samples]
+    assert_true(loaded.to_bytes() == data, "an untouched save keeps the bytes")
+    assert_true(all('_pending' in vars(smp) for smp in samples), "scans and saves do not decode")
+    assert_true(lengths == [len(song.samples[narrow - 1].waveform), len(song.samples[wide - 1].waveform)], "lengths")
+    assert_true(loaded.diff(song) == [] and loaded.to_bytes() == data, "decoded: the same data, saved the same")
+    assert_true(samples[1].waveform.typecode == 'h' and samples[1].waveform == song.samples[wide - 1].waveform, "16-bit")
+    samples[0].waveform = samples[0].waveform[:10]
+    out = os.path.join(tmp_dir, "lazy.ptm")
+    loaded.save(out)
+    back = load_song(out)
+    assert_true(len(back.samples[narrow - 1].waveform) == 10, "edited sample saved")
+    assert_true(back.samples[wide - 1].waveform == song.samples[wide - 1].waveform, "other samples saved")

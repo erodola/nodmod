@@ -1109,9 +1109,11 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = base_commands(pat, row)
             if out and row + 1 < pat.n_rows:
+                stored = pat._stored_cells()     # (read while the grid is not built: the other cells are empty)
                 for i, (channel, letter, param) in enumerate(out):
                     if letter in 'BCT':
-                        follower = xparam(pat.data[channel][row + 1].effect)
+                        cell = stored.get(channel, {}).get(row + 1) if stored is not None else pat.data[channel][row + 1]
+                        follower = xparam(cell.effect) if cell is not None else None
                         if follower is not None:
                             out[i] = (channel, letter, (param << 8) | follower)
             return out

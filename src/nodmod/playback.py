@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Sequence
 
 if TYPE_CHECKING:
-    from .types import Pattern
+    from .types import Note, Pattern
 
 # Order-list entry that is skipped (Scream/Impulse Tracker's "+++").
 ORDER_SKIP = -1
@@ -138,6 +138,49 @@ class PlayedRow(NamedTuple):
     speed: int          # ticks per row at the start of the row
     tempo: float        # tempo on the row's first tick (fractional in some formats)
     jumped: bool        # reached by a jump, break or loop rather than by moving on one row
+
+
+def row_cells(pat: Pattern, row: int) -> Sequence[tuple[int, Note]]:
+    """A row's ``(channel, note)`` cells, for ``commands``: only the cells a loaded pattern stores
+    while its grid is not built (scanning a song does not build it), else one per channel."""
+    stored = pat._rows_of_cells()
+    if stored is not None:
+        return stored[row]
+    data = pat.data
+    return [(channel, data[channel][row]) for channel in range(pat.n_channels)]
+
+
+def pattern_notes(pat: Pattern) -> Iterator[Note]:
+    """A pattern's cells, channel by channel: only the cells a loaded pattern stores while its grid
+    is not built (the others are empty), else every cell."""
+    stored = pat._stored_cells()
+    if stored is not None:
+        for rows in stored.values():
+            yield from rows.values()
+    else:
+        for column in pat.data:
+            yield from column
+
+
+def cell_columns(pat: Pattern, empty: Note) -> list[list[Note]]:
+    """Each channel's cells by row, to read only: for a loaded pattern whose grid is not built, its
+    stored cells and ``empty`` (one shared note) for the others, without building the grid."""
+    stored = pat._stored_cells()
+    if stored is None:
+        return pat.data
+    columns = []
+    for channel in range(pat.n_channels):
+        column = [empty] * pat.n_rows
+        for row, note in stored.get(channel, {}).items():
+            if row < pat.n_rows:
+                column[row] = note
+        columns.append(column)
+    return columns
+
+
+def is_blank(pat: Pattern) -> bool:
+    """Whether every cell of a pattern is empty (a placeholder pattern that plays nothing)."""
+    return all(note.is_empty() for note in pattern_notes(pat))
 
 
 def tick_seconds(tempo: float) -> float:

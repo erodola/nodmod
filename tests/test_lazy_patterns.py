@@ -7,7 +7,8 @@ import pickle
 
 import pytest
 
-from nodmod import ITSong, load_song
+import nodmod
+from nodmod import ITSong, load_song, load_song_from_bytes
 from nodmod.types import Pattern, S3MNote
 from .test_helpers import assert_true
 
@@ -56,3 +57,32 @@ def test_pattern_cells_and_old_pickles() -> None:
     old = Pattern.__new__(Pattern)
     old.__setstate__({'n_rows': 1, 'n_channels': 1, 'data': [[S3MNote(effect='A01')]]})  # nodmod 1.1.1 pickle
     assert_true(old.data[0][0].effect == 'A01', "old pickles load")
+
+
+_LAZY_LOADS = ['MODSong', 'MTMSong', 'STPSong', 'PTMSong', 'FARSong', 'Composer669Song', 'STMSong', 'STXSong',
+               'DIGISong', 'OKTSong', 'SFXSong']
+
+
+@pytest.mark.parametrize('cls_name', _LAZY_LOADS)
+def test_more_formats_load_unbuilt_patterns(cls_name: str, tmp_dir: str) -> None:
+    """#199: these formats load stored cells only; scans and an untouched save do not build the grids."""
+    song = getattr(nodmod, cls_name)()
+    sample = song.load_sample_from_raw(bytes(range(0, 200, 2)), 1)
+    sample = sample[0] if isinstance(sample, (list, tuple)) else sample
+    song.set_note(0, 1, 2, sample, 'C-4')
+    if cls_name != 'SFXSong':      # (SoundFX has no speed command)
+        song.set_speed(0, 0, 4, 3)
+    data = song.to_bytes()
+    loaded = load_song_from_bytes(data)
+    built = lambda: sum(1 for pat in loaded.patterns if pat._stored_cells() is None)  # noqa: E731
+    assert_true(built() == 0, "nothing built at load")
+    assert_true(abs(loaded.get_song_duration() - song.get_song_duration()) < 1e-9, "same length")
+    assert_true(loaded.get_used_samples() == song.get_used_samples(), "same samples used")
+    assert_true(loaded.to_bytes() == data and built() == 0, "an untouched save keeps the bytes, grids unbuilt")
+    pat = loaded.patterns[loaded.pattern_seq[0]]
+    assert_true(pat.data[1][2].period == 'C-4' and pat.data[0][0].is_empty() and built() == 1, "built when used")
+    assert_true(loaded.diff(song) == [] and loaded.to_bytes() == data, "the built grid saves the same")
+    loaded.set_note(0, 2, 3, sample, 'D-4')
+    out = os.path.join(tmp_dir, f"out.{loaded.file_extension}")
+    loaded.save(out)
+    assert_true(load_song(out).diff(loaded) == [], "an edit saves")

@@ -121,21 +121,133 @@ def read(source: FileSource) -> bytes:
         return handle.read()
 
 
-def peek(source: FileSource) -> bytes:
-    """Like :func:`read`, but a seekable file object is put back where it was.
+class Peek:
+    """A module's bytes, read from a path or a file object only as far as they are needed (#199).
 
-    A stream that says it can seek but fails to (see :func:`try_seek`) is read all the same and
-    its bytes returned; it is left wherever the read and the failed seek left it.
+    ``head`` holds the start of the module: at most ``head_size`` bytes, or all of them when the
+    module is shorter. :attr:`size`, :meth:`at` and :meth:`whole` read further only when asked,
+    seeking where the source can. A file object is read from its current position.
+
+    Seeking needs an :class:`io.IOBase` stream (an open file, ``io.BytesIO``, a ``zipfile`` or
+    ``gzip`` file...) that can seek, from its end too. Any other is read to its end at once, or
+    the first time more than the head is needed: a stream that cannot seek (a pipe, a member of a
+    ``zipfile`` that cannot), one that says it can but fails (a ``gzip.GzipFile`` reading a pipe),
+    or a reader of one's own (its ``read()`` is called with no size, see
+    :class:`~nodmod.types.BinaryReader`). Use it in a ``with`` block: a path's file is closed at
+    the end, and a seekable file object is put back where it was (:func:`try_seek`: one that says
+    it can seek but fails is left wherever the reads and the failed seek left it).
     """
-    if not is_reader(source):
-        return read(source)
-    check_binary(source, 'rb')
-    position = tell(source)
-    try:
-        return as_read_bytes(source.read(), source)
-    finally:
-        if position is not None:
-            try_seek(source, position)
+
+    head: bytes
+    _file: io.BufferedReader | None       # a path's file, opened here
+    _source: BinaryReader | None          # the file object to put back at ``_origin`` (if not None)
+    _origin: int | None
+    _stream: io.IOBase | None             # where the bytes past ``head`` are read from (None: all are read)
+    _size: int | None
+
+    def __init__(self, source: FileSource, head_size: int) -> None:
+        if is_reader(source):
+            check_binary(source, 'rb')
+            self._file, reader = None, source
+        else:
+            self._file = reader = open(os.fspath(source), 'rb')
+        self._source = reader
+        self._origin = tell(reader) if isinstance(reader, io.IOBase) else None
+        self._stream = self._size = None
+        try:
+            if self._origin is None:
+                self.head = as_read_bytes(reader.read(), reader)
+            else:
+                assert isinstance(reader, io.IOBase)
+                self.head = _read_up_to(reader, head_size)
+                if len(self.head) == head_size:
+                    self._stream = reader
+        except BaseException:
+            self.close()
+            raise
+
+    @classmethod
+    def of(cls, data: bytes) -> Peek:
+        """All the bytes of a module held in memory."""
+        peek = cls.__new__(cls)
+        peek.head = data
+        peek._file = peek._source = peek._stream = None
+        peek._origin = peek._size = None
+        return peek
+
+    def __enter__(self) -> Peek:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close a path's file, or put a seekable file object back where it was."""
+        if self._file is not None:
+            self._file.close()
+        elif self._origin is not None:
+            try_seek(self._source, self._origin)
+
+    @property
+    def complete(self) -> bool:
+        """Whether ``head`` holds every byte of the module."""
+        return self._stream is None
+
+    @property
+    def size(self) -> int:
+        """The module's size in bytes (found by seeking to the end, or by reading to it)."""
+        if self._stream is not None and self._size is None:
+            self._size = self._seek_end(self._stream)
+            if self._size is None:                       # it cannot seek from its end: read the rest
+                self.head += _read_up_to(self._stream, None)
+                self._stream = None
+        return self._size if self._stream is not None and self._size is not None else len(self.head)
+
+    def at(self, offset: int, length: int) -> bytes:
+        """The ``length`` bytes at ``offset`` (fewer past the end of the module)."""
+        end = offset + length
+        if end > len(self.head):
+            end = min(end, self.size)          # (which reads the rest of a stream that cannot seek)
+        if end <= len(self.head) or self._stream is None or self._origin is None:
+            return self.head[offset:end]
+        if offset >= end:
+            return b''
+        if not try_seek(self._stream, self._origin + offset):
+            raise OSError(f"{type(self._stream).__name__} could seek to its end, but not to byte {offset}.")
+        return _read_up_to(self._stream, end - offset)
+
+    def whole(self) -> bytes:
+        """Every byte of the module."""
+        if self._stream is not None and self.size > len(self.head):
+            self.head += self.at(len(self.head), self.size - len(self.head))
+        self._stream = None
+        return self.head
+
+    def _seek_end(self, stream: io.IOBase) -> int | None:
+        """The size, found by seeking to the end and back; None if the stream cannot seek from its end."""
+        assert self._origin is not None
+        try:
+            end = stream.seek(0, io.SEEK_END)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(end, int) or not try_seek(stream, self._origin + len(self.head)):
+            raise OSError(f"{type(stream).__name__} could seek to its end, but not back.")
+        return max(end - self._origin, len(self.head))
+
+
+def _read_up_to(stream, size: int | None) -> bytes:
+    """``size`` bytes of ``stream`` (all that is left if None), or fewer at its end: a raw stream can
+    return fewer bytes than asked for, so it is read again until it ends."""
+    if size is None:
+        return as_read_bytes(stream.read(), stream)
+    parts = []
+    while size > 0:
+        part = as_read_bytes(stream.read(size), stream)
+        if not part:
+            break
+        parts.append(part)
+        size -= len(part)
+    return b''.join(parts)
 
 
 def write(target: FileTarget, data: bytes | bytearray) -> None:

@@ -42,7 +42,7 @@ from . import _wav
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong
-from .playback import ORDER_SKIP, TimingSetup
+from .playback import ORDER_SKIP, TimingSetup, cell_columns
 from .s3msong import _ScreamTrackerSong
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample, normalize_loop_type
@@ -986,9 +986,9 @@ class ULTSong(_ScreamTrackerSong):
         """
         columns, starts = [], []
         stored = getattr(pat, '_ult_tracks', None) or []
+        data = cast('list[list[ULTNote]]', cell_columns(pat, ULTNote()))   # ULT cells (the grid is not built)
         for ch in range(pat.n_channels):
-            column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
-            keys = [self._cell_key(cell) for cell in column]
+            keys = [self._cell_key(cell) for cell in data[ch]]
             track = stored[ch] if ch < len(stored) else None
             if track is not None and track[1] == {row: key for row, key in enumerate(keys) if key != _EMPTY_CELL}:
                 first_rows = track[2]

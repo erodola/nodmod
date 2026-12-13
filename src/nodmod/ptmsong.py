@@ -27,13 +27,15 @@ from __future__ import annotations
 
 import array
 import copy
+import itertools
+import operator
 import struct
 import sys
 from typing import Any, cast
 
 from . import scaling as _scaling
 from .modsong import _ProTrackerSong
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -52,6 +54,7 @@ _SMP_LOOP = 0x04
 _SMP_PINGPONG = 0x08
 _SMP_16BIT = 0x10
 _EMPTY_CELL = ('', 0, -1, '')
+_LOW_BYTES = slice(0, None, 8) if sys.byteorder == 'little' else slice(7, None, 8)   # of 64-bit integers
 
 
 def ptm_header_problem(data: bytes) -> str | None:
@@ -139,17 +142,19 @@ def _read_pattern(data: bytes, pos: int, n_channels: int):
 
 def _decode_pcm(raw: bytes, wide: bool) -> array.array:
     """PolyTracker's delta-coded sample data: each byte adds to the last (16-bit data byte by byte)."""
-    out = bytearray(len(raw))
-    total = 0
-    for idx, byte in enumerate(raw):
-        total = (total + byte) & 0xFF
-        out[idx] = total
+    # The running sums, as 64-bit integers: the low byte of each is a byte of the data.
+    out = array.array('q', itertools.accumulate(raw)).tobytes()[_LOW_BYTES]
     if not wide:
-        return array.array('b', bytes(out))
-    pcm = array.array('h', bytes(out[:len(out) & ~1]))
+        return array.array('b', out)
+    pcm = array.array('h', out[:len(out) & ~1])
     if sys.byteorder == 'big':
         pcm.byteswap()
     return pcm
+
+
+def _decode_sample(raw: bytes, wide: bool) -> list[array.array]:
+    """Decode a loaded sample's data (when it is first read: see ``Sample.waveform``)."""
+    return [_decode_pcm(raw, wide)]
 
 
 def _encode_pcm(waveform, wide: bool) -> bytes:
@@ -157,12 +162,8 @@ def _encode_pcm(waveform, wide: bool) -> bytes:
     if wide and sys.byteorder == 'big':
         pcm.byteswap()
     raw = pcm.tobytes()
-    out = bytearray(len(raw))
-    last = 0
-    for idx, byte in enumerate(raw):
-        out[idx] = (byte - last) & 0xFF
-        last = byte
-    return bytes(out)
+    # Each byte minus the one before, as 64-bit integers: the low byte of each is the stored byte.
+    return array.array('q', map(operator.sub, raw, b'\x00' + raw[:-1])).tobytes()[_LOW_BYTES]
 
 
 def _played_loop(flags: int, length: int, loop_start: int, loop_end: int) -> tuple[int, int, int]:
@@ -323,7 +324,7 @@ class PTMSong(_ScreamTrackerSong):
     # Cells -----------------------------------------------------------------------
 
     def _new_pattern(self) -> Pattern:
-        return Pattern(self.ROWS, self.n_channels, S3MNote)
+        return Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, {})   # the grid is built when first used
 
     def set_note(self, sequence_idx: int, channel: int, row: int, instrument_idx: int, period: str,
                  effect: str | None = None, volume: int | None = None) -> None:
@@ -432,8 +433,8 @@ class PTMSong(_ScreamTrackerSong):
         """
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
-            for channel in range(pat.n_channels):
-                effect = pat.data[channel][row].effect
+            for channel, cell in row_cells(pat, row):
+                effect = cell.effect
                 if len(effect) == 3 and effect[0] in 'BDEF':
                     param = int(effect[1:], 16)
                     if effect[0] != 'E' or param >> 4 in (0x6, 0xE):
@@ -483,8 +484,11 @@ class PTMSong(_ScreamTrackerSong):
             pos = offsets[p_idx] << 4
             if offsets[p_idx] and pos < len(data):
                 cells, entries, end = _read_pattern(data, pos, n_channels)
+                notes: dict[int, dict[int, S3MNote]] = {}     # rows in increasing order, as read
                 for (row, ch), (period, instrument, volume, effect) in cells.items():
-                    pat.data[ch][row] = S3MNote(instrument, period, effect, volume)
+                    notes.setdefault(ch, {})[row] = S3MNote(instrument, period, effect, volume)
+                # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+                pat = Pattern._from_cells(self.ROWS, n_channels, S3MNote, notes)
                 pat._ptm_raw = bytes(data[pos:end])
                 pat._ptm_channels = n_channels
                 pat._ptm_cells = cells
@@ -527,9 +531,10 @@ class PTMSong(_ScreamTrackerSong):
                     self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; "
                                               "the missing part is silent.")
                     body += bytes(length - len(body))
-                smp.waveform = _decode_pcm(body, smp.is_16bit)
+                # Decoded when first read (see Sample.waveform): scans and saves do not read it.
+                smp._pending = (_decode_sample, (body, smp.is_16bit), len(body) // width)
                 smp._ptm_body = body
-                smp._ptm_wave = None if cut else smp.waveform.tobytes()   # a cut sample is saved anew
+                smp._ptm_cut = cut          # a cut sample is saved anew
                 loop = _played_loop(flags, length, loop_start, loop_end)
                 smp.repeat_point, smp.repeat_len, smp.loop_type = loop
                 smp._ptm_loop = loop
@@ -547,7 +552,7 @@ class PTMSong(_ScreamTrackerSong):
     @staticmethod
     def _sample_fields(smp: S3MSample) -> tuple:
         """What a sample header stores, as nodmod models it (compared with the loaded values on save)."""
-        return (smp.name, smp.filename, smp.volume, smp.c2spd, smp.is_16bit, len(smp.waveform) > 0,
+        return (smp.name, smp.filename, smp.volume, smp.c2spd, smp.is_16bit, smp.length > 0,
                 smp.repeat_point, smp.repeat_len, PTMSong._loop_type(smp))
 
     def _orders_for_save(self) -> tuple[int, list[int]]:
@@ -593,12 +598,18 @@ class PTMSong(_ScreamTrackerSong):
         if pat.n_rows != 64:
             raise ValueError(f"Pattern {p_idx} has {pat.n_rows} rows; PTM patterns have 64.")
         stored = getattr(pat, '_ptm_cells', None)
-        data = cast('list[list[S3MNote]]', pat.data)   # PTM cells
-        current = {(row, ch): key for ch in range(n_channels) for row in range(64)
-                   if (key := self._cell_key(data[ch][row])) != _EMPTY_CELL}
+        notes = pat._stored_cells()
+        if notes is not None:     # the grid is not built: only the stored cells can hold anything
+            current = {(row, ch): key for ch, rows in notes.items() if ch < n_channels for row, note in rows.items()
+                       if row < 64 and (key := self._cell_key(cast(S3MNote, note))) != _EMPTY_CELL}
+        else:
+            grid = cast('list[list[S3MNote]]', pat.data)   # PTM cells
+            current = {(row, ch): key for ch in range(n_channels) for row in range(64)
+                       if (key := self._cell_key(grid[ch][row])) != _EMPTY_CELL}
         if stored is not None and getattr(pat, '_ptm_channels', None) == n_channels and \
                 {k: v for k, v in stored.items() if v != _EMPTY_CELL} == current:
             return pat._ptm_raw    # unchanged: the stored bytes, entry order and ignored values included
+        data = cast('list[list[S3MNote]]', pat.data)   # PTM cells
         entries = getattr(pat, '_ptm_entries', {})
         out = bytearray()
         for row in range(64):
@@ -620,10 +631,12 @@ class PTMSong(_ScreamTrackerSong):
         """``(header, data)`` of a sample stored with its data at ``offset``."""
         raw: Any = getattr(smp, '_ptm_header', None)   # the header as loaded
         unchanged = raw is not None and getattr(smp, '_ptm_fields', None) == self._sample_fields(smp)
-        has_data = len(smp.waveform) > 0
-        if has_data and smp.is_16bit != (getattr(smp.waveform, 'typecode', 'b') == 'h'):
+        has_data = smp.length > 0
+        pending = smp.__dict__.get('_pending')          # loaded data not decoded yet: unchanged
+        wide = pending[1][1] if pending is not None else getattr(smp.waveform, 'typecode', 'b') == 'h'
+        if has_data and smp.is_16bit != wide:
             raise ValueError(f"Sample {idx}: is_16bit does not match its waveform's sample width.")
-        if unchanged and has_data and smp.waveform.tobytes() == smp._ptm_wave:
+        if unchanged and has_data and self._data_unchanged(smp):
             body = smp._ptm_body
         else:
             unchanged = unchanged and not has_data
@@ -662,6 +675,17 @@ class PTMSong(_ScreamTrackerSong):
             header[48:76] = name.ljust(28, b'\x00')
         return bytes(header), body
 
+    @staticmethod
+    def _data_unchanged(smp: S3MSample) -> bool:
+        """Whether a loaded sample still holds the data it was loaded with (all of it: not cut short)."""
+        body = getattr(smp, '_ptm_body', None)
+        if body is None or getattr(smp, '_ptm_cut', True):     # (unknown in songs pickled before 1.2.2)
+            return False
+        pending = smp.__dict__.get('_pending')
+        if pending is not None:
+            return pending[1][0] is body
+        return smp.waveform.tobytes() == _decode_pcm(body, bool(smp._ptm_header[0] & _SMP_16BIT)).tobytes()
+
     def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a PTM module (unchanged parts keep their stored bytes).
 
@@ -679,7 +703,7 @@ class PTMSong(_ScreamTrackerSong):
         n_patterns = max(1, self._stored_pattern_count())
         if n_patterns > self.MAX_PATTERNS:
             raise ValueError(f"PTM files hold at most {self.MAX_PATTERNS} patterns ({n_patterns} stored).")
-        used = [idx for idx, smp in enumerate(self.samples, start=1) if len(smp.waveform) or smp.name]
+        used = [idx for idx, smp in enumerate(self.samples, start=1) if smp.length or smp.name]
         n_samples = max([self._n_sample_headers, 1] + used)
         n_channels = self.n_channels
         while len(self.patterns) < n_patterns:

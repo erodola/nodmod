@@ -30,11 +30,11 @@ import copy
 import functools
 import struct
 import sys
-from typing import Any
+from typing import Any, Iterable
 
 from ._effect_helpers import _old_pattern_keyword
-from .modsong import _ProTrackerSong
-from .playback import TimingSetup
+from .modsong import _ProTrackerSong, _is_blank
+from .playback import TimingSetup, row_cells
 from .song import Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
@@ -211,7 +211,7 @@ class MTMSong(_ProTrackerSong):
         rows = self.rows_per_pattern
         index = super().add_pattern()
         if rows != 64:
-            self.patterns[index] = Pattern(n_rows=rows, n_channels=self.n_channels)
+            self.patterns[index] = Pattern._from_cells(rows, self.n_channels, Note, {})
         return index
 
     @property
@@ -261,8 +261,8 @@ class MTMSong(_ProTrackerSong):
         for pat in self.patterns:
             for row in range(pat.n_rows):
                 speed = tempo = False
-                for ch in range(pat.n_channels):
-                    command = _played_command(pat.data[ch][row].effect)
+                for _, cell in row_cells(pat, row):
+                    command = _played_command(cell.effect)
                     if command and command[0] == 'F':
                         if command[1] < 0x20:
                             speed = True
@@ -312,8 +312,9 @@ class MTMSong(_ProTrackerSong):
         has no ``Fxx`` or no such channel.
         """
         first_kind = free = None
+        played = {channel: _played_command(cell.effect) for channel, cell in row_cells(pat, row)}
         for channel in range(pat.n_channels):
-            command = _played_command(pat.data[channel][row].effect)
+            command = played.get(channel)
             if command is None:
                 if free is None:
                     free = channel
@@ -367,8 +368,8 @@ class MTMSong(_ProTrackerSong):
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
             out = []
-            for channel in range(pat.n_channels):
-                command = _played_command(pat.data[channel][row].effect)
+            for channel, cell in row_cells(pat, row):
+                command = _played_command(cell.effect)
                 if command and command[0] in 'BDEF':
                     out.append((channel, *command))
             if multitracker_reset:
@@ -442,7 +443,7 @@ class MTMSong(_ProTrackerSong):
         for p_idx in range(last_pattern + 1):
             table = struct.unpack_from('<32H', data, pos)
             pos += 64
-            pat = Pattern(n_rows=n_rows, n_channels=n_channels)
+            cells: dict[int, dict[int, Note]] = {}
             for ch in range(n_channels):
                 track = table[ch]
                 if not 1 <= track <= n_tracks:
@@ -450,15 +451,16 @@ class MTMSong(_ProTrackerSong):
                 rows = decoded.get(track)
                 if rows is None:
                     rows = decoded[track] = self._decode_track(data, tracks_at + _TRACK_SIZE * (track - 1), n_rows)
-                column = pat.data[ch]
-                for row, (period, instrument, effect) in enumerate(rows):
-                    if period or instrument or effect:
-                        column[row] = Note(instrument, period, effect)
-            self.patterns.append(pat)
+                column = {row: Note(instrument, period, effect)
+                          for row, (period, instrument, effect) in enumerate(rows) if period or instrument or effect}
+                if column:
+                    cells[ch] = column
+            # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+            self.patterns.append(Pattern._from_cells(n_rows, n_channels, Note, cells))
         if any(order >= len(self.patterns) for order in seq):
             self.load_warnings.append("The order list names patterns the file does not store; they play as empty.")
             while len(self.patterns) <= max(seq):
-                self.patterns.append(Pattern(n_rows=n_rows, n_channels=n_channels))
+                self.patterns.append(Pattern._from_cells(n_rows, n_channels, Note, {}))
         self.pattern_seq = seq
 
         self._message_raw = bytes(data[pos:pos + comment_size])
@@ -549,8 +551,17 @@ class MTMSong(_ProTrackerSong):
     # Saving --------------------------------------------------------------------
 
     def _encode_track(self, pat: Pattern, ch: int, p_idx: int) -> bytes:
-        out = bytearray()
-        for row, cell in enumerate(pat.data[ch]):
+        stored = pat._stored_cells()     # while the grid is not built: only the stored cells are encoded
+        cells: Iterable[tuple[int, Note]]
+        if stored is not None:
+            n_rows = pat.n_rows
+            cells = [(row, note) for row, note in stored.get(ch, {}).items() if row < n_rows]
+        else:
+            n_rows, cells = len(pat.data[ch]), enumerate(pat.data[ch])
+        out = bytearray(3 * n_rows)      # empty cells: 3 zero bytes
+        for row, cell in cells:
+            if _is_blank(cell):
+                continue
             where = f"Pattern {p_idx}, row {row}, channel {ch}"
             note = 0
             if cell.period:
@@ -567,7 +578,7 @@ class MTMSong(_ProTrackerSong):
                 if parsed is None or parsed[0] not in '0123456789ABCDEF':
                     raise ValueError(f"{where}: effect {cell.effect!r}.")
                 command, param = int(parsed[0], 16), parsed[1]
-            out += bytes([note << 2 | instrument >> 4, (instrument & 0x0F) << 4 | command, param])
+            out[3 * row:3 * row + 3] = bytes([note << 2 | instrument >> 4, (instrument & 0x0F) << 4 | command, param])
         return bytes(out).ljust(_TRACK_SIZE, b'\x00')
 
     def _orders_for_save(self) -> bytes:

@@ -29,7 +29,7 @@ from typing import Any
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from ._effect_helpers import _effect_helper
-from .playback import TimingSetup
+from .playback import TimingSetup, cell_columns, pattern_notes, row_cells
 from . import scaling as _scaling
 from .song import _cut_sample_text
 from .types import FileSource, FileTarget, Note, Pattern, Sample
@@ -209,12 +209,11 @@ class SFXSong(_ProTrackerSong):
         """The version digit a 15-sample file is shown with: 9 with a BRK cell, 8 with low notes or ``9xy``, else 0."""
         digit = 0
         for pat in self._stored_patterns():
-            for column in pat.data:
-                for cell in column:
-                    if cell.period == 'brk':
-                        return 9
-                    if (cell.period[2:].isdigit() and int(cell.period[2]) < 4) or cell.effect[:1] == '9':
-                        digit = 8
+            for cell in pattern_notes(pat):
+                if cell.period == 'brk':
+                    return 9
+                if (cell.period[2:].isdigit() and int(cell.period[2]) < 4) or cell.effect[:1] == '9':
+                    digit = 8
         return digit
 
     def copy(self) -> 'SFXSong':
@@ -430,7 +429,7 @@ class SFXSong(_ProTrackerSong):
         row 0 of the next order.
         """
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, int]]:
-            return [(channel, 'D', 0) for channel in range(pat.n_channels) if pat.data[channel][row].period == 'brk']
+            return [(channel, 'D', 0) for channel, cell in row_cells(pat, row) if cell.period == 'brk']
 
         n_stored = len(self._stored_patterns())
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
@@ -501,19 +500,21 @@ class SFXSong(_ProTrackerSong):
             if len(chunk) < _PATTERN_SIZE:
                 cut = True
                 chunk = chunk.ljust(_PATTERN_SIZE, b'\x00')
-            pat = Pattern(_ROWS, 4)
+            notes: dict[int, dict[int, Note]] = {}
             for row in range(_ROWS):
                 for ch in range(4):
                     at = 16 * row + 4 * ch
                     period, sample, effect = _decode_cell(chunk[at:at + 4], bond)
                     if period or sample or effect:
-                        pat.data[ch][row] = Note(sample, period, effect)
+                        notes.setdefault(ch, {})[row] = Note(sample, period, effect)
+            # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
+            pat = Pattern._from_cells(_ROWS, 4, Note, notes)
             pat._sfx_raw = chunk
             self.patterns.append(pat)
         if cut:
             self.load_warnings.append("The file ends inside the patterns; the rest of them is empty.")
         if not self.patterns:
-            self.patterns.append(Pattern(_ROWS, 4))
+            self.patterns.append(Pattern._from_cells(_ROWS, 4, Note, {}))
         self.pattern_seq = seq
 
         for idx, smp in enumerate(self.samples, start=1):
@@ -632,10 +633,11 @@ class SFXSong(_ProTrackerSong):
             raise ValueError(f"Pattern {p_idx} is {pat.n_rows} rows x {pat.n_channels} channels; "
                              "SoundFX patterns are 64 x 4.")
         raw = getattr(pat, '_sfx_raw', None)
+        data = cell_columns(pat, Note())     # (the grid is not built)
         out = bytearray()
         for row in range(_ROWS):
             for ch in range(4):
-                note = pat.data[ch][row]
+                note = data[ch][row]
                 if raw is not None:
                     stored = raw[16 * row + 4 * ch:16 * row + 4 * ch + 4]
                     if _decode_cell(stored, bond) == _cell_key(note):

@@ -17,7 +17,7 @@ from ._effect_helpers import _effect_helper
 from .song import ORDER_END_MARKER, Song, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup, is_blank
 
 __all__ = ['S3MSong']
 
@@ -111,8 +111,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         players play it as an empty 64-row pattern.
         """
         count = len(self.patterns)
-        while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
-                cell.is_empty() for column in self.patterns[count - 1].data for cell in column):
+        while count and getattr(self.patterns[count - 1], '_unstored', False) and \
+                is_blank(self.patterns[count - 1]):
             count -= 1
         return count
 
