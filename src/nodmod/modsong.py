@@ -838,7 +838,7 @@ class MODSong(_ProTrackerSong):
 
             song_length = data[950]  # song length in patterns
             if song_length > 128:
-                # The order table holds 128 entries: OpenMPT plays such a file with all of them, and so does nodmod.
+                # The order table holds 128 entries, so such a file plays all of them.
                 self.load_warnings.append(f"The song length byte is {song_length}, past the 128 orders a MOD "
                                           "stores; all 128 are played and the length is saved as 128.")
                 song_length = 128
