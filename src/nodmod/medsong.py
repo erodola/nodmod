@@ -756,8 +756,12 @@ class MEDSong(_ProTrackerSong):
         """See :meth:`MODSong.copy_sample_from` (synthetic and hybrid instruments are copied as stored)."""
         self._check_same_format(src, 'copy_sample_from')
         src._check_sample_idx(src_sample_idx, 'source ')
-        return super().copy_sample_from(src, src_sample_idx, self._free_slot() if dst_sample_idx is None
-                                        else dst_sample_idx)
+        idx = super().copy_sample_from(src, src_sample_idx, self._free_slot() if dst_sample_idx is None
+                                       else dst_sample_idx)
+        if src is not self:              # what the other file stores says nothing of this one's slot
+            for name in ('_med_fields', '_med_slot'):
+                self.samples[idx - 1].__dict__.pop(name, None)
+        return idx
 
     def _sample_frame_limit(self, is_16bit: bool) -> int | None:
         return self.MAX_SAMPLE_BYTES
@@ -962,6 +966,7 @@ class MEDSong(_ProTrackerSong):
         version = self.version
         width, head = (3, 2) if version == 0 else (4, 8)
         self._block_ptrs = self._read_pointers(('blockarr',), array_at, n_blocks)
+        self._unplayable: list[int] = []
         stored: dict[int, Pattern] = {}
         high_notes = 0
         for idx, at in enumerate(self._block_ptrs):
@@ -978,6 +983,7 @@ class MEDSong(_ProTrackerSong):
             if not 1 <= tracks <= _MAX_LOADED_TRACKS or rows > _MAX_LOADED_ROWS:
                 self.load_warnings.append(f"Block {idx} ({tracks} tracks, {rows} rows) cannot be played; it is kept "
                                           "as stored while the file is saved in place.")
+                self._unplayable.append(idx)
                 continue
             size = tracks * rows * width
             body = self._region(('block', idx), at, head + size)[head:]
@@ -1073,6 +1079,7 @@ class MEDSong(_ProTrackerSong):
             smp.repeat_point, smp.repeat_len = loop
             smp._med_loop = loop
             smp._med_fields = self._sample_fields(smp)
+            smp._med_slot = slot
 
     def _load_instrument(self, smp: MEDSample, slot: int, at: int) -> int:
         """Read one instrument into ``smp``; return its sample length (0 for one kept as stored)."""
@@ -1097,10 +1104,14 @@ class MEDSong(_ProTrackerSong):
             smp._med_body = body
             smp._med_instr = raw
             return len(body)
-        # A damaged length cannot claim gigabytes: past 256 KiB, only what the file holds is kept.
-        extent = _frames_to_load(self._instrument_extent(at, length, kind), len(data) - at, 1)
+        # The part the end of the file cuts off is kept as zeros; but a damaged length cannot claim
+        # gigabytes: past 256 KiB, only what the file holds is kept, and the instrument is kept only
+        # while the file is saved in place (its stored length claims more).
+        full = self._instrument_extent(at, length, kind)
+        extent = _frames_to_load(full, len(data) - at, 1)
         smp._med_opaque = self._region(('instr', slot), at, extent)
         smp._med_extent = extent
+        smp._med_capped = extent < full
         smp._med_instr = smp._med_opaque
         what = {TYPE_SYNTH: 'a synthetic instrument', TYPE_HYBRID: 'a hybrid instrument'}.get(
             kind, f"stored as type {kind:#x} (16-bit, stereo or packed)")
@@ -1250,16 +1261,27 @@ class MEDSong(_ProTrackerSong):
         if any(getattr(pat, '_med_info', None) and struct.unpack_from('>II', pat._med_info, 12) != (0, 0)
                for pat in self.patterns if self._pattern_is_stored(pat)):
             dropped.append("command pages")
+        capped = [str(slot + 1) for slot in range(self.SAMPLES) if ('instr', slot) in plan
+                  and getattr(self.samples[slot], '_med_capped', False) and plan[('instr', slot)][0] == 0]
+        unplayable = [str(idx) for idx in getattr(self, '_unplayable', ())
+                      if idx < len(self.patterns) and not self._pattern_is_stored(self.patterns[idx])]
+        if unplayable:
+            dropped.append(f"block(s) {', '.join(unplayable)} (too large to play)")
+        if capped:
+            dropped.append(f"instrument(s) {', '.join(capped)} (cut short by the end of the file)")
         if dropped:
             warnings.warn(f"Saving this OctaMED file anew drops {', '.join(dropped)} (nodmod keeps them only "
                           "while every structure keeps its size).", UserWarning, stacklevel=_user_stacklevel())
         place: dict[tuple, int] = {}
         pos = 0
         for key, (length, _, _) in plan.items():
-            place[key] = pos
-            pos += length + (length & 1)
+            if length:                      # (an empty structure is not stored: pointers to it are 0)
+                place[key] = pos
+                pos += length + (length & 1)
         out = bytearray(pos)
         for key, (length, build, _) in plan.items():
+            if not length:
+                continue
             blob = build(place, False)
             assert len(blob) == length, key
             out[place[key]:place[key] + length] = blob
@@ -1324,7 +1346,10 @@ class MEDSong(_ProTrackerSong):
                     if len(raw) < 4:
                         return raw
                     nxt = self._pointer(place, inplace, ('mmdinfo', k + 1), struct.unpack_from('>I', raw)[0])
-                    return struct.pack('>I', nxt) + raw[4:]
+                    if inplace or len(raw) < 12:
+                        return struct.pack('>I', nxt) + raw[4:]
+                    # A new file stores the length kept (less than the stored one when the file was cut short).
+                    return struct.pack('>I', nxt) + raw[4:8] + struct.pack('>I', len(raw) - 12) + raw[12:]
                 add(('mmdinfo', k), len(raw), mmdinfo)
         if n_blocks:
             add(('blockarr',), 4 * n_blocks, lambda place, inplace: b''.join(
@@ -1453,7 +1478,9 @@ class MEDSong(_ProTrackerSong):
         frames = smp._frame_count()
         if raw is not None and self._data_unchanged(smp) and loaded is not None:
             opaque = smp.__dict__.get('_med_opaque')
-            if opaque is not None:
+            if opaque is not None and getattr(smp, '_med_capped', False):
+                full = b''                   # dropped from a new file (see _rebuild)
+            elif opaque is not None:
                 full = opaque.ljust(smp._med_extent, b'\x00')
             else:
                 full = struct.pack('>Ih', frames, smp.instrument_type) + smp._med_body
@@ -1487,7 +1514,8 @@ class MEDSong(_ProTrackerSong):
     def _sample_changes(self, slot: int) -> dict[str, Any]:
         """The fields of a slot that differ from what the file stores (all of them for a new sample)."""
         smp = self.samples[slot]
-        loaded = getattr(smp, '_med_fields', None)
+        # (a sample moved to another slot, e.g. by remove_unused_samples, is written whole)
+        loaded = getattr(smp, '_med_fields', None) if getattr(smp, '_med_slot', None) == slot else None
         now = self._sample_fields(smp)
         if loaded == now:
             return {}
