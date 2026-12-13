@@ -162,6 +162,8 @@ def _finetune(byte: int) -> int:
 class STPNote(Note):
     """A Soundtracker Pro II cell: a note, a sample and a four-digit effect (``C-5 01 4F06``)."""
 
+    __slots__ = ()
+
     def __repr__(self):
         period = self.period or '---'
         sample = f"{self.instrument_idx:02d}" if self.instrument_idx else '--'

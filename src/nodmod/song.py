@@ -951,11 +951,10 @@ class Song(_EffectHelpersMixin, ABC):
 
         :return: The song duration in seconds.
         """
-        
-        timestamps = self.timestamp()
-        if not timestamps or not timestamps[-1]:
-            return 0.0
-        return timestamps[-1][-1][0]
+        end = 0.0
+        for played in self._simulate():
+            end = played.end   # the time the last row played has finished
+        return end
 
     def get_song_info(self) -> dict:
         """
@@ -978,7 +977,7 @@ class Song(_EffectHelpersMixin, ABC):
             'sequence': list(self.pattern_seq),
             'speed': first_row[1] if first_row else None,
             'bpm': first_row[2] if first_row else None,
-            'duration_seconds': self.get_song_duration() if timestamps else 0.0,
+            'duration_seconds': timestamps[-1][-1][0] if timestamps else 0.0,   # as get_song_duration()
         }
         if hasattr(self, 'restart_position'):
             info['restart_position'] = getattr(self, 'restart_position')
@@ -1429,10 +1428,12 @@ class Song(_EffectHelpersMixin, ABC):
             raise IndexError(f"Invalid source row index {src_row} (expected 0-{src_pat.n_rows-1}).")
         if dst_row < 0 or dst_row >= dst_pat.n_rows:
             raise IndexError(f"Invalid destination row index {dst_row} (expected 0-{dst_pat.n_rows-1}).")
+        dst_data = dst_pat.data
         for channel in range(dst_pat.n_channels):
-            dst_pat.data[channel][dst_row] = type(dst_pat.data[channel][dst_row])()
+            dst_data[channel][dst_row] = type(dst_data[channel][dst_row])()
+        src_data = src_pat.data
         for channel in range(min(src_pat.n_channels, dst_pat.n_channels)):
-            dst_pat.data[channel][dst_row] = copy.deepcopy(src_pat.data[channel][src_row])
+            dst_data[channel][dst_row] = copy.copy(src_data[channel][src_row])
         self._on_mutation()
 
     def shift_pattern(self, sequence_idx: int, delta_rows: int):
@@ -1447,14 +1448,12 @@ class Song(_EffectHelpersMixin, ABC):
         :param delta_rows: Row offset to apply to every note in the pattern.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        data = pat.data
         for channel in range(pat.n_channels):
-            old_rows = pat.data[channel]
-            new_rows = [type(old_rows[row])() for row in range(pat.n_rows)]
-            for row, note in enumerate(old_rows):
-                new_row = row + delta_rows
-                if 0 <= new_row < pat.n_rows:
-                    new_rows[new_row] = copy.deepcopy(note)
-            pat.data[channel] = new_rows
+            old_rows = data[channel]
+            # Each row takes a copy of the note delta_rows above it, or an empty note.
+            data[channel] = [copy.copy(old_rows[row - delta_rows]) if 0 <= row - delta_rows < len(old_rows)
+                             else type(old_rows[row])() for row in range(pat.n_rows)]
         self._on_mutation()
 
     def copy_channel_data(self, src_sequence_idx: int, src_channel: int, dst_sequence_idx: int, dst_channel: int):
@@ -1467,9 +1466,11 @@ class Song(_EffectHelpersMixin, ABC):
             raise IndexError(f"Invalid source channel index {src_channel} (expected 0-{src_pat.n_channels-1}).")
         if dst_channel < 0 or dst_channel >= dst_pat.n_channels:
             raise IndexError(f"Invalid destination channel index {dst_channel} (expected 0-{dst_pat.n_channels-1}).")
-        dst_pat.data[dst_channel] = [type(dst_pat.data[dst_channel][row])() for row in range(dst_pat.n_rows)]
+        dst_data = dst_pat.data
+        dst_data[dst_channel] = [type(dst_data[dst_channel][row])() for row in range(dst_pat.n_rows)]
+        src_column, dst_column = src_pat.data[src_channel], dst_data[dst_channel]
         for row in range(min(src_pat.n_rows, dst_pat.n_rows)):
-            dst_pat.data[dst_channel][row] = copy.deepcopy(src_pat.data[src_channel][row])
+            dst_column[row] = copy.copy(src_column[row])
         self._on_mutation()
 
     def transpose(
@@ -1515,43 +1516,41 @@ class Song(_EffectHelpersMixin, ABC):
         lowest_text = f"{Song.PERIOD_SEQ[lowest % 12]}{lowest // 12}"
         highest_text = f"{Song.PERIOD_SEQ[highest % 12]}{highest // 12}"
 
-        changes = []  # (note object, new note text)
+        changes = []  # (pattern, note object, new note text)
         for pattern_idx in targets:
             pat = self.patterns[pattern_idx]
             # Notes without a number play the channel's last one; read it at the
             # pattern's first order position (the order the song reaches it in).
             first_pos = self.pattern_seq.index(pattern_idx) if pattern_idx in self.pattern_seq else None
-            data = pat.data
-            for channel in range(pat.n_channels):
+            for channel, row, note in pat._cells_by_channel():   # the cells a pattern does not store are empty
                 if wanted_channels is not None and channel not in wanted_channels:
                     continue
-                for row in range(pat.n_rows):
-                    if wanted_rows is not None and row not in wanted_rows:
+                if wanted_rows is not None and row not in wanted_rows:
+                    continue
+                text = note.period
+                if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ:
+                    continue  # empty, off, cut, fade
+                if wanted_instruments is not None:
+                    number = note.instrument_idx
+                    if number == 0 and first_pos is not None:
+                        number = self.get_note(first_pos, row, channel).instrument_idx
+                    if number not in wanted_instruments:
                         continue
-                    note = data[channel][row]
-                    text = note.period
-                    if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ:
-                        continue  # empty, off, cut, fade
-                    if wanted_instruments is not None:
-                        number = note.instrument_idx
-                        if number == 0 and first_pos is not None:
-                            number = self.get_note(first_pos, row, channel).instrument_idx
-                        if number not in wanted_instruments:
-                            continue
-                    index = int(text[2]) * 12 + Song.PERIOD_SEQ.index(text[:2]) + semitones
-                    lo, hi = self._note_bounds_for(note, lowest, highest)
-                    if not lo <= index <= hi:
-                        if out_of_range == 'skip':
-                            continue
-                        if out_of_range == 'raise':
-                            top = highest_text if hi == highest else f"{Song.PERIOD_SEQ[hi % 12]}{hi // 12}"
-                            raise ValueError(
-                                f"Pattern {pattern_idx}, row {row}, channel {channel}: {text} moved by {semitones} "
-                                f"leaves the {self.file_extension.upper()} range {lowest_text} to {top} "
-                                f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
-                        index = min(max(index, lo), hi)
-                    changes.append((note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
-        for note, text in changes:
+                index = int(text[2]) * 12 + Song.PERIOD_SEQ.index(text[:2]) + semitones
+                lo, hi = self._note_bounds_for(note, lowest, highest)
+                if not lo <= index <= hi:
+                    if out_of_range == 'skip':
+                        continue
+                    if out_of_range == 'raise':
+                        top = highest_text if hi == highest else f"{Song.PERIOD_SEQ[hi % 12]}{hi // 12}"
+                        raise ValueError(
+                            f"Pattern {pattern_idx}, row {row}, channel {channel}: {text} moved by {semitones} "
+                            f"leaves the {self.file_extension.upper()} range {lowest_text} to {top} "
+                            f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
+                    index = min(max(index, lo), hi)
+                changes.append((pat, note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
+        for pat, note, text in changes:
+            pat._build_grid_for_edit()
             note.period = text
         if changes:
             self._on_mutation()
@@ -1592,16 +1591,18 @@ class Song(_EffectHelpersMixin, ABC):
 
     def _note_numbers_used(self, highest: int) -> list[int]:
         """Sample/instrument numbers 1..highest that some note of a stored pattern names."""
-        found = {note.instrument_idx for pat in self.patterns for column in pat.data for note in column}
+        found = {note.instrument_idx for pat in self.patterns for _, _, note in pat._cells_by_channel()}
         return sorted(v for v in found if 1 <= v <= highest)
 
     def _renumber_notes(self, mapping: dict[int, int]) -> None:
         """Rewrite every note's sample/instrument number through ``mapping``."""
         for pat in self.patterns:
-            for column in pat.data:
-                for note in column:
-                    if note.instrument_idx in mapping:
-                        note.instrument_idx = mapping[note.instrument_idx]
+            renumbered = [note for _, _, note in pat._cells_by_channel()
+                          if mapping.get(note.instrument_idx, note.instrument_idx) != note.instrument_idx]
+            if renumbered:
+                pat._build_grid_for_edit()
+            for note in renumbered:
+                note.instrument_idx = mapping[note.instrument_idx]
 
     def _compact_note_slots(self, slots: list, used: list[int], empty=None) -> tuple[list, dict[int, int]]:
         """Keep the 1-based ``used`` slots, first to last; pad with ``empty()`` to the old size if given."""

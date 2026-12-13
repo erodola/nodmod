@@ -317,12 +317,18 @@ def _timing_command(effect: str, effect2: str, disabled: bool) -> tuple[str, int
 class IMFNote(Note):
     """An Imago Orpheus cell: a note, an instrument and two effects (``C-5 01 106 D0F``)."""
 
+    __slots__ = ('effect2',)
+    _FIELDS = ('instrument_idx', 'period', 'effect', 'effect2')
+
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '', effect2: str = ''):
         # Set directly rather than through Note.__init__: patterns create many cells.
         self.instrument_idx = instrument_idx
         self.period = period
         self.effect = effect
         self.effect2 = effect2
+
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect, self.effect2)
 
     def __repr__(self):
         period = self.period or '---'

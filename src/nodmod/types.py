@@ -10,8 +10,9 @@ This module contains all the data classes used across different tracker formats:
 """
 
 import array
+import copy
 import os
-from typing import TYPE_CHECKING, Mapping, Protocol, TypeAlias, Union
+from typing import TYPE_CHECKING, Any, ClassVar, Iterator, Mapping, Protocol, TypeAlias, Union
 
 __all__ = [
     'Pattern', 'Sample', 'XMSample', 'S3MSample', 'ITSample', 'EnvelopePoint', 'Instrument',
@@ -59,7 +60,14 @@ class Note:
     A note is a sample that is played at a specific pitch (period), possibly with envelopes.
     Every note can be modified by effects.
     This base class is used for MOD files.
+
+    A cell holds its fields only (``instrument_idx``, ``period``, ``effect``,
+    and those its format's cell class adds): other attributes cannot be set on it.
     """
+
+    __slots__ = ('instrument_idx', 'period', 'effect')
+    # Every field of the cell, in the order diff() lists them. Each cell class lists its own.
+    _FIELDS: ClassVar[tuple[str, ...]] = ('instrument_idx', 'period', 'effect')
 
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = ''):
         """Create a basic tracker note with sample/instrument, pitch, and effect."""
@@ -69,6 +77,29 @@ class Note:
 
         self.period = period
         self.effect = effect
+
+    # Copies. The fields hold strings and integers, so a copy shares nothing that can change:
+    # a deep copy is a copy. Each cell class with fields of its own makes its copies.
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect)
+
+    def __deepcopy__(self, memo: dict):
+        return self.__copy__()
+
+    def _fields(self) -> dict[str, Any]:
+        """The cell's fields by name, in the order of ``_FIELDS``."""
+        return {name: getattr(self, name) for name in self._FIELDS}
+
+    def __getstate__(self) -> dict[str, Any]:
+        return self._fields()
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # Pickled cells hold their fields by name (nodmod 1.2.1 and earlier pickled the cell's
+        # ``__dict__``, the same names). Fields a pickle lacks take their defaults; other names are dropped.
+        fields = type(self)()._fields()
+        fields.update((name, value) for name, value in state.items() if name in fields)
+        for name, value in fields.items():
+            setattr(self, name, value)
 
     def __repr__(self):
         """Return a compact tracker-style textual representation of the note."""
@@ -115,6 +146,9 @@ class XMNote(Note):
         'g' - Tone portamento
     """
 
+    __slots__ = ('vol_cmd', 'vol_val')
+    _FIELDS = ('instrument_idx', 'period', 'effect', 'vol_cmd', 'vol_val')
+
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '',
                  vol_cmd: str = '', vol_val: int = -1):
         """Create an XM note with an optional volume-column command.
@@ -139,6 +173,9 @@ class XMNote(Note):
         # vol_val is 0-64 for most commands, or -1 if no volume column data
         self.vol_cmd = vol_cmd
         self.vol_val = vol_val
+
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect, self.vol_cmd, self.vol_val)
 
     def __repr__(self):
         """Return a compact textual representation including the XM volume column."""
@@ -179,6 +216,9 @@ class S3MNote(Note):
     S3M notes add a simple volume column without XM's extra volume commands.
     """
 
+    __slots__ = ('volume',)
+    _FIELDS = ('instrument_idx', 'period', 'effect', 'volume')
+
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '', volume: int = -1):
         """Create an S3M note with an optional 0-64 volume-column value.
 
@@ -195,6 +235,9 @@ class S3MNote(Note):
         self.period = period
         self.effect = effect
         self.volume = volume
+
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect, self.volume)
 
     def __repr__(self):
         """Return a compact textual representation including the S3M volume column."""
@@ -250,6 +293,9 @@ class ITNote(Note):
 
     SPECIAL_PERIODS = frozenset({'off', 'cut', 'fade'})
 
+    __slots__ = ('vol_cmd', 'vol_val')
+    _FIELDS = ('instrument_idx', 'period', 'effect', 'vol_cmd', 'vol_val')
+
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '',
                  vol_cmd: str = '', vol_val: int = -1):
         """Create an IT note.
@@ -266,6 +312,9 @@ class ITNote(Note):
         self.effect = effect
         self.vol_cmd = vol_cmd
         self.vol_val = vol_val
+
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect, self.vol_cmd, self.vol_val)
 
     def __repr__(self):
         """Return a compact textual representation including the IT volume column."""
@@ -356,6 +405,44 @@ class Pattern:
     def _stored_cells(self) -> Mapping[int, Mapping[int, Note]] | None:
         """``{channel: {row: note}}`` while the grid is not built (rows in increasing order), else None."""
         return self.__dict__.get('_cells')
+
+    def _cells_by_channel(self) -> Iterator[tuple[int, int, Note]]:
+        """``(channel, row, note)`` channel by channel, rows in order: every cell of the grid, or while
+        it is not built only the stored cells (the others are empty). Does not build the grid."""
+        cells = self.__dict__.get('_cells')
+        if cells is None:
+            for channel, column in enumerate(self._data):
+                for row, note in enumerate(column):
+                    yield channel, row, note
+            return
+        for channel in sorted(cells):
+            if channel < self.n_channels:
+                for row, note in cells[channel].items():
+                    if row < self.n_rows:
+                        yield channel, row, note
+
+    def _build_grid_for_edit(self) -> None:
+        """Build the grid before cells are changed in place: a pattern kept as stored cells counts as
+        unchanged (saving can write its stored bytes as they are)."""
+        if '_cells' in self.__dict__:
+            self._build_grid()
+
+    def __deepcopy__(self, memo: dict) -> 'Pattern':
+        # Cells are copied directly (see Note.__copy__) rather than one by one through copy.deepcopy.
+        new = Pattern.__new__(type(self))
+        memo[id(self)] = new
+        for name, value in self.__dict__.items():
+            if name == '_data':
+                value = [[note.__copy__() for note in column] for column in value]
+            elif name == '_cells':
+                value = {channel: {row: note.__copy__() for row, note in rows.items()}
+                         for channel, rows in value.items()}
+            elif name == '_row_index':
+                continue                    # rebuilt from the copied cells when needed
+            else:
+                value = copy.deepcopy(value, memo)
+            new.__dict__[name] = value
+        return new
 
     def _rows_of_cells(self) -> list[list[tuple[int, Note]]] | None:
         """For each row, its stored ``(channel, note)`` pairs in channel order, while the grid is not built."""

@@ -468,6 +468,9 @@ def _parse_body(body: bytes, has_note: bool) -> tuple[int, int, list[tuple[int, 
 class AMSNote(Note):
     """An AMS cell: a note, an instrument, a volume (0-63, -1 for none) and four effect columns."""
 
+    __slots__ = ('volume', 'effect2', 'effect3', 'effect4')
+    _FIELDS = ('instrument_idx', 'period', 'volume', 'effect', 'effect2', 'effect3', 'effect4')
+
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '', effect2: str = '',
                  volume: int = -1, effect3: str = '', effect4: str = ''):
         # Set directly rather than through Note.__init__: patterns create many cells.
@@ -478,6 +481,10 @@ class AMSNote(Note):
         self.effect2 = effect2
         self.effect3 = effect3
         self.effect4 = effect4
+
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect, self.effect2, self.volume, self.effect3,
+                          self.effect4)
 
     def __repr__(self):
         period = self.period or '---'

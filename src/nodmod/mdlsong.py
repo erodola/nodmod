@@ -621,6 +621,9 @@ def _encode_track(cells: dict[int, tuple]) -> bytes:
 class MDLNote(Note):
     """A Digitrakker cell: a note, an instrument, a volume (1-255, 0 for none) and two effects."""
 
+    __slots__ = ('volume', 'effect2')
+    _FIELDS = ('instrument_idx', 'period', 'volume', 'effect', 'effect2')
+
     def __init__(self, instrument_idx: int = 0, period: str = '', effect: str = '', effect2: str = '',
                  volume: int = 0):
         # Set directly rather than through Note.__init__: patterns create many cells.
@@ -629,6 +632,9 @@ class MDLNote(Note):
         self.volume = volume
         self.effect = effect
         self.effect2 = effect2
+
+    def __copy__(self):
+        return type(self)(self.instrument_idx, self.period, self.effect, self.effect2, self.volume)
 
     def __repr__(self):
         period = self.period or '---'

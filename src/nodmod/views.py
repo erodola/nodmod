@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import FrozenInstanceError, dataclass, fields
+from typing import Any, TypeVar
 
 __all__ = [
     'CellView',
@@ -16,7 +16,40 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
+_View = TypeVar('_View', bound=type)
+
+
+def _set_view_state(self, state) -> None:
+    """Unpickle a view: its field values in order, or a dict of them (pickled by nodmod 1.2.1 and
+    earlier, whose views had no ``__slots__``)."""
+    items = state.items() if isinstance(state, dict) else zip([field.name for field in fields(self)], state)
+    for name, value in items:
+        object.__setattr__(self, name, value)
+
+
+def _refuse_setattr(self, name: str, value: Any) -> None:
+    raise FrozenInstanceError(f"cannot assign to field {name!r}")
+
+
+def _refuse_delattr(self, name: str) -> None:
+    raise FrozenInstanceError(f"cannot delete field {name!r}")
+
+
+def _view(cls: _View) -> _View:
+    """Finish a view class, a frozen dataclass with ``__slots__``.
+
+    It also unpickles the views of nodmod 1.2.1, and setting or deleting any attribute raises
+    ``FrozenInstanceError``, as it did before the views had slots (with slots, the dataclass's own
+    check raises ``TypeError`` for names that are not fields, and for any name on Python 3.10).
+    """
+    setattr(cls, '__setstate__', _set_view_state)
+    setattr(cls, '__setattr__', _refuse_setattr)
+    setattr(cls, '__delattr__', _refuse_delattr)
+    return cls
+
+
+@_view
+@dataclass(frozen=True, slots=True)
 class CellView:
     """Read-only snapshot of one note cell in sequence context."""
 
@@ -35,7 +68,8 @@ class CellView:
     effect4: str | None = None
 
 
-@dataclass(frozen=True)
+@_view
+@dataclass(frozen=True, slots=True)
 class RowView:
     """Read-only snapshot of one pattern row in sequence context."""
 
@@ -45,7 +79,8 @@ class RowView:
     cells: tuple[CellView, ...]
 
 
-@dataclass(frozen=True)
+@_view
+@dataclass(frozen=True, slots=True)
 class PlaybackRowView:
     """Read-only snapshot of one playback-visited row with timing metadata.
 
@@ -64,7 +99,8 @@ class PlaybackRowView:
     cells: tuple[CellView, ...] = ()
 
 
-@dataclass(frozen=True)
+@_view
+@dataclass(frozen=True, slots=True)
 class EffectView:
     """Read-only snapshot of one effect cell and optional decoded payload."""
 
@@ -83,7 +119,8 @@ class EffectView:
     column: str = 'effect'      # 'effect2' ('effect3', 'effect4'): the cell's other effect columns
 
 
-@dataclass(frozen=True)
+@_view
+@dataclass(frozen=True, slots=True)
 class SampleView:
     """Read-only snapshot of one sample slot.
 
@@ -103,7 +140,8 @@ class SampleView:
     instrument_sample_idx: int | None = None
 
 
-@dataclass(frozen=True)
+@_view
+@dataclass(frozen=True, slots=True)
 class SongView:
     """Read-only snapshot of song-level metadata, with the same field names for every format.
 
@@ -132,7 +170,8 @@ class SongView:
     n_used_instruments: int = 0
 
 
-@dataclass(frozen=True)
+@_view
+@dataclass(frozen=True, slots=True)
 class SongDifference:
     """One difference between two songs, from :meth:`Song.diff`.
 
