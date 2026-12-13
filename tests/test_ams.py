@@ -1059,3 +1059,18 @@ def test_a_missing_pattern_written_into_stays_played_once_cleared(tmp_path) -> N
     assert song.get_effective_row_count(1) == 64
     song.patterns[2].data[0][3].period = ''
     assert song.get_effective_row_count(1) == 0
+
+
+def test_resize_to_the_rows_a_pattern_has_changes_nothing(tmp_path) -> None:
+    # A loaded pattern stays as stored (no grid built), a missing pattern's placeholder stays missing (#269).
+    full = _v2([(64, {}), (64, {}), (64, {})], [2, 1])
+    song = _load(tmp_path, full)
+    pat = song.patterns[song.pattern_seq[1]]
+    assert pat._stored_cells() is not None
+    song.resize_pattern(1, pat.n_rows)
+    assert pat._stored_cells() is not None
+    assert song.to_bytes() == full
+    cut = _load(tmp_path, full[:-(4 + 3 + 64)])         # the file ends before pattern 2, which order 0 names
+    before = cut.get_song_duration()
+    cut.resize_pattern(0, cut.patterns[cut.pattern_seq[0]].n_rows)
+    assert cut.get_song_duration() == pytest.approx(before)
