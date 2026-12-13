@@ -1519,12 +1519,17 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             self._pnam_key = self._pattern_names_key()
         else:
             self._pnam_key = None
-        self._loaded_states = {tag: self._chunk_state(tag) for tag in _MODELLED}
-        if struct.unpack_from('>5H', first[b'INFO']) == self._loaded_states[b'INFO']:
-            clean.add(b'INFO')                      # the stored counts are those of what was loaded
+        plan = self._bank_plan()
+        self._loaded_states = {tag: self._chunk_state(tag, plan) for tag in _MODELLED}
         for tag, payload in first.items():
-            if tag in (b'NAME', b'INFO', b'SONG', b'VENV', b'PENV') and tag in self._raw['complete'] and tag in clean:
+            if tag in (b'NAME', b'SONG', b'VENV', b'PENV') and tag in self._raw['complete'] and tag in clean:
                 self._raw[tag] = (payload, self._loaded_states[tag])
+        if self._raw['no songs'] and b'SONG' in first:
+            # The SONG chunk holds no song read (INFO counts none, or it holds less than one): kept as stored
+            # while the made-up empty song is unchanged.
+            self._raw[b'SONG'] = (first[b'SONG'], self._loaded_states[b'SONG'])
+        if b'INFO' in self._raw['complete']:
+            self._raw[b'INFO'] = (first[b'INFO'], struct.unpack_from('>5H', first[b'INFO']))   # the stored counts
         self._raw['signed panning'] = self._signed_panning()
         if verbose:
             print('done.')
@@ -1557,6 +1562,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             end = seq.order_list_raw.index(_ORDER_END) if _ORDER_END in seq.order_list_raw else None
             seq.pattern_seq = [o for o in seq.order_list_raw[:end] if o != _ORDER_SKIP]
             sequences.append(seq)
+        self._raw['no songs'] = not sequences       # the file stores none: an empty one is made up
         self.__dict__['sequences'] = sequences or [DBMSequence()]
         self.__dict__['_current_sequence'] = 0
         return whole and bool(sequences)
@@ -1722,29 +1728,34 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
 
     # Saving ---------------------------------------------------------------------------
 
-    def _chunk_state(self, tag: bytes):
-        """What a modelled chunk holds, compared with its state when loaded (to keep its stored bytes)."""
+    def _chunk_state(self, tag: bytes, plan: tuple[list[bytes], list[int]] | None = None):
+        """What a modelled chunk holds, compared with its state when loaded (to keep its stored bytes).
+
+        ``plan`` is :meth:`_bank_plan`'s (worked out here if not given).
+        """
         if tag == b'NAME':
             return self.songname
-        if tag == b'INFO':
-            return self._info_values()
         if tag == b'SONG':
             return tuple((seq.name, tuple(self._sequence_orders(seq))) for seq in self.sequences)
-        if tag == b'INST':
-            return tuple(inst._record_fields() for inst in self.instruments)
         if tag in (b'VENV', b'PENV'):
             kind = 'volume_envelope' if tag == b'VENV' else 'panning_envelope'
             return tuple((idx, env._fields()) for idx, inst in enumerate(self.instruments, start=1)
                          if (env := getattr(inst, kind)) is not None)
         if tag == b'PATT':
             return len(self.patterns)
-        if tag == b'SMPL':
-            return len(self._bank_plan()[0])
-        return None
+        if tag not in (b'INFO', b'INST', b'SMPL'):
+            return None
+        entries, refs = plan if plan is not None else self._bank_plan()
+        if tag == b'INFO':
+            return (len(self.instruments), len(entries), len(self.sequences), len(self.patterns), self.n_channels)
+        if tag == b'INST':                      # each record names its stored sample
+            return tuple((inst._record_fields(), ref) for inst, ref in zip(self.instruments, refs))
+        return tuple(entries)                   # SMPL: each stored sample (data, or none), not just their count
 
-    def _info_values(self) -> tuple:
-        return (len(self.instruments), len(self._bank_plan()[0]), len(self.sequences), len(self.patterns),
-                self.n_channels)
+    def _stores_no_songs(self) -> bool:
+        """Whether the file read no song (an empty one was made up) and the songs are still just that one."""
+        return bool(self._raw.get('no songs') and self._loaded_states is not None
+                    and self._chunk_state(b'SONG') == self._loaded_states[b'SONG'])
 
     def _sequence_orders(self, seq: DBMSequence) -> list[int]:
         """The stored orders of ``seq`` for its ``pattern_seq``."""
@@ -1829,7 +1840,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         if stored is None:
             return None
         raw, n_rows, n_channels, keys = stored
-        if (pat.n_rows, pat.n_channels, self.n_channels) != (n_rows, n_channels, n_channels):
+        if not _is_int(pat.n_rows) or (pat.n_rows, pat.n_channels, self.n_channels) != (n_rows, n_channels, n_channels):
             return None
         cells = cast('Mapping[int, Mapping[int, DBMNote]] | None', pat._stored_cells())   # DBM cells
         if cells is not None:
@@ -1903,27 +1914,53 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         rows = self._encode_rows(pat, p_idx)
         return struct.pack('>HI', pat.n_rows, len(rows)) + rows
 
+    def _check_instruments(self) -> None:
+        """Raise ValueError for an instrument value or envelope point the file cannot store.
+
+        Checked before any stored bytes are reused, as those are kept while the
+        values compare equal, and ``True == 1``, ``1.0 == 1``.
+        """
+        for idx, inst in enumerate(self.instruments, start=1):
+            smp = inst.sample
+            for what, value, lo, hi in (("volume", smp.volume, 0, 0xFFFF), ("rate", smp.rate, 0, 0xFFFFFFFF),
+                                        ("panning", inst.panning, -0x8000, 0x7FFF),
+                                        ("loop start", smp.repeat_point, 0, 0xFFFFFFFF),
+                                        ("loop length", smp.repeat_len, 0, 0xFFFFFFFF)):
+                if not _is_int(value) or not lo <= value <= hi:
+                    raise ValueError(f"Instrument {idx}: invalid {what} {value!r}.")
+            for kind in ('volume', 'panning'):
+                env = getattr(inst, f"{kind}_envelope")
+                if env is None:
+                    continue
+                if not 1 <= len(env.nodes) <= _ENV_POINTS:
+                    raise ValueError(f"Instrument {idx}'s {kind} envelope has {len(env.nodes)} points (DBM: 1-32).")
+                signed = kind == 'panning' and self._signed_panning()
+                low, high = (-0x8000, 0x7FFF) if signed else (0, 0xFFFF)   # the stored range
+                for tick, value in env.nodes:
+                    if not _is_int(tick) or not _is_int(value) or not 0 <= tick <= 0xFFFF or not low <= value <= high:
+                        raise ValueError(f"Instrument {idx}'s {kind} envelope point ({tick!r}, {value!r}) is out "
+                                         "of range.")
+                for what, value in (("sustain point", env.sustain_point), ("second sustain point", env.sustain2_point),
+                                    ("loop start", env.loop_start), ("loop end", env.loop_end)):
+                    if not _is_int(value) or not 0 <= value <= 255:
+                        raise ValueError(f"Instrument {idx}'s {kind} envelope {what} {value!r} is out of range.")
+
     def _encode_instrument(self, inst: DBMInstrument, ref: int, idx: int) -> bytes:
+        """An instrument's record (its values checked by :meth:`_check_instruments`)."""
         stored = getattr(inst, '_dbm_raw', None)
         if stored is not None and stored[1] == inst._record_fields():
             return stored[0][:30] + struct.pack('>H', ref) + stored[0][32:]
         smp = inst.sample
-        where = f"Instrument {idx}"
-        for what, value, lo, hi in (("volume", smp.volume, 0, 0xFFFF), ("rate", smp.rate, 0, 0xFFFFFFFF),
-                                    ("panning", inst.panning, -0x8000, 0x7FFF),
-                                    ("loop start", smp.repeat_point, 0, 0xFFFFFFFF),
-                                    ("loop length", smp.repeat_len, 0, 0xFFFFFFFF)):
-            if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
-                raise ValueError(f"{where}: invalid {what} {value!r}.")
         flags = 0
         if smp.loop_type != Sample.LOOP_NONE and smp.repeat_len > 0:
             flags = _LOOP_PINGPONG if smp.loop_type == Sample.LOOP_PINGPONG else _LOOP_FORWARD
         loop = (smp.repeat_point, smp.repeat_len) if flags else (0, 0)
-        self._check_text(inst.name, _INST_NAME, f"{where}: name")
+        self._check_text(inst.name, _INST_NAME, f"Instrument {idx}: name")
         name = _encode_latin1(inst.name, 'Instrument name').ljust(_INST_NAME, b'\x00')
         return name + struct.pack('>HHIIIhH', ref, smp.volume, smp.rate, *loop, inst.panning, flags)
 
     def _encode_envelopes(self, kind: str) -> bytes:
+        """The VENV or PENV chunk (its values checked by :meth:`_check_instruments`)."""
         tag = b'VENV' if kind == 'volume' else b'PENV'
         stored = self._raw.get(tag)
         state = self._chunk_state(tag)
@@ -1939,21 +1976,12 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             if raw is not None and raw[1:] == (env._fields(), signed):   # stored values read the same way
                 records.append(struct.pack('>H', idx) + raw[0][2:])
                 continue
-            if not 1 <= len(env.nodes) <= _ENV_POINTS:
-                raise ValueError(f"Instrument {idx}'s {kind} envelope has {len(env.nodes)} points (DBM: 1-32).")
             flags = ((_ENV_ON if env.enabled else 0) | (_ENV_SUSTAIN if env.sustain else 0)
                      | (_ENV_LOOP if env.loop else 0) | (_ENV_SUSTAIN2 if env.sustain2 else 0))
             points = []
-            low, high = (-0x8000, 0x7FFF) if signed else (0, 0xFFFF)   # the stored range
             for tick, value in env.nodes:
-                if not _is_int(tick) or not _is_int(value) or not 0 <= tick <= 0xFFFF or not low <= value <= high:
-                    raise ValueError(f"Instrument {idx}'s {kind} envelope point ({tick!r}, {value!r}) is out of range.")
                 points += [tick, value & 0xFFFF]
             points += [0] * (2 * _ENV_POINTS - len(points))
-            for what, value in (("sustain point", env.sustain_point), ("second sustain point", env.sustain2_point),
-                                ("loop start", env.loop_start), ("loop end", env.loop_end)):
-                if not _is_int(value) or not 0 <= value <= 255:
-                    raise ValueError(f"Instrument {idx}'s {kind} envelope {what} {value!r} is out of range.")
             records.append(struct.pack('>HBBBBBB64H', idx, flags, len(env.nodes) - 1, env.sustain_point,
                                        env.loop_start, env.loop_end, env.sustain2_point, *points))
         return struct.pack('>H', len(records)) + b''.join(records)
@@ -1985,8 +2013,15 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             self._check_text(self.songname, _SONG_NAME, 'Song name')
             return _encode_latin1(self.songname, 'Song name')[:_SONG_NAME].ljust(_SONG_NAME, b'\x00')
         if tag == b'INFO':
-            values = (len(self.instruments), len(plan[0]), len(self.sequences), len(self.patterns), self.n_channels)
-            if stored is not None and stored[1] == values:
+            # A file that read no song stores none while the empty one made up for it is unchanged (its SONG
+            # chunk, if any, is kept as stored), and a file without a PATT chunk none while no pattern is added:
+            # a new INFO counts none, and the stored counts are kept, those that read as none included.
+            no_songs = self._stores_no_songs()
+            no_patterns = not self.patterns and b'PATT' not in self._layout
+            values = (len(self.instruments), len(plan[0]), 0 if no_songs else len(self.sequences),
+                      len(self.patterns), self.n_channels)
+            if stored is not None and all(old == new or (idx == 2 and no_songs) or (idx == 3 and no_patterns)
+                                          for idx, (old, new) in enumerate(zip(stored[1], values))):
                 return stored[0]
             return struct.pack('>5H', *values)
         if tag == b'SONG':
@@ -2010,15 +2045,15 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             return out
         return None
 
-    def _wanted(self, tag: bytes) -> bool:
-        """Whether a modelled chunk the layout lacks is added on save."""
+    def _wanted(self, tag: bytes, plan: tuple[list[bytes], list[int]]) -> bool:
+        """Whether a modelled chunk the layout lacks is added on save (``plan``: :meth:`_bank_plan`'s)."""
         if tag in (b'PNAM', b'DSPE'):
             return False
         if self._loaded_states is None:     # a new song
             if tag in (b'VENV', b'PENV'):
                 return bool(self._chunk_state(tag))
             return True
-        return self._chunk_state(tag) != self._loaded_states.get(tag)
+        return self._chunk_state(tag, plan) != self._loaded_states.get(tag)
 
     def _build_file(self) -> bytes:
         version = self.version
@@ -2035,10 +2070,11 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
             raise ValueError(f"DBM files hold at most 65535 stored samples (this song would store {len(plan[0])}).")
         if len(self.sequences) > 0xFFFF:
             raise ValueError(f"DBM files hold at most 65535 songs (got {len(self.sequences)}).")
+        self._check_instruments()
         layout = list(self._layout)
         present = {entry for entry in layout if isinstance(entry, bytes)}
         for tag in _ORDER:
-            if tag in present or not self._wanted(tag):
+            if tag in present or not self._wanted(tag, plan):
                 continue
             later = [i for i, entry in enumerate(layout) if isinstance(entry, bytes)
                      and _ORDER.index(entry) > _ORDER.index(tag)]
@@ -2078,8 +2114,11 @@ def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _cell_key(note: DBMNote) -> tuple[str, int, str, str]:
-    return (note.period, note.instrument_idx, note.effect, note.effect2)
+def _cell_key(note: DBMNote) -> tuple[str, object, str, str]:
+    """What a cell holds, compared with what it held when loaded (an instrument that is not an int, such as
+    ``True``, matches none, so the cell is encoded and checked)."""
+    inst = note.instrument_idx
+    return (note.period, inst if type(inst) is int else (inst,), note.effect, note.effect2)
 
 
 def _f_kind(text: str) -> str | None:
