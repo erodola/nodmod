@@ -1,6 +1,7 @@
 """OctaMED modules, MMD0 and MMD1 (#53): load, edit, save and time them."""
 from __future__ import annotations
 
+import io
 import random
 import struct
 import warnings
@@ -558,3 +559,44 @@ def test_huge_lengths_are_cut_to_the_file() -> None:
     with pytest.warns(UserWarning, match=r'instrument\(s\) 2'):
         out = song.to_bytes()
     assert len(out) < len(data) + 200 and not _load(out).samples[1].is_opaque
+
+
+# Placeholder blocks (an order naming a block the file lacks) ------------------------------------------------
+
+def _with_placeholder() -> MEDSong:
+    song = MEDSong()
+    pat = song._new_pattern(64)
+    pat._med_missing = True
+    song.patterns.append(pat)
+    song.set_sequence([0, 1])
+    return song
+
+
+def test_placeholder_written_into_stays_played_once_cleared() -> None:
+    song = _with_placeholder()
+    assert song.get_effective_row_count(1) == 0
+    song.set_note(1, 0, 0, 1, 'C-5')
+    song.clear_pattern(1)
+    assert song.get_effective_row_count(1) == 64
+    reloaded = MEDSong()
+    reloaded.load(io.BytesIO(song.to_bytes()))
+    assert len(reloaded.patterns) == 2 and reloaded.get_effective_row_count(1) == 64
+
+
+def test_copies_of_a_placeholder_are_played() -> None:
+    song = _with_placeholder()
+    song.duplicate_pattern(1)
+    assert [song.get_effective_row_count(i) for i in range(3)] == [64, 0, 64]
+    song = _with_placeholder()
+    song.insert_pattern(1)
+    assert [song.get_effective_row_count(i) for i in range(3)] == [64, 0, 64]
+
+
+def test_placeholder_left_untouched_stays_skipped() -> None:
+    song = _with_placeholder()
+    song.set_note(0, 0, 0, 1, 'C-5')
+    song.resize_pattern(1, 64)          # the rows it has: no change
+    assert song.get_effective_row_count(1) == 0
+    reloaded = MEDSong()
+    reloaded.load(io.BytesIO(song.to_bytes()))
+    assert reloaded.get_effective_row_count(1) == 0  # the file still lacks it: skipped again

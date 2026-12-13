@@ -55,7 +55,7 @@ from .modsong import _ProTrackerSong, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
 from .playback import TimingSetup, cell_columns
 from . import scaling as _scaling
-from .song import Song, _InvalidNote, _encode_latin1, _frames_to_load, _cut_sample_text, _user_stacklevel
+from .song import Song, _InvalidNote, _PlaceholderPatterns, _encode_latin1, _frames_to_load, _cut_sample_text, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['MEDNote', 'MEDSample', 'MEDSong', 'med_header_problem']
@@ -308,7 +308,7 @@ def _set_tempo(bpm: int) -> tuple[str, int]:
     return 'set', bpm
 
 
-class MEDSong(_ProTrackerSong):
+class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
     """An OctaMED module, MMD0 or MMD1 (``.med``). See the module docstring for how it differs from MOD.
 
     ``version`` is 0 (``MMD0``) or 1 (``MMD1``); new songs are MMD1. ``flags`` and
@@ -645,7 +645,7 @@ class MEDSong(_ProTrackerSong):
             del column[n_rows:]
             column.extend(MEDNote() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
-        pat._med_missing = False                  # a resized placeholder is saved, with its rows
+        self._own_pattern(pat)                    # a resized placeholder is saved, with its rows
         self._on_mutation()
 
     def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
@@ -653,6 +653,15 @@ class MEDSong(_ProTrackerSong):
             self._check_rows(pat.n_rows)
         except ValueError as exc:
             raise ValueError(f"Source pattern {src_pattern_idx}: {exc}") from None
+        self._own_pattern(pat)
+
+    # A placeholder block stands for one the file lacks (see _PlaceholderPatterns): written into, resized
+    # or copied, it is a block of the song's own from then on, saved and played even once cleared again.
+    @staticmethod
+    def _is_placeholder(pat: Pattern) -> bool:
+        return getattr(pat, '_med_missing', False)
+
+    def _own_pattern(self, pat: Pattern) -> None:
         pat._med_missing = False
 
     @staticmethod
