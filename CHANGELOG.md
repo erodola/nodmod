@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - `requires-python` is `>=3.10`, with no upper bound (it was `<3.15`) (#185).
+- CI runs the tests twice, without NumPy and then with it, on Linux (Python 3.10-3.14), macOS and Windows (3.12), type-checks the package with mypy, and checks the built wheel and sdist: `twine check --strict`, `py.typed` in both, and the wheel installed into a clean environment, smoke-tested and type-checked as users see it (`.github/scripts/check_dist.py`). The publish workflow runs the same checks in a job without the PyPI token before publishing what it built (#186).
 - The license is declared the PEP 639 way (`license = "MIT"`, `license-files = ["LICENSE"]`); building needs setuptools 77 or later (#185).
 - Annotations, for type checkers (#185): path arguments are `str | os.PathLike[str] | BinaryIO`; `load_song` and `load_song_from_bytes` return `Song`; `iter_cells`, `iter_rows`, `iter_effects`, `iter_samples`, `iter_playback_rows` and `Song.decode_effect` have return types; tempos are `float` where formats store fractional ones (`SongView.default_tempo`, `PlaybackRowView.tempo`, `TimingSetup.tempo`); `CellView.sequence_idx` is `int | None` (None for the played rows `iter_rows(reachable_only=True)` gives past the end marker); `MPTMSong.copy()` returns `MPTMSong`; `MODSong.get_sample_from_note` and its siblings take `bytes` as well as `bytearray`. Behaviour is unchanged.
 
