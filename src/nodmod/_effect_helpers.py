@@ -183,8 +183,9 @@ class _EffectHelpersMixin:
         new_kind = self._global_effect_kind(new)
         same_kind = bool(new_kind) and self._global_effect_kind(current) == new_kind
         others = [getattr(note, column) for column in self._EFFECT_COLUMNS[1:]]   # effect2 (AMS: to effect4)
-        if new in others:
-            return channel                   # the cell's second column already holds it: nothing to write
+        if any(effect == new and self._column_plays(note, channel, column)
+               for column, effect in zip(self._EFFECT_COLUMNS[1:], others)):
+            return channel                   # another column already plays it: nothing to write
         if new_kind and policy in ('replace', 'free_channel') and not same_kind:
             for column, effect in zip(self._EFFECT_COLUMNS[1:], others):
                 if effect and self._global_effect_kind(effect) == new_kind:
@@ -249,8 +250,10 @@ class _EffectHelpersMixin:
                     return channel, other
         if kind and policy == 'free_channel':
             return self._free_effect_channel(sequence_idx, channel, row, new), 'effect'
-        raise ValueError(f"Sequence position {sequence_idx}, channel {channel}, row {row}: {problem}. Use a free "
-                         "channel (if_occupied='free_channel'), or clear the other column with set_effect first.")
+        # A free channel helps a global effect only: another acts on its own channel's note.
+        hint = "Use a free channel (if_occupied='free_channel'), or clear" if kind else "Clear"
+        raise ValueError(f"Sequence position {sequence_idx}, channel {channel}, row {row}: {problem}. {hint} the "
+                         "other column with set_effect first.")
 
     def _column_conflict(self, note, channel: int, column: str, new: str) -> str | None:
         """Why ``new`` cannot go into ``note``'s ``column``, or None.
@@ -278,12 +281,23 @@ class _EffectHelpersMixin:
         with_new, without = played(column, new), played(column, '')
         alone = played(column, new, blank=True)
         held = ' and '.join(getattr(note, other) for other in others)
-        if alone and with_new == without:
+        if not alone <= with_new:
+            # What ``new`` plays on its own must play in the cell: another column may drop it (an AMS
+            # speed drops a tempo, the later of two speeds wins) or change it (an AMS 2D-3F after it).
             return f"the cell's {held} would keep {new} from playing"
         lost = {_timing_kind(command) for command in without - with_new} - {_timing_kind(c) for c in alone}
         if lost:
             return f"{new} would keep the cell's {held} from playing"
         return None
+
+    def _column_plays(self, note, channel: int, column: str) -> bool:
+        """Whether ``note`` plays the timing commands its ``column`` plays on its own (see
+        :meth:`_column_conflict`; always True for a column without one)."""
+        alone = copy.copy(note)
+        for other in self._EFFECT_COLUMNS:
+            if other != column:
+                setattr(alone, other, '')
+        return self._cell_timing(alone, channel) <= self._cell_timing(note, channel)
 
     def _cell_timing(self, note, channel: int) -> collections.Counter:
         """The timing commands ``(letter, param)`` a cell plays on its own: alone on a row of an empty song of this
@@ -305,7 +319,7 @@ class _EffectHelpersMixin:
             raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} cells have "
                              f"one effect column; not writing {new}.")
         columns = self._EFFECT_COLUMNS[1:]
-        if any(getattr(note, column) == new for column in columns):
+        if any(getattr(note, column) == new and self._column_plays(note, channel, column) for column in columns):
             return
         free = next((column for column in columns if not getattr(note, column)), None)
         if free is None:

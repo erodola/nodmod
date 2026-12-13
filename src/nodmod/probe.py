@@ -75,16 +75,41 @@ def _is_mptm(data: bytes) -> bool:
     return 0x100 <= ptr < len(data) and data[ptr:ptr + 3] == b'228'
 
 
+def _start_header_problem(name: str, data: bytes) -> str | None:
+    """What is wrong with ``data`` as a DigiBooster Pro (``'dbm'``), Digitrakker (``'mdl'``) or AMS
+    (``'ams'``) header, or None."""
+    if name == 'dbm':
+        from .dbmsong import dbm_header_problem
+        return dbm_header_problem(data)
+    if name == 'mdl':
+        from .mdlsong import mdl_header_problem
+        return mdl_header_problem(data)
+    from .amssong import ams_header_problem
+    return ams_header_problem(data)
+
+
+def _start_header_claims(data: bytes, dbm: bool, mdl: bool, ams: bool) -> bool:
+    """Whether a whole DigiBooster Pro, Digitrakker or AMS header (whose signature is at the start) is there."""
+    return any(signature and _start_header_problem(name, data) is None
+               for name, signature in (('dbm', dbm), ('mdl', mdl), ('ams', ams)))
+
+
 def _detect_format_from_data(path: str, data: bytes) -> str | None:
     if data.startswith(b'Extended Module: '):
         return 'xm'
     if data.startswith(b'IMPM'):
         return 'mptm' if _is_mptm(data) else 'it'
-    # SCRM at byte 44 with the S3M type byte (0x10) at 29. Without it the file is still taken for a
-    # damaged S3M, but only after the signatures at the start of the file: byte 44 lies in a text field
-    # of DigiBooster Pro, Digitrakker and AMS headers.
+    # SCRM at byte 44 with the S3M type byte (0x10) at 29, unless a whole DigiBooster Pro, Digitrakker or
+    # AMS header claims the file: bytes 29 and 44 lie in their header fields (an AMS title is 0-30
+    # characters long, so its speed or a count can land on byte 29), and an S3M whose title starts with
+    # their signature fails their header checks. Without the type byte the file is still taken for a
+    # damaged S3M, but only after the signatures at the start of the file.
     s3m_signature = len(data) >= 48 and data[44:48] == b'SCRM'
-    if s3m_signature and data[29] == 0x10:
+    dbm_signature = data[:4] == b'DBM0'
+    mdl_signature = data[:4] == b'DMDL'
+    ams_signature = data[:7] in (b'Extreme', b'AMShdr\x1a')
+    if s3m_signature and data[29] == 0x10 and not _start_header_claims(data, dbm_signature, mdl_signature,
+                                                                        ams_signature):
         return 's3m'
     # Signatures at the start of the file come before the MOD tag at byte 1080, which
     # these formats can hold by chance (in a sample name, say).
@@ -104,21 +129,9 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     imf_signature = len(data) >= 64 and data[60:64] == b'IM10'
     if imf_signature and _imf_header_problem(data) is None:
         return 'imf'
-    dbm_signature = data[:4] == b'DBM0'
-    if dbm_signature:
-        from .dbmsong import dbm_header_problem
-        if dbm_header_problem(data) is None:
-            return 'dbm'
-    mdl_signature = data[:4] == b'DMDL'
-    if mdl_signature:
-        from .mdlsong import mdl_header_problem
-        if mdl_header_problem(data) is None:
-            return 'mdl'
-    ams_signature = data[:7] in (b'Extreme', b'AMShdr\x1a')
-    if ams_signature:
-        from .amssong import ams_header_problem
-        if ams_header_problem(data) is None:
-            return 'ams'
+    for name, signature in (('dbm', dbm_signature), ('mdl', mdl_signature), ('ams', ams_signature)):
+        if signature and _start_header_problem(name, data) is None:
+            return name
     if s3m_signature:
         return 's3m'  # a damaged one: probe_file and load say why
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):

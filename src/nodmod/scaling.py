@@ -167,6 +167,8 @@ def scale_tempo(song, factor: float) -> list[str]:
                     if info.name == 'tempo':
                         new = scaled(info.value, factor)
                         if not lowest <= new <= 255:
+                            if len(columns) > 1 and not song._column_plays(note, ch, attr):
+                                continue    # another column keeps it from playing (an AMS speed drops a tempo)
                             errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {info.value} would "
                                           f"become {new} (tempo commands take {lowest}-255)")
                             continue
