@@ -29,9 +29,12 @@ The file is a series of IFF chunks (``NAME``, ``INFO``, ``SONG``, ``INST``,
   tempo, jump, break, pattern loop or row delay moves to the first channel of
   its row whose effect is free (unless the row already has that command; a
   ``Cxx`` or ``8xx`` there makes room), and if none is free it does not play.
-  ``if_occupied='free_channel'`` picks a channel where such a moved command
-  keeps playing (a loop on its channel), or raises ``ValueError``.
-  ``EEx`` (row delay): the rightmost one of a row counts.
+  ``EEx`` (row delay): the rightmost one of a row counts. The effect helpers
+  do not write where a timing command of the row they do not set would stop
+  playing or a loop move to another channel (a loop uses its channel's loop
+  start), nor where their own command would not play:
+  ``if_occupied='free_channel'`` picks a channel where all of them play, and
+  the other policies raise ``ValueError``.
 - Notes run from ``C#1`` to ``B-9`` (the stored octave nibble plus 1), or ``'off'``.
   A sample's ``rate`` is DigiBooster's: the note ``C-5`` plays the sample at
   ``rate * 8303 / 8363`` Hz.
@@ -83,7 +86,7 @@ from typing import Mapping, NamedTuple, cast
 
 from . import _wav
 from . import scaling as _scaling
-from ._effect_helpers import _effect_helper, _timing_kind
+from ._effect_helpers import _cell_place, _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
@@ -448,6 +451,49 @@ def _timing_commands(row: dict[int, tuple[str, int]]) -> list[tuple[int, str, in
         out.append(delay)
         out.sort(key=lambda item: item[0])
     return out
+
+
+_ROW_RULES = ("DBM moves a global command a cell cannot play to the first channel of its row whose effect is free, "
+              "and drops it when the row already has that command (any Exx for an Exx); only the rightmost EEx of "
+              "a row counts.")
+
+
+@functools.lru_cache(maxsize=4096)
+def _stored_bytes(text: str) -> tuple[int, int] | None:
+    """``(command, parameter)`` of an effect text as cells store it (``F03``), or None for any other text."""
+    try:
+        command, param = _effect_bytes(text)
+    except ValueError:
+        return None
+    return (command, param) if len(text) == 3 and param <= 0xFF and _effect_text(command, param) == text else None
+
+
+def _row_timing(cells: list[tuple[int, int, int, int]], n_channels: int) -> collections.Counter:
+    """The timing commands a row plays, from each cell's effect bytes ``(c1, p1, c2, p2)`` (see :func:`_played_cell`),
+    as :func:`_loaded_rows` reads them: ``(channel, letter, param)``, the channel only for a loop (the other
+    commands act on the whole song from any channel; ``-1``)."""
+    played: dict[int, tuple[str, int]] = {}
+    lost: list[tuple[str, int]] = []
+    for ch, cell in enumerate(cells):
+        if any(cell):
+            main, lost_command = _played_cell(*cell)
+            if main[0] != 'NONE':
+                played[ch] = main
+            if lost_command is not None:
+                lost.insert(0, lost_command)          # the last one of a kind wins
+    for command in lost:
+        _write_lost(played, command, n_channels)
+    return collections.Counter((ch if letter == 'S' and param >> 4 == 0xB else -1, letter, param)
+                               for ch, letter, param in _timing_commands(played))
+
+
+def _timing_text(command: tuple[int, str, int]) -> str:
+    """A timing command of :func:`_row_timing`, in words."""
+    ch, letter, param = command
+    if letter == 'S':
+        return f"loop E6{param & 0x0F:X} on channel {ch}" if param >> 4 == 0xB else f"row delay EE{param & 0x0F:X}"
+    return {'A': f"speed F{param:02X}", 'T': f"tempo F{param:02X}", 'B': f"jump B{param:02X}",
+            'C': f"break to row {param}"}[letter]
 
 
 # The song's parts ---------------------------------------------------------------------------
@@ -997,56 +1043,124 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, Song):
         """
         return DBMSong._played_f(note_or_effect, 'speed') or None
 
+    # Where the effect helpers write: the row as playback reads it (see the module docstring)
+
+    def _cell_bytes(self, effect: str, effect2: str, channel: int, row: int) -> tuple[int, int, int, int]:
+        """A cell's effect bytes as :func:`_played_cell` takes them: ``(c1, p1, c2, p2)``, ``effect2`` first."""
+        first = _stored_bytes(effect) if effect else (0, 0)
+        second = _stored_bytes(effect2) if effect2 else (0, 0)
+        if first is None or second is None:             # not as stored: as saving reads it
+            where = f"Channel {channel}, row {row}"
+            first, second = self._encode_effect(effect, where), self._encode_effect(effect2, where)
+        return (*second, *first)
+
+    def _row_conflict(self, sequence_idx: int, channel: int, row: int, column: str, new: str) -> str | None:
+        """Why ``new`` written into a cell's ``column`` would change what the rest of its row plays, or not play
+        itself; or None.
+
+        A global command a cell loses moves to the first channel of its row whose effect is free, unless the row
+        has that command (any ``Exx`` for an ``Exx``), and only the rightmost ``EEx`` of a row counts, so a
+        write can stop a command of another cell, or move a loop to another channel (which loops from that
+        channel's loop start). ``new`` must play (a loop on its own channel), and the row's other timing
+        commands must keep playing (a loop on its channel), unless ``new`` sets what they set.
+        """
+        data = self._get_sequence_pattern(sequence_idx).data
+        n_channels = len(data)
+        target = data[channel][row]
+        effect, effect2 = (new, target.effect2) if column == 'effect' else (target.effect, new)
+        if not (effect and effect2) and new[:2] != 'EE':
+            for ch in range(n_channels):
+                cell = data[ch][row]
+                if cell.effect and cell.effect2:
+                    break
+            else:
+                return None             # no cell loses a command and no row delay competes: each plays its own
+        before = []
+        for ch in range(n_channels):
+            cell = data[ch][row]
+            before.append(self._cell_bytes(cell.effect, cell.effect2, ch, row)
+                          if cell.effect or cell.effect2 else (0, 0, 0, 0))
+        after = list(before)
+        after[channel] = self._cell_bytes(effect, effect2, channel, row)
+        alone = [(0, 0, 0, 0)] * n_channels
+        alone[channel] = self._cell_bytes(new, '', channel, row)
+        played, plays = _row_timing(after, n_channels), _row_timing(alone, n_channels)
+        if plays - played:
+            loop = any(command[0] >= 0 for command in plays)
+            return f"{new} would not play" + (f" on channel {channel}" if loop else "")
+        sets = {_timing_kind(command[1:]) for command in plays}
+        stopped = [command for command in sorted((_row_timing(before, n_channels) - played).elements())
+                   if _timing_kind(command[1:]) not in sets]
+        if stopped:
+            return f"{new} would stop or move the row's {', '.join(map(_timing_text, stopped))}"
+        return None
+
+    def _playing_place(self, sequence_idx: int, channel: int, row: int, column: str, new: str,
+                       policy: str) -> tuple[int, str]:
+        """``(channel, column)`` to write ``new`` into instead of the cell's ``column``, so that the cell's effect
+        columns (see :meth:`_column_conflict`) and its row (see :meth:`_row_conflict`) keep playing what they play.
+
+        A command that loses to the same kind of command in the other column goes there (``'replace'``,
+        ``'free_channel'``); with ``'free_channel'`` a global effect moves to a free channel; otherwise
+        ``ValueError``.
+        """
+        note = self.get_note_raw(sequence_idx, row, channel)
+
+        def conflict(cell_column: str) -> tuple[str, str] | None:
+            problem = self._column_conflict(note, channel, cell_column, new)
+            if problem is not None:
+                return f"{problem}.", "the other column with set_effect"
+            problem = self._row_conflict(sequence_idx, channel, row, cell_column, new)
+            return None if problem is None else (f"{problem}. {_ROW_RULES}", "one of the cells involved")
+
+        found = conflict(column)
+        if found is None:
+            return channel, column
+        kind = self._global_effect_kind(new)
+        if kind and policy in ('replace', 'free_channel'):
+            for other in self._EFFECT_COLUMNS:
+                held = getattr(note, other)
+                if other != column and held and self._global_effect_kind(held) == kind and conflict(other) is None:
+                    return channel, other
+        if kind and policy == 'free_channel':
+            return self._free_effect_channel(sequence_idx, channel, row, new), 'effect'
+        problem, what = found
+        hint = "Use a free channel (if_occupied='free_channel'), or clear" if kind else "Clear"
+        raise ValueError(f"{_cell_place(sequence_idx, channel, row)}: {problem} {hint} {what} first.")
+
+    def _write_in_second_column(self, sequence_idx: int, channel: int, row: int, new: str) -> None:
+        """Write ``new`` into the cell's free second column (``if_occupied='second_column'``) where its row keeps
+        playing what it plays (see :meth:`_row_conflict`)."""
+        if not self.get_note_raw(sequence_idx, row, channel).effect2:
+            problem = self._row_conflict(sequence_idx, channel, row, 'effect2', new)
+            if problem is not None:
+                raise ValueError(f"{_cell_place(sequence_idx, channel, row)}: {problem}; not writing {new} "
+                                 f"(if_occupied='second_column'). {_ROW_RULES}")
+        super()._write_in_second_column(sequence_idx, channel, row, new)
+
     def _free_effect_channel(self, sequence_idx: int, channel: int, row: int, new: str) -> int:
         """The nearest channel (right first) whose effect columns are free on this row, for a global effect, where
-        the row still plays its commands.
-
-        A global command a cell cannot play moves to the first channel of its row whose effect is free, unless
-        the row already has that command (``Exx``: any ``Exx``; see the module docstring). ``new`` goes where
-        such commands keep playing (a loop on the same channel, which keeps its loop start), unless it sets
-        what they set.
+        ``new`` plays and the row keeps playing what it plays (see :meth:`_row_conflict`): a command the row
+        moves to a free channel keeps playing (a loop on its channel, with its loop start) unless ``new`` sets
+        what it sets.
         """
-        first = super()._free_effect_channel(sequence_idx, channel, row, new)
-        n_channels = self.n_channels
-        played: dict[int, tuple[str, int]] = {}     # the effect column each cell plays
-        lost: list[tuple[str, int]] = []            # the global commands they lose, the last one of a kind first
-        losing: list[str] = []                      # the cells losing one
-        for ch in range(n_channels):
-            note = self.get_note_raw(sequence_idx, row, ch)
-            c2, p2 = self._encode_effect(note.effect, f"Channel {ch}, row {row}")
-            c1, p1 = self._encode_effect(note.effect2, f"Channel {ch}, row {row}")
-            if c1 or p1 or c2 or p2:                # as _loaded_rows reads the row
-                main, lost_command = _played_cell(c1, p1, c2, p2)
-                if main[0] != 'NONE':
-                    played[ch] = main
-                if lost_command is not None:
-                    lost.insert(0, lost_command)
-                    losing.append(f"channel {ch} holds {note.effect} and {note.effect2}")
-        if not lost:
-            return first
-
-        def timing(row_played: dict[int, tuple[str, int]]) -> collections.Counter:
-            row_played = dict(row_played)
-            for command in lost:
-                _write_lost(row_played, command, n_channels)
-            # A loop counts on its channel; the other commands act on the whole song from any channel.
-            return collections.Counter((ch if letter == 'S' and param >> 4 == 0xB else -1, letter, param)
-                                       for ch, letter, param in _timing_commands(row_played))
-
-        before = timing(played)
-        written = _played_cell(0, 0, *self._encode_effect(new, f"Channel {channel}, row {row}"))[0]
-        sets = {_timing_kind(command[1:]) for command in _timing_commands({0: written})}
-        for other in list(range(channel + 1, n_channels)) + list(range(channel - 1, -1, -1)):
+        super()._free_effect_channel(sequence_idx, channel, row, new)   # checks new, and that a channel is free
+        problems = []
+        for other in list(range(channel + 1, self.n_channels)) + list(range(channel - 1, -1, -1)):
             note = self.get_note_raw(sequence_idx, row, other)
             if note.effect or note.effect2 or not self._channel_plays_effects(other):
                 continue
-            stopped = before - timing({**played, other: written})
-            if all(_timing_kind(command[1:]) in sets for command in stopped):
+            problem = self._row_conflict(sequence_idx, other, row, 'effect', new)
+            if problem is None:
                 return other
-        raise ValueError(f"Sequence position {sequence_idx}, row {row}: {new} on any free channel would stop a global "
-                         f"command the row plays ({'; '.join(losing)}): DBM moves a global command a cell cannot play "
-                         "to the first channel of its row whose effect is free, and drops it when the row already "
-                         "has that command (any Exx for an Exx). Clear one of these cells first.")
+            problems.append(f"channel {other}: {problem}")
+        for ch in range(self.n_channels):
+            note = self.get_note_raw(sequence_idx, row, ch)
+            if note.effect and note.effect2 and _played_cell(*self._cell_bytes(note.effect, note.effect2, ch, row))[1]:
+                problems.append(f"channel {ch} holds {note.effect} and {note.effect2}")
+        raise ValueError(f"Sequence position {sequence_idx}, row {row}: {new} on any free channel would stop or move "
+                         f"a global command the row plays, or not play itself ({'; '.join(problems)}). {_ROW_RULES} "
+                         "Clear one of the cells involved first.")
 
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
