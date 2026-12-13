@@ -463,7 +463,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
             self._check_rows(pat.n_rows)
         except ValueError as exc:
             raise ValueError(f"Source pattern {src_pattern_idx}: {exc}") from None
-        pat._unstored = False
+        super()._check_copied_pattern(pat, src_pattern_idx)    # a copied placeholder is saved
 
     def remove_unused_patterns(self) -> dict[int, int]:
         """See :meth:`Song.remove_unused_patterns`. The patterns keep their order in the file, which

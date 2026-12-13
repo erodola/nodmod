@@ -1,11 +1,13 @@
-"""Placeholder patterns (orders naming patterns a file lacks) once written into and cleared again (#243, #249)."""
+"""Placeholder patterns (orders naming patterns a file lacks) once written into and cleared again (#243, #249),
+and their copies (#250)."""
 from __future__ import annotations
 
 import struct
 
 import pytest
 
-from nodmod import Composer669Song, DIGISong, IMFSong, OKTSong, S3MSong, STMSong, STPSong, STXSong, load_song
+from nodmod import (Composer669Song, DIGISong, FARSong, IMFSong, OKTSong, PTMSong, S3MSong, STMSong, STPSong, STXSong,
+                    ULTSong, load_song)
 from nodmod.types import Pattern
 
 from . import test_digi, test_far, test_imf, test_ptm, test_stp, test_ult
@@ -164,3 +166,55 @@ def test_written_placeholder_stays_played(cls) -> None:
     assert _written_then_cleared(song, 1) == (0, 64, 64)
     copy = song.copy()
     assert copy.get_effective_row_count(1) == 64
+
+
+# A copy of a placeholder is a new pattern of the song's own, not a second placeholder (#250).
+
+_PLACEHOLDER_FORMATS = [S3MSong, STMSong, STXSong, Composer669Song, PTMSong, FARSong, ULTSong,
+                        DIGISong, OKTSong, IMFSong, STPSong]
+
+
+def _with_placeholder(cls):
+    song = cls()
+    first = song.patterns[0]
+    placeholder = Pattern._from_cells(first.n_rows, first.n_channels, first._note_class, {})
+    placeholder._unstored = True              # as the loaders mark an order naming a pattern the file lacks
+    song.patterns.append(placeholder)
+    song.set_sequence([0, 1])
+    return song
+
+
+@pytest.mark.parametrize('how', ['duplicate_pattern', 'insert_pattern', 'copy_pattern_from'])
+@pytest.mark.parametrize('cls', _PLACEHOLDER_FORMATS)
+def test_copy_of_a_placeholder_is_played(cls, how: str) -> None:
+    song = _with_placeholder(cls)
+    rows = song.patterns[0].n_rows
+    if how == 'copy_pattern_from':
+        new_idx = song.copy_pattern_from(_with_placeholder(cls), 1)
+    else:
+        new_idx = getattr(song, how)(1)
+    assert new_idx == 2 and not getattr(song.patterns[2], '_unstored', False)
+    seq = song.pattern_seq.index(2)
+    assert song.get_effective_row_count(seq) == rows
+    # The placeholder itself: skipped as before, except where a pattern stored after it makes
+    # the file store it too (all but FAR and STP, which store each pattern in its own slot).
+    assert song.get_effective_row_count(song.pattern_seq.index(1)) == (0 if cls in (FARSong, STPSong) else rows)
+
+
+def test_s3m_duplicate_of_a_placeholder_is_saved(tmp_path) -> None:
+    song = load_song(_s3m_with_placeholder(tmp_path))
+    song.duplicate_pattern(1)
+    assert song.pattern_seq == [0, 5, 6] and [song.get_effective_row_count(i) for i in range(3)] == [64, 64, 64]
+    out = str(tmp_path / 'out.s3m')
+    song.save(out)
+    back = load_song(out)
+    assert back.pattern_count == 7 and [back.get_effective_row_count(i) for i in range(3)] == [64, 64, 64]
+
+
+def test_imf_duplicate_of_a_pattern_of_0_rows_is_played(tmp_path) -> None:
+    data = test_imf._build(orders=(0, 1), patterns=[test_imf._pattern({}), struct.pack('<2H', 4, 0)])
+    song = load_song(test_imf._write(tmp_path, data))
+    song.duplicate_pattern(1)
+    assert [song.get_effective_row_count(i) for i in range(3)] == [64, 0, 64]
+    back = test_imf._reloaded(tmp_path, song)
+    assert [back.get_effective_row_count(i) for i in range(3)] == [64, 0, 64]

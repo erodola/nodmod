@@ -2159,9 +2159,10 @@ class _PlaceholderPatterns(Song):
     A placeholder stands for a pattern the file lacks (an order naming a pattern
     past those stored): blank and flagged ``_unstored``, it is skipped by playback
     and not saved. Written into, it is a pattern of the song's own from then on:
-    saved and played even once cleared again. The placeholders are collected from
-    the pattern flags when the pattern list changes, so edits of songs without
-    placeholders scan nothing.
+    saved and played even once cleared again. A copy of one (duplicate_pattern,
+    insert_pattern, copy_pattern_from) is a new pattern of the song's own too.
+    The placeholders are collected from the pattern flags when the pattern list
+    changes, so edits of songs without placeholders scan nothing.
     """
 
     # (the pattern list, its length, its placeholders still blank): collected again when the list changes.
@@ -2190,3 +2191,17 @@ class _PlaceholderPatterns(Song):
                 blank = [pat for pat in blank if self._is_placeholder(pat)]
             self._placeholder_scan = (patterns, len(patterns), blank)
         super()._on_mutation()
+
+    def _check_copied_pattern(self, pat: 'Pattern', src_pattern_idx: int) -> None:
+        super()._check_copied_pattern(pat, src_pattern_idx)
+        self._own_pattern(pat)
+
+    def insert_pattern(self, sequence_idx: int, after: bool = True) -> int:
+        new_idx = super().insert_pattern(sequence_idx, after)
+        self._own_pattern(self.patterns[new_idx])
+        return new_idx
+
+    def duplicate_pattern(self, sequence_idx: int) -> int:
+        new_idx = super().duplicate_pattern(sequence_idx)
+        self._own_pattern(self.patterns[new_idx])
+        return new_idx

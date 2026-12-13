@@ -792,10 +792,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         super()._own_pattern(pat)
         pat._imf_skipped = None
 
-    def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
-        pat._unstored = False          # a copied placeholder is saved (and played)
-        pat._imf_skipped = None
-
     def clear_pattern(self, sequence_idx: int) -> None:
         """Clear every cell of the pattern at a sequence position."""
         pat = self._get_sequence_pattern(sequence_idx)
