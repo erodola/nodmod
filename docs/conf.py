@@ -69,14 +69,23 @@ html_theme_options = {
 }
 
 
+# Objects documented under their submodule's name (``nodmod.types.X``, ``nodmod.medsong.X``) rather than as
+# ``nodmod.X``, as the rest of their module is.
+_SUBMODULE_DOCUMENTED = {
+    'nodmod.types': ('BinaryReader', 'BinaryWriter'),
+    'nodmod.medsong': ('tempo_to_bpm',),
+}
+
+
 def _skip_protocol_source(app, modname, fullname):
-    """No [source] page links for the nodmod.types protocols (BinaryReader, BinaryWriter).
+    """No [source] page links for objects documented under their submodule's name.
 
     viewcode links a module's source back to its docs under one name per module, taken from the
     first object documented from it; types.py's other classes are documented as ``nodmod.X``, the
-    protocols as ``nodmod.types.X``, so their back-links would miss their anchors.
+    protocols as ``nodmod.types.X`` (and medsong's ``tempo_to_bpm`` as ``nodmod.medsong.X``), so
+    their back-links would miss their anchors.
     """
-    if modname == 'nodmod.types' and fullname.split('.')[0] in ('BinaryReader', 'BinaryWriter'):
+    if fullname.split('.')[0] in _SUBMODULE_DOCUMENTED.get(modname, ()):
         return 'nodmod'          # the package, which does not define them: viewcode makes no link
     return None
 
