@@ -121,3 +121,73 @@ def test_v1_scale_tempo_skips_a_missing_first_pattern(tmp_path) -> None:
     assert all(not any(_effects(song, row, ch, sequence_idx=0)) for row in range(64) for ch in range(4))
     assert song.get_effective_row_count(0) == 0                         # still not played
     assert song.get_song_duration() == pytest.approx(64 * ROW / 2)
+
+
+# set_note that keeps or clears columns (#252) ---------------------------------------------------
+
+def _looping(*effects: str) -> AMSSong:
+    """Row 0 of channel 0 holds ``effects``, row 4 a note: an ``0E62`` loop that plays adds 2 rows."""
+    song = AMSSong()
+    song.set_note(0, 0, 0, 1, 'C-4', effects[0], effects[1], effect3=effects[2] if len(effects) > 2 else None)
+    song.set_note(0, 0, 4, 1, 'C-4')
+    return song
+
+
+@pytest.mark.parametrize('effect, effect2, expected', [
+    ('', '', ('', '', '', '')),               # the loop would play once the portamento goes: it goes too
+    (None, '', ('', '', '', '')),             # kept as it is, it would play too
+    (None, '0E00', ('', '0E00', '', '')),     # an effect written that does not outrank it
+    ('', None, ('0E62', '0110', '', '')),     # what the cell plays does not change
+])
+def test_set_note_does_not_start_a_loop_the_cell_did_not_play(effect, effect2, expected) -> None:
+    song = _looping('0E62', '0110')                       # the portamento outranks the loop: not played
+    assert song.get_song_duration() == pytest.approx(64 * ROW)
+    song.set_note(0, 0, 0, 1, 'C-4', effect, effect2)
+    assert _effects(song, 0) == expected
+    assert song.get_song_duration() == pytest.approx(64 * ROW)     # openmpt123: 7.68 s (7.92 s with the loop)
+
+
+def test_set_note_keeps_a_channel_effect_made_a_row_delay() -> None:
+    song = _looping('0E31', '3FEE')                       # a row delay of 14 rows
+    assert song.get_song_duration() == pytest.approx(78 * ROW)
+    song.set_note(0, 0, 0, 1, 'C-4', '', '')
+    assert _effects(song, 0) == ('0E31', '3FEE', '', '')
+    assert song.get_song_duration() == pytest.approx(78 * ROW)     # openmpt123: 9.36 s
+
+
+def test_set_note_written_effects_still_change_what_plays() -> None:
+    song = _looping('', '0E62')
+    assert song.get_song_duration() == pytest.approx(66 * ROW)
+    song.set_note(0, 0, 0, 1, 'C-4', '0110')              # the portamento written drops the loop
+    assert _effects(song, 0) == ('0110', '0E62', '', '')
+    assert song.get_song_duration() == pytest.approx(64 * ROW)
+    song.set_note(0, 0, 0, 1, 'C-4', '0E61')              # the loop written plays; 0E62, of the same rank after
+    assert _effects(song, 0) == ('0E61', '', '', '')      # it, would win and start playing: dropped
+    assert song.get_song_duration() == pytest.approx(65 * ROW)
+    song = _looping('0F06', '2D03')                       # the 2D makes it speed 3
+    song.set_note(0, 0, 0, 1, 'C-4', None, '0110')        # overwritten: the speed plays its own value
+    assert _effects(song, 0) == ('0F06', '0110', '', '')
+    assert song.get_song_duration() == pytest.approx(64 * ROW)
+
+
+def _random_effect(rng) -> str:
+    if rng.random() < 0.3:
+        return ''
+    code = rng.choice([0x00, 0x01, 0x03, 0x04, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x1D, 0x1E, 0x2C, 0x2D,
+                       0x30, 0x3F])
+    param = rng.choice([0x00, 0x31, 0x60, 0x62, 0xE2, 0xA3, 0x80, 0x9F]) if code == 0x0E else rng.randrange(256)
+    text = f"{code:02X}{param:02X}"
+    return '' if text == '0000' else text
+
+
+def test_random_cells_keep_their_timing_when_columns_are_kept_or_cleared() -> None:
+    import random
+    rng = random.Random(252)
+    for _ in range(1500):
+        texts = [_random_effect(rng) for _ in range(4)]
+        song = AMSSong()
+        song.set_note(0, 0, 0, 0, '', texts[0], texts[1], effect3=texts[2], effect4=texts[3])
+        before = list(song._timing_setup().commands(song.patterns[0], 0))
+        given = [rng.choice([None, '']) for _ in range(4)]
+        song.set_note(0, 0, 0, 0, '', given[0], given[1], effect3=given[2], effect4=given[3])
+        assert list(song._timing_setup().commands(song.patterns[0], 0)) == before, (texts, given)

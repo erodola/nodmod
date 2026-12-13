@@ -46,7 +46,11 @@ numbered within their instrument (``get_sample(instrument, sample)``).
   low. So ``0F87`` then ``0F06`` in one cell sets the speed and drops the tempo,
   and a volume slide after ``0EE2`` drops the row delay. Commands from ``2D``
   up change the parameter of the command before them. ``0EEx``: the leftmost
-  of a row counts. Pattern loops follow Impulse Tracker's rules (a finished
+  of a row counts. Edits that keep or clear a cell's columns
+  (``set_note``, ``clear_channel_notes``) change the speed, tempo, jump,
+  break, loop or row delay it plays only through the effects they write: one
+  the cell did not play is dropped where it would start playing, and one it
+  played stays. Pattern loops follow Impulse Tracker's rules (a finished
   loop's next start is the row after it; a break on a row whose loop jumps back
   is not taken, a jump is), except that a loop jumping back from a row with a
   row delay continues one row after its start.
@@ -72,6 +76,7 @@ from __future__ import annotations
 
 import array
 import copy
+import functools
 import itertools
 import struct
 import sys
@@ -450,6 +455,46 @@ def _text_command(text: str) -> tuple[int, int]:
     if len(text) == 4 and all(c in _HEX for c in text.upper()) and int(text[:2], 16) <= 0x3F:
         return int(text[:2], 16), int(text[2:], 16)
     return 0, 0
+
+
+@functools.lru_cache(maxsize=4096)
+def _slot_columns(texts: tuple[str, ...]) -> tuple[tuple[str, int] | None, tuple[int, ...]]:
+    """The timing command a cell's effect columns play (see :func:`_timing_command`), and the columns setting
+    its effect slot: the command holding it, then the ``2D``-``3F`` commands after it."""
+    kind, param = 'none', 0
+    columns: tuple[int, ...] = ()
+    for idx, text in enumerate(texts):
+        if not text:
+            continue                              # no command: it never takes the slot from one
+        code, value = _text_command(text)
+        kind, param, took = _slot_step(kind, param, code, value)
+        if took:
+            columns = columns + (idx,) if code >= 0x2D else (idx,)
+    return _timing_command(kind, param), columns
+
+
+def _keep_timing(currents: list[str], given: list, texts: list[str]) -> list[str]:
+    """``texts``, a cell's new effect columns (``given``: those an edit writes, non-empty; the others kept or
+    cleared from ``currents``), changed so that the cell plays the timing command it played unless a command
+    written changes it. One it did not play is dropped (with the ``2D``-``3F`` after it) when it would start
+    playing; one it played that a cleared column made it play keeps that column."""
+    old, old_columns = _slot_columns(tuple(currents))
+    for _ in range(8):
+        new, columns = _slot_columns(tuple(texts))
+        if new == old or any(given[idx] for idx in columns):
+            break                                 # the same, or what the call writes plays
+        if new is not None and (not old_columns or not columns or columns[0] != old_columns[0]):
+            for idx in columns:                   # a command that did not play would start: none written
+                texts[idx] = ''
+            continue
+        if any(given[idx] for idx in old_columns):
+            break                                 # what it played was overwritten
+        cleared = [idx for idx in old_columns if texts[idx] != currents[idx]]
+        if not cleared:
+            break
+        for idx in cleared:                       # what it played stops for a cleared column: that one stays
+            texts[idx] = currents[idx]
+    return texts
 
 
 def _parse_body(body: bytes, has_note: bool) -> tuple[int, int, list[tuple[int, int]]]:
@@ -1212,6 +1257,14 @@ class AMSSong(InstrumentMemoryMixin, Song):
         of a global effect the cell keeps (one before it that holds the cell's
         effect slot, as in :meth:`clear_channel_notes`), which is kept with it:
         ``('0F60', '2D80')`` plays 128 BPM, and stays.
+
+        The speed, tempo, jump, break, loop or row delay the cell plays changes
+        only through the effects the call writes. One the cell did not play (a
+        command ranked higher dropped it), in a column the call keeps or clears,
+        is dropped with the ``2D``-``3F`` commands after it when the call would
+        make it start playing: ``effect2=''`` on ``('0E62', '0110')`` leaves the
+        cell empty, since the loop would play. One the cell played stays:
+        ``('0E31', '3FEE')`` plays a row delay, and ``''`` keeps both.
         """
         period = self._canonical_note(period)
         self._check_cell_instrument(instrument_idx)
@@ -1241,6 +1294,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 if took and code < 0x2D:
                     slot_kept = kept_global
                 texts.append(new)
+        if any([current for text, current in zip(given, currents) if not text]):
+            texts = _keep_timing(currents, given, texts)      # a column kept or cleared may change what plays
         self._get_sequence_pattern(sequence_idx).data[channel][row] = AMSNote(
             instrument_idx, period, texts[0], texts[1], cur.volume if volume is None else volume, texts[2], texts[3])
         self._on_mutation()
