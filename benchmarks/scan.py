@@ -10,6 +10,9 @@ scanner typically does: ``load_song``, ``get_song_duration()`` and
 format, and the files per minute that gives on one core. Files nodmod
 refuses are counted and skipped. ``--profile it`` prints the top functions
 of a cProfile run over that format's files instead.
+
+For timings that need no module collection, and before/after comparisons
+of two checkouts, see ``benchmarks/micro.py``.
 """
 
 from __future__ import annotations
@@ -25,9 +28,13 @@ import warnings
 
 from nodmod import load_song
 
-EXTENSIONS = ('.mod', '.xm', '.s3m', '.it', '.stm', '.stx', '.mtm', '.669', '.digi', '.okt', '.okta',
-              '.sfx', '.sfx2', '.mms', '.ptm', '.far', '.stp', '.ult', '.imf', '.mptm', '.dbm', '.mdl', '.ams')
-_FORMAT_OF = {'.okta': 'okt', '.sfx2': 'sfx', '.mms': 'sfx'}   # other extensions name their format
+# The 20 formats nodmod reads, as load_song / detect_format name them.
+FORMATS = ('mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp',
+           'ult', 'imf', 'mptm', 'dbm', 'mdl', 'ams')
+# Extensions naming another format's files: OKT's .okta, SoundFX's .sfx2 and .mms, and the untagged
+# 15-sample Soundtracker modules (MOD) that nodmod recognizes by their .stk / .m15 name.
+_FORMAT_OF = {'.okta': 'okt', '.sfx2': 'sfx', '.mms': 'sfx', '.stk': 'mod', '.m15': 'mod'}
+EXTENSIONS = tuple(f'.{fmt}' for fmt in FORMATS) + tuple(_FORMAT_OF)
 
 
 def find_modules(folders: list[str]) -> dict[str, list[str]]:
@@ -56,9 +63,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('folders', nargs='+')
     parser.add_argument('--repeat', type=int, default=1, help="scan each file N times, keep the fastest")
-    parser.add_argument('--profile', metavar='FORMAT',
-                        help="profile one format (mod, xm, s3m, it, stm, stx, mtm, 669, digi, okt, sfx, ptm, far, "
-                             "stp, ult, imf, mptm, dbm, mdl, ams)")
+    parser.add_argument('--profile', metavar='FORMAT', choices=FORMATS,
+                        help=f"profile one format ({', '.join(FORMATS)})")
     args = parser.parse_args()
     warnings.simplefilter('ignore')
     modules = find_modules(args.folders)

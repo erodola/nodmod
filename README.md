@@ -401,6 +401,15 @@ def scan(path):
 #     results = list(pool.map(scan, paths, chunksize=16))
 ```
 
+`benchmarks/micro.py` times the library's core workflows without a module collection: the bundled modules, 32-channel songs built through the API in eleven formats, sample codecs, and the memory a loaded song takes per cell (`tracemalloc`). It reports the median of repeated runs, timed with the garbage collector off, plus a check value per case so a faster version can be seen to give the same results. One copy of the script times any checkout, so two versions can be compared (with the same Python, on a quiet machine; alternate the runs to even out drift):
+
+```
+python3 benchmarks/micro.py --src ../nodmod-old --json old.json      # --quick: a short run
+python3 benchmarks/micro.py --src . --json new.json
+python3 benchmarks/micro.py --compare old.json new.json --markdown   # old/new ratio per case
+python3 benchmarks/micro.py --profile fx.s3m.iter_effects            # cProfile of one case
+```
+
 ## Requirements
 
 - Python 3.10 or later (tested on 3.10 to 3.14); no other packages (WAV samples are read and written with the standard library)
