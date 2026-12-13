@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-13
+
 ### Added
 - Velvet Studio and Extreme's Tracker modules (`.ams`, Velvet Studio format versions 2.00-2.02 and Extreme's Tracker 1.x): `AMSSong` loads, edits, saves and times them, and `load_song`, `probe_file` and `detect_format` recognize them (#149); `version` tells the two apart and `save()` writes the version it says. Instruments (`AMSInstrument`) hold up to 16 samples (`AMSSample`) with a 120-note map, volume, panning and vibrato envelopes (`AMSEnvelope`), a fade-out and a vibrato amplification; sample calls take the instrument and the sample's number within it, as in IMF. Velvet Studio's packed samples are unpacked on first use and saved back as stored while unchanged, and shadow instruments keep sharing their source's data on save while both are unchanged. Extreme's Tracker files load with one instrument per sample and save back as 1.x files; what they cannot store is refused when edited. Cells are `AMSNote`, with a volume and four effect columns in Velvet Studio's notation (`decode_effect(..., 'ams')`). Timing plays a cell's commands in their stored order as the trackers do, Velvet Studio 2.02's fractional starting tempos included. Files save back byte for byte while unchanged.
 - `set_effect` and `set_effect_rc` take a keyword-only `column` (`'effect'`, the default, or another of the format's effect columns: `'effect2'` in ULT, IMF, DBM and MDL, up to `'effect4'` in AMS); another column raises `ValueError`. `CellView` has `effect3` and `effect4` (None outside AMS), and `iter_effects()` gives one view per column.
