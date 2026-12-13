@@ -569,6 +569,287 @@ def test_damaged_files_load_or_refuse(tmp_path) -> None:
                 continue
 
 
+# Damaged files, edits and effect helpers ---------------------------------------------------
+
+def _one_pattern(n_channels: int = 4) -> bytes:
+    return (_chunk(b'IN', _info(n_channels=n_channels)) + _chunk(b'PA', _patterns_v1([(64, b'', [1])]))
+            + _chunk(b'TR', _tracks([_cell(49, 1)])))
+
+
+def test_sample_lengths_the_data_cannot_hold_claim_no_memory(tmp_path) -> None:
+    # No SA chunk: a 16-bit sample claiming 0x20000000 bytes loads empty.
+    data = (b'DMDL\x11' + _one_pattern() + _chunk(b'II', _instruments([(1, b'', [_range(1)])]))
+            + _chunk(b'IS', bytes([1]) + _sample_v1(1, b'huge', 0x20000000, flags=0x01)))
+    song = _load(tmp_path, data)
+    assert len(song.get_sample(1, 1).waveform) == 0 and any('no SA chunk' in w for w in song.load_warnings)
+    assert _resave(tmp_path, song) == data
+    # Packed samples claiming more frames than their own data can hold keep what it holds (at least 5 bits a
+    # frame), however much data follows them.
+    pcm = [3, -2, 7, 0, -9, 4, 1, -1]
+    data = (b'DMDL\x11' + _one_pattern()
+            + _chunk(b'II', _instruments([(1, b'', [_range(1, last_note=59), _range(2)])]))
+            + _chunk(b'IS', bytes([2]) + _sample_v1(1, b'a', 0x1000000, flags=0x04)
+                     + _sample_v1(2, b'b', 0x1000000, flags=0x04))
+            + _chunk(b'SA', _pack(pcm, False) + _pack(pcm[::-1], False) + bytes(40000)))
+    song = _load(tmp_path, data)
+    for local, expected in ((1, pcm), (2, pcm[::-1])):
+        wave = song.get_sample(1, local).waveform
+        assert list(wave[:8]) == expected and len(wave) == -(-8 * (len(_pack(expected, False)) - 4) // 5)
+    assert sum('more than its packed data can hold' in w for w in song.load_warnings) == 2
+    assert _resave(tmp_path, song) == data
+
+
+def test_a_packed_sample_whose_size_is_below_4_holds_no_data(tmp_path) -> None:
+    # Digitrakker stores packed data in whole 4-byte words; a size of 1-3 bytes is read as no data, and the
+    # next sample's data starts at that size field (as the players read such a file).
+    def module(sa: bytes) -> bytes:
+        return (b'DMDL\x11' + _one_pattern()
+                + _chunk(b'II', _instruments([(1, b'', [_range(1)]), (2, b'', [_range(2)])]))
+                + _chunk(b'IS', bytes([2]) + _sample_v1(1, b'short', 3, flags=0x04) + _sample_v1(2, b'raw', 4))
+                + _chunk(b'SA', sa))
+
+    packed = _pack([10, 20, 30], False)
+    assert struct.unpack_from('<I', packed)[0] == 3
+    data = module(packed + bytes([40, 50, 60, 70]))
+    song = _load(tmp_path, data)
+    assert list(song.get_sample(1, 1).waveform) == [0, 0, 0]
+    assert list(song.get_sample(2, 1).waveform) == [3, 0, 0, 0]
+    assert any('less than 4' in w for w in song.load_warnings)
+    assert _resave(tmp_path, song) == data
+    words = struct.pack('<I', 4) + packed[4:] + b'\x00'
+    song = _load(tmp_path, module(words + bytes([40, 50, 60, 70])))
+    assert list(song.get_sample(1, 1).waveform) == [10, 20, 30]
+    assert list(song.get_sample(2, 1).waveform) == [40, 50, 60, 70] and not song.load_warnings
+
+
+def test_v0_pattern_names_are_saved_when_only_they_change(tmp_path) -> None:
+    song = _load(tmp_path, _v0_module())
+    song.set_pattern_name(0, 'renamed')
+    assert _reload(tmp_path, song).pattern_names == ['renamed']
+    data = _v0_module().replace(_chunk(b'PN', b'first'.ljust(16, b' ')), b'')
+    song = _load(tmp_path, data)
+    assert song.pattern_names == [] and _resave(tmp_path, song) == data      # no PN chunk: none added
+    song.set_pattern_name(0, 'named')
+    assert _reload(tmp_path, song).pattern_names == ['named']
+
+
+def test_turning_off_a_trailing_empty_channel_keeps_it(tmp_path) -> None:
+    song = _load(tmp_path, _rich_module())
+    assert song.n_channels == 4 and not any(song.patterns[p].data[3][r].effect for p in (0, 1) for r in range(16))
+    song.set_channel_enabled(3, False)
+    again = _reload(tmp_path, song)
+    assert again.n_channels == 4 and not again.is_channel_enabled(3) and again.diff(song) == []
+
+
+def test_a_chunk_cut_short_at_the_end_does_not_swallow_new_chunks(tmp_path) -> None:
+    data = b'DMDL\x11' + _one_pattern() + _chunk(b'II', b'\x00') + b'XX' + struct.pack('<I', 100) + b'abc'
+    song = _load(tmp_path, data)
+    assert _resave(tmp_path, song) == data                 # unchanged: still byte for byte
+    inst = song.new_instrument('new')
+    song.load_sample_from_raw(inst, bytes([1, 2, 3]), 1)
+    saved = _resave(tmp_path, song)
+    assert b'XX' + struct.pack('<I', 3) + b'abc' in saved
+    again = load_song(str(tmp_path / 'saved.mdl'))
+    assert again.get_instrument(1).name == 'new' and list(again.get_sample(1, 1).waveform) == [1, 2, 3]
+
+
+def test_edits_refused_when_made_not_when_saved(tmp_path) -> None:
+    v1 = MDLSong()
+    v1.add_pattern(32)
+    v0 = MDLSong()
+    v0.version = 0x07
+    with pytest.raises(ValueError, match="64 rows"):
+        v0.copy_pattern_from(v1, 1)
+    assert len(v0.patterns) == 1
+    inst = v0.new_instrument()
+    with pytest.raises(ValueError, match="version 0"):
+        v0.load_sample_from_raw(inst, bytes(4), 1, rate=96000)
+    path = tmp_path / 'fast.wav'
+    fast = MDLSong()
+    fast_inst = fast.new_instrument()
+    fast.load_sample_from_raw(fast_inst, bytes(4), 1, rate=96000)
+    fast.save_sample(fast_inst, 1, str(path))
+    with pytest.raises(ValueError, match="version 0"):
+        v0.load_sample(inst, str(path))
+    v0.load_sample_from_raw(inst, bytes(4), 1)
+    with pytest.raises(ValueError, match="version 0"):
+        v0.replace_sample(inst, 1, str(path))
+    with pytest.raises(ValueError, match="version 0"):
+        v0.replace_sample(inst, 1, fast.get_sample(fast_inst, 1))
+    v0.replace_sample(inst, 1, str(path), keep_tuning=True)
+    assert v0.get_sample(inst, 1).rate == 8363
+    wide = MDLSong()
+    inst = wide.new_instrument()
+    wide.load_sample_from_raw(inst, bytes(8), 2)
+    with pytest.raises(ValueError, match="at most"):
+        wide.set_sample_loop(inst, 1, 0xFFFFFFFF, 2)
+    wide.get_sample(inst, 1).repeat_point = 0xFFFFFFFF               # set directly: refused on save
+    wide.get_sample(inst, 1).repeat_len = 2
+    wide.get_sample(inst, 1).loop_type = MDLSample.LOOP_FORWARD
+    with pytest.raises(ValueError, match="loop start"):
+        _resave(tmp_path, wide)
+    for setter in (lambda: wide.set_songname('a\x00b'), lambda: wide.set_pattern_name(0, 'a\x00'),
+                   lambda: wide.set_instrument_name(1, '\x00')):
+        with pytest.raises(ValueError, match="0 character"):
+            setter()
+
+
+def test_names_and_blank_instruments_round_trip(tmp_path) -> None:
+    song = MDLSong()
+    inst = song.new_instrument('lead')
+    song.load_sample_from_raw(inst, bytes(4), 1)
+    song.new_instrument()                                    # blank, last: kept
+    song.add_pattern()
+    song.set_pattern_name(1, 'b')
+    song.set_pattern_name(1, '')
+    assert song.pattern_names == []
+    song.set_pattern_name(0, 'a')
+    again = _reload(tmp_path, song)
+    assert len(again.instruments) == 2 and again.diff(song) == []
+    song.remove_all_patterns(sequence_only=False)
+    assert song.pattern_names == []
+    song.add_pattern()
+    assert song.get_pattern_name(0) == ''
+
+
+def test_restart_position_and_starting_speed_edits_reach_the_reachable_rows() -> None:
+    song = MDLSong()
+    inst = song.new_instrument()
+    song.load_sample_from_raw(inst, bytes(4), 1)
+    song.add_pattern()
+    song.add_pattern()
+    song.set_effect(0, 0, 0, 'B02')                          # order 0 jumps over order 1
+    song.set_note(1, 1, 0, inst, 'C-4')
+    assert song.get_used_instruments(scope='reachable') == []
+    song.set_restart_position(1)                             # after the end: order 1, then order 2 again
+    assert song.get_used_instruments(scope='reachable') == [inst]
+    song.set_restart_position(7)
+    assert song.get_restart_position() == 0 and song.get_restart_position(raw=True) == 7
+
+
+def test_index_and_envelope_point_types_are_checked() -> None:
+    song = MDLSong()
+    inst = song.new_instrument()
+    song.load_sample_from_raw(inst, bytes(4), 1)
+    with pytest.raises(TypeError):
+        song.get_pattern_name(True)
+    with pytest.raises(TypeError):
+        song.set_pattern_name(False, 'x')
+    with pytest.raises(IndexError):
+        song.get_note_raw(0, True, 0)
+    with pytest.raises(IndexError):
+        song.set_note(0, False, 0, 0, 'C-4')
+    for points in ([(False, 63), (True, 32)], [(0.0, 32)]):
+        with pytest.raises(ValueError, match="tick"):
+            song.set_volume_envelope(inst, points)
+    assert song.volume_envelopes == {}
+
+
+def test_envelope_copies_change_nothing_when_they_fail_and_name_no_other_table() -> None:
+    src = MDLSong()
+    inst = src.new_instrument()
+    src.load_sample_from_raw(inst, bytes(4), 1)
+    src.set_volume_envelope(inst, [(0, 10), (4, 20)])
+    src.set_panning_envelope(inst, [(0, 30), (5, 0)])
+    dst = MDLSong()
+    full = dst.new_instrument()
+    for _ in range(16):
+        dst.load_sample_from_raw(full, bytes(4), 1)
+    with pytest.raises(ValueError, match="at most 16"):
+        dst.copy_sample_from(src, inst, 1, full)
+    with pytest.raises(IndexError):
+        dst.copy_sample_from(src, inst, 1, 5)
+    assert dst.volume_envelopes == {} and dst.panning_envelopes == {}
+    for n in range(64):                                      # no room for the panning envelope
+        dst.set_panning_envelope(full, [(0, n)], number=n, sample_idx=1)
+    with pytest.raises(ValueError, match="64 panning envelopes"):
+        dst.copy_instrument_from(src, inst)
+    assert dst.volume_envelopes == {} and len(dst.instruments) == 1
+    # A sample naming a table its song does not have names none in the copy (here 0 is taken).
+    other = MDLSong()
+    other_inst = other.new_instrument()
+    other.load_sample_from_raw(other_inst, bytes(4), 1)
+    other.get_sample(other_inst, 1).volume_envelope_enabled = True       # table 0: none stored
+    mine = MDLSong()
+    mine_inst = mine.new_instrument()
+    mine.load_sample_from_raw(mine_inst, bytes(4), 1)
+    mine.set_volume_envelope(mine_inst, [(0, 5)])
+    copied = mine.get_sample(mine.copy_instrument_from(other, other_inst), 1)
+    assert copied.volume_envelope not in mine.volume_envelopes and copied.volume_envelope_enabled
+
+
+def test_volume_column_helper() -> None:
+    song = MDLSong()
+    song.set_volume_column(0, 0, 0, 'volume', 0x40)
+    assert song.set_volume_column(0, 0, 0, 'volume', 0x40, if_occupied='raise') is None
+    with pytest.raises(ValueError, match="already has volume"):
+        song.set_volume_column(0, 0, 0, 'volume', 0x20, if_occupied='raise')
+    with pytest.raises(ValueError, match="Invalid if_occupied"):
+        song.set_volume_column(0, 0, 0, 'volume', 0x20, if_occupied='bogus')
+    with pytest.raises(ValueError, match="Unknown volume-column command"):
+        song.set_volume_column(0, 0, 0, 'nonsense', 1)
+    with pytest.raises(NotImplementedError):
+        song.set_volume_column(0, 0, 0, 'panning', 1)
+    song.set_volume_column(0, 0, 0, None)
+    assert song.get_note_raw(0, 0, 0).volume == 0
+
+
+def test_sample_offset_takes_both_columns() -> None:
+    song = MDLSong()
+
+    def cell(row: int) -> tuple[str, str]:
+        note = song.get_note_raw(0, row, 0)
+        return note.effect, note.effect2
+
+    song.set_sample_offset(0, 0, 0, 0x123, if_occupied='second_column')
+    assert cell(0) == ('EF1', '023')
+    song.set_sample_offset(0, 0, 0, 0x123, if_occupied='raise')            # the same: nothing to do
+    with pytest.raises(ValueError, match="already holds 023"):
+        song.set_sample_offset(0, 0, 0, 0x145, if_occupied='raise')
+    song.set_sample_offset(0, 0, 0, 0x145)                                   # replaces its own low byte
+    assert cell(0) == ('EF1', '045')
+    song.set_sample_offset(0, 0, 0, 0x200)
+    assert cell(0) == ('EF2', '')
+    song.set_effect(0, 0, 1, '410')
+    with pytest.raises(ValueError, match="both effect columns"):
+        song.set_sample_offset(0, 0, 1, 0x123, if_occupied='second_column')
+    assert cell(1) == ('410', '')
+    song.set_sample_offset(0, 0, 1, 0x300, if_occupied='second_column')     # no low byte: EFx alone
+    assert cell(1) == ('410', 'EF3')
+    song.set_effect2(0, 0, 2, 'G23')
+    song.set_sample_offset(0, 0, 2, 0x123)                                   # G23's parameter is the low byte
+    assert cell(2) == ('EF1', 'G23')
+    with pytest.raises(ValueError, match="holds another one"):
+        song.set_sample_offset(0, 0, 2, 0x145)
+    assert cell(2) == ('EF1', 'G23')
+    song.set_effect(0, 0, 3, 'F03')
+    with pytest.raises(ValueError, match="whole song"):
+        song.set_sample_offset(0, 0, 3, 0x100)
+    assert cell(3) == ('F03', '')
+
+
+def test_second_column_writes_keep_the_offset_low_byte() -> None:
+    song = MDLSong()
+    song.set_effect(0, 0, 0, 'F03')
+    with pytest.raises(ValueError, match="already holds F03"):
+        song.set_volume_slide(0, 0, 0, 2, if_occupied='raise')               # G-L: the first column counts
+    song.set_volume_slide(0, 0, 0, 2, if_occupied='second_column')
+    assert song.get_note_raw(0, 0, 0).effect2 == 'G08'
+    song.set_sample_offset(0, 0, 1, 0x123)
+    with pytest.raises(ValueError, match="low byte"):
+        song.set_volume_slide(0, 0, 1, 2)                                     # G08 would make it 0x108
+    assert song.get_note_raw(0, 1, 0).effect2 == '023'
+    song.set_sample_offset(0, 0, 2, 0x100)
+    with pytest.raises(ValueError, match="low byte"):
+        song.set_speed(0, 0, 2, 3, if_occupied='second_column')
+    song.set_effect(0, 0, 3, 'EF1')
+    song.set_effect2(0, 0, 3, '723')
+    with pytest.raises(ValueError, match="low byte"):
+        song.set_tempo(0, 0, 3, 0x90)                                         # the tempo is replaced in place
+    assert (song.get_note_raw(0, 3, 0).effect, song.get_note_raw(0, 3, 0).effect2) == ('EF1', '723')
+    song.set_tempo(0, 0, 3, 0x23)                                             # the same parameter: fine
+
+
 # Timing ------------------------------------------------------------------------------------
 
 def _timed(cells, n_channels: int = 4, off=(), speed: int = 6, tempo: int = 125) -> float:
@@ -642,3 +923,36 @@ def test_scale_volume_and_tempo() -> None:
     before = song.get_song_duration()
     song.scale_tempo(2.0)
     assert song.get_song_duration() == pytest.approx(before / 2)
+
+
+def test_scale_tempo_keeps_starting_tempos_below_32() -> None:
+    song = MDLSong()
+    song.set_note(0, 0, 0, 0, '', 'F03')
+    song.set_default_tempo(40)
+    before = song.get_song_duration()
+    song.scale_tempo(0.5)
+    assert song.initial_tempo == 20 and song.get_song_duration() == pytest.approx(before * 2)
+
+
+@pytest.mark.parametrize("effect, effect2, volume, speed, tempo", [
+    ('F03', 'F05', 0, 5, None),                   # both set the speed: the second column's plays
+    ('F05', 'F03', 0x40, 3, None),
+    ('710', '7A0', 0, None, 0xA0),
+    ('7A0', '710', 0x40, None, 0x10),
+    ('F03', '7A0', 0, 3, None),                   # a tempo next to a speed is lost
+    ('7A0', 'F03', 0x40, 3, None),
+    ('', '790', 0, None, 0x90),
+    ('790', 'G10', 0, None, 0x90),
+    ('700', '', 0, None, None),
+])
+def test_speed_and_tempo_of_a_cell_are_the_ones_that_play(effect, effect2, volume, speed, tempo) -> None:
+    cell = MDLNote(effect=effect, effect2=effect2, volume=volume)
+    assert MDLSong.get_ticks_per_row(cell) == speed and MDLSong.get_bpm(cell) == tempo
+
+
+def test_speed_and_tempo_of_an_effect() -> None:
+    assert MDLSong.get_bpm('7a0') == 0xA0 and MDLSong.get_ticks_per_row('F02') == 2
+    assert MDLSong.get_bpm('F02') is None and MDLSong.get_bpm('') is None and MDLSong.get_bpm(None) is None
+    for bad in ('7ZZ', 'F0', 'X10'):
+        with pytest.raises(ValueError, match="Invalid MDL effect"):
+            MDLSong.get_bpm(bad)

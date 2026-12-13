@@ -327,8 +327,6 @@ _WEIGHTS = {kind: idx for idx, kind in enumerate((
     'none', 'tremolo', 'vibrato', 'finetune', 'extended', 'panning_slide', 'panning', 'porta_up', 'porta_down',
     'volume_slide', 'vibrato_volume', 'volume', 'offset', 'tremor', 'retrigger', 'arpeggio', 'tone_porta',
     'tone_porta_volume', 'global_volume_slide', 'global_volume', 'tempo', 'speed', 'jump', 'break'))}
-_ABSOLUTE = frozenset({'arpeggio', 'panning', 'offset', 'jump', 'volume', 'break', 'speed', 'tempo',
-                       'global_volume', 'finetune'})
 _TONE_PORTAMENTO_STEPS = (0, 1, 4, 8, 16, 32, 64, 96, 128, 255)
 
 
@@ -404,9 +402,7 @@ def _fits_volume_column(kind: str, param: int, force: bool) -> bool:
     if kind == 'volume_slide':
         lo, hi = param & 0x0F, param & 0xF0
         return bool(param) and (lo == 0 or hi == 0 or lo == 0x0F or hi == 0xF0)
-    if kind == 'extended':
-        return param & 0xF0 == 0x80 or (param & 0xF0 == 0x90 and param >= 0x9E and force)
-    return False
+    return False             # extended commands too: none of those Digitrakker has plays from the volume column
 
 
 def _effect_numbers(text: str, second: bool) -> tuple[int, int]:
@@ -453,8 +449,6 @@ def _played(has_volume: bool, effect: str, effect2: str) -> tuple[str, int]:
         return e1, p1
     if has_volume:
         return (e1, p1) if _WEIGHTS[e1] > _WEIGHTS[e2] else (e2, p2)
-    if e1 == e2 and e1 in _ABSOLUTE:
-        e2 = 'none'
     k1, q1, k2, q2 = e1, p1, e2, p2
     for n in range(4):
         if k1 == 'none' or _fits_volume_column(k1, q1, n > 1):
@@ -804,6 +798,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
     _MAX_ORDERS = MAX_ORDERS
     _MAX_SPEED = 255
     _MIN_TEMPO_COMMAND = 1
+    _INITIAL_TEMPO_MIN = 4
     _NOTE_OCTAVES = (0, 9)
     _NOTE_SPECIALS = ('off',)
     _EFFECT_LETTERS = '0123456789ABCDEFGHIJKL'
@@ -896,11 +891,13 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """Set the speed (ticks per row, 1-255) the song starts with."""
         self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
+        self._on_mutation()
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo (4-255 BPM) the song starts with."""
         self._check_range("tempo", bpm, 4, 255)
         self.initial_tempo = bpm
+        self._on_mutation()
 
     def set_default_global_volume(self, volume: int) -> None:
         """Set the global volume (0-255) the song starts with."""
@@ -912,6 +909,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """``text`` without trailing spaces (the file pads text with spaces), refused if longer than its field."""
         if not isinstance(text, str):
             raise TypeError(f"{what} must be a string (got {text!r}).")
+        if '\x00' in text:
+            raise ValueError(f"{what} {text!r} holds a 0 character, which ends the stored text.")
         text = text.rstrip(' ')
         if len(text) > limit:
             raise ValueError(f"{what} {text!r} is longer than {limit} characters.")
@@ -936,14 +935,19 @@ class MDLSong(InstrumentMemoryMixin, Song):
     # Restart position ----------------------------------------------------------------
 
     def get_restart_position(self, raw: bool = False) -> int | None:
-        """The order-list position the song restarts at after its last order."""
-        return self.restart_position
+        """The order-list position the song restarts at after its last order.
+
+        A stored position past the end of the order list restarts at 0, which
+        this returns; ``raw=True`` returns the stored ``restart_position``.
+        """
+        return self.restart_position if raw else self._view_restart_position()
 
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set the order-list position the song restarts at (0-254; None: 0)."""
         position = 0 if position is None else position
         self._check_range("restart position", position, 0, self.MAX_ORDERS - 1)
         self.restart_position = position
+        self._on_mutation()
 
     def _view_restart_position(self) -> int | None:
         return self.restart_position if 0 <= self.restart_position < len(self.pattern_seq) else 0
@@ -1103,26 +1107,41 @@ class MDLSong(InstrumentMemoryMixin, Song):
         pat.data = [[MDLNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
         self._on_mutation()
 
-    def get_pattern_name(self, pattern_idx: int) -> str:
-        """A pattern's name ('' if it has none)."""
+    def _check_pattern_index(self, pattern_idx: int) -> None:
+        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
+            raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns) - 1}).")
+
+    def get_pattern_name(self, pattern_idx: int) -> str:
+        """A pattern's name ('' if it has none)."""
+        self._check_pattern_index(pattern_idx)
         return self.pattern_names[pattern_idx] if pattern_idx < len(self.pattern_names) else ''
 
     def set_pattern_name(self, pattern_idx: int, name: str) -> None:
         """Name a pattern (at most 16 characters)."""
-        if not 0 <= pattern_idx < len(self.patterns):
-            raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns) - 1}).")
+        self._check_pattern_index(pattern_idx)
         name = self._check_text(name, 16, 'Pattern name')
         self.pattern_names.extend([''] * (pattern_idx + 1 - len(self.pattern_names)))
         self.pattern_names[pattern_idx] = name
+        while self.pattern_names and not self.pattern_names[-1]:
+            self.pattern_names.pop()             # names past the last one given are empty anyway
+
+    def remove_all_patterns(self, sequence_only: bool) -> None:
+        """Remove every order, and with ``sequence_only=False`` every pattern (and its name) too."""
+        super().remove_all_patterns(sequence_only)
+        if not sequence_only:
+            self.pattern_names = []
+
+    def _check_copied_pattern(self, pat, src_pattern_idx: int) -> None:
+        self._check_rows(pat.n_rows)
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> MDLNote:
         pat = self._get_sequence_pattern(sequence_idx)
-        if row < 0 or row >= pat.n_rows:
-            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
-        if channel < 0 or channel >= pat.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels - 1}).")
+        if isinstance(row, bool) or not isinstance(row, int) or not 0 <= row < pat.n_rows:
+            raise IndexError(f"Invalid row index {row!r} (expected 0-{pat.n_rows - 1}).")
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < pat.n_channels:
+            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{pat.n_channels - 1}).")
         return pat.data[channel][row]
 
     def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> MDLNote:
@@ -1198,39 +1217,87 @@ class MDLSong(InstrumentMemoryMixin, Song):
                         vol_cmd=None, vol_val=None, volume=note.volume or None, effect2=note.effect2)
 
     @staticmethod
+    def _played_command(note_or_effect, kind: str) -> int | None:
+        """The parameter of the ``kind`` command (``'tempo'``, ``'speed'``) a cell plays or an effect is, or None.
+
+        A cell plays one command of its two columns (see the module docstring): when both set the speed, the
+        second column's plays; a speed or tempo that loses to the other column's command does not play.
+        """
+        if hasattr(note_or_effect, 'effect2'):
+            effects = MDLSong._cell_effects(note_or_effect)[:2]
+            has_volume = bool(getattr(note_or_effect, 'volume', 0))
+        else:
+            effects = [MDLSong._effect_text(note_or_effect), '']
+            has_volume = False
+        for text in effects:
+            if text and (len(text) != 3 or text[0] not in _HEX + _COLUMN2_LETTERS
+                         or any(c not in _HEX for c in text[1:])):
+                raise ValueError(f"Invalid MDL effect {text!r} (expected a command and two hex digits).")
+        played, param = _played(has_volume, *effects)
+        return param if played == kind and param else None
+
+    @staticmethod
     def get_bpm(note_or_effect) -> int | None:
-        """The tempo a cell (either column) or an effect sets (``701``-``7FF``), or None."""
-        for text in MDLSong._cell_effects(note_or_effect):
-            if text[:1] == '7' and len(text) == 3 and int(text[1:], 16):
-                return int(text[1:], 16)
-        return None
+        """The tempo a cell or an effect sets (``701``-``7FF``), or None.
+
+        For a cell, the tempo it plays: when both columns set one, the second column's.
+        """
+        return MDLSong._played_command(note_or_effect, 'tempo')
 
     @staticmethod
     def get_ticks_per_row(note_or_effect) -> int | None:
-        """The speed a cell (either column) or an effect sets (``F01``-``FFF``), or None."""
-        for text in MDLSong._cell_effects(note_or_effect):
-            if text[:1] == 'F' and len(text) == 3 and int(text[1:], 16):
-                return int(text[1:], 16)
-        return None
+        """The speed a cell or an effect sets (``F01``-``FFF``), or None.
+
+        For a cell, the speed it plays: when both columns set one, the second column's.
+        """
+        return MDLSong._played_command(note_or_effect, 'speed')
 
     def _write_named_effect(self, sequence_idx: int, channel: int, row: int, name: str, value: int,
                             if_occupied: str = 'replace') -> int | None:
-        """Second-column commands (``G``-``L``) go to the second column; the rest as in every format."""
+        """Second-column commands (``G``-``L``) go to the second column; the rest as in every format.
+
+        Nothing changes the second column's parameter while the first holds ``EFx``: it is the offset's low byte.
+        """
         new = format_named_effect('mdl', name, value)
-        if new[0] not in _COLUMN2_LETTERS:
-            return super()._write_named_effect(sequence_idx, channel, row, name, value, if_occupied)
         note = self.get_note_raw(sequence_idx, row, channel)
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
+        if new[0] not in _COLUMN2_LETTERS:
+            kind = self._global_effect_kind(new)
+            if (kind and if_occupied in ('replace', 'free_channel') and self._global_effect_kind(note.effect) != kind
+                    and self._global_effect_kind(note.effect2) == kind):
+                self._check_offset_low_byte(note, new, where)     # replaced where it is: in the second column
+            return super()._write_named_effect(sequence_idx, channel, row, name, value, if_occupied)
         current = note.effect2
-        if current and current != new:
-            if if_occupied != 'replace':
-                raise ValueError(f"{where} already holds {current} in its second effect column, the only one "
-                                 f"{new} can go in; not writing it (if_occupied={if_occupied!r}).")
-            if self._global_effect_kind(current):
+        if current == new:
+            return channel
+        if if_occupied == 'replace':
+            if current and self._global_effect_kind(current):
                 raise ValueError(f"{where} holds {current}, which affects the whole song; writing {new} there "
                                  "would remove it. Clear it with set_effect2(..., '') first.")
+        elif if_occupied == 'second_column':
+            if current:
+                raise ValueError(f"{where} already holds {current} in its second effect column, the only one "
+                                 f"{new} can go in; not writing it (if_occupied={if_occupied!r}).")
+        elif note.effect or current:
+            raise ValueError(f"{where} already holds {note.effect or current}; not writing {new} "
+                             f"(if_occupied={if_occupied!r}).")
+        self._check_offset_low_byte(note, new, where)
         self.set_effect2(sequence_idx, channel, row, new)
         return channel
+
+    def _write_in_second_column(self, sequence_idx: int, channel: int, row: int, new: str) -> None:
+        note = self.get_note_raw(sequence_idx, row, channel)
+        if not note.effect2:
+            self._check_offset_low_byte(note, new, f"Sequence position {sequence_idx}, channel {channel}, row {row}")
+        super()._write_in_second_column(sequence_idx, channel, row, new)
+
+    @staticmethod
+    def _check_offset_low_byte(note: MDLNote, new: str, where: str) -> None:
+        """Refuse to write ``new`` into the second column when that changes the low byte of an ``EFx`` offset."""
+        low = int(note.effect2[1:], 16) if note.effect2 else 0
+        if note.effect[:2] == 'EF' and int(new[1:], 16) != low:
+            raise ValueError(f"{where} holds {note.effect}, a sample offset whose low byte is the second column's "
+                             f"parameter ({low:02X}); writing {new} there would change it.")
 
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
@@ -1247,18 +1314,25 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self._on_mutation()
         return None
 
+    @_effect_helper
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
                           *, if_occupied: str = 'replace'):
-        """Set the cell's volume: ``command`` ``'volume'`` with 1-255, or None to remove it."""
+        """Set the cell's volume: ``command`` ``'volume'`` with 1-255, or None to remove it.
+
+        ``if_occupied`` applies to the cell's volume, as in :meth:`set_volume`.
+        """
         cell = self.get_note_raw(sequence_idx, row, channel)
         if command is None:
             cell.volume = 0
+        elif command not in self.VOLUME_COLUMN_COMMANDS:
+            raise ValueError(f"Unknown volume-column command {command!r} "
+                             f"(expected one of {sorted(self.VOLUME_COLUMN_COMMANDS)}).")
         elif command == 'volume':
-            self._check_range("volume", value, 1, 255)
-            cell.volume = value
+            return self.set_volume(sequence_idx, channel, row, value, if_occupied=if_occupied)
         else:
             raise NotImplementedError(f"The MDL volume column holds a volume only (not {command!r}).")
         self._on_mutation()
+        return None
 
     @_effect_helper
     def set_panning(self, sequence_idx: int, channel: int, row: int, panning: int, *, if_occupied: str = 'replace'):
@@ -1303,19 +1377,46 @@ class MDLSong(InstrumentMemoryMixin, Song):
                           *, if_occupied: str = 'replace'):
         """Start the note's sample at ``offset * 256`` frames (0-4095): ``EFx`` in the first column with the low
         byte as the second column's parameter (``0xx``, or the parameter of the command there).
+
+        The offset takes both columns: a command in the second column stays when its parameter is the low
+        byte, and is never replaced (``ValueError``) otherwise; a ``0xx`` there is replaced under
+        ``if_occupied='replace'``. With ``if_occupied='second_column'`` and the first column taken, ``EFx``
+        goes into the second column, which plays offsets whose low byte is 0 only (others raise ``ValueError``).
         """
         self._check_range("sample offset", offset, 0, 0xFFF)
         cell = self.get_note_raw(sequence_idx, row, channel)
+        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         low = offset & 0xFF
-        second = cell.effect2
-        if second and int(second[1:], 16) != low:
-            raise ValueError(f"Sequence position {sequence_idx}, channel {channel}, row {row}: the offset's low "
-                             f"byte is the second column's parameter, and {second} holds another one.")
-        result = self._write_named_effect(sequence_idx, channel, row, 'high_sample_offset', offset >> 8,
-                                          if_occupied)
-        if not second and low:
-            self.set_effect2(sequence_idx, result, row, f"0{low:02X}")
-        return result
+        new = format_named_effect('mdl', 'high_sample_offset', offset >> 8)
+        first, second = cell.effect, cell.effect2
+        if if_occupied == 'second_column' and first and first != new:
+            if low:
+                raise ValueError(f"{where} already holds {first}; the offset {offset:#x} needs both effect columns "
+                                 f"({new}, and {low:02X} as the second column's parameter).")
+            return self._write_named_effect(sequence_idx, channel, row, 'high_sample_offset', offset >> 8,
+                                            if_occupied)
+        low_text = f"0{low:02X}" if low else ''
+        command2 = bool(second) and second[0] != '0'      # a command (not a bare 0xx parameter)
+        if command2 and int(second[1:], 16) != low:
+            raise ValueError(f"{where}: the offset's low byte is the second column's parameter, and {second} "
+                             "holds another one.")
+        wanted = second if command2 else low_text
+        if if_occupied == 'replace':
+            if first and first != new and self._global_effect_kind(first):
+                raise ValueError(f"{where} holds {first}, which affects the whole song; writing {new} there "
+                                 "would remove it. Clear it with set_effect(..., '') first.")
+        elif if_occupied == 'second_column':
+            if second and second != wanted:
+                raise ValueError(f"{where} already holds {second} in its second effect column; not writing "
+                                 f"{low_text} there (if_occupied={if_occupied!r}).")
+        else:
+            occupant = first if first not in ('', new) else (second if second not in ('', low_text) else '')
+            if occupant:
+                raise ValueError(f"{where} already holds {occupant}; not writing {new} "
+                                 f"{'with ' + low_text + ' ' if low_text else ''}(if_occupied={if_occupied!r}).")
+        cell.effect, cell.effect2 = new, wanted
+        self._on_mutation()
+        return channel
 
     # Instruments ----------------------------------------------------------------------
 
@@ -1387,8 +1488,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"MDL files hold at most {self.MAX_INSTRUMENTS} instruments.")
         inst = self._copied(src, src.get_instrument(instrument_idx))
         if src is not self:
-            for smp in inst.samples:
-                self._adopt_envelopes(src, smp)
+            self._adopt_envelopes(src, inst.samples)
         self.instruments.append(inst)
         self._on_mutation()
         return len(self.instruments)
@@ -1512,13 +1612,35 @@ class MDLSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid envelope {kind!r} (expected 'volume', 'panning' or 'pitch').")
         return getattr(self, f"{kind}_envelopes")
 
-    def _adopt_envelopes(self, src: 'MDLSong', smp: MDLSample) -> None:
-        """Give ``smp`` (copied from ``src``) envelope numbers of this song naming the tables it named there."""
-        for kind in _ENV_KINDS:
-            number = getattr(smp, f"{kind}_envelope")
-            env = src._envelope_table(kind).get(number)
-            if env is not None:
-                setattr(smp, f"{kind}_envelope", self._store_envelope(kind, copy.deepcopy(env), None))
+    def _adopt_envelopes(self, src: 'MDLSong', samples: list[MDLSample]) -> None:
+        """Give ``samples`` (copied from ``src``) envelope numbers of this song naming the tables they named there.
+
+        A number naming no table in ``src`` keeps naming none here (a free number, or with none free the
+        envelope is turned off, which plays the same). Nothing changes when the tables run out of room.
+        """
+        before = {kind: dict(self._envelope_table(kind)) for kind in _ENV_KINDS}
+        settings = []
+        try:
+            for smp in samples:
+                for kind in _ENV_KINDS:
+                    number = getattr(smp, f"{kind}_envelope")
+                    env = src._envelope_table(kind).get(number)
+                    if env is not None:
+                        number = self._store_envelope(kind, copy.deepcopy(env), None)
+                    settings.append((smp, kind, number, env is None))
+        except ValueError:
+            for kind, table in before.items():
+                self._envelope_table(kind).clear()
+                self._envelope_table(kind).update(table)
+            raise
+        for smp, kind, number, missing in settings:
+            table = self._envelope_table(kind)
+            if missing and number in table:
+                number = next((n for n in range(_MAX_ENVELOPES) if n not in table), None)
+                if number is None:
+                    number = 0
+                    setattr(smp, f"{kind}_envelope_enabled", False)
+            setattr(smp, f"{kind}_envelope", number)
 
     def _store_envelope(self, kind: str, env: MDLEnvelope, number: int | None) -> int:
         table = self._envelope_table(kind)
@@ -1544,6 +1666,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
         for point in points:
             tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
             self._check_range(f"{kind} envelope value", value, 0, 63)
+            if isinstance(tick, bool) or not isinstance(tick, int):
+                raise ValueError(f"Invalid {kind} envelope tick {tick!r} (expected an int).")
             if not nodes:
                 if tick != 0:
                     raise ValueError("An MDL envelope starts at tick 0.")
@@ -1657,8 +1781,10 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """Append a copy of another MDL song's sample to an instrument here; return its number there."""
         self._check_same_format(src, 'copy_sample_from')
         smp = self._copied(src, src.get_sample(src_instrument_idx, src_sample_idx))
+        if len(self.get_instrument(instrument_idx).samples) >= self.MAX_SAMPLES_PER_INSTRUMENT:
+            raise ValueError(f"An MDL instrument holds at most {self.MAX_SAMPLES_PER_INSTRUMENT} samples.")
         if src is not self:
-            self._adopt_envelopes(src, smp)
+            self._adopt_envelopes(src, [smp])
         return self.add_sample(instrument_idx, smp)
 
     def copy_samples_from(self, src: 'MDLSong', src_instrument_idx: int, src_sample_indices: list[int],
@@ -1681,6 +1807,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         audio = _wav.to_mono(_wav.read_wav(fname))
         if audio.width > 2:
             audio = _wav.to_width(audio, 2)
+        self._check_rate(audio.rate)
         smp = MDLSample()
         smp.waveform = _wav.to_array(audio)
         smp.is_16bit = audio.width == 2
@@ -1701,7 +1828,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (MDL: 1 or 2).")
-        self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
+        self._check_rate(rate)
         name = self._check_text(name, 32, 'Sample name')
         smp = MDLSample()
         smp.name = name
@@ -1739,9 +1866,15 @@ class MDLSong(InstrumentMemoryMixin, Song):
         def load(path: str) -> MDLSample:
             scratch = MDLSong()
             inst = scratch.new_instrument()
-            return scratch.get_sample(inst, scratch.load_sample(inst, path))
+            new = scratch.get_sample(inst, scratch.load_sample(inst, path))
+            self._check_replacement_sample(new, keep_tuning)
+            return new
 
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+
+    def _check_replacement_sample(self, new: MDLSample, keep_tuning: bool) -> None:
+        if not keep_tuning:
+            self._check_rate(new.rate)
 
     def set_sample_name(self, instrument_idx: int, sample_idx: int, name: str) -> None:
         """Set a sample's name (at most 32 characters)."""
@@ -1793,9 +1926,13 @@ class MDLSong(InstrumentMemoryMixin, Song):
 
     def set_sample_rate(self, instrument_idx: int, sample_idx: int, rate: int) -> None:
         """Set the rate (Hz) at which ``C-4`` plays a sample (version 0 files: at most 65535)."""
-        self._check_range("sample rate", rate, 1, 0xFFFF if self._v0 else 0xFFFFFFFF)
+        self._check_rate(rate)
         self.get_sample(instrument_idx, sample_idx).rate = rate
         self._on_mutation()
+
+    def _check_rate(self, rate: int) -> None:
+        self._check_range("sample rate (version 0 files: at most 65535)" if self._v0 else "sample rate", rate, 1,
+                          0xFFFF if self._v0 else 0xFFFFFFFF)
 
     def get_sample_rate(self, instrument_idx: int, sample_idx: int) -> int:
         """Return the rate (Hz) at which ``C-4`` plays a sample."""
@@ -1817,6 +1954,11 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self._check_loop_ints(start, length)
         kind = normalize_loop_type(loop_type)
         smp = self.get_sample(instrument_idx, sample_idx)
+        if kind != Sample.LOOP_NONE and length > 0:
+            limit = 0xFFFFFFFF // (2 if smp.is_16bit else 1)       # the file stores them in bytes
+            if start > limit or length > limit:
+                raise ValueError(f"Invalid loop ({start}, {length}): this sample's loop start and length are at "
+                                 f"most {limit} frames.")
         if kind == Sample.LOOP_NONE or length <= 0:
             kind = Sample.LOOP_NONE
             smp.repeat_point = smp.repeat_len = 0
@@ -2174,6 +2316,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                 if data is None:
                     if frames:
                         self.load_warnings.append(f"{what} has no data (the file has no SA chunk); it is silent.")
+                        frames = _frames_to_load(frames, 0, 2 if wide else 1)
                 elif packed:
                     frames = min(frames, left * 8)
                     if frames and left >= 8:
@@ -2183,6 +2326,20 @@ class MDLSong(InstrumentMemoryMixin, Song):
                             if len(taken) < 4 + size:
                                 self.load_warnings.append(f"{what} is cut short by the end of the file; the rest "
                                                           "is silent.")
+                            # A frame takes at least 5 bits (16-bit data: 13); a longer sample than its data
+                            # can hold keeps only those frames.
+                            kept = _frames_to_load(frames, (len(taken) - 4) * 8, 13 if wide else 5)
+                            if kept < frames:
+                                self.load_warnings.append(f"{what} claims {frames} frames, more than its packed "
+                                                          f"data can hold; {kept} are loaded.")
+                                frames = kept
+                        else:
+                            # Digitrakker stores packed data in whole 4-byte words: a smaller size is read as
+                            # no data, and the next sample's data starts where this one's would.
+                            self.load_warnings.append(f"{what}'s packed data claims {size} bytes (less than 4); "
+                                                      "it is silent, and the next sample's data starts at its "
+                                                      "size field.")
+                            frames = _frames_to_load(frames, 0, 1)
                     elif frames:
                         self.load_warnings.append(f"{what} has no packed data; it is silent.")
                 elif frames:
@@ -2469,18 +2626,16 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """The PA and TR chunks (and PN for version 0 files)."""
         new_tracks, layout, unchanged = plan
         names = self._padded_pattern_names()
-        if (unchanged and 'PA' in self._raw_tags() and 'TR' in self._raw_tags()
-                and (self._v0 or tuple(names) == self._loaded_pattern_names)):
-            pn = None
-            if self._v0:
-                pn = self._raw.get('PN') if self._chunk_state(b'PN') == self._loaded_states.get(b'PN') else None
-            return self._raw['PA'], self._raw['TR'], pn
-        if len(self.patterns) > self.MAX_PATTERNS:
-            raise ValueError(f"MDL files hold at most {self.MAX_PATTERNS} patterns ({len(self.patterns)}).")
         n_channels = self.n_channels
         # A song whose last channels are off and empty would load with fewer: an empty track keeps them.
-        if _info_channels(self._channel_setup()) < n_channels and not any(
-                len(refs) >= n_channels and refs[n_channels - 1] for _, refs, _ in layout):
+        keep_channels = _info_channels(self._channel_setup()) < n_channels and not any(
+            len(refs) >= n_channels and refs[n_channels - 1] for _, refs, _ in layout)
+        if (unchanged and not keep_channels and 'PA' in self._raw_tags() and 'TR' in self._raw_tags()
+                and (self._v0 or tuple(names) == self._loaded_pattern_names)):
+            return self._raw['PA'], self._raw['TR'], self._encode_pattern_names(names)
+        if len(self.patterns) > self.MAX_PATTERNS:
+            raise ValueError(f"MDL files hold at most {self.MAX_PATTERNS} patterns ({len(self.patterns)}).")
+        if keep_channels:
             if not layout:
                 raise ValueError(f"Channel {n_channels - 1} is off and the song has no patterns: an MDL file "
                                  "ends at the last channel that is on or holds notes.")
@@ -2498,12 +2653,18 @@ class MDLSong(InstrumentMemoryMixin, Song):
             last = max((ch + 1 for ch, ref in enumerate(refs) if ref), default=0)
             pa += bytes([last, n_rows - 1]) + self._put_text(stored_name, names[p_idx], 16, 'Pattern name')
             pa += struct.pack(f'<{last}H', *refs[:last])
-        pn = None
-        if self._v0:
-            stored = self._raw.get('PN')
-            pn = b''.join(self._put_text(stored[16 * i:16 * i + 16] if stored else None, name, 16, 'Pattern name')
-                          for i, name in enumerate(names))
-        return bytes(pa), bytes(tr), pn
+        return bytes(pa), bytes(tr), self._encode_pattern_names(names)
+
+    def _encode_pattern_names(self, names: tuple[str, ...]) -> bytes | None:
+        """The PN chunk of a version 0 file (its stored bytes while the names are unchanged); None for 1.x."""
+        if not self._v0:
+            return None
+        stored = self._raw.get('PN')
+        if (self._loaded_states and self._chunk_state(b'PN') == self._loaded_states.get(b'PN')
+                and (stored is not None or b'PN' not in self._layout)):
+            return stored                    # None: the file had no PN chunk, and still needs none
+        return b''.join(self._put_text(stored[16 * i:16 * i + 16] if stored else None, name, 16, 'Pattern name')
+                        for i, name in enumerate(names))
 
     def _raw_tags(self) -> set[str]:
         return {key for key in self._raw if isinstance(key, str) and len(key) == 2}
@@ -2522,8 +2683,9 @@ class MDLSong(InstrumentMemoryMixin, Song):
                 step = tick - previous
                 if not 1 <= step <= 255:
                     raise ValueError(f"Envelope {number}: points are 1-255 ticks apart.")
-            if not 0 <= value <= 255:
-                raise ValueError(f"Envelope {number}: values are 0-63.")
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
+                raise ValueError(f"Envelope {number}: a point's value is stored in a byte, 0-255 (Digitrakker's "
+                                 "values are 0-63).")
             out += bytes([step, value])
             previous = tick
         out += bytes(2 * (_ENV_POINTS - len(nodes)))
@@ -2652,6 +2814,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
             loop = (0, 0)
         else:
             loop = (start * width, length * width)
+            self._check_range(f"{where} loop start", start, 0, 0xFFFFFFFF // width)
+            self._check_range(f"{where} loop length", length, 0, 0xFFFFFFFF // width)
         base = old.header if old is not None else None
         header_size = 57 if self._v0 else 59
         record = bytearray([number])
@@ -2678,8 +2842,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
         out = bytearray()
         count = 0
         for number, inst in enumerate(self.instruments, start=1):
-            if inst._is_blank() and number not in records:
-                continue
+            if inst._is_blank() and number not in records and number < len(self.instruments):
+                continue                 # a gap: it loads as a blank instrument (the last one is stored)
             if len(inst.samples) > self.MAX_SAMPLES_PER_INSTRUMENT:
                 raise ValueError(f"Instrument {number} has {len(inst.samples)} samples (at most "
                                  f"{self.MAX_SAMPLES_PER_INSTRUMENT}).")
@@ -2772,8 +2936,9 @@ class MDLSong(InstrumentMemoryMixin, Song):
                 tag = _ENV_TAGS[kind]
                 wanted = self._envelope_table(kind) or tag in self._layout
                 payloads[tag] = self._encode_envelopes(kind) if wanted else None
-        if bank_unchanged and 'IS' in self._raw and 'SA' in self._raw and self._raw.get('IS complete'):
-            payloads[b'IS'], payloads[b'SA'] = self._raw['IS'], self._raw['SA']
+        no_sa = b'SA' not in self._layout and not any(data for _, data in bank)     # (a damaged file)
+        if bank_unchanged and 'IS' in self._raw and ('SA' in self._raw or no_sa) and self._raw.get('IS complete'):
+            payloads[b'IS'], payloads[b'SA'] = self._raw['IS'], self._raw.get('SA')
         else:
             payloads[b'IS'] = (bytes([len(bank)]) + b''.join(header for header, _ in bank)
                                + self._raw.get('IS tail', b''))
@@ -2789,9 +2954,11 @@ class MDLSong(InstrumentMemoryMixin, Song):
             later = [i for i, entry in enumerate(layout) if isinstance(entry, bytes) and order.index(entry) > order.index(tag)]
             layout.insert(later[0] if later else len(layout), tag)
         out = bytearray(_MAGIC + bytes([self.version]))
-        for entry in layout:
+        for idx, entry in enumerate(layout):
             if isinstance(entry, tuple):
                 tag, length, payload = entry
+                if idx < len(layout) - 1 or self._trailer:
+                    length = len(payload)    # a chunk cut short by the end of the file: no longer last
                 out += tag + struct.pack('<I', length) + payload
                 continue
             payload = payloads.get(entry)
