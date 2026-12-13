@@ -106,7 +106,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         When the order list names patterns past the ones a file stores, the
         loader adds blank placeholder patterns so they can be edited. Players
         skip those orders, so a placeholder counts as unstored (skipped by
-        playback, not saved) until something is written into it, or until a
+        playback, not saved) until something is written into it (it stays a
+        pattern of the song's own once cleared again: see _on_mutation), or until a
         pattern is stored after it: the file then has to store it too, and
         players play it as an empty 64-row pattern.
         """
@@ -115,6 +116,27 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
                 is_blank(self.patterns[count - 1]):
             count -= 1
         return count
+
+    # (the pattern list, its length, its placeholders still blank): collected again when the list changes.
+    _placeholder_scan: tuple | None = None
+
+    def _on_mutation(self) -> None:
+        # A placeholder (see _stored_pattern_count) written into is a pattern of the song's own from then
+        # on: saved and played even once cleared again.
+        patterns = getattr(self, 'patterns', None)
+        if patterns is not None:
+            scan = self._placeholder_scan
+            if scan is None or scan[0] is not patterns or scan[1] != len(patterns):
+                blank = [pat for pat in patterns if getattr(pat, '_unstored', False)]
+            else:
+                blank = scan[2]
+            if blank:
+                for pat in blank:
+                    if not is_blank(pat):
+                        pat._unstored = False
+                blank = [pat for pat in blank if pat._unstored]
+            self._placeholder_scan = (patterns, len(patterns), blank)
+        super()._on_mutation()
 
     def get_used_samples(
         self,
@@ -1148,6 +1170,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         self._load_patterns(data, self._module_label(fname, filename))
         for pat in self.patterns[stored_count:]:
             pat._unstored = True  # see _stored_pattern_count
+        self._placeholder_scan = None  # collected from the new patterns on the next edit (see _on_mutation)
 
         if verbose:
             print('done.')
