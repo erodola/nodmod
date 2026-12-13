@@ -118,8 +118,25 @@ def _passes(problem: str | None, src: _module_io.Peek) -> bool:
 
 def _start_header_claims(src: _module_io.Peek, dbm: bool, mdl: bool, ams: bool) -> bool:
     """Whether a whole DigiBooster Pro, Digitrakker or AMS header (whose signature is at the start) is there."""
-    return any(signature and _passes(_start_header_problem(name, src.head), src)
+    return any(signature and _start_header_passes(name, src)
                for name, signature in (('dbm', dbm), ('mdl', mdl), ('ams', ams)))
+
+
+def _start_header_passes(name: str, src: _module_io.Peek) -> bool:
+    """Whether a whole header of format ``name`` (see :func:`_start_header_problem`) is there, as
+    :func:`_passes` finds it; a DigiBooster Pro header whose ``INFO`` chunk the head holds is settled there."""
+    problem = _start_header_problem(name, src.head)
+    if problem is not None and name == 'dbm' and _dbm_info_in(src.head):
+        return False
+    return _passes(problem, src)
+
+
+def _dbm_info_in(data: bytes) -> bool:
+    """Whether the counts ``dbm_header_problem`` checks are in ``data``, the head of a DigiBooster Pro
+    module: the rest of the module does not change what it finds there (#254)."""
+    from .dbmsong import _read_chunks
+    info = next((payload for tag, _, payload in _read_chunks(data)[0] if tag == b'INFO'), None)
+    return info is not None and len(info) >= 10
 
 
 def _detect_format_from_data(path: str, data: bytes) -> str | None:
@@ -179,7 +196,7 @@ def _detect_from(path: str, src: _module_io.Peek) -> str | None:
     if med_signature and _med_header_problem(data, src.size) is None:
         return 'med'
     for name, signature in (('dbm', dbm_signature), ('mdl', mdl_signature), ('ams', ams_signature)):
-        if signature and _passes(_start_header_problem(name, data), src):
+        if signature and _start_header_passes(name, src):
             return name
     if s3m_signature:
         return 's3m'  # a damaged one: probe_file and load say why
@@ -801,7 +818,7 @@ def _probe_imf(path: str, data: bytes) -> ProbeResult:
 def _probe_dbm(path: str, src: _module_io.Peek) -> ProbeResult:
     from .dbmsong import DBMSong, dbm_header_problem
     problem = dbm_header_problem(src.head)
-    if problem and not src.complete:
+    if problem and not src.complete and not _dbm_info_in(src.head):
         problem = dbm_header_problem(src.whole())
     if problem:
         return ProbeResult(path, 'dbm', False, None, (), (f"Not a DigiBooster Pro module: {problem}.",), {})

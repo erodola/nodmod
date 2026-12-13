@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import sys
 from typing import TYPE_CHECKING
 
 from .types import BinaryReader, BinaryWriter, FileSource, FileTarget
@@ -42,13 +43,16 @@ def seekable(stream) -> bool:
 
 
 def tell(stream) -> int | None:
-    """Where a seekable ``stream`` is, or None: it cannot seek, or says it can but ``tell()`` fails."""
-    if not seekable(stream):
+    """Where a seekable ``stream`` is, or None: it cannot seek, or says it can but ``tell()`` fails
+    (or has none, or gives no ``int``)."""
+    method = getattr(stream, 'tell', None)
+    if method is None or not seekable(stream):
         return None
     try:
-        return stream.tell()
+        position = method()
     except (OSError, ValueError):                  # io.UnsupportedOperation is both
         return None
+    return position if isinstance(position, int) else None
 
 
 def try_seek(stream, position: int) -> bool:
@@ -57,12 +61,28 @@ def try_seek(stream, position: int) -> bool:
     Some streams say they can seek and cannot: a ``gzip.GzipFile`` reading a pipe or an HTTP body
     can only seek forward, and fails going back. Such a stream is left wherever the failure left it.
     """
-    if not seekable(stream):
+    method = getattr(stream, 'seek', None)
+    if method is None or not seekable(stream):
         return False
     try:
-        stream.seek(position)
+        method(position)
     except (OSError, ValueError):
         return False
+    return True
+
+
+def seeks_back(stream) -> bool:
+    """Whether a ``stream`` that says it can seek can also go back: not a ``gzip.GzipFile`` reading
+    one that cannot seek (a pipe, an HTTP body), which says it can (#254).
+
+    Such a file seeks forward by reading, and a seek back fails, on Python 3.10 losing bytes it had
+    read ahead. Other compressed files (``bz2``, ``lzma``) say they cannot seek in that case.
+    """
+    gzip = sys.modules.get('gzip')                 # not imported: ``stream`` is not a gzip file
+    while gzip is not None and isinstance(stream, gzip.GzipFile):
+        stream = stream.fileobj
+        if not seekable(stream):
+            return False
     return True
 
 
@@ -129,13 +149,15 @@ class Peek:
     seeking where the source can. A file object is read from its current position.
 
     Seeking needs an :class:`io.IOBase` stream (an open file, ``io.BytesIO``, a ``zipfile`` or
-    ``gzip`` file...) that can seek, from its end too. Any other is read to its end at once, or
-    the first time more than the head is needed: a stream that cannot seek (a pipe, a member of a
-    ``zipfile`` that cannot), one that says it can but fails (a ``gzip.GzipFile`` reading a pipe),
-    or a reader of one's own (its ``read()`` is called with no size, see
-    :class:`~nodmod.types.BinaryReader`). Use it in a ``with`` block: a path's file is closed at
-    the end, and a seekable file object is put back where it was (:func:`try_seek`: one that says
-    it can seek but fails is left wherever the reads and the failed seek left it).
+    ``gzip`` file, a ``tempfile.NamedTemporaryFile``...) that can seek, from its end too. Any other
+    is read to its end at once: a stream that cannot seek (a pipe, a member of a ``zipfile`` that
+    cannot), or a reader of one's own (its ``read()`` is called with no size, see
+    :class:`~nodmod.types.BinaryReader`). One that can only seek forward (a ``gzip.GzipFile``
+    reading a pipe, :func:`seeks_back`) is read to its end the first time more than the head is
+    needed. Use it in a ``with`` block: a path's file is closed at the end, and a file object that
+    can seek, of one's own too, is put back where it was (:func:`try_seek`: one that says it can
+    seek but fails is left wherever the reads and the failed seek left it; one that can only seek
+    forward is left where the reads left it).
     """
 
     head: bytes
@@ -152,16 +174,16 @@ class Peek:
         else:
             self._file = reader = open(os.fspath(source), 'rb')
         self._source = reader
-        self._origin = tell(reader) if isinstance(reader, io.IOBase) else None
+        self._origin = tell(reader)              # any file object that can seek is put back (#254)
         self._stream = self._size = None
         try:
-            if self._origin is None:
+            stream = _sized_reader(reader)
+            if self._origin is None or stream is None:
                 self.head = as_read_bytes(reader.read(), reader)
             else:
-                assert isinstance(reader, io.IOBase)
-                self.head = _read_up_to(reader, head_size)
+                self.head = _read_up_to(stream, head_size)
                 if len(self.head) == head_size:
-                    self._stream = reader
+                    self._stream = stream
         except BaseException:
             self.close()
             raise
@@ -185,7 +207,7 @@ class Peek:
         """Close a path's file, or put a seekable file object back where it was."""
         if self._file is not None:
             self._file.close()
-        elif self._origin is not None:
+        elif self._origin is not None and seeks_back(self._source):
             try_seek(self._source, self._origin)
 
     @property
@@ -226,6 +248,8 @@ class Peek:
     def _seek_end(self, stream: io.IOBase) -> int | None:
         """The size, found by seeking to the end and back; None if the stream cannot seek from its end."""
         assert self._origin is not None
+        if not seeks_back(stream):                       # it would read to its end, and not come back
+            return None
         try:
             end = stream.seek(0, io.SEEK_END)
         except (OSError, ValueError):
@@ -233,6 +257,20 @@ class Peek:
         if not isinstance(end, int) or not try_seek(stream, self._origin + len(self.head)):
             raise OSError(f"{type(stream).__name__} could seek to its end, but not back.")
         return max(end - self._origin, len(self.head))
+
+
+def _sized_reader(reader: BinaryReader) -> io.IOBase | None:
+    """The stream to read ``reader`` from by sizes, seeking: ``reader`` if it is an :class:`io.IOBase`,
+    the file a ``tempfile.NamedTemporaryFile`` wraps (its ``file``), else None (#254)."""
+    if isinstance(reader, io.IOBase):
+        return reader
+    tempfile = sys.modules.get('tempfile')         # not imported: ``reader`` is not a temporary file
+    wrapper = getattr(tempfile, '_TemporaryFileWrapper', None)
+    if wrapper is not None and isinstance(reader, wrapper):
+        file = getattr(reader, 'file', None)
+        if isinstance(file, io.IOBase):
+            return file
+    return None
 
 
 def _read_up_to(stream, size: int | None) -> bytes:

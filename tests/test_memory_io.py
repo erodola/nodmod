@@ -336,6 +336,90 @@ def test_probe_and_detect_on_a_gzip_file_over_a_pipe(made) -> None:
     assert type(load_song(stream())) is cls
 
 
+@pytest.mark.parametrize("cls_name", FORMATS)
+def test_probe_and_detect_on_a_gzip_file_over_a_pipe_past_the_head(cls_name: str) -> None:
+    """Past 64 KiB, a check that needs the module's size or its end read the rest of such a file
+    instead of seeking to its end, which it cannot come back from (#254)."""
+    data = _with_large_samples(getattr(nodmod, cls_name)).to_bytes()
+    assert len(data) > 120_000
+    packed = gzip.compress(data)
+
+    def stream() -> gzip.GzipFile:
+        return gzip.GzipFile(fileobj=_UnseekableRaw(packed), mode="rb")
+
+    assert detect_format(stream()) == detect_format_from_bytes(data)
+    assert probe_file(stream()) == probe_bytes(data)
+    assert type(load_song(stream())) is getattr(nodmod, cls_name)
+
+
+def test_gzip_files_over_seekable_files_are_still_put_back() -> None:
+    data = _with_large_samples(nodmod.ITSong).to_bytes()
+    gz = gzip.GzipFile(fileobj=io.BytesIO(gzip.compress(b"\x00" * 5 + data)), mode="rb")
+    gz.read(5)
+    assert probe_file(gz) == probe_bytes(data) and gz.tell() == 5
+    assert detect_format(gz) == "it" and gz.tell() == 5
+    assert load_song(gz).to_bytes() == data
+
+
+class _OwnSeekableReader:
+    """A seekable reader of one's own, not an ``io.IOBase``: its ``read()`` takes no size."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+        self.reads = 0
+
+    def read(self) -> bytes:
+        self.reads += 1
+        return self._data.read()
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._data.tell()
+
+    def seek(self, position: int) -> int:
+        return self._data.seek(position)
+
+
+@pytest.mark.parametrize("cls_name", ["MODSong", "ITSong", "DBMSong", "MDLSong"])
+def test_probe_and_detect_put_temporary_files_and_own_readers_back(cls_name: str) -> None:
+    """``tempfile.NamedTemporaryFile`` and seekable readers that are not an ``io.IOBase`` are put back
+    where they were, so that ``load_song`` reads them next (#254); a temporary file is read only as far
+    as needed."""
+    import tempfile
+    cls = getattr(nodmod, cls_name)
+    data = _with_large_samples(cls).to_bytes()
+    with tempfile.NamedTemporaryFile(suffix=".bin") as f:
+        f.write(b"\x00" * 3 + data)
+        f.seek(3)
+        assert probe_file(f) == probe_bytes(data, filename=f.name) and f.tell() == 3
+        assert detect_format(f) == detect_format_from_bytes(data) and f.tell() == 3
+        assert type(load_song(f)) is cls
+    with tempfile.NamedTemporaryFile(suffix=".bin") as f:
+        f.file = counting = _CountingFile(data)                      # what the wrapper reads from
+        assert probe_file(f) == probe_bytes(data, filename=f.name) and f.tell() == 0
+        assert counting.bytes_read == (len(data) if cls_name == "MDLSong" else 65_536)
+    reader = _OwnSeekableReader(b"\x00" * 3 + data)
+    reader.seek(3)
+    assert probe_file(reader) == probe_bytes(data) and reader.tell() == 3
+    assert detect_format(reader) == detect_format_from_bytes(data) and reader.tell() == 3
+    assert type(load_song(reader)) is cls and reader.reads == 3
+
+
+def test_a_damaged_dbm_header_in_the_head_is_refused_without_reading_further() -> None:
+    """A DigiBooster Pro file whose ``INFO`` chunk, in the first 64 KiB, is refused: the rest of the file
+    is not read (#254)."""
+    data = bytearray(_with_large_samples(nodmod.DBMSong).to_bytes())
+    info = data.find(b"INFO") + 8
+    data[info + 8:info + 10] = (999).to_bytes(2, "big")                # 999 channels
+    for call in (detect_format, probe_file):
+        stream = _CountingFile(bytes(data))
+        assert call(stream) == (probe_bytes if call is probe_file else detect_format_from_bytes)(bytes(data))
+        assert stream.bytes_read == 65_536 and stream.tell() == 0
+    assert "999 channels" in probe_bytes(bytes(data)).errors[0]
+
+
 class _FailingTell(io.BytesIO):
     def tell(self) -> int:
         raise io.UnsupportedOperation("tell")
