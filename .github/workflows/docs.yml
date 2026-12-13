@@ -1,7 +1,8 @@
 name: Docs
 
 # Builds the Sphinx documentation (warnings are errors) on every pull request and push to main;
-# pushes to main also publish it to GitHub Pages (https://erodola.github.io/nodmod/).
+# pushes to main, and manual runs on main (Actions > Docs > Run workflow), also publish it to GitHub Pages
+# (https://erodola.github.io/nodmod/).
 # Publishing needs Pages enabled with "GitHub Actions" as the source (repository settings).
 
 on:
@@ -9,6 +10,7 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -40,13 +42,13 @@ jobs:
         run: sphinx-build -W --keep-going -b html -d docs/_build/doctrees docs docs/_build/html
 
       - name: Upload the site for GitHub Pages
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
         with:
           path: docs/_build/html
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

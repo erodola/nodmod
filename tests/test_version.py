@@ -16,7 +16,7 @@ def _pyproject_version() -> str:
         import tomllib
         return tomllib.loads(text)["project"]["version"]
     # Python 3.10 has no tomllib: the ``version`` line of the [project] table.
-    project = re.search(r"^\[project\]\s*$(.*?)(?=^\[)", text, re.MULTILINE | re.DOTALL)
+    project = re.search(r"^\[project\]\s*$(.*?)(?=^\[|\Z)", text, re.MULTILINE | re.DOTALL)
     assert project is not None, "pyproject.toml has no [project] table"
     found = re.search(r'^version\s*=\s*"([^"]+)"\s*$', project.group(1), re.MULTILINE)
     assert found is not None, "the [project] table has no version"

@@ -14,6 +14,7 @@ Standard library only; works on Linux, macOS and Windows.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -29,11 +30,16 @@ MYPY = "mypy==2.4.1"                        # the version pyproject.toml's [tool
 
 def project_version() -> str:
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    project = re.search(r"^\[project\]\s*$(.*?)(?=^\[)", text, re.MULTILINE | re.DOTALL)
-    match = re.search(r'^version\s*=\s*"([^"]+)"', project.group(1) if project else "", re.MULTILINE)
-    if not match:
+    if sys.version_info >= (3, 11):
+        import tomllib
+        version = tomllib.loads(text).get("project", {}).get("version")
+    else:                                   # Python 3.10 has no tomllib: the [project] table's version line
+        project = re.search(r"^\[project\]\s*$(.*?)(?=^\[|\Z)", text, re.MULTILINE | re.DOTALL)
+        match = re.search(r'^version\s*=\s*"([^"]+)"', project.group(1) if project else "", re.MULTILINE)
+        version = match.group(1) if match else None
+    if not isinstance(version, str):
         sys.exit("check_dist: no [project] version in pyproject.toml")
-    return match.group(1)
+    return version
 
 
 def only(dist: Path, pattern: str) -> Path:
@@ -43,9 +49,9 @@ def only(dist: Path, pattern: str) -> Path:
     return found[0]
 
 
-def run(*args: str | Path, cwd: Path) -> None:
+def run(*args: str | Path, cwd: Path, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(str(a) for a in args), flush=True)
-    subprocess.run([str(a) for a in args], cwd=cwd, check=True)
+    subprocess.run([str(a) for a in args], cwd=cwd, env=env, check=True)
 
 
 def main() -> None:
@@ -57,9 +63,8 @@ def main() -> None:
     version = project_version()
 
     wheel, sdist = only(dist, "nodmod-*.whl"), only(dist, "nodmod-*.tar.gz")
-    for archive in (wheel, sdist):
-        if f"nodmod-{version}" not in archive.name:
-            sys.exit(f"check_dist: {archive.name} is not version {version} (pyproject.toml)")
+    if not wheel.name.startswith(f"nodmod-{version}-") or sdist.name != f"nodmod-{version}.tar.gz":
+        sys.exit(f"check_dist: {wheel.name} and {sdist.name} are not both version {version} (pyproject.toml)")
     with zipfile.ZipFile(wheel) as zf:
         if "nodmod/py.typed" not in zf.namelist():
             sys.exit(f"check_dist: {wheel.name} has no nodmod/py.typed")
@@ -68,9 +73,10 @@ def main() -> None:
             sys.exit(f"check_dist: {sdist.name} has no src/nodmod/py.typed")
     print(f"py.typed is in {wheel.name} and {sdist.name}")
 
-    with tempfile.TemporaryDirectory() as tmp:
+    # ignore_cleanup_errors: Windows can hold on to files of a just-finished process.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         env = Path(tmp) / "venv"
-        venv.EnvBuilder(with_pip=True).create(env)
+        venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt").create(env)
         python = env / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
         run(python, "-m", "pip", "install", "-q", "--no-index", wheel, cwd=Path(tmp))
         check = (
@@ -86,8 +92,11 @@ def main() -> None:
         run(python, "-I", ROOT / "tests" / "typing_smoke.py", cwd=Path(tmp))
         if options.typecheck:
             run(python, "-m", "pip", "install", "-q", MYPY, cwd=Path(tmp))
-            # From the repository root for pyproject.toml's [tool.mypy]; nodmod resolves to the installed wheel.
-            run(python, "-m", "mypy", "--python-executable", python, "tests/typing_smoke.py", cwd=ROOT)
+            # From the temporary folder, with pyproject.toml's [tool.mypy], a cache of its own and no
+            # MYPYPATH, so nodmod resolves to the installed wheel and the checkout is left as it was.
+            clean = {k: v for k, v in os.environ.items() if k != "MYPYPATH"}
+            run(python, "-m", "mypy", "--config-file", ROOT / "pyproject.toml", "--cache-dir", Path(tmp) / "mypy_cache",
+                "--python-executable", python, ROOT / "tests" / "typing_smoke.py", cwd=Path(tmp), env=clean)
     print("check_dist: ok")
 
 
