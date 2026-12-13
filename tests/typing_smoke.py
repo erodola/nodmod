@@ -130,6 +130,10 @@ def samples(out: Path) -> None:
     amsx = nodmod.AMSSong()
     amsx.load_sample(amsx.new_instrument(), wav)
     amsx.save_sample(1, 1, io.BytesIO())
+    med = nodmod.MEDSong()
+    med_idx, _ = med.load_sample(wav)
+    med.save_sample(med_idx, io.BytesIO())
+    assert_type(med.tempo_to_bpm(33), float)
 
 
 def probing(path: Path) -> None:

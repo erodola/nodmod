@@ -1,0 +1,560 @@
+"""OctaMED modules, MMD0 and MMD1 (#53): load, edit, save and time them."""
+from __future__ import annotations
+
+import random
+import struct
+import warnings
+
+import pytest
+
+from nodmod import MEDNote, MEDSample, MEDSong, detect_format, detect_format_from_bytes, load_song, probe_bytes, \
+    probe_file
+from nodmod.effects import decode_effect
+from nodmod.medsong import med_header_problem, tempo_to_bpm
+
+
+# Crafted files -----------------------------------------------------------------------------
+
+def _cell(version: int, note: int = 0, instrument: int = 0, command: int = 0, param: int = 0) -> bytes:
+    if version == 0:
+        return bytes([note | (instrument & 0x10) << 3 | (instrument & 0x20) << 1,
+                      (instrument & 0x0F) << 4 | command, param])
+    return bytes([note, instrument, command, param])
+
+
+def _block(version: int, tracks: int, rows: int, cells: dict) -> bytes:
+    """``cells``: ``{(row, track): (note, instrument, command, param)}``."""
+    body = b''.join(_cell(version, *cells.get((row, ch), ())) for row in range(rows) for ch in range(tracks))
+    head = bytes([tracks, rows - 1]) if version == 0 else struct.pack('>HHI', tracks, rows - 1, 0)
+    return head + body
+
+
+def _sample(pcm: bytes, kind: int = 0) -> bytes:
+    return struct.pack('>Ih', len(pcm), kind) + pcm
+
+
+def _synth(waveforms: int = 2, hybrid: bool = False) -> bytes:
+    """A synthetic (or hybrid) instrument: a 278-byte header with its tables, then its waveforms."""
+    head = bytearray(struct.pack('>Ih', 0, -2 if hybrid else -1) + bytes(272))
+    struct.pack_into('>H', head, 20, waveforms)
+    offsets, data = [], b''
+    for k in range(waveforms):
+        offsets.append(278 + 4 * waveforms + len(data))
+        if hybrid and k == 0:
+            data += _sample(bytes(range(16)))
+        else:
+            data += struct.pack('>H', 16) + bytes(range(k, k + 32))      # 16 words
+    return bytes(head) + b''.join(struct.pack('>I', at) for at in offsets) + data
+
+
+def _mmd(version: int, blocks, seq, instruments=(), *, entries=None, tempo: int = 33, speed: int = 6,
+         flags: int = 0, flags2: int = 0, exp: dict | None = None, extra_songs: int = 0) -> bytes:
+    """An MMD0/MMD1 module. ``blocks``: ``[(tracks, rows, cells)]``; ``instruments``: instrument bytes (or
+    None); ``entries``: ``[(rep words, replen words, volume, transpose)]``; ``exp``: ``iext`` (bytes per
+    entry), ``iinfo`` (names), ``songname``, ``anno``, ``rexx`` (bytes kept as stored)."""
+    n_slots = len(instruments)
+    entries = list(entries or [(0, 1, 64, 0)] * n_slots)
+    song = bytearray(788)
+    for slot, (rep, replen, volume, transpose) in enumerate(entries):
+        struct.pack_into('>HHBBBb', song, slot * 8, rep, replen, 0, 0, volume, transpose)
+    struct.pack_into('>HH', song, 504, len(blocks), len(seq))
+    song[508:508 + len(seq)] = bytes(seq)
+    struct.pack_into('>HbBBB', song, 764, tempo, 0, flags, flags2, speed)
+    song[786], song[787] = 64, n_slots
+    out = bytearray(52) + song
+    pointers = {}
+
+    def put(blob: bytes) -> int:
+        if len(out) % 2:
+            out.append(0)
+        pointers[len(pointers)] = at = len(out)
+        out.extend(blob)
+        return at
+
+    block_at = put(bytes(4 * len(blocks)))
+    for idx, (tracks, rows, cells) in enumerate(blocks):
+        struct.pack_into('>I', out, block_at + 4 * idx, put(_block(version, tracks, rows, cells)))
+    smpl_at = put(bytes(4 * n_slots)) if n_slots else 0
+    for slot, instrument in enumerate(instruments):
+        if instrument is not None:
+            struct.pack_into('>I', out, smpl_at + 4 * slot, put(instrument))
+    exp_at = 0
+    if exp is not None:
+        exp_at = put(bytes(80))
+        if 'iext' in exp:
+            size = len(exp['iext'][0])
+            struct.pack_into('>IHH', out, exp_at + 4, put(b''.join(exp['iext'])), len(exp['iext']), size)
+        if 'iinfo' in exp:
+            names = b''.join(name.ljust(42, b'\x00') for name in exp['iinfo'])
+            struct.pack_into('>IHH', out, exp_at + 20, put(names), len(exp['iinfo']), 42)
+        if 'anno' in exp:
+            struct.pack_into('>II', out, exp_at + 12, put(exp['anno']), len(exp['anno']))
+        if 'songname' in exp:
+            struct.pack_into('>II', out, exp_at + 44, put(exp['songname'] + b'\x00'), len(exp['songname']) + 1)
+        if 'rexx' in exp:
+            struct.pack_into('>I', out, exp_at + 60, put(exp['rexx']))
+    out[:4] = f'MMD{version}'.encode()
+    struct.pack_into('>IIIIIII', out, 4, len(out), 52, 0, block_at, 0, smpl_at, 0)
+    struct.pack_into('>I', out, 32, exp_at)
+    out[51] = extra_songs
+    return bytes(out)
+
+
+def _ext(hold: int = 0, decay: int = 0, finetune: int = 0, pitch: int = 0, flags: int = 0,
+         loop: tuple[int, int] | None = None) -> bytes:
+    out = struct.pack('>BBBbBBH', hold, decay, 0, finetune, pitch, flags, 0) + bytes(2)
+    return out + (struct.pack('>II', *loop) if loop is not None else bytes(8))
+
+
+PCM = bytes(range(0, 128, 2)) * 2            # 128 bytes
+
+
+def _rich(version: int = 1) -> bytes:
+    """Two blocks, three instruments (a sample, a synth, a sample with a loop in bytes), names and text."""
+    cells0 = {(0, 0): (13, 1, 0x0C, 0x40), (0, 1): (25, 3, 0x09, 0x03), (2, 2): (0, 0, 0x0F, 0x7D),
+              (4, 3): (1, 1, 0x00, 0x37)}
+    cells1 = {(0, 0): (37, 1, 0x0B, 0x00), (3, 1): (0, 0, 0x0D, 0x10)}
+    return _mmd(version, [(4, 16, cells0), (4, 32, cells1)], [0, 1, 0], [_sample(PCM), _synth(), _sample(PCM)],
+                entries=[(0, 1, 64, 0), (0, 0, 40, 0), (8, 16, 50, -12)],
+                exp={'iext': [_ext(1, 2, 3, 0, 0), _ext(), _ext(0, 0, -2, 25, 0x01, (17, 33))],
+                     'iinfo': [b'lead', b'synth', b'bass'], 'songname': b'crafted', 'anno': b'hello there',
+                     'rexx': b'REXXDATA'})
+
+
+def _load(data: bytes) -> MEDSong:
+    song = MEDSong()
+    song._load_data(data)
+    return song
+
+
+def _at(song: MEDSong, sequence_idx: int, channel: int, row: int) -> MEDNote:
+    return song.get_note_raw(sequence_idx, row, channel)
+
+
+def _reload(song: MEDSong) -> MEDSong:
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        return _load(song.to_bytes())
+
+
+# Detection and loading ---------------------------------------------------------------------
+
+def test_detect_probe_and_load(tmp_path) -> None:
+    for version in (0, 1):
+        path = tmp_path / f'rich.mmd{version}'
+        path.write_bytes(_rich(version))
+        assert detect_format(str(path)) == 'med'
+        result = probe_file(str(path))
+        assert result.supported and result.loader == 'MEDSong' and not result.errors
+        assert result.metadata == {'version': f'MMD{version}', 'songname': 'crafted', 'n_channels': 4,
+                                   'n_orders': 3, 'n_patterns': 2, 'n_instruments': 3, 'default_speed': 6,
+                                   'default_tempo': 125.0}
+        song = load_song(str(path))
+        assert type(song) is MEDSong and song.version == version
+    assert med_header_problem(b'MMD1' + bytes(10)) is not None
+    assert "song structure" in med_header_problem(b'MMD1' + bytes(48))
+
+
+@pytest.mark.parametrize('variant, message', [(b'MMD2', 'MMD2 modules'), (b'MMD3', 'MMD3 modules'),
+                                              (b'MMDC', 'packed with MMDC')])
+def test_later_versions_and_packed_files_are_recognized_and_refused(tmp_path, variant, message) -> None:
+    data = variant + _rich()[4:]
+    assert detect_format_from_bytes(data) == 'med'
+    result = probe_bytes(data)
+    assert not result.supported and message in result.errors[0]
+    assert result.metadata == {'version': variant.decode()}
+    with pytest.raises(NotImplementedError, match=message):
+        load_song(str((tmp_path / 'later.med').write_bytes(data) and tmp_path / 'later.med'))
+
+
+def test_a_damaged_header_is_still_an_octamed_file(tmp_path) -> None:
+    data = bytearray(_rich())
+    struct.pack_into('>I', data, 8, len(data))                # the song structure is past the end
+    path = tmp_path / 'damaged.mmd1'
+    path.write_bytes(bytes(data))
+    assert detect_format(str(path)) == 'med'
+    assert not probe_file(str(path)).supported
+    with pytest.raises(NotImplementedError, match='Not an OctaMED module'):
+        load_song(str(path))
+
+
+def test_what_loads() -> None:
+    song = _load(_rich())
+    assert (song.songname, song.n_channels, song.pattern_seq, [p.n_rows for p in song.patterns]) == \
+        ('crafted', 4, [0, 1, 0], [16, 32])
+    assert (song.med_tempo, song.default_tempo, song.default_speed) == (33, 125.0, 6)
+    cell = _at(song, 0, 0, 0)
+    assert isinstance(cell, MEDNote) and (cell.period, cell.instrument_idx, cell.effect) == ('C-5', 1, '0C40')
+    assert repr(cell) == 'C-5 01 0C40'
+    assert (_at(song, 0, 1, 0).period, _at(song, 0, 3, 4).period) == ('C-6', 'C-4')
+    assert _at(song, 0, 3, 4).effect == '0037'                         # an arpeggio
+    lead, synth, bass = song.samples[:3]
+    assert isinstance(lead, MEDSample) and lead.name == 'lead' and lead.waveform.tobytes() == PCM
+    assert (lead.hold, lead.decay, lead.finetune, lead.volume) == (1, 2, 3, 64)
+    assert synth.is_opaque and len(synth.waveform) == 0 and synth.instrument_type == -1
+    assert (bass.name, bass.transpose, bass.finetune, bass.default_pitch) == ('bass', -12, 14, 25)
+    assert (bass.repeat_point, bass.repeat_len) == (17, 33)                   # in bytes: the extension's
+    assert any('synthetic' in w for w in song.load_warnings)
+
+
+def test_loops_in_words_unless_the_extension_holds_bytes() -> None:
+    data = _mmd(1, [(4, 4, {})], [0], [_sample(PCM)], entries=[(8, 16, 64, 0)])
+    smp = _load(data).samples[0]
+    assert (smp.repeat_point, smp.repeat_len) == (16, 32)
+    data = _mmd(1, [(4, 4, {})], [0], [_sample(PCM)], entries=[(8, 16, 64, 0)], exp={'iext': [_ext()[:6]]})
+    assert _load(data).samples[0].repeat_len == 0                             # the flag says it does not loop
+
+
+# Saving ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('version', [0, 1])
+def test_an_unchanged_file_saves_byte_for_byte(version) -> None:
+    data = _rich(version)
+    song = _load(data)
+    song.get_song_duration()
+    song.to_ascii()
+    for smp in song.samples:
+        smp.waveform
+    assert song.to_bytes() == data
+
+
+def test_edits_that_keep_the_layout_are_written_in_place() -> None:
+    data = _rich()
+    song = _load(data)
+    song.set_note(0, 2, 5, 3, 'E-5', '0C20')
+    song.set_sample_name(1, 'lead2')
+    song.samples[0].volume = 33
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        out = song.to_bytes()
+    assert len(out) == len(data) and b'REXXDATA' in out and b'hello there' in out
+    back = _load(out)
+    assert back.diff(song) == [] and back.samples[0].name == 'lead2'
+    assert sum(a != b for a, b in zip(out, data)) <= 8
+
+
+def test_other_edits_store_the_file_anew() -> None:
+    song = _load(_rich())
+    song.add_pattern(8)
+    song.set_note(3, 0, 1, 1, 'G-5', '0906')
+    with pytest.warns(UserWarning, match='ARexx'):
+        out = song.to_bytes()
+    assert b'REXXDATA' not in out and b'hello there' in out and struct.unpack_from('>I', out, 4)[0] == len(out)
+    back = _load(out)
+    assert back.diff(song) == [] and back.samples[1].is_opaque
+    assert back.to_bytes() == out                                            # nodmod's own output is stable
+    assert _synth() in out                                                    # the synth, as stored
+
+
+@pytest.mark.parametrize('version', [0, 1])
+def test_a_new_song_round_trips(version) -> None:
+    song = MEDSong()
+    song.version = version
+    song.songname = 'new'
+    song.set_n_channels(6)
+    song.add_pattern(100)
+    idx, _ = song.load_sample_from_raw([0.5, -0.5] * 40)
+    song.set_sample_name(idx, 'square')
+    song.set_sample_transpose(idx, 3)
+    song.set_sample_loop(idx, 3, 21)                          # odd: stored in bytes
+    song.samples[idx - 1].hold, song.samples[idx - 1].decay = 4, 5
+    song.set_note(0, 0, 0, idx, 'C-4', '0C64')
+    song.set_note(1, 5, 99, 35, 'D-9', '0F90')
+    song.set_default_speed(3)
+    song.set_default_tempo(140)
+    first = song.to_bytes()
+    back = _load(first)
+    assert back.diff(song) == [] and back.version == version and back.songname == 'new'
+    assert (back.samples[0].repeat_point, back.samples[0].repeat_len) == (3, 21)
+    assert back.to_bytes() == first
+    assert back.get_song_duration() == pytest.approx(song.get_song_duration())
+
+
+def test_the_version_can_change() -> None:
+    mmd0 = _load(_rich(0))
+    mmd0.version = 1
+    back = _reload(mmd0)
+    assert back.version == 1 and back.diff(mmd0) == []
+    mmd1 = _load(_rich(1))
+    mmd1.set_effect(0, 0, 1, '1D04')
+    mmd1.version = 0
+    with pytest.raises(ValueError, match='MMD0 cells store commands 00-0F'):
+        mmd1.to_bytes()
+
+
+def test_notes_past_b9_load_without_a_note_and_save_as_stored() -> None:
+    data = _mmd(1, [(4, 4, {(0, 0): (80, 1, 0x0C, 0x20)})], [0], [_sample(PCM)])
+    song = _load(data)
+    assert _at(song, 0, 0, 0).period == '' and _at(song, 0, 0, 0).effect == '0C20'
+    assert any('past B-9' in w for w in song.load_warnings)
+    assert song.to_bytes() == data
+    song.set_effect(0, 0, 0, '0C30')
+    assert _load(song.to_bytes()).get_note_raw(0, 0, 0).effect == '0C30'
+
+
+def test_mmd0_cells_store_six_bit_instruments() -> None:
+    song = MEDSong()
+    song.version = 0
+    song.set_note(0, 0, 0, 51, 'D-9', '0F05')
+    back = _reload(song)
+    assert (_at(back, 0, 0, 0).instrument_idx, _at(back, 0, 0, 0).period) == (51, 'D-9')
+
+
+def test_synthetic_and_hybrid_instruments_are_kept_until_given_a_waveform() -> None:
+    data = _mmd(1, [(4, 4, {(0, 0): (13, 2, 0, 0)})], [0], [_synth(3), _synth(2, hybrid=True)])
+    song = _load(data)
+    assert [s.is_opaque for s in song.samples[:2]] == [True, True]
+    assert song.samples[1].instrument_type == -2 and song.to_bytes() == data
+    song.set_sample_pcm(1, PCM)
+    back = _reload(song)
+    assert not back.samples[0].is_opaque and back.samples[0].waveform.tobytes() == PCM
+    assert back.samples[0].instrument_type == 0 and back.samples[1].is_opaque
+
+
+def test_multi_octave_instruments() -> None:
+    pcm = bytes(range(124))                                   # 5 octaves: 4 + 8 + 16 + 32 + 64 bytes
+    data = _mmd(1, [(4, 4, {})], [0], [_sample(pcm, kind=1)])
+    song = _load(data)
+    assert song.samples[0].instrument_type == 1 and song.samples[0].waveform.tobytes() == pcm
+    song.samples[0].volume = 10
+    assert _reload(song).samples[0].instrument_type == 1      # unchanged data: still 5 octaves
+    song.set_sample_pcm(1, bytes(100))                        # no longer splits into its octaves
+    assert _reload(song).samples[0].instrument_type == 0
+
+
+def test_other_songs_are_kept_in_place_only() -> None:
+    data = _mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp={}, extra_songs=2)
+    song = _load(data)
+    assert any('2 more song(s)' in w for w in song.load_warnings)
+    song.set_note(0, 0, 0, 1, 'C-5')
+    assert song.to_bytes()[51] == 2
+    song.add_pattern(4)
+    with pytest.warns(UserWarning, match="other songs"):
+        assert song.to_bytes()[51] == 0
+
+
+def test_text_outside_latin1_warns_on_save() -> None:
+    song = MEDSong()
+    song.songname = 'sóng ✓'
+    with pytest.warns(UserWarning, match='Song name'):
+        out = song.to_bytes()
+    assert _load(out).songname == 'sóng ?'
+
+
+# Validation ---------------------------------------------------------------------------------
+
+def test_limits_are_checked_when_edited() -> None:
+    song = MEDSong()
+    with pytest.raises(ValueError, match='1-64 tracks'):
+        song.set_n_channels(65)
+    with pytest.raises(ValueError, match='1-3200 rows'):
+        song.add_pattern(3201)
+    with pytest.raises(ValueError):
+        song.set_default_speed(33)
+    with pytest.raises(ValueError, match='C-4 to B-9'):
+        song.set_note(0, 0, 0, 1, 'B-3')
+    with pytest.raises(ValueError, match='four hex digits'):
+        song.set_effect(0, 0, 0, 'F06')
+    with pytest.raises(ValueError, match='at most 40'):
+        song.set_sample_name(1, 'x' * 41)
+    with pytest.raises(ValueError):
+        song.set_sample_transpose(1, 128)
+    with pytest.raises(ValueError):
+        song.set_note(0, 0, 0, 64, 'C-5')
+    with pytest.raises((TypeError, ValueError)):
+        song.set_note(0, 0, 0, True, 'C-5')
+    with pytest.raises((TypeError, ValueError)):
+        song.set_sample_loop(1, 1.0, 2)
+    song.version = 0
+    with pytest.raises(ValueError, match='1-16 tracks'):
+        song.set_n_channels(17)
+    with pytest.raises(ValueError, match='1-256 rows'):
+        song.add_pattern(257)
+    with pytest.raises(ValueError, match='C-4 to D-9'):
+        song.set_note(0, 0, 0, 1, 'D#9')
+    with pytest.raises(ValueError, match='commands 00-0F'):
+        song.set_effect(0, 0, 0, '1D04')
+    with pytest.raises(ValueError, match='row 0 only'):
+        song.set_pattern_break(0, 0, 0, 4)
+    song.set_pattern_break(0, 0, 0, 0)
+    assert _at(song, 0, 0, 0).effect == '0F00'
+
+
+# Effects and timing -------------------------------------------------------------------------
+
+def test_decode_effect_names_med_commands() -> None:
+    names = {e: (decode_effect(e, 'med').name, decode_effect(e, 'med').value)
+             for e in ('0906', '0F00', '0F7D', '0FF1', '0B02', '1D10', '1603', '1E02', '0C40', '1F30', '1F03')}
+    assert names == {'0906': ('speed', 6), '0F00': ('next_pattern', 0), '0F7D': ('tempo', 125),
+                     '0FF1': ('play_twice', None), '0B02': ('position_jump', 2), '1D10': ('pattern_break', 16),
+                     '1603': ('pattern_loop', 3), '1E02': ('pattern_delay', 2), '0C40': ('volume', 64),
+                     '1F30': ('note_delay', 3), '1F03': ('retrigger', 3)}
+
+
+def test_tempo_modes() -> None:
+    assert tempo_to_bpm(33) == pytest.approx(125)
+    assert tempo_to_bpm(5) == pytest.approx(6 * 1773447 / 14500 / 5)          # SoundTracker-compatible
+    assert tempo_to_bpm(3, flags=0x40) == 152                                   # 8-channel mode
+    assert tempo_to_bpm(120, flags2=0x23) == 120 and tempo_to_bpm(60, flags2=0x27) == 120   # BPM mode
+    assert tempo_to_bpm(5, flags2=0x20) == 111.5
+    assert tempo_to_bpm(5, flags2=0x80) == 157.86                               # mixing mode
+    song = MEDSong()
+    song.set_default_tempo(140)
+    assert song.med_tempo == 37 and song.default_tempo == pytest.approx(37 / 0.264)
+    song.flags2 = 0x23
+    song.set_default_tempo(140)
+    assert song.med_tempo == 140
+    song.set_tempo(0, 0, 0, 150)
+    assert _at(song, 0, 0, 0).effect == '0F96' and song.get_bpm('0F96') == 150
+    assert MEDSong.get_ticks_per_row('0920') == 32 and MEDSong.get_ticks_per_row('0921') is None
+
+
+ROW = 6 * 2.5 / 125            # a row at speed 6, 125 BPM (MED's default: tempo 33)
+
+
+def _timed(cells, *, rows: int = 64, blocks: int = 1, seq=None, flags: int = 0, flags2: int = 0,
+           tempo: int = 33, version: int = 1) -> float:
+    """``cells``: ``[(block, track, row, effect)]``."""
+    song = MEDSong()
+    song.version = version
+    song.flags, song.flags2, song.med_tempo = flags, flags2, tempo
+    song.resize_pattern(0, rows)
+    for _ in range(blocks - 1):
+        song.add_pattern(rows)
+    if seq is not None:
+        song.set_sequence(seq)
+    for block, track, row, effect in cells:
+        song.patterns[block].data[track][row].effect = effect
+    song.invalidate_caches()
+    return _reload(song).get_song_duration()
+
+
+@pytest.mark.parametrize('flags, flags2, tempo, bpm', [
+    (0, 0, 33, 125), (0, 0, 5, 6 * 1773447 / 14500 / 5), (0x40, 0, 3, 152), (0, 0x23, 120, 120),
+    (0, 0x27, 60, 120), (0, 0x20, 5, 111.5), (0, 0x80, 5, 157.86), (0, 0, 0, 125), (0, 0, 2000, 2000 / 0.264)])
+def test_the_header_tempo(flags, flags2, tempo, bpm) -> None:
+    assert _timed([], flags=flags, flags2=flags2, tempo=tempo) == pytest.approx(64 * 6 * 2.5 / bpm)
+
+
+# Durations openmpt123 reports for these (at 125 BPM its ticks are exact).
+@pytest.mark.parametrize('cells, kwargs, expected', [
+    ([(0, 1, 4, '0F7D')], {}, 4 * ROW + 60 * 6 * 2.5 / 473),                  # 125 / 0.264, rounded
+    ([(0, 1, 4, '0F01')], {}, 4 * ROW + 60 * 6 * 2.5 / 112),                  # 1 and 2 play at 112
+    ([(0, 1, 4, '0F03')], {}, 4 * ROW + 60 * 6 * 2.5 / 245),                  # SoundTracker-compatible
+    ([(0, 1, 4, '0FF0')], {'flags2': 0x2F}, None),                            # 960 BPM: see below
+    ([(0, 0, 0, '0901'), (0, 1, 10, '0920'), (0, 1, 20, '0921'), (0, 1, 30, '0903')], {}, 15.04),
+    ([(0, 0, 8, '0F00'), (1, 0, 4, '1D05'), (2, 2, 20, '1D40'), (3, 3, 3, '0B04')],
+     {'rows': 32, 'blocks': 4, 'seq': [0, 1, 2, 3, 1]}, 4.68),
+    ([(0, 0, 4, '1600'), (0, 0, 8, '1603'), (0, 1, 10, '1602'), (1, 1, 12, '1612')],
+     {'rows': 32, 'blocks': 2}, 35.52),
+    ([(0, 0, 2, '1E03'), (0, 1, 2, '1E01'), (0, 2, 5, '1E20')], {'rows': 32}, 5.76),
+    ([(0, 0, 4, '1600'), (0, 1, 6, '1E02'), (0, 0, 6, '1602')], {'rows': 32}, 5.04),
+    ([(0, 0, 2, '1600'), (0, 0, 4, '1601'), (0, 1, 5, '0B01'), (1, 0, 2, '1602')],
+     {'rows': 16, 'blocks': 2}, 3.24),
+    ([(0, 0, 4, '0B02'), (0, 1, 4, '1D03')], {'rows': 16, 'blocks': 3}, 2.16),
+    ([(0, 0, 3, '0FFE'), (0, 1, 4, '0FFF')], {'rows': 16}, 16 * ROW),       # end of song is ignored
+])
+def test_how_commands_play(cells, kwargs, expected) -> None:
+    if expected is None:
+        expected = 4 * 6 * 2.5 / 132 + 60 * 6 * 2.5 / 960          # BPM mode, 16 rows per beat: 33 is 132 BPM
+    assert _timed(cells, **kwargs) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize('after, bpm', [('', 960), ('0C20', 960), ('0110', 960), ('0A0F', 960), ('0500', 960),
+                                         ('1A02', 960), ('0A12', 255), ('0510', 255), ('0D10', 960)])
+def test_tempos_past_255_bpm_need_the_next_row(after, bpm) -> None:
+    row = 6 * 2.5 / 132                      # BPM mode, 16 rows per beat: tempo 33 plays at 132 BPM
+    cells = [(0, 1, 4, '0FF0')] + ([(0, 1, 5, after)] if after else [])
+    assert _timed(cells, flags2=0x2F) == pytest.approx(4 * row + 60 * 6 * 2.5 / bpm)
+    assert _timed([(0, 1, 63, '0FF0')], flags2=0x2F) == pytest.approx(63 * row + 6 * 2.5 / 255)   # last row
+
+
+def test_mmd0_timing() -> None:
+    assert _timed([(0, 1, 4, '0F90')], version=0) == pytest.approx(4 * ROW + 60 * 6 * 2.5 / 545)
+
+
+def test_missing_blocks_are_skipped() -> None:
+    data = bytearray(_mmd(1, [(4, 16, {}), (4, 32, {})], [0, 1, 0], [_sample(PCM)]))
+    struct.pack_into('>I', data, 840 + 4, 0)                 # block 1 is not stored
+    song = _load(bytes(data))
+    assert song.get_song_duration() == pytest.approx(32 * ROW)
+    assert song.to_bytes() == bytes(data)
+
+
+def test_scale_tempo_and_volume() -> None:
+    song = MEDSong()
+    song.set_effect(0, 0, 8, '0F40')
+    before = song.get_song_duration()
+    assert song.scale_tempo(2) == []
+    assert (song.med_tempo, _at(song, 0, 0, 8).effect) == (66, '0F80')
+    assert song.get_song_duration() == pytest.approx(before / 2, rel=0.01)
+    song.set_effect(0, 0, 9, '0FF0')                       # 909 BPM: twice that is past 1000
+    with pytest.raises(ValueError, match='0FF0'):
+        song.scale_tempo(2)
+    song = MEDSong()
+    song.set_volume(0, 0, 0, 64)
+    assert _at(song, 0, 0, 0).effect == '0C64'                       # decimal digits
+    song.scale_volume(0.5, channel=0)
+    assert _at(song, 0, 0, 0).effect == '0C32'
+    song.flags |= 0x10                                                        # hexadecimal volumes
+    song.set_volume(0, 0, 1, 64)
+    assert _at(song, 0, 0, 1).effect == '0C40'
+
+
+def test_the_song_api_works_on_a_loaded_file() -> None:
+    song = _load(_rich())
+    assert song.get_song_info()['duration_seconds'] == pytest.approx(song.get_song_duration())
+    assert song.view() is not None and isinstance(song.to_ascii(), str)
+    assert song.get_effective_row_count(0) == 16
+    rows = list(song.iter_playback_rows())
+    assert [row.sequence_idx for row in rows[:1]] == [0] and len(rows) == 17      # 0B00 jumps back
+    assert song.validate_samples() is None
+    song.transpose(2)
+    assert _at(song, 0, 0, 0).period == 'D-5'
+    assert song.get_sample_duration(1) > 0
+    song.remove_unused_samples()
+    other = MEDSong()
+    assert other.copy_sample_from(song, 1) == 1 and other.samples[0].waveform.tobytes() == PCM
+    assert _reload(song).diff(song) == []
+
+
+# Damaged files -------------------------------------------------------------------------------
+
+def test_damaged_files_load_or_refuse() -> None:
+    sources = [_rich(0), _rich(1)]
+    variants = [src[:end] for src in sources for end in range(0, len(src), 7)]
+    rnd = random.Random(53)
+    for source in sources:
+        for _ in range(300):
+            damaged = bytearray(source)
+            for _ in range(rnd.randrange(1, 6)):
+                damaged[rnd.randrange(4, len(source))] = rnd.randrange(256)
+            variants.append(bytes(damaged))
+    for variant in variants:
+        probe_bytes(variant)
+        try:
+            song = _load(variant)
+        except NotImplementedError:
+            continue
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            song.get_song_duration()
+            for sample in song.samples:
+                sample.waveform
+            try:
+                out = song.to_bytes()
+            except ValueError:                   # a value the file holds but OctaMED cannot
+                continue
+            assert _load(out).to_bytes() == out
+
+
+def test_huge_lengths_are_cut_to_the_file() -> None:
+    data = bytearray(_mmd(1, [(4, 4, {})], [0], [_sample(PCM), _sample(PCM, kind=0x30)]))
+    at = struct.unpack_from('>I', data, struct.unpack_from('>I', data, 24)[0] + 4)[0]
+    struct.pack_into('>I', data, at, 0x7FFFFFF0)              # a 16-bit sample claiming 4 GiB
+    song = _load(bytes(data))
+    assert song.samples[1].is_opaque and song.to_bytes() == bytes(data)
+    song.add_pattern(4)
+    with pytest.warns(UserWarning, match=r'instrument\(s\) 2'):
+        out = song.to_bytes()
+    assert len(out) < len(data) + 200 and not _load(out).samples[1].is_opaque
