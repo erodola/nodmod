@@ -39,9 +39,9 @@ The project is built around direct programmatic editing. You load or create a so
 | DBM | `DBMSong` | `.dbm` | 1-128 | instruments of one sample | — | 2 | forward, ping-pong | — | yes (up to 50) |
 | MDL | `MDLSong` | `.mdl` | 1-32 | instruments of up to 16 samples | volume 1-255 | 2 | forward, ping-pong | yes | — |
 | AMS | `AMSSong` | `.ams` | 1-32 | instruments of up to 16 samples | volume 0-63 | 4 | forward, ping-pong | — | — |
-| MED | `MEDSong` | `.med`, `.mmd0`, `.mmd1` | 1-16 (MMD0), 1-64 (MMD1) | 63 samples (synthetic and hybrid kept as stored) | — | 1 | forward | — | — |
+| MED | `MEDSong` | `.med`, `.mmd0`-`.mmd3` | 1-16 (MMD0), 1-64 (MMD1-MMD3) | 63 samples, 8/16-bit, mono/stereo (synthetic, hybrid and packed kept as stored) | — | 1 (MMD1-MMD3: 4, with 3 command pages) | forward | — | yes (MMD2, MMD3: play sequences) |
 
-MOD covers ProTracker, the 15-sample Soundtrackers and multi-channel variants; 669 covers Composer 669 and UNIS 669, SFX SoundFX 1.x and 2.0 and MultiMedia Sound, AMS Velvet Studio and Extreme's Tracker, MED OctaMED's MMD0 and MMD1 modules (MMD2, MMD3 and packed MMDC files are refused). The format is detected from the file's content, so the extensions are only the usual ones. A "full" volume column holds a volume or a command; the other formats with one hold only a volume. A mute kept in the file is saved by `set_channel_enabled`; elsewhere it lives in memory and only `render()` honours it.
+MOD covers ProTracker, the 15-sample Soundtrackers and multi-channel variants; 669 covers Composer 669 and UNIS 669, SFX SoundFX 1.x and 2.0 and MultiMedia Sound, AMS Velvet Studio and Extreme's Tracker, MED OctaMED's MMD0, MMD1, MMD2 and MMD3 modules (packed MMDC files are refused). The format is detected from the file's content, so the extensions are only the usual ones. A "full" volume column holds a volume or a command; the other formats with one hold only a volume. A mute kept in the file is saved by `set_channel_enabled`; elsewhere it lives in memory and only `render()` honours it.
 
 Each format's details (limits, effects, timing rules, what is kept as stored) are in [docs/formats.md](https://github.com/erodola/nodmod/blob/main/docs/formats.md), also in the [hosted docs](https://erodola.github.io/nodmod/formats.html).
 

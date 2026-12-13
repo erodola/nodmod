@@ -1,5 +1,5 @@
-MED (OctaMED MMD0, MMD1)
-========================
+MED (OctaMED MMD0-MMD3)
+=======================
 
 Format notes: `MED in Supported formats <../formats.html#med>`__ (what the format stores, how nodmod edits and times it).
 
@@ -14,6 +14,9 @@ Format notes: `MED in Supported formats <../formats.html#med>`__ (what the forma
    :members:
 
 .. autoclass:: nodmod.MEDSample
+   :members:
+
+.. autoclass:: nodmod.MEDSequence
    :members:
 
 The function below is importable from ``nodmod.medsong`` (``from nodmod.medsong import tempo_to_bpm``);
