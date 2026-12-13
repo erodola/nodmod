@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - MDL `set_note` docs: the effects and the volume given are written as they are, so a volume given can stop a speed, tempo, jump, break, loop or row delay that the cell played (a cell with a volume plays one of its two effects); `set_volume` checks the volume it writes and refuses such a volume (#261).
+- MOD (other than `FLT8` / `EXO8`): a played order byte of `0xFF` that names no pattern the file stores (the file size does not fit 256 patterns) ends the song (#263). It was skipped, so playback went on with the next order: orders `0, 0xFF, 1` played patterns 0 and 1 (1.86 s), where players stop after pattern 0 (0.62 s, as `openmpt123 --info` reports). It now ends the song as the end of the order list does: playback goes on at the restart position when the file sets a usable one, and a jump past it plays the orders there. `get_song_duration`, `iter_playback_rows`, `timestamp` and the other timing calls follow it (rows after it, reached by a jump, keep their order as `sequence_idx`), a load warning names the orders, and the byte is saved back as it is. A file whose size fits 256 patterns stores pattern 255, which is played, as before; `0xFE` and the other order bytes naming no stored pattern are still skipped. In `FLT8` / `EXO8`, whose orders name 4-channel halves, `0xFE` and `0xFF` name pattern 127 and are skipped, as before; 15-sample Soundtracker modules have no orders past 63.
 
 ## [1.2.3] - 2026-12-13
 

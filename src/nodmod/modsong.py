@@ -13,7 +13,7 @@ import struct
 import warnings
 from typing import Any, TypeVar
 from . import _wav
-from .playback import TimingSetup, pattern_notes, row_cells, simulate
+from .playback import ORDER_END, TimingSetup, pattern_notes, row_cells, simulate
 from .probe import mod_tag_channels
 from . import soundtracker as _stk
 from .scaling import scaled as _scaling_scaled
@@ -738,6 +738,22 @@ class MODSong(_ProTrackerSong):
         128-255 in a 31-sample MOD other than FLT8 / EXO8 (from the pattern count up, past 128 patterns)."""
         return order >= max(128, len(self.patterns)) and self._stk_version is None and not self._is_flt8()
 
+    def _timing_orders(self) -> list[int]:
+        """The played orders for the playback simulation. In a 31-sample MOD other than FLT8 / EXO8,
+        an order byte of 0xFF that names no stored pattern ends the song, as the end of the order
+        list does (a jump past it plays on); other bytes naming none, 0xFE included, are skipped."""
+        orders = list(self.pattern_seq)
+        if 0xFF in orders and self._names_no_pattern(0xFF):
+            orders = [ORDER_END if x == 0xFF else x for x in orders]
+        return orders
+
+    def _simulate(self, max_steps: int = 250_000):
+        rows = super()._simulate(max_steps)
+        if 0xFF not in self.pattern_seq:
+            return rows
+        # pattern_seq keeps every order, 0xFF included: a row's sequence index is its order index.
+        return (played._replace(sequence_idx=played.order_idx) for played in rows)
+
     def _drop_dangling_order_tail(self) -> None:
         """Forget the orders past the song length if one names a pattern the file does not store (an order
         byte of 128 and up names none in most MODs: those are kept, see ``_names_no_pattern``)."""
@@ -904,10 +920,18 @@ class MODSong(_ProTrackerSong):
                 self.load_warnings.append(
                     f"The file stores {n_unique_patterns} patterns (orders past the song length name patterns "
                     "128 and up); no order plays those from 128 on, which a MOD song cannot hold: they are not read.")
-            if high_missing:
+            skipped = [x for x in high_missing if x != 0xFF]
+            if skipped:
                 self.load_warnings.append(
-                    f"Some orders name patterns the file does not store ({', '.join(map(str, high_missing))}: "
+                    f"Some orders name patterns the file does not store ({', '.join(map(str, skipped))}: "
                     "order bytes of 128 and up): they are skipped in playback, and saved back as they are.")
+            if 0xFF in high_missing:
+                # A played 0xFF naming no stored pattern ends the song (see _timing_orders).
+                at = ', '.join(str(i) for i, x in enumerate(self.pattern_seq) if x == 0xFF)
+                self.load_warnings.append(
+                    f"Some orders are 0xFF (order {at}), naming no pattern the file stores: playback reaching one "
+                    "ends the song, as the end of the order list does (a jump past it plays on); they are saved "
+                    "back as they are.")
             if past_flt8:
                 stored = (f"the file stores {n_unique_patterns} patterns, which a {magic_string} song cannot "
                           "save (see save())" if n_unique_patterns > 64
@@ -1364,7 +1388,9 @@ class MODSong(_ProTrackerSong):
         """Describe the song for the playback simulation (ProTracker rules).
 
         Speed 6 and tempo 125 at the start. After the last order, playback
-        continues at the restart position when the file sets a usable one.
+        continues at the restart position when the file sets a usable one;
+        a played order byte of 0xFF naming no stored pattern ends the song
+        the same way (see :meth:`_timing_orders`).
 
         :param vblank: Time ``Fxx`` >= 0x20 as speed (old Amiga VBlank timing)
             rather than tempo. None guesses from the module: see
@@ -1411,7 +1437,7 @@ class MODSong(_ProTrackerSong):
         tempo = self.soundtracker_tempo   # None unless a 15-sample module (stk)
         if tempo is None:
             tempo = 125
-        return TimingSetup(family='mod', orders=list(self.pattern_seq), patterns=self.patterns,
+        return TimingSetup(family='mod', orders=self._timing_orders(), patterns=self.patterns,
                            commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=tempo, restart=restart, vblank=vblank)
 
     # Tags whose trackers had VBlank timing only (every Fxx plays as a speed).
