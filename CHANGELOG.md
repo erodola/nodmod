@@ -15,7 +15,12 @@ All notable changes to this project will be documented in this file.
 - `if_occupied='second_column'` writes into the first free effect column after the first (the only one, `effect2`, outside AMS); when every column is taken it raises `ValueError` as before.
 - MPTM's sequence calls (`current_sequence`, `select_sequence`, `add_sequence`, `remove_sequence`, `set_sequence_name`, `remove_unused_patterns` across sequences) now come from a mixin shared with DBM; they behave as before.
 - The sample-bank documentation lists ULT among the formats whose samples are stored as S3M's.
-- A DigiBooster Pro file named `.digi` now loads as a DBM module (it was refused as a damaged DIGI file).
+- A DigiBooster Pro file named `.digi` now loads as a DBM module (it was refused as a damaged DIGI file), and `DIGISong.load` refuses one with a message pointing to `DBMSong`.
+
+### Fixed
+- `get_effective_row_count()` returns 0 for an order whose pattern players skip, such as the blank placeholder loaded for an order naming a pattern the file does not store (S3M, ULT, IMF and the other formats with such placeholders); it counted the placeholder's 64 rows.
+- Effect helpers in ULT and IMF (and DBM, MDL and AMS): a speed, tempo, jump, break, pattern loop or row delay that the cell's other effect column would keep from playing, or a write that would keep one there from playing, raises `ValueError` (`if_occupied='free_channel'` moves the effect to a free channel instead); one that loses to the same kind of command in the other column is written there. Such writes used to succeed and the command was lost (a tempo next to a speed: in IMF always, in ULT on channel 0).
+- `detect_format` / `probe_file`: an untagged 15-sample Soundtracker module (`.mod`, `.stk`, ...) whose title starts with `MTM`, or with Imago Orpheus's `IM10` at byte 60 (in a sample name), is recognized as MOD; it was taken for a damaged MTM or IMF file.
 
 ## [1.1.9] - 2026-12-11
 

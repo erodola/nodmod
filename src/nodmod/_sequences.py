@@ -116,6 +116,7 @@ class _MultiSequenceMixin:
         self._check_sequence(index)
         self._check_sequence_name(name)
         self.sequences[index].name = name
+        self._on_mutation()
 
     def _clear_sequence(self, seq) -> None:
         """Empty a sequence's orders (``remove_all_patterns``)."""

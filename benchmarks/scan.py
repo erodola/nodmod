@@ -58,7 +58,7 @@ def main() -> int:
     parser.add_argument('--repeat', type=int, default=1, help="scan each file N times, keep the fastest")
     parser.add_argument('--profile', metavar='FORMAT',
                         help="profile one format (mod, xm, s3m, it, stm, stx, mtm, 669, digi, okt, sfx, ptm, far, "
-                             "stp, ult, imf, mptm)")
+                             "stp, ult, imf, mptm, dbm, mdl, ams)")
     args = parser.parse_args()
     warnings.simplefilter('ignore')
     modules = find_modules(args.folders)

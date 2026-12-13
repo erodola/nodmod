@@ -196,6 +196,9 @@ def test_ult_f00_in_the_second_column_is_not_overridden() -> None:
     song.set_effect2(0, 0, 0, 'F00')
     with pytest.raises(ValueError, match="second effect column"):
         song.set_tempo(0, 0, 0, 200)
-    song.set_effect2(0, 0, 0, 'F06')                 # a speed: a tempo can sit next to it
-    song.set_tempo(0, 0, 0, 200)
-    assert song.get_note_raw(0, 0, 0).effect == 'FC8'
+    song.set_effect2(0, 0, 0, 'F06')                 # a speed: the cell plays one of the two, and on
+    with pytest.raises(ValueError, match="keep FC8 from playing"):   # channel 0 the tempo has nowhere to go
+        song.set_tempo(0, 0, 0, 200)
+    song.set_effect2(0, 1, 0, 'F06')                 # on channel 1 it moves to channel 0's free effect column
+    song.set_tempo(0, 1, 0, 200)
+    assert song.get_note_raw(0, 0, 1).effect == 'FC8'

@@ -209,7 +209,8 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
         return _decode_byte_pair_effect(effect, raw, key)
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
-    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm', 'far', 'ult')
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm', 'far', 'ult',
+                                                                         'mdl')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -251,8 +252,9 @@ def _decode_byte_pair_effect(effect: str, raw: str, key: str) -> EffectInfo:
 
 
 def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
-    """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM, ``A01``-``AFF`` in S3M/IT/STM,
-    ``4F01``-``4F1F`` and ``0Fxy`` (``x`` from 1) in STP, ``F00``-``F2F`` in ULT, ``0F01``-``0F1F`` in AMS."""
+    """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM/DBM, ``A01``-``AFF`` in
+    S3M/IT/STM, ``4F01``-``4F1F`` and ``0Fxy`` (``x`` from 1) in STP, ``F00``-``F2F`` in ULT, ``F01``-``FFF`` in MDL,
+    ``0F01``-``0F1F`` in AMS."""
     info = decode_effect(effect, fmt)
     if info.name == 'fractional_speed':                  # STP 0Fxy: speed x (0 keeps it)
         return info.x >= 1
@@ -262,9 +264,9 @@ def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
 
 
 def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
-    """Return True if ``effect`` sets the tempo (BPM): ``F20``-``FFF`` in MOD/XM, ``T20``-``TFF`` in S3M/IT,
-    ``4F20``-``4FFF`` and ``F001``-``FFFF`` (a CIA timer value) in STP, ``F30``-``FFF`` in ULT, ``0F20``-``0FFF``
-    in AMS.
+    """Return True if ``effect`` sets the tempo (BPM): ``F20``-``FFF`` in MOD/XM/DBM, ``T20``-``TFF`` in S3M/IT,
+    ``4F20``-``4FFF`` and ``F001``-``FFFF`` (a CIA timer value) in STP, ``F30``-``FFF`` in ULT, ``701``-``7FF``
+    in MDL (Digitrakker sets any tempo from 1; ``700`` sets none), ``0F20``-``0FFF`` in AMS.
 
     S3M/IT tempo slides (``T0x``, ``T1x``) are not counted. STM ``Axx`` sets the
     speed and, with it, the tick length (so the tempo): it counts as both, and
@@ -277,7 +279,8 @@ def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
         return True
     if info.name == 'cia_tempo':                         # STP Fxyz: a CIA timer value (F000 does nothing)
         return info.value != 0
-    return info.name == 'tempo' and info.value >= 0x20   # 669 and Oktalyzer have no tempo command
+    lowest = 1 if _check_format(fmt) == 'mdl' else 0x20
+    return info.name == 'tempo' and info.value >= lowest  # 669 and Oktalyzer have no tempo command
 
 
 # ---------------------------------------------------------------------------
@@ -576,6 +579,8 @@ _DBM_CODES: dict[str, str] = {
     'key_off': 'K{:02X}',
     'envelope_position': 'L{:02X}',
     'panning_slide': 'P{:02X}',           # x = left, y = right (as in IT)
+    'extra_fine_portamento_up': '1E{:X}',  # 1Fx / 2Fx fine, 1Ex / 2Ex extra fine (MOD's E1x / E2x are fine too)
+    'extra_fine_portamento_down': '2E{:X}',
 }
 
 # Digitrakker: commands 1-F in the first effect column; the second holds G-L (volume slides, retrigger,
@@ -652,7 +657,7 @@ _AMS_CODES: dict[str, str] = {
     'extra_fine_portamento_up': '11{:02X}',
     'extra_fine_portamento_down': '12{:02X}',
     'retrigger_volume_slide': '13{:02X}',  # x = volume change, y = interval
-    'panning_slide': '18{:02X}',
+    'panning_slide': '18{:02X}',          # x = left, y = right (as in IT)
     'channel_volume': '1C{:02X}',         # 0-127
     'key_off': '20{:02X}',
     'global_volume_slide': '2A{:02X}',    # x = up, y = down
@@ -803,6 +808,8 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         return 'stop_sample', 0                   # DigiBooster: stop playing the sample (plays as a note cut)
     if key == 'sfx' and cmd == '2' and (arg == 0 or (x and y)):
         return None, None                         # 200 does nothing; 2xy plays as 2x0 (unnamed: x and y would not write back)
+    if key == 'mdl' and raw == '700':
+        return None, None                         # Digitrakker: slides the tempo by 0 (sets none; no tempo memory)
     if key == 'okt' and cmd == 'S' and arg >= 0x20:
         return None, None                         # Oktalyzer ignores speeds of 32 and up
     if key in _FINE_SLIDES_IN_COMMAND and cmd == EFFECT_CODES[key]['volume_slide'][0]:

@@ -74,7 +74,11 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return 'xm'
     if data.startswith(b'IMPM'):
         return 'mptm' if _is_mptm(data) else 'it'
-    if len(data) >= 48 and data[44:48] == b'SCRM':
+    # SCRM at byte 44 with the S3M type byte (0x10) at 29. Without it the file is still taken for a
+    # damaged S3M, but only after the signatures at the start of the file: byte 44 lies in a text field
+    # of DigiBooster Pro, Digitrakker and AMS headers.
+    s3m_signature = len(data) >= 48 and data[44:48] == b'SCRM'
+    if s3m_signature and data[29] == 0x10:
         return 's3m'
     # Signatures at the start of the file come before the MOD tag at byte 1080, which
     # these formats can hold by chance (in a sample name, say).
@@ -94,9 +98,13 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     imf_signature = len(data) >= 64 and data[60:64] == b'IM10'
     if imf_signature and _imf_header_problem(data) is None:
         return 'imf'
-    if data[:4] == b'DBM0':
-        return 'dbm'
-    if data[:4] == b'DMDL':
+    dbm_signature = data[:4] == b'DBM0'
+    if dbm_signature:
+        from .dbmsong import dbm_header_problem
+        if dbm_header_problem(data) is None:
+            return 'dbm'
+    mdl_signature = data[:4] == b'DMDL'
+    if mdl_signature:
         from .mdlsong import mdl_header_problem
         if mdl_header_problem(data) is None:
             return 'mdl'
@@ -105,6 +113,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         from .amssong import ams_header_problem
         if ams_header_problem(data) is None:
             return 'ams'
+    if s3m_signature:
+        return 's3m'  # a damaged one: probe_file and load say why
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
     # a whole header first; a damaged one only if no other format claims the file.
     ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
@@ -126,19 +136,25 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
         return '669'  # Composer 669: a weak signature, so the whole header is checked
     if ptm_signature:
         return 'ptm'  # a damaged one: probe_file and load say why
+    # An untagged 15-sample module named as one ("title", Amiga-style "mod.title", .mod, .stk, .m15)
+    # comes before the damaged signatures below: its title can start with one.
+    lower = path.lower()
+    name = os.path.basename(lower)
+    if (not os.path.splitext(name)[1] or name.startswith('mod.') or name.endswith(('.mod', '.stk', '.m15'))) \
+            and _stk.looks_like_soundtracker(data):
+        return 'mod'
     if mtm_signature:
         return 'mtm'  # a damaged one
     if imf_signature:
         return 'imf'  # a damaged one
+    if dbm_signature:
+        return 'dbm'  # a damaged one
+    if mdl_signature:
+        return 'mdl'  # a damaged one
     if ams_signature:
         return 'ams'  # a damaged one
-    lower = path.lower()
     if lower.endswith('.mod'):
         return 'mod'
-    name = os.path.basename(lower)
-    if (not os.path.splitext(name)[1] or name.startswith('mod.') or name.endswith(('.stk', '.m15'))) \
-            and _stk.looks_like_soundtracker(data):
-        return 'mod'  # an untagged 15-sample module: "title", Amiga-style "mod.title", .stk, .m15
     if lower.endswith('.xm'):
         return 'xm'
     if lower.endswith('.s3m'):
@@ -691,7 +707,7 @@ def _probe_dbm(path: str, data: bytes) -> ProbeResult:
     n_instruments, n_samples, n_songs, n_patterns, n_channels = struct.unpack_from('>5H', chunks[b'INFO'])
     song = chunks.get(b'SONG', b'')
     n_orders = 0
-    if len(song) >= 46:
+    if n_songs and len(song) >= 46:   # no songs: the file plays nothing, whatever the SONG chunk holds
         count = struct.unpack_from('>H', song, 44)[0]
         orders = struct.unpack_from(f'>{count}H', song, 46) if 46 + 2 * count <= len(song) else ()
         orders = orders[:orders.index(0xFFFF)] if 0xFFFF in orders else orders
@@ -726,10 +742,10 @@ def _probe_mdl(path: str, data: bytes) -> ProbeResult:
         'n_channels': song.n_channels,
         'n_orders': len(song.pattern_seq),
         'n_patterns': len(song.patterns),
-        'n_instruments': 0 if song.version < 0x10 else len(song.instruments),   # version 0 files have none
+        'n_instruments': len(song.instruments),   # version 0 files: one per sample, as they load
         'n_samples': len(song._bank),
     }
-    return ProbeResult(path, 'mdl', True, MDLSong.__name__, (), tuple(song.load_warnings), metadata)
+    return ProbeResult(path, 'mdl', True, MDLSong.__name__, tuple(song.load_warnings), (), metadata)
 
 
 def _probe_ams(path: str, data: bytes) -> ProbeResult:
@@ -750,10 +766,10 @@ def _probe_ams(path: str, data: bytes) -> ProbeResult:
         'n_channels': song.n_channels,
         'n_orders': len(song.pattern_seq),
         'n_patterns': len(song.patterns),
-        'n_instruments': 0 if song._v1 else len(song.instruments),   # Extreme's Tracker files have none
+        'n_instruments': len(song.instruments),   # Extreme's Tracker files: one per sample, as they load
         'n_samples': sum(len(inst.samples) for inst in song.instruments),
     }
-    return ProbeResult(path, 'ams', True, AMSSong.__name__, (), tuple(song.load_warnings), metadata)
+    return ProbeResult(path, 'ams', True, AMSSong.__name__, tuple(song.load_warnings), (), metadata)
 
 
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:

@@ -84,6 +84,44 @@ def _where(cells: list[tuple[int, int, int]]) -> str:
 
 # Tempo ------------------------------------------------------------------------
 
+_AMS_MODIFIER = 0x2D   # AMS commands 2D-3F replace the parameter of the command the cell plays so far
+
+
+def _ams_modified_cell(note, columns) -> bool:
+    """Whether an AMS cell holds a command (2D-3F) that changes the parameter of the command before it."""
+    return any(len(text) == 4 and int(text[:2], 16) >= _AMS_MODIFIER
+               for text in (getattr(note, attr) for attr in columns) if text)
+
+
+def _scale_ams_modified_cell(note, columns, factor: float, lowest: int, where: str, edits: list, errors: list) -> None:
+    """Scale the tempo an AMS cell with a parameter-changing command (2D-3F) plays.
+
+    The cell's commands play in order into one effect slot, and the last 2D-3F gives the
+    slot's parameter: a tempo command's own parameter then does not count, the last
+    2D-3F's does (from 0x20 a tempo, below it a tempo slide by the low digit).
+    """
+    from .amssong import _played_effect
+    attrs = [attr for attr in columns if getattr(note, attr)]
+    commands = [(int(getattr(note, attr)[:2], 16), int(getattr(note, attr)[2:], 16)) for attr in attrs]
+    kind, param = _played_effect(commands)
+    if kind != 'tempo':
+        return
+    if param >= 0x20:
+        new = scaled(param, factor)
+        if not lowest <= new <= 255:
+            errors.append(f"{where}: tempo {param} would become {new} (tempo commands take {lowest}-255)")
+            return
+    elif param & 0x0F:
+        new = (param & 0xF0) | scale_rate(param & 0x0F, factor)
+    else:
+        return
+    last = max(i for i, (code, _) in enumerate(commands) if code >= _AMS_MODIFIER)
+    commands[last] = (commands[last][0], new)
+    if _played_effect(commands) != ('tempo', new):
+        errors.append(f"{where}: the tempo its commands set cannot be scaled")
+        return
+    edits.append((note, attrs[last], f"{commands[last][0]:02X}{new:02X}"))
+
 def scale_tempo(song, factor: float) -> list[str]:
     """See ``Song.scale_tempo``."""
     factor = check_factor(factor, "tempo", allow_zero=False)
@@ -98,6 +136,10 @@ def scale_tempo(song, factor: float) -> list[str]:
     for p_idx, pat in enumerate(song.patterns):
         for ch, column in enumerate(pat.data):
             for row, note in enumerate(column):
+                if fmt == 'ams' and _ams_modified_cell(note, columns):
+                    _scale_ams_modified_cell(note, columns, factor, lowest, f"pattern {p_idx} row {row} channel {ch}",
+                                             edits, errors)
+                    continue
                 for attr in columns:
                     effect = getattr(note, attr)
                     if not effect:

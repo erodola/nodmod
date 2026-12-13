@@ -207,7 +207,7 @@ def test_detect_probe_and_load(tmp_path) -> None:
                                'n_instruments': 3, 'n_samples': 4}
     path.write_bytes(_v1([{}], [0], [(64, 0, 0, 0, b'one')], WAVE))
     assert probe_file(str(path)).metadata['version'] == '1.48'
-    assert probe_file(str(path)).metadata['n_instruments'] == 0
+    assert probe_file(str(path)).metadata['n_instruments'] == 1  # one instrument per sample, as loaded
     assert ams_header_problem(b'AMShdr\x1a\x00\x05\x02') is not None
     assert "2.05" in ams_header_problem(b'AMShdr\x1a' + _pstr(b'') + bytes([5, 2]) + bytes(80))
     path.write_bytes(b'AMShdr\x1a' + _pstr(b'') + bytes([5, 2]) + bytes(80))

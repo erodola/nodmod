@@ -551,12 +551,10 @@ class Song(_EffectHelpersMixin, ABC):
     @staticmethod
     def _cell_effects(note_or_effect) -> list[str]:
         """The effect texts of a cell (each of its columns) or of one effect."""
-        if hasattr(note_or_effect, 'effect2'):
-            texts = [Song._effect_text(note_or_effect.effect), Song._effect_text(note_or_effect.effect2)]
-            for column in ('effect3', 'effect4'):          # AMS cells have four columns
-                if getattr(note_or_effect, column, None) is not None:
-                    texts.append(Song._effect_text(getattr(note_or_effect, column)))
-            return texts
+        if hasattr(note_or_effect, 'effect'):
+            # Every column the cell has: a CellView has all four, None where the format has no such column.
+            return [Song._effect_text(getattr(note_or_effect, column)) for column in ('effect', 'effect2', 'effect3', 'effect4')
+                    if getattr(note_or_effect, column, None) is not None]
         return [Song._effect_text(note_or_effect)]
 
     @staticmethod
@@ -988,10 +986,15 @@ class Song(_EffectHelpersMixin, ABC):
 
         :param sequence_idx: The 0-based sequence index to inspect.
         :param include_loops: False to ignore pattern loops.
-        :return: The number of rows played, row delays and loops included.
+        :return: The number of rows played, row delays and loops included (0 for a pattern
+            players skip, such as one the file does not store).
         """
         pat = self._get_sequence_pattern(sequence_idx)
-        setup = dataclasses.replace(self._timing_setup(), orders=[0], patterns=[pat], restart=0)
+        setup = self._timing_setup()
+        pattern_idx = self.pattern_seq[sequence_idx]
+        if pattern_idx >= len(setup.patterns) or setup.patterns[pattern_idx] is None:
+            return 0
+        setup = dataclasses.replace(setup, orders=[0], patterns=[pat], restart=0)
         if not include_loops:
             commands = setup.commands
             letter, sub = ('E', 0x6) if setup.family in ('mod', 'xm', 'mtm') else ('S', 0xB)
@@ -1775,7 +1778,8 @@ class Song(_EffectHelpersMixin, ABC):
                              f"{', '.join(repr(c) for c in self._EFFECT_COLUMNS)}.")
 
     def set_effect2(self, sequence_idx: int, channel: int, row: int, effect: str = '') -> None:
-        """Write the cell's second effect column (``''`` clears it), in formats whose cells have one (ULT, IMF).
+        """Write the cell's second effect column (``''`` clears it), in formats whose cells have one (ULT, IMF, DBM,
+        MDL, AMS).
         Does not touch anything else.
 
         :raises NotImplementedError: The format's cells have one effect column.

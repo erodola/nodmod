@@ -417,7 +417,7 @@ def test_rate_0_plays_at_8363(tmp_path) -> None:
 
 def test_placeholder_pattern_plays_no_commands(tmp_path) -> None:
     song = load_song(_write(tmp_path, _build(orders=(0, 3))))
-    assert song.pattern_seq == [0, 3] and song.get_effective_row_count(1) == 64
+    assert song.pattern_seq == [0, 3] and song.get_effective_row_count(1) == 0   # skipped by players
 
 
 def _wav_file(tmp_path, rate: int, frames: int = 100) -> str:

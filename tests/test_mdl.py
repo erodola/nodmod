@@ -254,7 +254,7 @@ def test_v0_files(tmp_path) -> None:
     assert [song.get_sample(n, 1).volume for n in (1, 2)] == [50, 60]
     assert song.get_sample_note_range(2, 1) == ('C-0', 'B-9')
     assert repr(song.get_note_raw(0, 8, 1)) == 'D#4 02 20 --- ---'
-    assert probe_file(str(tmp_path / 'in.mdl')).metadata['n_instruments'] == 0
+    assert probe_file(str(tmp_path / 'in.mdl')).metadata['n_instruments'] == 2  # one instrument per sample, as loaded
     assert _resave(tmp_path, song) == data
     song.set_sample_volume(2, 1, 33)
     song.set_note(0, 1, 9, 1, 'D-4')
