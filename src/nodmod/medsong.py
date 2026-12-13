@@ -56,6 +56,7 @@ from .modsong import _ProTrackerSong, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
 from .playback import TimingSetup, cell_columns
 from . import scaling as _scaling
+from .effects import EffectInfo, decode_effect
 from .song import Song, _InvalidNote, _PlaceholderPatterns, _encode_latin1, _frames_to_load, _cut_sample_text, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
@@ -140,6 +141,10 @@ def tempo_to_bpm(value: int, flags: int = 0, flags2: int = 0) -> float:
     if mix and value < 8:
         return 157.86
     return value / 0.264
+
+
+def _is_hex(text: str) -> bool:
+    return all(c in '0123456789abcdefABCDEF' for c in text)
 
 
 def _command_bpm(param: int, flags: int, flags2: int) -> int:
@@ -230,8 +235,8 @@ def _keeps_tempo_byte(command: int, param: int, volhex: bool) -> bool:
         return True
     if command in (0x05, 0x06):
         return param == 0
-    if command in (0x0A, 0x0D):
-        return param & 0x0F in (0, 0x0F) or param >> 4 in (0, 0x0F)
+    if command in (0x0A, 0x0D):      # a slide with a speed; 0A00 repeats the last one and cannot move
+        return param != 0 and (param & 0x0F in (0, 0x0F) or param >> 4 in (0, 0x0F))
     return False
 
 
@@ -280,11 +285,11 @@ class MEDSample(Sample):
         return self.__dict__.get('_med_opaque') is not None and self._frame_count() == 0
 
     def _set_waveform(self, value) -> None:
-        Sample.waveform.fset(self, value)    # type: ignore[attr-defined]
+        Sample.waveform.fset(self, value)
         if len(value):
             self._data_given()
 
-    waveform = property(Sample.waveform.fget, _set_waveform, doc=Sample.waveform.__doc__)   # type: ignore[attr-defined]
+    waveform = property(Sample.waveform.fget, _set_waveform, doc=Sample.waveform.__doc__)
 
     def _data_given(self) -> None:
         """The instrument got sample data: one kept as stored becomes a plain sample, and a multi-octave one
@@ -298,11 +303,12 @@ class MEDSample(Sample):
 
 class _MEDVolumes(_scaling._Volumes):
     """``scale_volume`` for MED: ``0Cxx`` sets the volume (in decimal digits unless the song's
-    hexadecimal-volume flag is set); ``0Axy`` / ``0Dxy`` slide it, ``1Axx`` / ``1Bxx`` once per row."""
+    hexadecimal-volume flag is set); ``0Axy`` / ``0Dxy`` slide it, and so do ``05xy`` / ``06xy`` (with a
+    tone portamento or a vibrato); ``1Axx`` / ``1Bxx`` slide it once per row (by at most 15)."""
 
     def explicit(self, note) -> list[tuple[str, int]]:
         effect = note.effect
-        if len(effect) == 4 and effect[:2] == '0C':
+        if len(effect) == 4 and effect[:2] == '0C' and _is_hex(effect):
             value = cast(MEDSong, self.song)._volume_of(int(effect[2:], 16))
             return [('effect', value)] if value is not None else []
         return []
@@ -312,10 +318,12 @@ class _MEDVolumes(_scaling._Volumes):
 
     def slides(self, note, factor):
         effect = note.effect
-        if len(effect) != 4 or effect[:2] not in ('0A', '0D', '1A', '1B'):
+        if len(effect) != 4 or effect[:2] not in ('05', '06', '0A', '0D', '1A', '1B') or not _is_hex(effect):
             return []
         command, param = effect[:2], int(effect[2:], 16)
-        if command in ('0A', '0D'):
+        if factor == 1:
+            new = effect
+        elif command in ('05', '06', '0A', '0D'):
             new = f"{command}{_scaling.scale_slide_arg(param, factor, False):02X}"
         else:
             new = f"{command}{_scaling.scale_rate(min(param, 15), factor):02X}" if param else effect
@@ -380,6 +388,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         self._exp_extra: dict[str, bytes] = {}    # rgb, ninfo: kept as stored
         self._mmdinfo: list[bytes] = []          # the MMDInfo chain, as stored
         self._track_vols = [64] * 16             # MMD0/MMD1: the first 16 tracks' volumes (1-64), as stored
+        self._unplayable: list[int] = []         # blocks loaded that cannot be played (skipped)
         self.play_transpose = 0
         self._med_ready = True
 
@@ -487,16 +496,33 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         """Set the note volume, 0-64: ``0Cxx``, in decimal digits (``0C64``) unless the song's
         hexadecimal-volume flag (``flags & 0x10``) is set."""
         self._check_range("volume", volume, 0, 64)
-        param = int(f"{volume}", 16) if not self.flags & FLAG_VOLHEX else volume
-        return self._write_named_effect(sequence_idx, channel, row, 'volume', param, if_occupied=if_occupied)
+        name = 'hex_volume' if self.flags & FLAG_VOLHEX else 'volume'
+        return self._write_named_effect(sequence_idx, channel, row, name, volume, if_occupied=if_occupied)
 
     def _volume_of(self, param: int) -> int | None:
-        """The volume a ``0Cxx`` parameter sets, or None (decimal digits beyond 99 set none)."""
+        """The volume a ``0Cxx`` parameter sets, or None. In decimal digits a digit past 9 counts as
+        its value (``0C4A``: 50), and ``0C99`` and above set none."""
         if self.flags & FLAG_VOLHEX:
             return min(param & 0x7F, 64)
-        if param >= 0x99 or (param & 0x0F) > 9:
+        if param >= 0x99:
             return None
         return min((param >> 4) * 10 + (param & 0x0F), 64)
+
+    def decode_effect(self, effect: str) -> EffectInfo:
+        """See :meth:`Song.decode_effect`. In a song that stores volumes in hex (``flags & 0x10``),
+        ``0Cxx`` decodes as ``hex_volume`` with its hex parameter."""
+        return self._hex_volume(decode_effect(effect, self._effect_format))
+
+    def _hex_volume(self, info: Any) -> Any:
+        """A decoded ``0Cxx`` (an EffectInfo or EffectView) as this song plays it."""
+        if info.command == '0C' and self.flags & FLAG_VOLHEX:
+            return dataclasses.replace(info, name='hex_volume', value=info.arg)
+        return info
+
+    def iter_effects(self, *args, **kwargs):
+        """See :meth:`Song.iter_effects`; ``0Cxx`` decodes as :meth:`decode_effect` does."""
+        for view in super().iter_effects(*args, **kwargs):
+            yield self._hex_volume(view) if view.command == '0C' else view
 
     def _volume_effect(self, volume: int) -> str:
         return f"0C{volume:02X}" if self.flags & FLAG_VOLHEX else f"0C{volume:02d}"
@@ -506,28 +532,44 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         become the values that play nearest to their tempo times ``factor`` (see :meth:`tempo_to_bpm`).
         Speeds are not changed.
 
+        A tempo is scaled from the tempo it plays at (a ``0Fxx`` past 255 BPM that plays at 255, see
+        :meth:`_played_rows`, from 255). ``factor`` 1 changes nothing.
+
         :return: Notes on what did not scale exactly (MED tempo values are steps).
-        :raises ValueError: A tempo would leave 1-1000 BPM (the song is not changed).
+        :raises ValueError: A tempo would leave the tempos the song's tempo mode plays (for ``0Fxx``, at
+            most 1000 BPM; the song is not changed).
         """
         factor = _scaling.check_factor(factor, "tempo", allow_zero=False)
+        if factor == 1:
+            return []
         before = self.get_song_duration()
         errors: list[str] = []
         edits: list[tuple[Pattern, int, int, str]] = []
+        commands = [min(_command_bpm(value, self.flags, self.flags2), self.MAX_TEMPO) for value in range(3, 241)]
+        low, high = min(commands), max(commands)
         for p_idx, pat in enumerate(self.patterns):
+            columns: dict[int, dict[int, Note]] = {}
             for ch, row, note in pat._cells_by_channel():
-                effect = note.effect
-                if len(effect) == 4 and effect[:2] == '0F' and 0 < int(effect[2:], 16) <= 0xF0:
-                    bpm = _command_bpm(int(effect[2:], 16), self.flags, self.flags2) * factor
-                    if not 1 <= bpm <= self.MAX_TEMPO:
-                        errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {effect} would play at "
-                                      f"{bpm:.1f} BPM")
+                columns.setdefault(ch, {})[row] = note
+            for ch, column in columns.items():
+                for row, note in column.items():
+                    played = self._command_tempo(pat, column, row, note.effect)
+                    if played is None:
+                        continue
+                    bpm = played * factor
+                    if not low - 0.5 <= bpm <= high + 0.5:
+                        errors.append(f"pattern {p_idx} row {row} channel {ch}: tempo {note.effect.upper()} "
+                                      f"would play at {bpm:.1f} BPM (tempo commands play {low}-{high})")
                         continue
                     edits.append((pat, ch, row, f"0F{self._tempo_value(bpm, 3):02X}"))
         header = self.default_tempo * factor
-        if not 1 <= header <= self.MAX_TEMPO:
-            errors.append(f"the starting tempo would be {header:.1f} BPM")
+        tempos = [self.tempo_to_bpm(value) for value in range(1, 241)]
+        if not min(tempos) * 0.99 <= header <= max(tempos) * 1.01:
+            errors.append(f"the starting tempo would be {header:.1f} BPM (this tempo mode plays "
+                          f"{min(tempos):.1f}-{max(tempos):.1f})")
         if errors:
-            raise ValueError(f"Cannot scale the tempo by {factor:g}: " + "; ".join(errors[:5]) + ".")
+            more = f"; and {len(errors) - 5} more" if len(errors) > 5 else ""
+            raise ValueError(f"Cannot scale the tempo by {factor:g}: " + "; ".join(errors[:5]) + more + ".")
         for pat in {id(pat): pat for pat, _, _, _ in edits}.values():
             pat._build_grid_for_edit()
         for pat, ch, row, effect in edits:
@@ -541,10 +583,27 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
                          f"as fast, not {factor:g}; MED tempo values are steps")
         return notes
 
+    def _command_tempo(self, pat: Pattern, column: dict, row: int, effect: str) -> int | None:
+        """The tempo (whole BPM) a ``0F01``-``0FF0`` cell of a track (``column``: its cells by row)
+        plays at, or None. A tempo past 255 BPM needs the next row of its track for its low byte: on a
+        block's last row, or when that cell's command takes its place (see ``_keeps_tempo_byte``), it
+        plays at 255 BPM."""
+        effect = effect.upper()
+        if len(effect) != 4 or effect[:2] != '0F' or not _is_hex(effect) or not 0 < int(effect[2:], 16) <= 0xF0:
+            return None
+        bpm = _command_bpm(int(effect[2:], 16), self.flags, self.flags2)
+        if bpm > 255:
+            after = column.get(row + 1)
+            nxt = _effect_bytes(after.effect) if after is not None and len(after.effect) == 4 \
+                and _is_hex(after.effect) else (0, 0)
+            if row + 1 >= pat.n_rows or not _keeps_tempo_byte(*nxt, bool(self.flags & FLAG_VOLHEX)):
+                bpm = 255
+        return min(bpm, self.MAX_TEMPO)
+
     def get_bpm(self, note_or_effect) -> float | None:
         """The tempo a ``0F01``-``0FF0`` effect plays at in this song (whole BPM), or None."""
         effect = Song._effect_text(note_or_effect).strip().upper()
-        if len(effect) == 4 and effect[:2] == '0F' and 0 < int(effect[2:], 16) <= 0xF0:
+        if len(effect) == 4 and effect[:2] == '0F' and _is_hex(effect) and 0 < int(effect[2:], 16) <= 0xF0:
             return _command_bpm(int(effect[2:], 16), self.flags, self.flags2)
         return None
 
@@ -552,17 +611,17 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
     def get_ticks_per_row(note_or_effect) -> int | None:
         """The speed a ``0901``-``0920`` effect sets, or None."""
         effect = Song._effect_text(note_or_effect).strip().upper()
-        if len(effect) == 4 and effect[:2] == '09' and 0 < int(effect[2:], 16) <= 0x20:
+        if len(effect) == 4 and effect[:2] == '09' and _is_hex(effect) and 0 < int(effect[2:], 16) <= 0x20:
             return int(effect[2:], 16)
         return None
 
     def _global_effect_kind(self, effect) -> str:
         effect = self._effect_text(effect).strip().upper()
-        if len(effect) != 4:
+        if len(effect) != 4 or not _is_hex(effect):
             return ''
         if effect[:2] == '0F':
             param = int(effect[2:], 16)
-            return '0F:break' if param == 0 else ('0F:tempo' if param <= 0xF0 else '')
+            return '1D' if param == 0 else ('0F:tempo' if param <= 0xF0 else '')   # 0F00 breaks, as 1D00
         return effect[:2] if effect[:2] in self.GLOBAL_EFFECTS else ''
 
     # Cells -------------------------------------------------------------------------
@@ -636,6 +695,24 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
                 pat._med_tracks = max(1, tracks - 1)    # (a block stores one track at least)
         self._n_channels -= 1
         self._channel_removed(channel)
+        self._on_mutation()
+
+    def clear_channel_notes(self, channel: int) -> None:
+        """See :meth:`Song.clear_channel_notes`. A cell's command that takes the low byte's place of a
+        tempo past 255 BPM on the row above stays too (see :meth:`_played_rows`): without it, that tempo
+        would play whole."""
+        self._check_channel(channel)
+        volhex = bool(self.flags & FLAG_VOLHEX)
+        for pat in self.patterns:
+            column, kept = pat.data[channel], cast(list[Note], [])
+            for row, note in enumerate(column):
+                effect = self._preserved_effect(note.effect)
+                if not effect and row and len(note.effect) == 4 and _is_hex(note.effect) and \
+                        (self.get_bpm(column[row - 1].effect) or 0) > 255 and \
+                        not _keeps_tempo_byte(*_effect_bytes(note.effect), volhex):
+                    effect = note.effect
+                kept.append(MEDNote(effect=effect))
+            pat.data[channel] = kept
         self._on_mutation()
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
@@ -874,7 +951,6 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         else:
             for ch in range(min(n_ch, len(pat.data))):
                 columns[ch] = {row: note for row, note in enumerate(pat.data[ch]) if note.effect}
-        volhex = bool(self.flags & FLAG_VOLHEX)
         out: list[list[tuple[int, str, Any]]] = [[] for _ in range(n_rows)]
         delays: dict[int, int] = {}
         for ch in sorted(columns):
@@ -889,14 +965,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
                 elif command == 0x0F and param == 0:
                     out[row].append((ch, 'C', 0))
                 elif command == 0x0F and param <= 0xF0:
-                    bpm = _command_bpm(param, self.flags, self.flags2)
-                    if bpm > 255:
-                        after = column.get(row + 1)
-                        nxt = _effect_bytes(after.effect) if after is not None and len(after.effect) == 4 \
-                            else (0, 0)
-                        if row + 1 >= n_rows or not _keeps_tempo_byte(*nxt, volhex):
-                            bpm = 255
-                    out[row].append((ch, 'T', min(bpm, self.MAX_TEMPO)))
+                    out[row].append((ch, 'T', self._command_tempo(pat, column, row, effect)))
                 elif command == 0x0B:
                     out[row].append((ch, 'B', param))
                 elif command == 0x1D:
@@ -1057,7 +1126,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         version = self.version
         width, head = (3, 2) if version == 0 else (4, 8)
         self._block_ptrs = self._read_pointers(('blockarr',), array_at, n_blocks)
-        self._unplayable: list[int] = []
+        self._unplayable = []
         stored: dict[int, Pattern] = {}
         high_notes = 0
         for idx, at in enumerate(self._block_ptrs):
@@ -1471,8 +1540,9 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
                     loaded = self._regions.get(key)
                     if loaded is not None and loaded[1] < len(entries) and not any(entries[loaded[1]:]):
                         entries = entries[:loaded[1]]     # cut short by the end of the file: kept so in place
-                    add(key, len(cut), lambda place, inplace, entries=entries, cut=cut: entries if inplace else cut,
-                        len(entries))
+                    def entry_bytes(place: dict, inplace: bool, entries: bytes = entries, cut: bytes = cut) -> bytes:
+                        return entries if inplace else cut
+                    add(key, len(cut), entry_bytes, len(entries))
             if names:
                 add(('songname',), len(names), fixed(names))
             if anno:

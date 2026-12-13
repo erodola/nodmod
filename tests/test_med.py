@@ -11,7 +11,7 @@ import pytest
 
 from nodmod import MEDNote, MEDSample, MEDSong, detect_format, detect_format_from_bytes, load_song, \
     load_song_from_bytes, probe_bytes, probe_file
-from nodmod.effects import decode_effect
+from nodmod.effects import decode_effect, format_named_effect
 from nodmod.medsong import med_header_problem, tempo_to_bpm
 
 
@@ -386,11 +386,13 @@ def test_limits_are_checked_when_edited() -> None:
 
 def test_decode_effect_names_med_commands() -> None:
     names = {e: (decode_effect(e, 'med').name, decode_effect(e, 'med').value)
-             for e in ('0906', '0F00', '0F7D', '0FF1', '0B02', '1D10', '1603', '1E02', '0C40', '1F30', '1F03')}
+             for e in ('0906', '0F00', '0F7D', '0FF1', '0B02', '1D10', '1603', '1E02', '0C40', '1F30', '1F03',
+                       '1F23', '0C4A', '0C99')}
     assert names == {'0906': ('speed', 6), '0F00': ('next_pattern', 0), '0F7D': ('tempo', 125),
                      '0FF1': ('play_twice', None), '0B02': ('position_jump', 2), '1D10': ('pattern_break', 16),
-                     '1603': ('pattern_loop', 3), '1E02': ('pattern_delay', 2), '0C40': ('volume', 64),
-                     '1F30': ('note_delay', 3), '1F03': ('retrigger', 3)}
+                     '1603': ('pattern_loop', 3), '1E02': ('pattern_delay', 2), '0C40': ('volume', 40),
+                     '1F30': ('note_delay', 3), '1F03': ('retrigger', 3), '1F23': ('note_delay_and_retrigger', 0x23),
+                     '0C4A': ('volume', 50), '0C99': (None, None)}
 
 
 def test_tempo_modes() -> None:
@@ -844,3 +846,91 @@ def test_data_pending_from_another_decoder_is_not_the_loaded_data() -> None:
     smp = song.samples[0]
     smp._pending = (lambda body: (array.array('b', bytes(len(body))),), (smp._med_body,), len(PCM))
     assert _reload(song).samples[0].waveform.tobytes() == bytes(len(PCM))
+
+
+# v1.2.3 audit: volumes, breaks, tempo scaling, tempos past 255 BPM, effect names (#268) ------------------
+
+def test_scale_volume_on_a_channel_scales_stored_instruments() -> None:
+    song = _load(_mmd(1, [(4, 4, {(0, 0): (13, 1, 0, 0), (1, 1): (13, 2, 0, 0)})], [0], [_synth(2), _sample(PCM)],
+                      entries=[(0, 1, 40, 0), (0, 1, 40, 0)]))
+    song.scale_volume(0.5, channel=0)
+    assert [smp.volume for smp in song.samples[:2]] == [20, 40]
+
+
+def test_scale_volume_slides() -> None:
+    song = _load(_mmd(1, [(4, 4, {(0, 0): (0, 0, 0x05, 0x40), (1, 0): (0, 0, 0x06, 0x08),
+                                  (2, 0): (0, 0, 0x1A, 0x20), (3, 0): (0, 0, 0x1B, 0x04)})], [0], [_sample(PCM)]))
+    song.scale_volume(1.0, channel=0)
+    assert [_at(song, 0, 0, row).effect for row in range(4)] == ['0540', '0608', '1A20', '1B04']
+    song.scale_volume(0.5, channel=0)
+    assert [_at(song, 0, 0, row).effect for row in range(4)] == ['0520', '0604', '1A08', '1B02']
+
+
+def test_a_pattern_break_replaces_0f00() -> None:
+    song = _load(_mmd(1, [(4, 4, {(0, 0): (0, 0, 0x0F, 0x00)})], [0], [_sample(PCM)]))
+    song.set_pattern_break(0, 0, 0, 5)
+    assert _at(song, 0, 0, 0).effect == '1D05'
+
+
+def test_scale_tempo_by_one_changes_nothing() -> None:
+    song = _load(_mmd(1, [(4, 4, {(0, 0): (0, 0, 0x0F, 0x01), (1, 1): (0, 0, 0x0F, 0x02)})], [0], [_sample(PCM)],
+                      tempo=200, flags2=0x3F))                      # 1600 BPM
+    before = song.to_bytes()
+    assert song.scale_tempo(1.0) == [] and song.to_bytes() == before
+
+
+def test_scale_tempo_keeps_to_the_tempo_mode() -> None:
+    song = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)], tempo=3, flags=0x40))    # 8-channel mode: 99-179 BPM
+    with pytest.raises(ValueError, match='starting tempo'):
+        song.scale_tempo(2)
+    cells = {(row, 0): (0, 0, 0x0F, 0xF0) for row in range(0, 14, 2)}
+    song = _load(_mmd(1, [(4, 14, cells)], [0], [_sample(PCM)], flags2=0x20))     # BPM mode, 1 row per beat
+    with pytest.raises(ValueError, match='and 2 more'):
+        song.scale_tempo(3)
+
+
+def test_scale_tempo_reads_tempos_as_they_play() -> None:
+    song = _load(_mmd(1, [(4, 8, {(0, 0): (0, 0, 0x0F, 0x40)})], [0], [_sample(PCM)]))
+    song.patterns[0].data[0][0].effect = '0f40'                       # a direct edit, in lower case
+    song.scale_tempo(2)
+    assert song.get_bpm(_at(song, 0, 0, 0)) == pytest.approx(485, abs=4)
+    # 0FF0 (909 BPM) followed by 0A12 plays at 255 BPM: scaled from there
+    song = _load(_mmd(1, [(4, 8, {(0, 0): (0, 0, 0x0F, 0xF0), (1, 0): (0, 0, 0x0A, 0x12)})], [0], [_sample(PCM)]))
+    song.scale_tempo(0.5)
+    assert song.get_bpm(_at(song, 0, 0, 0)) == pytest.approx(127.5, abs=3)
+
+
+def test_a_slide_repeat_takes_the_low_byte_of_a_fast_tempo() -> None:
+    row = 6 * 2.5 / 132
+    expected = 4 * row + 60 * 6 * 2.5 / 255                           # openmpt123: 3.979 s
+    assert _timed([(0, 1, 4, '0FF0'), (0, 1, 5, '0A00')], flags2=0x2F) == pytest.approx(expected)
+    song = _load(_mmd(1, [(4, 64, {(4, 1): (0, 0, 0x0F, 0xF0), (5, 1): (13, 1, 0x0A, 0x00)})], [0],
+                      [_sample(PCM)], flags2=0x2F))
+    before = song.get_song_duration()
+    song.clear_channel_notes(1)
+    assert _at(song, 0, 1, 5).period == '' and song.get_song_duration() == pytest.approx(before)
+    song = _load(_mmd(1, [(4, 64, {(4, 1): (0, 0, 0x0F, 0xF0), (5, 1): (13, 1, 0x0A, 0x00)})], [0],
+                      [_sample(PCM)], flags2=0x2F))
+    song.set_channel_enabled(1, False)
+    assert song.get_song_duration() == pytest.approx(before)
+
+
+def test_med_effect_names_and_volumes() -> None:
+    assert decode_effect('0C64', 'mmd0').value == 64 and decode_effect('0906', '.MMD1').name == 'speed'
+    assert format_named_effect('med', 'volume', 64) == '0C64'
+    assert format_named_effect('med', 'note_delay_and_retrigger', 0x23) == '1F23'
+    song = _load(_mmd(1, [(4, 4, {(0, 0): (0, 0, 0x0C, 0x40)})], [0], [_sample(PCM)], flags=0x10))  # hex volumes
+    info = song.decode_effect('0C40')
+    assert (info.name, info.value) == ('hex_volume', 0x40)
+    assert [(v.name, v.value) for v in song.iter_effects() if v.command == '0C'] == [('hex_volume', 0x40)]
+    song.set_volume(0, 0, 1, 48)
+    assert _at(song, 0, 0, 1).effect == '0C30'
+    song.flags = 0
+    song.set_volume(0, 0, 1, 48)
+    assert _at(song, 0, 0, 1).effect == '0C48'
+
+
+def test_malformed_effects_are_not_global() -> None:
+    song = MEDSong()
+    assert song._global_effect_kind('0FZZ') == '' and song._global_effect_kind('09ZZ') == ''
+    assert song.get_bpm('0FZZ') is None and song.get_ticks_per_row('09ZZ') is None

@@ -430,7 +430,7 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
         exclusive = {key for key, chans in channels_of.items() if chans == {channel}}
     for key in sorted(targets if targets is not None and vol.SAMPLE_DEFAULTS else exclusive):
         smp = vol.sample_of(key)
-        if targets is None and not len(smp.waveform):
+        if targets is None and not len(smp.waveform) and not getattr(smp, 'is_opaque', False):
             continue          # a channel's notes naming an empty slot: nothing plays, and some formats do not store it
         exact = smp.volume * factor
         if exact > vol.DEFAULT_MAX + 0.5:
