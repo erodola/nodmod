@@ -18,7 +18,7 @@ import nodmod  # noqa: E402
 
 project = 'nodmod'
 author = 'Emanuele Rodolà'
-copyright = '2025, Emanuele Rodolà'
+copyright = '2025-2026, Emanuele Rodolà'
 release = nodmod.__version__
 version = release
 
