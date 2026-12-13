@@ -654,7 +654,6 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     MAX_CHANNELS = 64
     MAX_PATTERNS = 256
     _MAX_PATTERNS = MAX_PATTERNS
-    _MAX_ORDERS = _MAX_ORDERS
     _MAX_SPEED = 32
     _MIN_TEMPO_COMMAND = 1
     MAX_TEMPO = 1000
@@ -681,7 +680,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._order_count: int | None = None
         self._loaded_version: int | None = None
         self._pseq_raw: dict[int, bytes] = {}             # MMD2/MMD3: the play sequences, as stored
-        self._pcmd_raw: dict[int, tuple[list, bytes]] = {}  # and their command tables
+        self._pcmd_raw: dict[int, tuple[list, bytes]] = {}  # and their command tables (with their end mark)
         self._pseq_ptrs: list[int] = []
         self._n_slots = 0                 # the song's instrument count, as stored
         self._ext_size = _NEW_EXT_SIZE
@@ -957,6 +956,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return effect[:2] if effect[:2] in self.GLOBAL_EFFECTS else ''
 
     # Cells -------------------------------------------------------------------------
+
+    @property
+    def _MAX_ORDERS(self) -> int:
+        """Orders a play sequence holds: 256 in MMD0 and MMD1, 65535 in MMD2 and MMD3."""
+        return _MAX_ORDERS if self.version < 2 else 0xFFFF
 
     @property
     def _EFFECT_COLUMNS(self) -> tuple[str, ...]:
@@ -1589,7 +1593,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def _section_orders(self) -> tuple[list[int], list[int | None], list[tuple[int, int]]]:
         """MMD2/MMD3: ``(orders, positions in pattern_seq, play sequence jumps (at, target))`` the sections
-        play (see :meth:`_timing_setup`). The selected play sequence's first section gives the positions."""
+        play (see :meth:`_timing_setup`). The selected play sequence's first section gives the positions.
+        The song plays at most 65535 entries (sections past them are not played)."""
         orders: list[int] = []
         positions: list[int | None] = []
         jumps: list[tuple[int, int]] = []
@@ -1598,12 +1603,15 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             if not 0 <= section < len(self.sequences):
                 continue
             seq = self.sequences[section]
+            if len(orders) >= _SECTIONS_MAX:
+                break
             if orders:
                 orders.append(ORDER_SKIP)
                 positions.append(None)
             start = len(orders)
-            orders.extend(seq.pattern_seq)
-            positions.extend(range(len(seq.pattern_seq)) if section == selected else [None] * len(seq.pattern_seq))
+            entries = seq.pattern_seq[:_SECTIONS_MAX - start]
+            orders.extend(entries)
+            positions.extend(range(len(entries)) if section == selected else [None] * len(entries))
             selected = -1 if section == selected else selected
             for offset, command, extra in seq.commands:
                 at = start + offset
@@ -1713,8 +1721,6 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             commands_at = struct.unpack_from('>I', raw, 32)[0]
             if commands_at and self._pointer_ok(commands_at, 4):
                 seq.commands = self._load_sequence_commands(k, commands_at)
-                self._pcmd_raw[k] = (list(seq.commands), self._image[commands_at:commands_at
-                                                                      + self._regions[('pcmd', k)][1]])
         if not sequences:
             sequences.append(MEDSequence())
         self.__dict__['sequences'] = sequences
@@ -1732,14 +1738,18 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         """A play sequence's command table, up to its end mark (position 0xFFFF)."""
         data, pos = self._image, at
         commands: list[tuple[int, int, bytes]] = []
+        ended = False
         while pos + 4 <= len(data) and len(commands) < 0x10000:
             offset, command, size = struct.unpack_from('>HBB', data, pos)
             pos += 4
             if offset == 0xFFFF:
+                ended = True
                 break
             commands.append((offset, command, bytes(data[pos:pos + size])))
             pos += size
-        self._region(('pcmd', k), at, pos - at)
+        raw = self._region(('pcmd', k), at, pos - at)
+        # A table the end of the file (or the count) cuts short is stored anew whole, with its end mark.
+        self._pcmd_raw[k] = (list(commands), raw if ended else _command_table(commands))
         return commands
 
     def _region(self, key: tuple, at: int, length: int) -> bytes:
@@ -2420,8 +2430,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             if loaded is not None and loaded[0] == seq.commands:
                 table = loaded[1]
             elif seq.commands:
-                table = b''.join(struct.pack('>HBB', offset, command, len(extra)) + bytes(extra)
-                                 for offset, command, extra in seq.commands) + b'\xff\xff\x00\x00'
+                table = _command_table(seq.commands)
             else:
                 table = b''
 
@@ -2436,7 +2445,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                          build(place, inplace)[:kept] if inplace and kept is not None
                                          else build(place, inplace)), kept)
             if table:
-                self._add_blob(add, ('pcmd', k), table)
+                region = self._regions.get(('pcmd', k))
+                stored = self._image[region[0]:region[0] + region[1]] if region is not None else b''
+                kept = len(stored) if loaded is not None and table is loaded[1] and stored != table else None
+                add(('pcmd', k), len(table), (lambda place, inplace, table=table, stored=stored, kept=kept:
+                                              stored if inplace and kept is not None else table), kept)
         if self.sections:
             self._add_blob(add, ('sections',), struct.pack(f'>{len(self.sections)}H', *self.sections))
         vols, pans = self._track_settings()
@@ -2910,6 +2923,12 @@ def _decode_pcm(body: bytes, flags: int = 0) -> tuple[array.array, ...]:
             out.append(array.array(channel.typecode, values))
         channels = tuple(out)
     return channels
+
+
+def _command_table(commands: list[tuple[int, int, bytes]]) -> bytes:
+    """A play sequence's command table: ``(position, command, extra bytes)`` each, then the end mark."""
+    return b''.join(struct.pack('>HBB', offset, command, len(extra)) + bytes(extra)
+                    for offset, command, extra in commands) + b'\xff\xff\x00\x00'
 
 
 def _pcm_bytes(data) -> bytes:

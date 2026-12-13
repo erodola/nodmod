@@ -1277,3 +1277,23 @@ def test_a_play_sequence_name_can_fill_its_32_bytes() -> None:
     assert song.sequences[0].name == 'n' * 32 and song.to_bytes() == data
     song.add_pattern(4)
     assert _reload(song).sequences[0].name == 'n' * 32
+
+
+def test_sections_play_at_most_65535_entries() -> None:
+    song = _load(_mmd23(2, [(4, 1, {}, [], None)], [(b'', [0] * 300, [])], [0] * 1000, [_sample(PCM)]))
+    assert len(song._timing_setup().orders) == 0xFFFF          # (as players read it; not 300 499 entries)
+    song.select_sequence(0)
+    song.add_pattern(1)                                       # MMD2 play sequences hold more than 256 entries
+    assert len(song.pattern_seq) == 301
+
+
+def test_a_command_table_without_its_end_mark_is_stored_with_one() -> None:
+    data = bytearray(_mmd23(2, [(4, 4, {}, [], None)], [(b'', [0, 0], [])], [0], [_sample(PCM)]))
+    seq_at = struct.unpack_from('>I', data, struct.unpack_from('>I', data, 52 + 508)[0])[0]
+    struct.pack_into('>I', data, seq_at + 32, len(data))         # commands at the end of the file:
+    cut = bytes(data) + b'\x00\x01\x01\x00' + b'\x00\x05\x00\x03\x07'  # a stop, then one cut short
+    song = _load(cut)
+    assert song.sequences[0].commands == [(1, 1, b''), (5, 0, b'\x07')] and song.to_bytes() == cut
+    song.add_pattern(4)
+    again = _reload(song)
+    assert again.sequences[0].commands == song.sequences[0].commands and _reload(again).to_bytes() == again.to_bytes()
