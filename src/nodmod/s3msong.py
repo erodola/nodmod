@@ -14,7 +14,7 @@ from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import ORDER_END_MARKER, Song, _encode_name, _rebuild_order_list
+from .song import ORDER_END_MARKER, Song, _PlaceholderPatterns, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, is_blank, row_cells
@@ -39,7 +39,7 @@ def _flip_sign(raw: bytes, is_16bit: bool) -> bytes:
 
 _UNPARSED: Any = object()  # cache-miss marker (it stands in for a cached value)
 
-class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
+class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPatterns):
     """Scream Tracker cells, effects and samples: what S3M, STM, STX, 669, PTM and FAR share (internal).
 
     Not a format: S3MSong adds S3M's channel table, header and file layout; STMSong,
@@ -107,36 +107,15 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         loader adds blank placeholder patterns so they can be edited. Players
         skip those orders, so a placeholder counts as unstored (skipped by
         playback, not saved) until something is written into it (it stays a
-        pattern of the song's own once cleared again: see _on_mutation), or until a
-        pattern is stored after it: the file then has to store it too, and
-        players play it as an empty 64-row pattern.
+        pattern of the song's own once cleared again: see _PlaceholderPatterns),
+        or until a pattern is stored after it: the file then has to store it
+        too, and players play it as an empty 64-row pattern.
         """
         count = len(self.patterns)
         while count and getattr(self.patterns[count - 1], '_unstored', False) and \
                 is_blank(self.patterns[count - 1]):
             count -= 1
         return count
-
-    # (the pattern list, its length, its placeholders still blank): collected again when the list changes.
-    _placeholder_scan: tuple | None = None
-
-    def _on_mutation(self) -> None:
-        # A placeholder (see _stored_pattern_count) written into is a pattern of the song's own from then
-        # on: saved and played even once cleared again.
-        patterns = getattr(self, 'patterns', None)
-        if patterns is not None:
-            scan = self._placeholder_scan
-            if scan is None or scan[0] is not patterns or scan[1] != len(patterns):
-                blank = [pat for pat in patterns if getattr(pat, '_unstored', False)]
-            else:
-                blank = scan[2]
-            if blank:
-                for pat in blank:
-                    if not is_blank(pat):
-                        pat._unstored = False
-                blank = [pat for pat in blank if pat._unstored]
-            self._placeholder_scan = (patterns, len(patterns), blank)
-        super()._on_mutation()
 
     def get_used_samples(
         self,

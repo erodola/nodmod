@@ -43,7 +43,7 @@ from ._effect_helpers import _effect_helper
 from .effects import decode_effect
 from .playback import TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
-from .song import Song, _InvalidNote, _cut_sample_text, _encode_latin1
+from .song import Song, _InvalidNote, _PlaceholderPatterns, _cut_sample_text, _encode_latin1
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['STPNote', 'STPSample', 'STPSong']
@@ -194,7 +194,7 @@ class _STPVolumes(_scaling._Volumes):
         return [lambda: setattr(note, 'effect', new)] if new != info.raw else [lambda: None]
 
 
-class STPSong(_ProTrackerSong):
+class STPSong(_PlaceholderPatterns, _ProTrackerSong):
     """A Soundtracker Pro II module (``.stp``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'STP'   # in error messages

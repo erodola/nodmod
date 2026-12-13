@@ -2151,3 +2151,42 @@ class Song(_EffectHelpersMixin, ABC):
         """Return ``effect`` if it is a global effect (see ``GLOBAL_EFFECTS``), else ``''``."""
         effect = self._effect_text(effect)
         return effect if self._global_effect_kind(effect) else ''
+
+
+class _PlaceholderPatterns(Song):
+    """A song whose loader can add placeholder patterns (S3M family, DIGI, OKT, IMF, STP).
+
+    A placeholder stands for a pattern the file lacks (an order naming a pattern
+    past those stored): blank and flagged ``_unstored``, it is skipped by playback
+    and not saved. Written into, it is a pattern of the song's own from then on:
+    saved and played even once cleared again. The placeholders are collected from
+    the pattern flags when the pattern list changes, so edits of songs without
+    placeholders scan nothing.
+    """
+
+    # (the pattern list, its length, its placeholders still blank): collected again when the list changes.
+    _placeholder_scan: tuple | None = None
+
+    @staticmethod
+    def _is_placeholder(pat: 'Pattern') -> bool:
+        return getattr(pat, '_unstored', False)
+
+    def _own_pattern(self, pat: 'Pattern') -> None:
+        """Make a placeholder a pattern of the song's own."""
+        setattr(pat, '_unstored', False)
+
+    def _on_mutation(self) -> None:
+        patterns = getattr(self, 'patterns', None)
+        if patterns is not None:
+            scan = self._placeholder_scan
+            if scan is None or scan[0] is not patterns or scan[1] != len(patterns):
+                blank = [pat for pat in patterns if self._is_placeholder(pat)]
+            else:
+                blank = scan[2]
+            if blank:
+                for pat in blank:
+                    if not _playback.is_blank(pat):
+                        self._own_pattern(pat)
+                blank = [pat for pat in blank if self._is_placeholder(pat)]
+            self._placeholder_scan = (patterns, len(patterns), blank)
+        super()._on_mutation()
