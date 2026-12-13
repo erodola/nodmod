@@ -69,7 +69,12 @@ numbered within their instrument (``get_sample(instrument, sample)``).
   trackers show it in code page 437, so ``save`` warns when it writes characters
   outside ASCII.
 
-An unchanged file saves back byte for byte.
+An unchanged file saves back byte for byte. A Velvet Studio file that ends
+before patterns its orders name plays without them (players skip orders naming
+a pattern the file does not store); they load as empty patterns, played once
+written into. While they stay empty, saving leaves them out of the file, or,
+when a stored pattern comes after them, stores them empty and writes the
+orders naming them as patterns past those stored, so they stay unplayed.
 """
 
 from __future__ import annotations
@@ -2211,8 +2216,9 @@ class AMSSong(InstrumentMemoryMixin, Song):
         for p_idx in range(n_patterns):
             if r.left() < 4:
                 if not missing:
-                    self.load_warnings.append(f"The file ends before pattern {p_idx}; the missing patterns are "
-                                              "not played (they are saved as empty ones).")
+                    self.load_warnings.append(f"The file ends before pattern {p_idx}; the orders naming the "
+                                              "missing patterns are skipped, and saving keeps them skipped while "
+                                              "those patterns stay empty.")
                 missing.append(self._new_pattern(64))
                 self.patterns.append(missing[-1])
                 self.pattern_names.append('')
@@ -2866,18 +2872,32 @@ class AMSSong(InstrumentMemoryMixin, Song):
                           stacklevel=_user_stacklevel())
         return data + self._stored.get('trailer', b'')
 
-    def _patterns_out(self, v1: bool, rows: list | None = None) -> bytes:
-        """The patterns as stored; ``rows``: each one's ``_pattern_rows`` if already made."""
+    def _saved_patterns(self) -> tuple[list[Pattern], list[int]]:
+        """The patterns a file stores, and its orders. Patterns standing for those the loaded file lacks (still
+        empty, so not played) are left out when no stored pattern comes after them: the orders naming them then
+        name patterns past those stored, which players skip, as in the file loaded. One before a stored pattern
+        is stored (empty), and the orders naming it name a pattern past those stored instead."""
+        missing = self._missing_patterns
+        if not missing:
+            return self.patterns, self.pattern_seq
+        count = len(self.patterns)
+        while count > 1 and count - 1 in missing:
+            count -= 1                        # the file stores one pattern at least
+        past = {idx: len(self.patterns) + rank for rank, idx in enumerate(sorted(i for i in missing if i < count))}
+        return self.patterns[:count], [past.get(order, order) for order in self.pattern_seq]
+
+    def _patterns_out(self, v1: bool, patterns: list[Pattern], rows: list | None = None) -> bytes:
+        """``patterns`` as stored; ``rows``: each one's ``_pattern_rows`` if already made."""
         out = bytearray()
         if rows is None:
-            rows = [self._pattern_rows(pat) for pat in self.patterns]
+            rows = [self._pattern_rows(pat) for pat in patterns]
         if v1:
             for data, _, _ in rows:
                 out += struct.pack('<I', len(data)) + data
             return bytes(out)
         n_channels = self.n_channels
         headers = []
-        for pat, (data, used, most) in zip(self.patterns, rows):
+        for pat, (data, used, most) in zip(patterns, rows):
             stored = self._valid_stored(pat)
             if stored is not None:
                 channels, commands = stored.header & 0x1F, stored.header >> 5
@@ -2890,7 +2910,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         if max(header & 0x1F for header in headers) + 1 < n_channels:
             headers[0] = (headers[0] & 0xE0) | (n_channels - 1)
         names = self.pattern_names
-        for idx, (pat, (data, _, _)) in enumerate(zip(self.patterns, rows)):
+        for idx, (pat, (data, _, _)) in enumerate(zip(patterns, rows)):
             stored = self._valid_stored(pat)
             name = names[idx] if idx < len(names) else ''
             raw_name = self._put_text(stored.name if stored is not None and stored.name else None, name,
@@ -2904,7 +2924,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
         out = bytearray(_V2_MAGIC)
         out += self._put_text(stored.get('name'), self.songname, 'Song name')
         low = self.version & 0xFF
-        out += bytes([low, 2, len(self.instruments)]) + struct.pack('<HH', len(self.patterns), len(self.pattern_seq))
+        patterns, orders = self._saved_patterns()
+        out += bytes([low, 2, len(self.instruments)]) + struct.pack('<HH', len(patterns), len(orders))
         tempo_raw, tempo_model = stored.get('tempo', (None, None))
         speed_raw, speed_model = stored.get('speed', (None, None))
         speed = speed_raw if speed_model == self.initial_speed and speed_raw is not None else self.initial_speed
@@ -2929,8 +2950,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
         for ch in range(32):          # all 32 names: set_n_channels clears those of the channels it drops
             out += self._put_text(channel_raw[ch], self.channel_names[ch], 'Channel name')
         out += self._encode_message(2)
-        out += struct.pack(f'<{len(self.pattern_seq)}H', *self.pattern_seq)
-        out += self._patterns_out(False)
+        out += struct.pack(f'<{len(orders)}H', *orders)
+        out += self._patterns_out(False, patterns)
         for idx, inst in enumerate(self.instruments):
             if shadows[idx]:
                 continue
@@ -2941,16 +2962,17 @@ class AMSSong(InstrumentMemoryMixin, Song):
     def _build_v1(self) -> bytes:
         stored = self._stored
         config, midi, extra = stored.get('v1_head', (None, 0, b''))
-        rows = [self._pattern_rows(pat) for pat in self.patterns]
+        patterns, orders = self._saved_patterns()
+        rows = [self._pattern_rows(pat) for pat in patterns]
         # The most commands a cell has: kept as stored unless rewritten patterns have more.
-        most = max((m for pat, (data, _, m) in zip(self.patterns, rows)
+        most = max((m for pat, (data, _, m) in zip(patterns, rows)
                     if (kept := self._valid_stored(pat)) is None or data != kept.data), default=0)
         commands = max(config >> 5, min(7, most)) if config is not None else min(7, max(1, most))
         config = commands << 5 | (self.n_channels - 1)
         samples = [inst.samples[0] if inst.samples else None for inst in self.instruments]
         out = bytearray(_V1_MAGIC)
         out += bytes([self.version & 0xFF, 1, config, len(samples)])
-        out += struct.pack('<HHBH', len(self.patterns), len(self.pattern_seq), midi, len(extra)) + extra
+        out += struct.pack('<HHBH', len(patterns), len(orders), midi, len(extra)) + extra
         plan = []
         for smp in samples:
             if smp is None:
@@ -2973,7 +2995,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             old = channel_raw[ch] if ch < len(channel_raw) else None
             out += self._put_text(old, self.channel_names[ch], 'Channel name')
         pattern_raw = stored.get('pattern_names') or []
-        for idx in range(len(self.patterns)):
+        for idx in range(len(patterns)):
             old = pattern_raw[idx] if idx < len(pattern_raw) else None
             name = self.pattern_names[idx] if idx < len(self.pattern_names) else ''
             out += self._put_text(old, name, 'Pattern name')
@@ -2982,8 +3004,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"The song message takes {len(message)} bytes; Extreme's Tracker files hold at most "
                              "65535.")
         out += struct.pack('<H', len(message)) + message
-        out += struct.pack(f'<{len(self.pattern_seq)}H', *self.pattern_seq)
-        out += self._patterns_out(True, rows)
+        out += struct.pack(f'<{len(orders)}H', *orders)
+        out += self._patterns_out(True, patterns, rows)
         for data, _, _, _ in plan:
             out += data
         return bytes(out)
