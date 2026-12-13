@@ -18,7 +18,7 @@ import sys
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 from difflib import SequenceMatcher
 
 from .effects import EffectInfo, _unnamed_effect_command, decode_effect
@@ -97,6 +97,8 @@ def _rebuild_order_list(raw: list[int], seq: list[int], skip: int = ORDER_SKIP_M
 # Samples up to this many frames keep their stored length even when the file ends early.
 _MAX_TRUNCATED_SAMPLE_FRAMES = 0x40000
 
+_HEX_DIGITS = frozenset('0123456789ABCDEF')
+
 
 def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int) -> int:
     """How many of a sample's ``frames`` are loaded when ``bytes_left`` bytes of the file follow its start.
@@ -163,6 +165,7 @@ class Song(_EffectHelpersMixin, ABC):
     """
 
     PERIOD_SEQ = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-']
+    _PITCH_NAMES = frozenset(PERIOD_SEQ)   # to test whether a text is one
     # Effects that act on the whole song rather than on their channel: song
     # timing and order (speed, tempo, jumps, breaks, pattern loops, row delays)
     # and global settings (global volume, the Amiga filter). They survive note
@@ -344,31 +347,8 @@ class Song(_EffectHelpersMixin, ABC):
         channel: int,
         note,
     ) -> CellView:
-        """Build one immutable cell snapshot from a concrete note object."""
-        vol_cmd = getattr(note, 'vol_cmd', None)
-        if vol_cmd == '':
-            vol_cmd = None
-        vol_val = getattr(note, 'vol_val', None)
-        if not isinstance(vol_val, int) or vol_val < 0:
-            vol_val = None
-        volume = getattr(note, 'volume', None)
-        if not isinstance(volume, int) or volume < 0:
-            volume = None
-        return CellView(
-            sequence_idx=sequence_idx,
-            pattern_idx=pattern_idx,
-            row=row,
-            channel=channel,
-            instrument_idx=getattr(note, 'instrument_idx', 0),
-            period=getattr(note, 'period', ''),
-            effect=getattr(note, 'effect', ''),
-            vol_cmd=vol_cmd,
-            vol_val=vol_val,
-            volume=volume,
-            effect2=getattr(note, 'effect2', None),
-            effect3=getattr(note, 'effect3', None),
-            effect4=getattr(note, 'effect4', None),
-        )
+        """Build one immutable cell snapshot from a concrete note object (its class knows its fields)."""
+        return note._cell_view(sequence_idx, pattern_idx, row, channel)
 
     def iter_cells(self, *, sequence_only: bool = True) -> Iterator[CellView]:
         """Yield immutable cell snapshots in deterministic sequence,row,channel order.
@@ -379,19 +359,11 @@ class Song(_EffectHelpersMixin, ABC):
         - Subclasses may override this method to expose format-specific
           interpreted views (for example MOD effective sample-memory semantics).
         """
+        make_view = self._make_cell_view
         for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only):
-            pat = self.patterns[pattern_idx]
-            data = pat.data
-            for row in range(pat.n_rows):
-                for channel in range(pat.n_channels):
-                    note = data[channel][row]
-                    yield self._make_cell_view(
-                        sequence_idx=sequence_idx,
-                        pattern_idx=pattern_idx,
-                        row=row,
-                        channel=channel,
-                        note=note,
-                    )
+            for row, channel, note in self.patterns[pattern_idx]._cells_by_row():
+                yield make_view(sequence_idx=sequence_idx, pattern_idx=pattern_idx, row=row, channel=channel,
+                                note=note)
 
     def iter_rows(self, *, sequence_only: bool = True, reachable_only: bool = False) -> Iterator[RowView]:
         """Yield immutable row snapshots in deterministic sequence,row order.
@@ -473,47 +445,51 @@ class Song(_EffectHelpersMixin, ABC):
         several effect columns (ULT, IMF, DBM, MDL; AMS has four), a cell gives one
         snapshot per column, with ``column`` naming it (``'effect2'``...).
         """
+        # Read from the cells directly: effects do not depend on instrument memory. Without
+        # include_empty, the cells a pattern does not store (empty ones) are skipped.
         columns = self._EFFECT_COLUMNS
-        for cell in self.iter_cells(sequence_only=sequence_only):
-            for column in columns:
-                raw = getattr(cell, column) or ''
-                if not include_empty and raw == '':
-                    continue
+        fmt = self._effect_format
+        for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only):
+            for row, channel, note in self.patterns[pattern_idx]._cells_by_row(every_cell=include_empty):
+                for column in columns:
+                    raw = getattr(note, column) or ''
+                    if not include_empty and raw == '':
+                        continue
 
-                command = None
-                arg = None
-                x = None
-                y = None
-                extended_cmd = None
-                name = value = None
-                if decoded and raw != '':
-                    try:
-                        info = decode_effect(raw, self._effect_format)
-                    except (TypeError, ValueError):
-                        info = None
-                    if info is not None:
-                        command = info.command
-                        arg = info.arg
-                        x = info.x
-                        y = info.y
-                        extended_cmd = info.extended_cmd
-                        name, value = info.name, info.value
+                    command = None
+                    arg = None
+                    x = None
+                    y = None
+                    extended_cmd = None
+                    name = value = None
+                    if decoded and raw != '':
+                        try:
+                            info = decode_effect(raw, fmt)
+                        except (TypeError, ValueError):
+                            info = None
+                        if info is not None:
+                            command = info.command
+                            arg = info.arg
+                            x = info.x
+                            y = info.y
+                            extended_cmd = info.extended_cmd
+                            name, value = info.name, info.value
 
-                yield EffectView(
-                    sequence_idx=cast(int, cell.sequence_idx),   # iter_cells() gives every cell one
-                    pattern_idx=cell.pattern_idx,
-                    row=cell.row,
-                    channel=cell.channel,
-                    raw=raw,
-                    command=command,
-                    arg=arg,
-                    x=x,
-                    y=y,
-                    extended_cmd=extended_cmd,
-                    name=name,
-                    value=value,
-                    column=column,
-                )
+                    yield EffectView(
+                        sequence_idx=sequence_idx,
+                        pattern_idx=pattern_idx,
+                        row=row,
+                        channel=channel,
+                        raw=raw,
+                        command=command,
+                        arg=arg,
+                        x=x,
+                        y=y,
+                        extended_cmd=extended_cmd,
+                        name=name,
+                        value=value,
+                        column=column,
+                    )
 
     def decode_effect(self, effect: str) -> EffectInfo:
         """Decode an effect of this song's format: command, nibbles, and its ``name`` and ``value``.
@@ -733,7 +709,7 @@ class Song(_EffectHelpersMixin, ABC):
             raise ValueError(f"Invalid note octave {note}. Expected a single digit octave.") from exc
         if octave < 1 or octave > 8:
             raise ValueError(f"Invalid note octave {note}. Octave must be 1-8 (maps to note index 0-95).")
-        if pitch not in Song.PERIOD_SEQ:
+        if pitch not in Song._PITCH_NAMES:
             raise ValueError(f"Invalid note name {note}. Expected C-, C#, D-, D#, E-, F-, F#, G-, G#, A-, A#, B-.")
         note_idx = Song.PERIOD_SEQ.index(pitch)
         return (octave - 1) * 12 + note_idx
@@ -1016,11 +992,7 @@ class Song(_EffectHelpersMixin, ABC):
                         f"# Pattern {sequence_idx} (unique pattern {pattern_idx}): "
                         f"{pat.n_rows} rows, {pat.n_channels} channels"
                     )
-            for row in range(pat.n_rows):
-                row_text = ""
-                for channel in range(pat.n_channels):
-                    row_text += f"| {pat.data[channel][row]} "
-                lines.append(f"{row_text}|")
+            lines += [''.join(f"| {text} " for text in texts) + '|' for texts in pat._cell_texts()]
             lines.append("")
         return "\n".join(lines)
 
@@ -1516,9 +1488,11 @@ class Song(_EffectHelpersMixin, ABC):
         lowest_text = f"{Song.PERIOD_SEQ[lowest % 12]}{lowest // 12}"
         highest_text = f"{Song.PERIOD_SEQ[highest % 12]}{highest // 12}"
 
-        changes = []  # (pattern, note object, new note text)
+        changes: list[tuple[Any, str]] = []  # (note object, new note text)
+        edited = []   # the patterns with changes
         for pattern_idx in targets:
             pat = self.patterns[pattern_idx]
+            n_changes = len(changes)
             # Notes without a number play the channel's last one; read it at the
             # pattern's first order position (the order the song reaches it in).
             first_pos = self.pattern_seq.index(pattern_idx) if pattern_idx in self.pattern_seq else None
@@ -1528,7 +1502,7 @@ class Song(_EffectHelpersMixin, ABC):
                 if wanted_rows is not None and row not in wanted_rows:
                     continue
                 text = note.period
-                if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ:
+                if len(text) != 3 or text[:2] not in Song._PITCH_NAMES:
                     continue  # empty, off, cut, fade
                 if wanted_instruments is not None:
                     number = note.instrument_idx
@@ -1548,9 +1522,12 @@ class Song(_EffectHelpersMixin, ABC):
                             f"leaves the {self.file_extension.upper()} range {lowest_text} to {top} "
                             f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
                     index = min(max(index, lo), hi)
-                changes.append((pat, note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
-        for pat, note, text in changes:
+                changes.append((note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
+            if len(changes) > n_changes:
+                edited.append(pat)
+        for pat in edited:
             pat._build_grid_for_edit()
+        for note, text in changes:
             note.period = text
         if changes:
             self._on_mutation()
@@ -1916,7 +1893,7 @@ class Song(_EffectHelpersMixin, ABC):
             return text.lower()
         upper = text.upper()
         lo, hi = self._NOTE_OCTAVES
-        if len(upper) == 3 and upper[:2] in Song.PERIOD_SEQ and upper[2].isdigit() and lo <= int(upper[2]) <= hi:
+        if len(upper) == 3 and upper[:2] in Song._PITCH_NAMES and upper[2].isdigit() and lo <= int(upper[2]) <= hi:
             return upper
         specials = ''.join(f", '{special}'" for special in self._NOTE_SPECIALS)
         raise ValueError(f"Invalid {self.file_extension.upper()} note {period!r}: expected a note from C-{lo} to "
@@ -1939,7 +1916,7 @@ class Song(_EffectHelpersMixin, ABC):
         unnamed = command is not None
         text = (text[0] if unnamed else text[0].upper()) + text[1:].upper()
         command_ok = text[0] in self._EFFECT_LETTERS or (unnamed and self._UNNAMED_EFFECTS)
-        if len(text) != 3 or not command_ok or any(c not in '0123456789ABCDEF' for c in text[1:]):
+        if len(text) != 3 or not command_ok or not _HEX_DIGITS.issuperset(text[1:]):
             commands = self._EFFECT_COMMANDS_TEXT or f"{self._EFFECT_LETTERS[0]}-{self._EFFECT_LETTERS[-1]}"
             raise ValueError(f"Invalid {self.file_extension.upper()} effect {effect!r}: expected a command "
                              f"{commands} and two hex digits, e.g. {self._EFFECT_EXAMPLE!r}, or '' for none.")
@@ -2043,7 +2020,7 @@ class Song(_EffectHelpersMixin, ABC):
     def _note_number(note: object) -> int:
         """``octave * 12 + semitone`` of a note from ``C-0`` (0) to ``B-9`` (119)."""
         text = note.strip().upper() if isinstance(note, str) else ''
-        if len(text) != 3 or text[:2] not in Song.PERIOD_SEQ or not text[2].isdigit():
+        if len(text) != 3 or text[:2] not in Song._PITCH_NAMES or not text[2].isdigit():
             raise ValueError(f"Invalid note {note!r} (expected C-0 to B-9, e.g. 'C-4' or 'F#3').")
         return Song.PERIOD_SEQ.index(text[:2]) + 12 * int(text[2])
 

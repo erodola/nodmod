@@ -636,6 +636,10 @@ class MDLNote(Note):
     def __copy__(self):
         return type(self)(self.instrument_idx, self.period, self.effect, self.effect2, self.volume)
 
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect,
+                        volume=self.volume or None, effect2=self.effect2)
+
     def __repr__(self):
         period = self.period or '---'
         inst = f"{self.instrument_idx:02d}" if self.instrument_idx else '--'
@@ -1224,12 +1228,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
                     effect: str | None = None, effect2: str | None = None, volume: int | None = None) -> None:
         """Write an MDL note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, effect2, volume)
-
-    @staticmethod
-    def _make_cell_view(*, sequence_idx: int, pattern_idx: int, row: int, channel: int, note) -> CellView:
-        return CellView(sequence_idx=sequence_idx, pattern_idx=pattern_idx, row=row, channel=channel,
-                        instrument_idx=note.instrument_idx, period=note.period, effect=note.effect,
-                        vol_cmd=None, vol_val=None, volume=note.volume or None, effect2=note.effect2)
 
     @staticmethod
     def _played_command(note_or_effect, kind: str) -> int | None:

@@ -486,6 +486,11 @@ class AMSNote(Note):
         return type(self)(self.instrument_idx, self.period, self.effect, self.effect2, self.volume, self.effect3,
                           self.effect4)
 
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect,
+                        volume=self.volume if self.volume >= 0 else None, effect2=self.effect2,
+                        effect3=self.effect3, effect4=self.effect4)
+
     def __repr__(self):
         period = self.period or '---'
         inst = f"{self.instrument_idx:02d}" if self.instrument_idx else '--'
@@ -1202,13 +1207,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
         """Write an AMS note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, effect2, volume,
                       effect3=effect3, effect4=effect4)
-
-    @staticmethod
-    def _make_cell_view(*, sequence_idx: int, pattern_idx: int, row: int, channel: int, note) -> CellView:
-        return CellView(sequence_idx=sequence_idx, pattern_idx=pattern_idx, row=row, channel=channel,
-                        instrument_idx=note.instrument_idx, period=note.period, effect=note.effect,
-                        vol_cmd=None, vol_val=None, volume=note.volume if note.volume >= 0 else None,
-                        effect2=note.effect2, effect3=note.effect3, effect4=note.effect4)
 
     @staticmethod
     def _played_text_effect(note_or_effect) -> tuple[str, int]:

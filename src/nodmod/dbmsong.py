@@ -87,7 +87,7 @@ from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
-from .views import SampleView
+from .views import CellView, SampleView
 
 __all__ = ['DBMEnvelope', 'DBMInstrument', 'DBMNote', 'DBMSample', 'DBMSequence', 'DBMSong']
 
@@ -464,6 +464,10 @@ class DBMNote(Note):
 
     def __copy__(self):
         return type(self)(self.instrument_idx, self.period, self.effect, self.effect2)
+
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect,
+                        effect2=self.effect2)
 
     def __repr__(self):
         period = self.period or '---'

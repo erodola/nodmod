@@ -90,8 +90,13 @@ class InstrumentMemoryMixin(_Host):
         first_use: list[int] = []
         resolve = self._resolve_effective_instrument
         for key, pat, row in rows:
-            for channel in range(pat.n_channels):
-                note = pat.data[channel][row]
+            stored = pat._rows_of_cells()
+            if stored is not None:
+                cells = stored[row]   # the grid is not built: the other cells are empty, and change nothing
+            else:
+                data = pat.data
+                cells = [(channel, data[channel][row]) for channel in range(pat.n_channels)]
+            for channel, note in cells:
                 raw = int(getattr(note, 'instrument_idx', 0) or 0)
                 effective, latched[channel] = resolve(raw, getattr(note, 'period', ''), latched.get(channel, 0))
                 if effective != raw:
@@ -275,17 +280,14 @@ class InstrumentMemoryMixin(_Host):
             yield from super().iter_cells(sequence_only=sequence_only)
             return
         overrides, _ = self._memory_sequence()
+        make_view = self._make_cell_view
         for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only=True):
-            pat = self.patterns[pattern_idx]
-            for row in range(pat.n_rows):
-                for channel in range(pat.n_channels):
-                    yield self._make_cell_view(
-                        sequence_idx=sequence_idx,
-                        pattern_idx=pattern_idx,
-                        row=row,
-                        channel=channel,
-                        note=self._memory_view_note(pat.data[channel][row], overrides.get((sequence_idx, row, channel))),
-                    )
+            for row, channel, note in self.patterns[pattern_idx]._cells_by_row():
+                effective = overrides.get((sequence_idx, row, channel))
+                if effective is not None:
+                    note = self._memory_view_note(note, effective)
+                yield make_view(sequence_idx=sequence_idx, pattern_idx=pattern_idx, row=row, channel=channel,
+                                note=note)
 
     def iter_rows(self, *, sequence_only: bool = True, reachable_only: bool = False, resolved: bool = True):
         """Yield immutable row snapshots.

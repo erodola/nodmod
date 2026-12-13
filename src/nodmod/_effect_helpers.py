@@ -64,7 +64,13 @@ _EFFECT_HELPER_ARGS = """
         """
 
 
-_IF_OCCUPIED = ('replace', 'raise', 'volume_column', 'free_channel', 'second_column')
+_IF_OCCUPIED = frozenset({'replace', 'raise', 'volume_column', 'free_channel', 'second_column'})
+_IF_OCCUPIED_TEXT = "replace, raise, volume_column, free_channel, second_column"   # as errors list them
+
+
+def _cell_place(sequence_idx: int, channel: int, row: int) -> str:
+    """How errors name a cell."""
+    return f"Sequence position {sequence_idx}, channel {channel}, row {row}"
 
 
 # IT volume-column tone portamento: speeds for gx (x = index).
@@ -108,7 +114,7 @@ def _effect_helper(method):
     @functools.wraps(method)
     def wrapper(self, *args, if_occupied: str = 'replace', **kwargs):
         if if_occupied not in _IF_OCCUPIED:
-            raise ValueError(f"Invalid if_occupied {if_occupied!r} (expected one of {', '.join(_IF_OCCUPIED)}).")
+            raise ValueError(f"Invalid if_occupied {if_occupied!r} (expected one of {_IF_OCCUPIED_TEXT}).")
         _sequence_idx_keyword(method.__name__, kwargs)
         return method(self, *args, if_occupied=if_occupied, **kwargs)
     wrapper.__doc__ = (method.__doc__ or '').rstrip() + _EFFECT_HELPER_ARGS
@@ -179,15 +185,16 @@ class _EffectHelpersMixin:
         note = self.get_note_raw(sequence_idx, row, channel)
         current = note.effect
         policy = if_occupied
-        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         new_kind = self._global_effect_kind(new)
-        same_kind = bool(new_kind) and self._global_effect_kind(current) == new_kind
-        others = [getattr(note, column) for column in self._EFFECT_COLUMNS[1:]]   # effect2 (AMS: to effect4)
-        if any(effect == new and self._column_plays(note, channel, column)
-               for column, effect in zip(self._EFFECT_COLUMNS[1:], others)):
+        current_kind = self._global_effect_kind(current)
+        same_kind = bool(new_kind) and current_kind == new_kind
+        extra_columns = self._EFFECT_COLUMNS[1:]   # effect2 (AMS: to effect4); none in most formats
+        others = [getattr(note, column) for column in extra_columns]
+        if extra_columns and any(effect == new and self._column_plays(note, channel, column)
+                                 for column, effect in zip(extra_columns, others)):
             return channel                   # another column already plays it: nothing to write
-        if new_kind and policy in ('replace', 'free_channel') and not same_kind:
-            for column, effect in zip(self._EFFECT_COLUMNS[1:], others):
+        if extra_columns and new_kind and policy in ('replace', 'free_channel') and not same_kind:
+            for column, effect in zip(extra_columns, others):
                 if effect and self._global_effect_kind(effect) == new_kind:
                     # The same kind of global effect in another column: replaced where it is, not left
                     # to compete with the new one.
@@ -200,7 +207,8 @@ class _EffectHelpersMixin:
             occupant = ''                    # the first column is free
         if occupant and occupant != new and policy != 'replace' and not (policy == 'free_channel' and same_kind):
             if policy == 'raise':
-                raise ValueError(f"{where} already holds {occupant}; not writing {new} (if_occupied='raise').")
+                raise ValueError(f"{_cell_place(sequence_idx, channel, row)} already holds {occupant}; not writing "
+                                 f"{new} (if_occupied='raise').")
             if policy == 'volume_column':
                 self._write_in_volume_column(sequence_idx, channel, row, name, value, new, occupant)
                 return None
@@ -209,17 +217,18 @@ class _EffectHelpersMixin:
                 return channel
             channel = self._free_effect_channel(sequence_idx, channel, row, new)
         else:
-            current_kind = self._global_effect_kind(current)
-            if current_kind and current_kind != self._global_effect_kind(new):
+            if current_kind and current_kind != new_kind:
                 raise ValueError(
-                    f"{where} holds {current}, which affects the whole song; writing {new} there would remove it. "
+                    f"{_cell_place(sequence_idx, channel, row)} holds {current}, which affects the whole song; "
+                    f"writing {new} there would remove it. "
                     "Use a free channel (if_occupied='free_channel'), or clear the cell with set_effect(..., '') first."
                 )
-            for effect in others:
+            for effect in others if new_kind else ():
                 kind = self._global_effect_kind(effect)
-                if new_kind and kind and kind != new_kind and _kinds_overlap(kind, new_kind):
+                if kind and kind != new_kind and _kinds_overlap(kind, new_kind):
                     raise ValueError(
-                        f"{where} holds {effect} in its second effect column, which sets what {new} would set "
+                        f"{_cell_place(sequence_idx, channel, row)} holds {effect} in its second effect column, "
+                        f"which sets what {new} would set "
                         "too. Use a free channel (if_occupied='free_channel'), or clear it with set_effect2(..., '') "
                         "first.")
             channel, column = self._playing_place(sequence_idx, channel, row, 'effect', new, policy)
@@ -314,7 +323,7 @@ class _EffectHelpersMixin:
     def _write_in_second_column(self, sequence_idx: int, channel: int, row: int, new: str) -> None:
         """Write ``new`` into the cell's first free effect column after the first (``if_occupied='second_column'``)."""
         note = self.get_note_raw(sequence_idx, row, channel)
-        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
+        where = _cell_place(sequence_idx, channel, row)
         if 'effect2' not in self._EFFECT_COLUMNS:
             raise ValueError(f"{where} already holds {note.effect}, and {self.file_extension.upper()} cells have "
                              f"one effect column; not writing {new}.")
@@ -376,7 +385,7 @@ class _EffectHelpersMixin:
     def _write_in_volume_column(self, sequence_idx: int, channel: int, row: int, name: str, value: int,
                                 new: str, occupant: str) -> None:
         note = self.get_note_raw(sequence_idx, row, channel)
-        where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
+        where = _cell_place(sequence_idx, channel, row)
         if not hasattr(note, 'vol_cmd'):
             raise ValueError(f"{where} already holds {occupant}, and {self.file_extension.upper()} has no "
                              f"volume column that can play {new}.")

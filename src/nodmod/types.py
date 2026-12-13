@@ -12,7 +12,9 @@ This module contains all the data classes used across different tracker formats:
 import array
 import copy
 import os
-from typing import TYPE_CHECKING, Any, ClassVar, Iterator, Mapping, Protocol, TypeAlias, Union
+from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Protocol, TypeAlias, Union
+
+from .views import CellView
 
 __all__ = [
     'Pattern', 'Sample', 'XMSample', 'S3MSample', 'ITSample', 'EnvelopePoint', 'Instrument',
@@ -101,6 +103,10 @@ class Note:
         for name, value in fields.items():
             setattr(self, name, value)
 
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        """The cell as a :class:`CellView` (see ``Song.iter_cells``); each cell class adds its own fields."""
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect)
+
     def __repr__(self):
         """Return a compact tracker-style textual representation of the note."""
         s = ''
@@ -125,6 +131,16 @@ class Note:
 
 # MOD-specific alias for clarity (MOD notes are identical to the base Note).
 MODNote = Note
+
+
+def _volume_view(volume: Any) -> int | None:
+    """A volume column as views show it: None for none (a negative value)."""
+    return volume if isinstance(volume, int) and volume >= 0 else None
+
+
+def _volume_column_view(vol_cmd: Any, vol_val: Any) -> tuple[str | None, int | None]:
+    """An XM / IT volume column as views show it, ``(vol_cmd, vol_val)``: None for none."""
+    return (None if vol_cmd == '' else vol_cmd), _volume_view(vol_val)
 
 
 class XMNote(Note):
@@ -176,6 +192,10 @@ class XMNote(Note):
 
     def __copy__(self):
         return type(self)(self.instrument_idx, self.period, self.effect, self.vol_cmd, self.vol_val)
+
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect,
+                        *_volume_column_view(self.vol_cmd, self.vol_val))
 
     def __repr__(self):
         """Return a compact textual representation including the XM volume column."""
@@ -238,6 +258,10 @@ class S3MNote(Note):
 
     def __copy__(self):
         return type(self)(self.instrument_idx, self.period, self.effect, self.volume)
+
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect,
+                        volume=_volume_view(self.volume))
 
     def __repr__(self):
         """Return a compact textual representation including the S3M volume column."""
@@ -315,6 +339,10 @@ class ITNote(Note):
 
     def __copy__(self):
         return type(self)(self.instrument_idx, self.period, self.effect, self.vol_cmd, self.vol_val)
+
+    def _cell_view(self, sequence_idx: int | None, pattern_idx: int, row: int, channel: int) -> CellView:
+        return CellView(sequence_idx, pattern_idx, row, channel, self.instrument_idx, self.period, self.effect,
+                        *_volume_column_view(self.vol_cmd, self.vol_val))
 
     def __repr__(self):
         """Return a compact textual representation including the IT volume column."""
@@ -406,20 +434,45 @@ class Pattern:
         """``{channel: {row: note}}`` while the grid is not built (rows in increasing order), else None."""
         return self.__dict__.get('_cells')
 
-    def _cells_by_channel(self) -> Iterator[tuple[int, int, Note]]:
+    def _cells_by_channel(self) -> list[tuple[int, int, Note]]:
         """``(channel, row, note)`` channel by channel, rows in order: every cell of the grid, or while
         it is not built only the stored cells (the others are empty). Does not build the grid."""
         cells = self.__dict__.get('_cells')
         if cells is None:
-            for channel, column in enumerate(self._data):
-                for row, note in enumerate(column):
-                    yield channel, row, note
-            return
-        for channel in sorted(cells):
-            if channel < self.n_channels:
-                for row, note in cells[channel].items():
-                    if row < self.n_rows:
-                        yield channel, row, note
+            return [(channel, row, note) for channel, column in enumerate(self._data) for row, note in enumerate(column)]
+        n_rows = self.n_rows
+        return [(channel, row, note) for channel in sorted(cells) if channel < self.n_channels
+                for row, note in cells[channel].items() if row < n_rows]
+
+    def _cells_by_row(self, every_cell: bool = True) -> list[tuple[int, int, Note]]:
+        """``(row, channel, note)`` row by row, channels in order. Does not build the grid: while it is not
+        built, the stored cells only, or with ``every_cell`` every cell (the cells not stored share one
+        empty note, which must not be changed)."""
+        rows = self._rows_of_cells()
+        if rows is None:
+            columns = [self._data[channel] for channel in range(self.n_channels)]
+            return [(row, channel, column[row]) for row in range(self.n_rows) for channel, column in enumerate(columns)]
+        if not every_cell:
+            return [(row, channel, note) for row, cells in enumerate(rows) for channel, note in cells]
+        empty = self._note_class()
+        result = []
+        for row, cells in enumerate(rows):
+            notes = [empty] * self.n_channels
+            for channel, note in cells:
+                notes[channel] = note
+            result += [(row, channel, note) for channel, note in enumerate(notes)]
+        return result
+
+    def _cell_texts(self) -> list[list[str]]:
+        """The text of every cell, ``texts[row][channel]``, without building the grid."""
+        if '_cells' not in self.__dict__:
+            data = self._data
+            return [[str(data[channel][row]) for channel in range(self.n_channels)] for row in range(self.n_rows)]
+        empty = str(self._note_class())
+        texts = [[empty] * self.n_channels for _ in range(self.n_rows)]
+        for channel, row, note in self._cells_by_channel():
+            texts[row][channel] = str(note)
+        return texts
 
     def _build_grid_for_edit(self) -> None:
         """Build the grid before cells are changed in place: a pattern kept as stored cells counts as
@@ -466,14 +519,7 @@ class Pattern:
 
     def __repr__(self):
         """Render the pattern as tracker-style text, one row per line."""
-        s = ''
-        for row in range(self.n_rows):
-            for channel in range(self.n_channels):
-                s += str(self.data[channel][row]) + ' '
-                if channel < self.n_channels - 1:
-                    s += '| '
-            s += '\n'
-        return s
+        return ''.join('| '.join(f"{text} " for text in texts) + '\n' for texts in self._cell_texts())
 
 
 def normalize_loop_type(loop_type: int | str) -> int:
