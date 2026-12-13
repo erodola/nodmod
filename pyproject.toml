@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nodmod"
 version = "1.2.2"
-description = "Read, edit, and write tracker modules (MOD, XM, S3M, IT, STM, STX, MTM, 669, DigiBooster, Oktalyzer, SoundFX, PolyTracker, Farandole, Soundtracker Pro II, UltraTracker, Imago Orpheus, OpenMPT, DigiBooster Pro, Digitrakker, Velvet Studio, Extreme's Tracker)."
+description = "Read, edit, and write tracker modules (MOD, XM, S3M, IT, STM, STX, MTM, 669, DigiBooster, Oktalyzer, SoundFX, PolyTracker, Farandole, Soundtracker Pro II, UltraTracker, Imago Orpheus, OpenMPT, DigiBooster Pro, Digitrakker, Velvet Studio, Extreme's Tracker, OctaMED)."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -62,7 +62,7 @@ select = ["E4", "E7", "E9", "F"]
 # Type checking, pinned to mypy 2.4.1 (CI should run the same version), from the repository root:
 #   uvx mypy==2.4.1 src/nodmod                                  # the package: 0 errors
 #   uv run --with mypy==2.4.1 mypy tests/typing_smoke.py         # as a consumer sees nodmod (installed, py.typed)
-# The 20 format modules (listed below) skip only the attr-defined and override checks: formats add
+# The 21 format modules (listed below) skip only the attr-defined and override checks: formats add
 # attributes in __init__ and narrow the base class's signatures.
 [tool.mypy]
 python_version = "3.10"
@@ -84,6 +84,7 @@ module = [
     "nodmod.imfsong",
     "nodmod.itsong",
     "nodmod.mdlsong",
+    "nodmod.medsong",
     "nodmod.modsong",
     "nodmod.mptmsong",
     "nodmod.mtmsong",
