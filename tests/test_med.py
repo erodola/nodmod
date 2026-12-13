@@ -830,3 +830,17 @@ def test_track_volumes_follow_their_channels() -> None:
     song.remove_channel(1)
     out = _reload(song).to_bytes()
     assert list(out[52 + 770:52 + 775]) == [20, 30, 40, 0, 0]
+
+
+def test_an_untouched_save_leaves_samples_undecoded() -> None:
+    song = _load(_rich())
+    assert '_pending' in song.samples[0].__dict__
+    song.to_bytes()
+    assert '_pending' in song.samples[0].__dict__
+
+
+def test_data_pending_from_another_decoder_is_not_the_loaded_data() -> None:
+    song = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)]))
+    smp = song.samples[0]
+    smp._pending = (lambda body: (array.array('b', bytes(len(body))),), (smp._med_body,), len(PCM))
+    assert _reload(song).samples[0].waveform.tobytes() == bytes(len(PCM))

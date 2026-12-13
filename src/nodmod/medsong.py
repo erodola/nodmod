@@ -1337,9 +1337,11 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
                                  "any; 1-6 multi-octave data that splits into its octaves).")
             if frames > self.MAX_SAMPLE_BYTES:
                 raise ValueError(f"{where}{frames} bytes long (at most {self.MAX_SAMPLE_BYTES}).")
-            if frames and getattr(smp.waveform, 'typecode', 'b') != 'b':
+            if not frames or _loaded_body(smp) is not None:
+                continue                     # (8-bit data as loaded, not decoded yet: nothing to check)
+            if getattr(smp.waveform, 'typecode', 'b') != 'b':
                 raise ValueError(f"{where}OctaMED samples are 8-bit.")
-            if frames and not isinstance(smp.waveform, array.array):
+            if not isinstance(smp.waveform, array.array):
                 try:
                     array.array('b', smp.waveform)
                 except (OverflowError, TypeError) as exc:
@@ -1649,9 +1651,8 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         body = getattr(smp, '_med_body', None)
         if body is None or smp.instrument_type != getattr(smp, '_med_kind', None):
             return False
-        pending = smp.__dict__.get('_pending')
-        if pending is not None:
-            return pending[1][0] is body
+        if smp.__dict__.get('_pending') is not None:
+            return _loaded_body(smp) is body
         return getattr(smp.waveform, 'typecode', '') == 'b' and smp.waveform.tobytes() == body
 
     _FIELD_NAMES = ('volume', 'transpose', 'midi_channel', 'midi_preset', 'hold', 'decay', 'finetune',
@@ -1804,3 +1805,10 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
 
 def _decode_pcm(body: bytes) -> tuple[array.array]:
     return (array.array('b', body),)
+
+
+def _loaded_body(smp: Sample) -> bytes | None:
+    """The stored 8-bit data of a sample whose data is not decoded yet (a MED sample's: one copied
+    from another format decodes its own way), or None."""
+    pending = smp.__dict__.get('_pending')
+    return pending[1][0] if pending is not None and pending[0] is _decode_pcm else None
