@@ -56,8 +56,8 @@ def _instrument(samples, *, name: bytes = b'ins', keymap: bytes | None = None, m
 
 
 def _v2(patterns, orders, instruments=(), data: bytes = b'', *, tempo=(125, 0), speed: int = 6, minor: int = 2,
-        description: bytes | None = None, flags: int = 0, composer: bytes = b'') -> bytes:
-    """``patterns``: ``[(rows, cells)]`` or ``[(rows, cells, header byte, name)]``."""
+        description: bytes | None = None, flags: int = 0, composer: bytes = b'', channels=(b'',) * 32) -> bytes:
+    """``patterns``: ``[(rows, cells)]`` or ``[(rows, cells, header byte, name)]``; ``channels``: 32 names."""
     out = bytearray(b'AMShdr\x1a' + _pstr(b'crafted'))
     out += bytes([minor, 2, len(instruments)]) + struct.pack('<HH', len(patterns), len(orders))
     if minor >= 2:
@@ -65,7 +65,7 @@ def _v2(patterns, orders, instruments=(), data: bytes = b'', *, tempo=(125, 0), 
     else:
         out += bytes([tempo[0], speed, flags])
     out += b''.join(instruments)
-    out += _pstr(composer) + _pstr(b'') * 32
+    out += _pstr(composer) + b''.join(_pstr(name) for name in channels)
     if description is None:
         description = b'\xff\x20\x4a'
     out += struct.pack('<II', 11 + len(description), 74) + bytes([1, 0, 1]) + description
@@ -677,3 +677,284 @@ def test_scale_volume_transpose_and_tempo() -> None:
     before = song.get_song_duration()
     song.scale_tempo(2.0)
     assert song.get_song_duration() == pytest.approx(before / 2)
+
+
+# Audit follow-ups (#198) ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("sample, data", [
+    (_sample_v2(100), bytes(range(1, 41))),                                       # the file ends inside it
+    (_sample_v2(100, flags=0x01), struct.pack('<IIB', 100, 50, 0xE0) + bytes(range(1, 21))),   # packed, cut
+    (_sample_v2(0x7FFFFFFF), bytes(range(1, 201))),                               # a length past the file
+], ids=['unpacked', 'packed', 'huge length'])
+def test_sample_data_cut_short_does_not_claim_what_is_saved_after_it(tmp_path, sample, data) -> None:
+    song = _load(tmp_path, _v2([(4, {})], [0], [_instrument([sample])], data))
+    first = song.get_sample_pcm(1, 1)
+    inst = song.new_instrument()
+    song.load_sample_from_raw(inst, bytes([5, 6, 7, 8]), 1)
+    back = _resave(tmp_path, song)
+    assert back.get_sample_pcm(1, 1) == first
+    assert list(back.get_sample_pcm(inst, 1)) == [5, 6, 7, 8]
+
+
+def test_packed_data_holds_85_frames_per_byte_after_its_header(tmp_path) -> None:
+    inst = _instrument([_sample_v2(0x7FFFFFFF, flags=0x01)])
+    song = _load(tmp_path, _v2([(4, {})], [0], [inst], struct.pack('<IIB', 9, 1000, 1) + bytes(20)))
+    assert song.get_sample(1, 1)._frame_count() == 20 * 85
+
+
+def test_a_pattern_name_cut_short_does_not_claim_the_rows(tmp_path) -> None:
+    full = _v2([(4, {(0, 0): (N_C4, 0, [])}, 0x1F, b'first'), (4, {}, 0x1F, b'ABCDEFGHIJ')], [0, 1])
+    song = _load(tmp_path, full[:full.index(b'ABCDEFGHIJ') + 3])          # the file ends inside the name
+    assert song.get_pattern_name(1) == 'ABC'
+    song.set_note(1, 0, 0, 0, 'C-4')
+    back = _resave(tmp_path, song)
+    assert back.get_note_raw(1, 0, 0).period == 'C-4'
+    assert back.get_pattern_name(1) == 'ABC'
+
+
+def test_unchanged_instruments_keep_their_stored_records(tmp_path) -> None:
+    reserved = bytes([0, 0, 0, 1, 2]) + bytes([0, 0xA8, 64, 10, 0xF0, 32])   # reserved bits 3-7 of byte 1 set
+    many = bytes([0, 0, 0, 0, 64]) + bytes([1, 0, 50]) * 64                    # past Velvet Studio's 63 points
+    data = _v2([(4, {})], [0], [_instrument([_sample_v2(0)], envelope=reserved),
+                               _instrument([_sample_v2(0)], envelope=many),
+                               _instrument([_sample_v2(0)] * 17)])            # past Velvet Studio's 16 samples
+    song = _load(tmp_path, data)
+    assert len(song.get_instrument(2).volume_envelope.nodes) == 64
+    path = tmp_path / 'same.ams'
+    song.save(str(path))
+    assert path.read_bytes() == data
+    song.set_instrument_fadeout(1, 5)                    # an edited instrument is saved from what it holds
+    song.save(str(path))
+    assert path.read_bytes() != data
+    assert load_song(str(path)).get_instrument(1).fadeout == 5
+
+
+def test_channel_names_past_the_used_channels_are_kept(tmp_path) -> None:
+    names = [b'chan %d' % ch for ch in range(32)]
+    data = _v2([(4, {(0, 0): (N_C4, 0, [])}, 0x23, b'')], [0], channels=names)
+    song = _load(tmp_path, data)
+    assert song.n_channels == 4 and song.channel_names[31] == 'chan 31'
+    path = tmp_path / 'same.ams'
+    song.save(str(path))
+    assert path.read_bytes() == data
+    song.set_note(0, 1, 2, 0, 'D-4')
+    assert _resave(tmp_path, song).channel_names == song.channel_names
+    song.set_n_channels(2)                               # dropped channels lose their names
+    assert _resave(tmp_path, song).channel_names == [n.decode() for n in names[:2]] + [''] * 30
+
+
+def test_the_starting_tempo_fits_its_field(tmp_path) -> None:
+    song = AMSSong()
+    with pytest.raises(ValueError, match="255.996"):
+        song.set_default_tempo(255.999)                  # 2.02: 8.8 bits, at most 65535 / 256
+    song.set_default_tempo(65535 / 256)
+    assert _resave(tmp_path, song).initial_tempo == 65535 / 256
+    assert song.get_song_duration() == pytest.approx(64 * 6 * 2.5 * 256 / 65535)     # played as stored
+    song.initial_tempo = 255.999
+    with pytest.raises(ValueError, match="255.996"):
+        song.save(str(tmp_path / 'x.ams'))
+    song.version = 0x201
+    song.initial_tempo = 255
+    assert _resave(tmp_path, song).initial_tempo == 255
+    with pytest.raises(ValueError, match="whole tempos"):
+        song.set_default_tempo(255.5)
+    with pytest.raises(ValueError, match="32-255"):
+        song.set_default_tempo(256)
+
+
+def test_scale_tempo_keeps_velvet_studio_fractions() -> None:
+    song = AMSSong()
+    song.set_default_tempo(255.5)
+    song.scale_tempo(1.0)
+    assert song.initial_tempo == 255.5
+    song.scale_tempo(0.5)
+    assert song.initial_tempo == 127.75
+    with pytest.raises(ValueError, match="starting tempo"):
+        song.scale_tempo(2.1)
+    song.version = 0x201
+    song.set_default_tempo(200)
+    song.scale_tempo(0.75)
+    assert song.initial_tempo == 150
+
+
+def test_scale_tempo_writes_extremes_tracker_starting_tempo(tmp_path) -> None:
+    song = AMSSong()
+    song.version = 0x130
+    song.set_note(0, 0, 0, 0, '', '0A02')                # a channel with an effect is not free
+    before = song.get_song_duration()
+    assert song.scale_tempo(1.5) == []
+    assert song.initial_tempo == 125
+    assert (song.get_note_raw(0, 0, 0).effect, song.get_note_raw(0, 0, 1).effect) == ('0A02', '0FBC')
+    assert song.get_song_duration() == pytest.approx(before * 125 / 188)       # 187.5 rounded
+    back = _resave(tmp_path, song)
+    back.scale_tempo(0.5)                                # the first row sets the tempo: scaled in place
+    assert [back.get_note_raw(0, 0, ch).effect for ch in range(3)] == ['0A02', '0F5E', '']
+    full = AMSSong()
+    full.version = 0x130
+    full.set_n_channels(1)
+    full.set_note(0, 0, 0, 0, '', '0F80', '0F03')        # the speed drops the tempo: row 0 sets none
+    with pytest.raises(ValueError, match="free one"):
+        full.scale_tempo(2.0)
+    assert full.get_note_raw(0, 0, 0).effect == '0F80'   # nothing changed
+
+
+def _with_missing(names: bool = False) -> bytes:
+    """Patterns 0 (not in the orders) and 1 stored, and the file ends before pattern 2; orders 1, 2."""
+    full = _v2([(64, {}, 0x1F, b'zero' if names else b''), (64, {}, 0x1F, b'one' if names else b''),
+                (64, {}, 0x1F, b'')], [1, 2])
+    return full[:-(4 + 3 + 64)]
+
+
+def test_missing_patterns_follow_the_pattern_edits(tmp_path) -> None:
+    song = _load(tmp_path, _with_missing())
+    assert song.get_song_duration() == pytest.approx(64 * ROW)       # the missing pattern is not played
+    assert song.remove_unused_patterns() == {1: 0, 2: 1}
+    assert song.get_song_duration() == pytest.approx(64 * ROW)
+    song.set_note(1, 0, 3, 0, 'C-4')                     # an edited one is played
+    assert song.get_song_duration() == pytest.approx(128 * ROW)
+    copy = song.copy()
+    song.set_note(1, 0, 3, 0, '')
+    assert copy.get_song_duration() == pytest.approx(128 * ROW)
+    song = _load(tmp_path, _with_missing())
+    song.duplicate_pattern(1)                            # a copy of it is a pattern of the song's own
+    assert song.get_song_duration() == pytest.approx(128 * ROW)
+
+
+def test_remove_all_patterns_removes_their_names_and_placeholders(tmp_path) -> None:
+    song = _load(tmp_path, _with_missing(names=True))
+    assert song.pattern_names == ['zero', 'one']
+    song.remove_all_patterns(sequence_only=True)
+    assert song.pattern_names == ['zero', 'one']
+    song.remove_all_patterns(sequence_only=False)
+    assert song.pattern_names == []
+    for _ in range(3):
+        song.add_pattern()
+    assert song.get_pattern_name(0) == ''
+    assert song.get_song_duration() == pytest.approx(3 * 64 * ROW)
+
+
+def test_extremes_tracker_checks_what_is_copied_or_added() -> None:
+    v2 = AMSSong()
+    inst = v2.new_instrument()
+    v2.load_sample_from_raw(inst, bytes(8), 1)
+    v2.set_sample_relative_note(inst, 1, 3)
+    v2.set_note(0, 0, 0, 0, 'C-1')
+    v1 = AMSSong()
+    v1.version = 0x130
+    with pytest.raises(ValueError, match="relative note"):
+        v1.copy_instrument_from(v2, inst)
+    with pytest.raises(ValueError, match="C-2 to B-9"):
+        v1.copy_pattern_from(v2, 0)
+    assert len(v1.patterns) == 1
+    v1.new_instrument()
+    reverse = AMSSample()
+    reverse.reverse = True
+    with pytest.raises(ValueError, match="reversed"):
+        v1.add_sample(1, reverse)
+    v1.load_sample_from_raw(1, bytes(8), 1)
+    source = AMSSample()
+    source.waveform = array.array('b', bytes(16))
+    source.loop_type, source.repeat_point, source.repeat_len = AMSSample.LOOP_PINGPONG, 0, 8
+    with pytest.raises(ValueError, match="ping-pong"):
+        v1.replace_sample(1, 1, source, keep_tuning=True, keep_loop=False)
+    source.reverse = True
+    v1.replace_sample(1, 1, source, keep_tuning=False, keep_loop=True)    # neither is taken: accepted
+    v1._build_file()
+
+
+def test_scale_volume_scales_every_volume_slide() -> None:
+    song = AMSSong()
+    inst = song.new_instrument()
+    song.load_sample_from_raw(inst, bytes(4), 1)
+    song.set_note(0, 0, 0, inst, 'C-4', '0584', '0640', effect3='1A20', effect4='1EA8')
+    song.set_note(0, 0, 1, inst, 'C-4', '1EB4', '150F', effect3='1607', effect4='0EA2')
+    song.scale_volume(0.5, instrument=inst)
+    row0, row1 = song.get_note_raw(0, 0, 0), song.get_note_raw(0, 1, 0)
+    assert [getattr(row0, c) for c in ('effect', 'effect2', 'effect3', 'effect4')] == ['0542', '0620', '1A10', '1EA4']
+    # 15xx / 16xx slide by (xx + 1) // 2, at most 8: 8 -> 4 is 1507, 4 -> 2 is 1603
+    assert [getattr(row1, c) for c in ('effect', 'effect2', 'effect3', 'effect4')] == ['1EB2', '1507', '1603', '0EA1']
+
+
+def test_set_volume_column_follows_if_occupied() -> None:
+    song = AMSSong()
+    with pytest.raises(ValueError, match="if_occupied"):
+        song.set_volume_column(0, 0, 0, 'volume', 10, if_occupied='invalid')
+    song.set_volume_column(0, 0, 0, 'volume', 10)
+    with pytest.raises(ValueError, match="already holds"):
+        song.set_volume_column(0, 0, 0, 'volume', 20, if_occupied='raise')
+    song.set_volume_column(0, 0, 0, 'volume', 10, if_occupied='raise')
+    with pytest.warns(DeprecationWarning):
+        song.set_volume_column(pattern=0, channel=0, row=0, command='volume', value=5)
+    assert song.get_note_raw(0, 0, 0).volume == 5
+
+
+def test_extremes_tracker_message_length_is_checked(tmp_path) -> None:
+    song = AMSSong()
+    song.version = 0x130
+    song.set_message(('ab' * 38 + '\n') * 900)
+    with pytest.raises(ValueError, match="65535"):
+        song.save(str(tmp_path / 'x.ams'))
+
+
+def test_get_bpm_and_speed_read_what_plays() -> None:
+    assert AMSSong.get_bpm(AMSNote(effect='0F80', effect2='0F03')) is None        # the speed drops the tempo
+    assert AMSSong.get_ticks_per_row(AMSNote(effect='0F80', effect2='0F03')) == 3
+    assert AMSSong.get_bpm(AMSNote(effect='0F80', effect2='0FA0')) == 0xA0        # the later tempo wins
+    assert AMSSong.get_bpm(AMSNote(effect='0F60', effect2='2D15')) is None        # a tempo slide
+    assert AMSSong.get_bpm(AMSNote(effect3='0F90')) == 0x90
+    assert AMSSong.get_bpm('0F80') == 0x80 and AMSSong.get_ticks_per_row('0F06') == 6
+    assert AMSSong.get_bpm('ZZZZ') is None and AMSSong.get_ticks_per_row('0F') is None
+
+
+def test_bools_are_not_indices() -> None:
+    song = AMSSong()
+    inst = song.new_instrument()
+    song.load_sample_from_raw(inst, bytes(4), 1)
+    song.add_pattern()
+    with pytest.raises(TypeError):
+        song.get_pattern_name(True)
+    with pytest.raises(TypeError):
+        song.set_pattern_name(True, 'x')
+    with pytest.raises(ValueError):
+        song.set_volume_envelope(inst, [(0, 10), (True, 20)])
+
+
+def test_sample_duration_counts_finetune() -> None:
+    song = AMSSong()
+    inst = song.new_instrument()
+    song.load_sample_from_raw(inst, bytes(8363), 1, rate=8363)
+    assert song.get_sample_duration(inst, 1) == pytest.approx(1.0)
+    song.set_sample_finetune(inst, 1, -8)                # a semitone down: plays longer
+    assert song.get_sample_duration(inst, 1) == pytest.approx(2 ** (1 / 12))
+    song.set_sample_finetune(inst, 1, 4)
+    song.set_sample_relative_note(inst, 1, -1)
+    assert song.get_sample_duration(inst, 1) == pytest.approx(2 ** (0.5 / 12))
+
+
+def test_clear_channel_notes_keeps_what_changes_a_kept_effect() -> None:
+    song = AMSSong()
+    song.set_note(0, 0, 0, 0, 'C-4', '0F60', '2D15')     # a tempo slide (2D15 changes 0F60's parameter)
+    song.set_note(0, 0, 1, 0, 'C-4', '0A02', '2D15', effect3='0B00', effect4='2E01')
+    song.clear_channel_notes(0)
+    first, second = song.get_note_raw(0, 0, 0), song.get_note_raw(0, 1, 0)
+    assert (first.period, first.effect, first.effect2) == ('', '0F60', '2D15')
+    assert (second.effect, second.effect2, second.effect3, second.effect4) == ('', '', '0B00', '2E01')
+
+
+def test_extremes_tracker_saves_room_for_the_commands(tmp_path, monkeypatch) -> None:
+    data = _v1([{(0, 0): (36, 1, [(0x0F, 0x04)])}], [0], [(0, 0, 0, 0, b'one')])
+    song = _load(tmp_path, data)
+    path = tmp_path / 'same.ams'
+    song.save(str(path))
+    assert path.read_bytes() == data
+    song.set_note(0, 1, 1, 0, '', '0A01', '0F03', effect3='0B00')
+    song.save(str(path))
+    assert path.read_bytes()[9] >> 5 == 3                 # the most commands a cell has
+    calls = []
+    original = AMSSong._pattern_rows
+    monkeypatch.setattr(AMSSong, '_pattern_rows', lambda self, pat: calls.append(pat) or original(self, pat))
+    new = AMSSong()
+    new.version = 0x130
+    new.add_pattern()
+    new.save(str(path))
+    assert len(calls) == 2                               # each pattern encoded once

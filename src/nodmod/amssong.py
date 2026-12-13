@@ -53,7 +53,8 @@ numbered within their instrument (``get_sample(instrument, sample)``).
 - The song has a title (30 characters), a composer (``artist``, 30; Velvet
   Studio only), a message, a starting speed (1-255) and tempo (32-255; Velvet
   Studio 2.02 stores it with a fraction, so ``initial_tempo`` can be a float
-  such as ``128.7``; Extreme's Tracker files have none: 6 and 125), and channel
+  such as ``128.7``, up to 255.996; Extreme's Tracker files have none: 6 and
+  125, and ``scale_tempo`` writes a tempo command on their first row), and channel
   names (11 characters). Patterns have 1-256 rows (64 in Extreme's Tracker
   files) and names (10 characters, :attr:`AMSSong.pattern_names`).
 - Packed samples (Velvet Studio's run-length and bit-plane packing, 8- and
@@ -283,6 +284,7 @@ class _Stored(NamedTuple):
     packed: bool
     length: int        # the sample header's length field
     pack_bits: int     # the sample header's pack method
+    whole: bool = True  # False: the file ends inside the data, or the length claims more than was read
 
 
 def _decode_stored(stored: _Stored) -> list[array.array]:
@@ -609,9 +611,30 @@ class AMSInstrument:
                 and all(getattr(self, f"{kind}_envelope")._fields() == blank for kind in _ENV_KINDS))
 
 
+def _scaled_slide(text: str, factor: float) -> str | None:
+    """A volume slide command scaled, or None if ``text`` is not one.
+
+    ``05xy``, ``06xy``, ``0Axy`` and ``1Axy`` slide up by x or down by y; ``0EAx`` /
+    ``0EBx`` and ``1EAx`` / ``1EBx`` (finer) by x, once. ``15xx`` and ``16xx`` (tone
+    portamento or vibrato with a fine slide down) slide by ``(xx + 1) // 2``, at most 8.
+    """
+    code, arg = text[:2], int(text[2:], 16)
+    if code in ('05', '06', '0A', '1A'):
+        new = _scaling.scale_slide_arg(arg, factor, False)
+    elif code in ('0E', '1E') and arg >> 4 in (0xA, 0xB):
+        new = _scaling.scale_slide_arg(arg, factor, False, True)
+    elif code in ('15', '16'):
+        step = min(16, arg + 1) // 2
+        scaled = _scaling.scale_rate(step, factor, 8)
+        new = arg if scaled == step else 2 * scaled - 1
+    else:
+        return None
+    return f"{code}{new:02X}"
+
+
 class _AMSVolumes(_scaling._Volumes):
     """``scale_volume`` for AMS, in Velvet Studio's volume scale (0-127): the cells' volume
-    (stored halved), ``0Cxx`` effects in any column and ``0Axy`` / ``0EAx`` / ``0EBx`` slides;
+    (stored halved), ``0Cxx`` effects in any column and the volume slides (see ``_scaled_slide``);
     samples by (instrument, sample)."""
 
     MAX = 127
@@ -647,14 +670,13 @@ class _AMSVolumes(_scaling._Volumes):
         out = []
         for column in _EFFECTS:
             text = getattr(note, column)
-            if text[:2] == '0A' or text[:3] in ('0EA', '0EB'):
-                arg = int(text[2:], 16)
-                new = _scaling.scale_slide_arg(arg, factor, False, text[:2] == '0E')
-                new_text = f"{text[:2]}{new:02X}"
-                if new_text != text:
-                    out.append(lambda note=note, column=column, new_text=new_text: setattr(note, column, new_text))
-                else:
-                    out.append(lambda: None)
+            new_text = _scaled_slide(text, factor) if text else None
+            if new_text is None:
+                continue
+            if new_text != text:
+                out.append(lambda note=note, column=column, new_text=new_text: setattr(note, column, new_text))
+            else:
+                out.append(lambda: None)
         return out
 
     def free_place(self, note):
@@ -707,7 +729,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         self._token = _Token()
         self._loaded_version = None          # None: nothing loaded, nothing kept as stored
         self._stored: dict = {}              # the loaded file's parts, to save unchanged ones as they were
-        self._missing_patterns: frozenset[int] = frozenset()
+        self._placeholders: list[Pattern] = []   # the empty patterns standing for those the file lacks
         self._non_ascii = False
         self.add_pattern()
 
@@ -773,18 +795,70 @@ class AMSSong(InstrumentMemoryMixin, Song):
         """Set the tempo (32-255 BPM) the song starts with.
 
         Velvet Studio 2.02 stores it in 1/256 BPM steps, so it can have a fraction
-        (``128.7``; saved as the nearest step); 2.00 and 2.01 store whole BPM, and
-        Extreme's Tracker files start at 125.
+        (``128.7``; saved as the nearest step, at most ``65535 / 256``, 255.996);
+        2.00 and 2.01 store whole BPM, and Extreme's Tracker files start at 125.
         """
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not 32 <= bpm < 256:
-            raise ValueError(f"Invalid tempo {bpm!r} (expected 32-255).")
+        self._check_tempo(bpm)
         if self._v1 and bpm != 125:
             self._refuse_v1("a starting tempo (they start at 125 BPM)")
-        if self.version < 0x202 and bpm != int(bpm):
+        self.initial_tempo = self._tempo_steps(bpm)
+
+    @staticmethod
+    def _tempo_steps(bpm: int | float) -> int | float:
+        """A tempo as Velvet Studio 2.02 stores it, in 1/256 BPM steps (an int when whole)."""
+        steps = round(bpm * 256)
+        return steps // 256 if steps % 256 == 0 else steps / 256
+
+    def _check_tempo(self, bpm) -> None:
+        """Raise ValueError unless the song's version can store ``bpm`` as its starting tempo."""
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not 32 <= bpm < 256:
+            raise ValueError(f"Invalid tempo {bpm!r} (expected 32-255).")
+        if self.version >= 0x202:
+            if round(bpm * 256) > 0xFFFF:
+                raise ValueError(f"Invalid tempo {bpm!r} (expected 32 to 255.996, in 1/256 BPM steps).")
+        elif bpm != int(bpm) and not self._v1:
             raise ValueError(f"Velvet Studio {_version_text(self.version)} files store whole tempos (2.02 has "
                              f"fractions); got {bpm}.")
-        steps = round(bpm * 256)
-        self.initial_tempo = steps // 256 if steps % 256 == 0 else steps / 256
+
+    def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
+        """The starting tempo for ``scale_tempo``.
+
+        Velvet Studio 2.02 keeps the scaled tempo's fraction (in 1/256 BPM steps);
+        2.00 and 2.01 round it to the nearest BPM. Extreme's Tracker files store no
+        starting tempo (they start at 125): when row 0 of the first pattern played
+        sets none, ``0Fxx`` for ``125 * factor`` is written there, on a channel
+        whose effect columns are all free.
+        """
+        if not self._v1:
+            tempo = self.initial_tempo
+            new = self._tempo_steps(tempo * factor) if self.version >= 0x202 else _scaling.scaled(tempo, factor)
+            try:
+                self._check_tempo(new)
+            except ValueError:
+                top = '255.996' if self.version >= 0x202 else '255'
+                errors.append(f"the starting tempo {tempo} would become {new} (expected 32-{top})")
+                return None
+            return lambda: setattr(self, 'initial_tempo', new)
+        new = _scaling.scaled(125, factor)
+        first = next((p for p in self.pattern_seq if 0 <= p < len(self.patterns)), None)
+        if new == 125 or first is None:
+            return None
+        pat = self.patterns[first]
+        if any(kind == 'tempo' for kind, _ in map(_played_effect, self._row_commands(pat, 0))):
+            return None             # the first row sets the tempo: scaled with the other commands
+        if not self._MIN_TEMPO_COMMAND <= new <= 255:
+            errors.append(f"the starting tempo 125 would become {new} (expected {self._MIN_TEMPO_COMMAND}-255)")
+            return None
+        free = next((cell for cell in (pat.data[ch][0] for ch in range(pat.n_channels))
+                     if not any(getattr(cell, column) for column in _EFFECTS)), None)
+        if free is None:
+            errors.append(f"row 0 of pattern {first} (the first played) has effects on every channel: free one for "
+                          "the starting tempo (Extreme's Tracker files store none)")
+            return None
+
+        def write() -> None:
+            free.effect = _effect_text(0x0F, new)
+        return write
 
     def set_linear_slides(self, on: bool) -> None:
         """Choose linear (True) or Amiga (False) frequency slides (Velvet Studio only)."""
@@ -891,13 +965,17 @@ class AMSSong(InstrumentMemoryMixin, Song):
         self._on_mutation()
 
     def clear_channel_notes(self, channel: int) -> None:
-        """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay)."""
+        """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay, with the
+        ``2D``-``3F`` commands after them that change their parameter)."""
         self._check_channel(channel)
         for pat in self.patterns:
             new_column = []
             for note in pat.data[channel]:
-                kept = [getattr(note, column) for column in _EFFECTS]
-                kept = [text if self._preserved_effect(text) else '' for text in kept]
+                kept = []
+                for text in (getattr(note, column) for column in _EFFECTS):
+                    keep = self._preserved_effect(text) or (
+                        kept and kept[-1] and len(text) == 4 and int(text[:2], 16) >= 0x2D)
+                    kept.append(text if keep else '')
                 new_column.append(AMSNote(0, '', kept[0], kept[1], -1, kept[2], kept[3]))
             pat.data[channel] = new_column
         self._on_mutation()
@@ -922,9 +1000,17 @@ class AMSSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid AMS pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def _check_copied_pattern(self, pat, src_pattern_idx: int) -> None:
-        if self._v1 and pat.n_rows != 64:
+        if not self._v1:
+            return
+        if pat.n_rows != 64:
             raise ValueError(f"Source pattern {src_pattern_idx} has {pat.n_rows} rows; Extreme's Tracker patterns "
                              "have 64.")
+        low = self._NOTE_OCTAVES[0] * 12
+        for column in pat.data:
+            for note in column:
+                if note.period not in ('', 'off') and Song._note_number(note.period) < low:
+                    raise ValueError(f"Source pattern {src_pattern_idx} has the note {note.period}; Extreme's "
+                                     "Tracker notes run from C-2 to B-9.")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
         """Append a new empty pattern (1-256 rows; 64 in Extreme's Tracker files) to the song and the order list;
@@ -947,22 +1033,49 @@ class AMSSong(InstrumentMemoryMixin, Song):
         pat.n_rows = n_rows
         self._on_mutation()
 
+    @property
+    def _missing_patterns(self) -> frozenset[int]:
+        """The patterns standing for those the file lacks (not played) while they are still empty 64-row ones."""
+        if not self._placeholders:
+            return frozenset()
+        ids = {id(pat) for pat in self._placeholders}
+        return frozenset(idx for idx, pat in enumerate(self.patterns) if id(pat) in ids and self._still_empty(pat))
+
+    @staticmethod
+    def _still_empty(pat: Pattern) -> bool:
+        if pat.n_rows != 64:
+            return False
+        cells = pat._stored_cells()
+        if cells is not None:
+            return not any(note for column in cells.values() for note in column.values() if not note.is_empty())
+        return all(note.is_empty() for column in pat.data for note in column)
+
+    def remove_all_patterns(self, sequence_only: bool) -> None:
+        """Clear the order list; with ``sequence_only=False`` remove the patterns (and their names) too."""
+        super().remove_all_patterns(sequence_only)
+        if not sequence_only:
+            self.pattern_names = []
+
     def clear_pattern(self, sequence_idx: int) -> None:
         """Clear every cell of the pattern at a sequence position."""
         pat = self._get_sequence_pattern(sequence_idx)
         pat.data = [[AMSNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
         self._on_mutation()
 
-    def get_pattern_name(self, pattern_idx: int) -> str:
-        """A pattern's name ('' if it has none)."""
+    def _check_pattern_idx(self, pattern_idx: int) -> None:
+        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
+            raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns) - 1}).")
+
+    def get_pattern_name(self, pattern_idx: int) -> str:
+        """A pattern's name ('' if it has none)."""
+        self._check_pattern_idx(pattern_idx)
         return self.pattern_names[pattern_idx] if pattern_idx < len(self.pattern_names) else ''
 
     def set_pattern_name(self, pattern_idx: int, name: str) -> None:
         """Name a pattern (at most 10 characters)."""
-        if not 0 <= pattern_idx < len(self.patterns):
-            raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns) - 1}).")
+        self._check_pattern_idx(pattern_idx)
         name = self._check_text(name, 10, 'Pattern name')
         self.pattern_names.extend([''] * (pattern_idx + 1 - len(self.pattern_names)))
         self.pattern_names[pattern_idx] = name
@@ -1059,20 +1172,33 @@ class AMSSong(InstrumentMemoryMixin, Song):
                         effect2=note.effect2, effect3=note.effect3, effect4=note.effect4)
 
     @staticmethod
-    def get_bpm(note_or_effect) -> int | None:
-        """The tempo a cell (any column) or an effect sets (``0F20``-``0FFF``), or None."""
+    def _played_text_effect(note_or_effect) -> tuple[str, int]:
+        """The kind and parameter a cell's effect columns (in order), or one effect, play as (see the module
+        docstring: a command ranked lower than the one before it is dropped). Text that is not an AMS effect
+        plays as nothing."""
+        commands = []
         for text in AMSSong._cell_effects(note_or_effect):
-            if text[:2] == '0F' and len(text) == 4 and int(text[2:], 16) >= 0x20:
-                return int(text[2:], 16)
-        return None
+            if not text:
+                commands.append((0, 0))
+            elif len(text) == 4 and all(c in _HEX for c in text) and int(text[:2], 16) <= 0x3F:
+                commands.append((int(text[:2], 16), int(text[2:], 16)))
+        return _played_effect(commands)
+
+    @staticmethod
+    def get_bpm(note_or_effect) -> int | None:
+        """The tempo a cell (any column) or an effect sets (``0F20``-``0FFF``), or None.
+
+        Of a cell's commands, the one that plays counts: in ``('0F80', '0F03')`` the
+        speed drops the tempo, and of two tempos the later one wins.
+        """
+        kind, param = AMSSong._played_text_effect(note_or_effect)
+        return param if kind == 'tempo' and param >= 0x20 else None
 
     @staticmethod
     def get_ticks_per_row(note_or_effect) -> int | None:
-        """The speed a cell (any column) or an effect sets (``0F01``-``0F1F``), or None."""
-        for text in AMSSong._cell_effects(note_or_effect):
-            if text[:2] == '0F' and len(text) == 4 and 0 < int(text[2:], 16) < 0x20:
-                return int(text[2:], 16)
-        return None
+        """The speed a cell (any column) or an effect sets (``0F01``-``0F1F``), or None (see :meth:`get_bpm`)."""
+        kind, param = AMSSong._played_text_effect(note_or_effect)
+        return param if kind == 'speed' and param else None
 
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
@@ -1096,15 +1222,20 @@ class AMSSong(InstrumentMemoryMixin, Song):
         note.volume = value // 2
         self._on_mutation()
 
+    @_effect_helper
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
                           *, if_occupied: str = 'replace'):
         """Set the cell's volume: ``command`` ``'volume'`` with 0-63 (it plays as Velvet Studio's ``2 * value``),
-        or None to remove it."""
+        or None to remove it. With ``if_occupied='raise'``, a cell holding another volume raises ``ValueError``;
+        the other choices replace it."""
         cell = self.get_note_raw(sequence_idx, row, channel)
         if command is None:
             cell.volume = -1
         elif command == 'volume':
             self._check_range("volume", value, 0, 63)
+            if if_occupied == 'raise' and cell.volume >= 0 and cell.volume != value:
+                raise ValueError(f"Sequence position {sequence_idx}, channel {channel}, row {row} already holds the "
+                                 f"volume {cell.volume}; not writing {value}.")
             cell.volume = value
         else:
             raise NotImplementedError(f"The AMS volume column holds a volume only (not {command!r}).")
@@ -1210,6 +1341,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
         if self._v1 and not inst._is_plain():
             raise ValueError(f"Instrument {instrument_idx} has settings Extreme's Tracker 1.x files cannot store "
                              "(a name, several samples, a note map, envelopes or a fade-out).")
+        for smp in inst.samples:
+            self._check_v1_sample(smp, f"Instrument {instrument_idx}'s sample")
         self.instruments.append(inst)
         self._on_mutation()
         return len(self.instruments)
@@ -1312,9 +1445,10 @@ class AMSSong(InstrumentMemoryMixin, Song):
         for point in points:
             tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
             self._check_range(f"{kind} envelope value", value, 0, top)
+            if isinstance(tick, bool) or not isinstance(tick, int):
+                raise ValueError(f"Invalid envelope tick {tick!r} (expected an int).")
             if nodes:
-                self._check_range("envelope tick step", tick - nodes[-1][0] if isinstance(tick, int) else tick,
-                                  1, 511)
+                self._check_range("envelope tick step", tick - nodes[-1][0], 1, 511)
             else:
                 self._check_range("first envelope tick", tick, 0, 511)
             nodes.append((tick, value))
@@ -1405,6 +1539,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             raise TypeError(f"Expected an AMSSample, got {type(sample).__name__}.")
         inst = self.get_instrument(instrument_idx)
         self._check_room(inst)
+        self._check_v1_sample(sample, "The sample")
         inst.samples.append(sample)
         self._on_mutation()
         return len(inst.samples)
@@ -1526,8 +1661,12 @@ class AMSSong(InstrumentMemoryMixin, Song):
             inst = scratch.new_instrument()
             return scratch.get_sample(inst, scratch.load_sample(inst, path))
 
-        if isinstance(source, AMSSample) and not keep_tuning:
-            self._check_v1_sample(source, "The new sample")
+        if self._v1 and isinstance(source, AMSSample):
+            # What replace_sample takes from the new sample: its tuning unless keep_tuning, its loop unless keep_loop
+            # (its reverse switch never).
+            if not keep_tuning and source.relative_note or not keep_loop and (
+                    source.loop_type == Sample.LOOP_PINGPONG and source.repeat_len > 0):
+                self._check_v1_sample(source, "The new sample")
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
 
     def _sample_frame_limit(self, is_16bit: bool) -> int | None:
@@ -1579,9 +1718,13 @@ class AMSSong(InstrumentMemoryMixin, Song):
         return self.get_sample(instrument_idx, sample_idx).rate or 8363
 
     def get_sample_duration(self, instrument_idx: int, sample_idx: int, period: str | None = 'C-4') -> float:
-        """Return how long a sample plays, in seconds, at the note ``period`` (loops not counted)."""
+        """Return how long a sample plays, in seconds, at the note ``period`` (loops not counted).
+
+        ``C-4`` plays it at its rate, moved by its relative note and finetune (eighths of a semitone).
+        """
         smp = self.get_sample(instrument_idx, sample_idx)
-        rate = (smp.rate or 8363) * 2 ** (smp.relative_note / 12)
+        finetune = (smp.finetune & 0x0F) - 16 if smp.finetune & 0x08 else smp.finetune & 0x0F
+        rate = (smp.rate or 8363) * 2 ** ((smp.relative_note + finetune / 8) / 12)
         return self._sample_seconds(smp, f"Instrument {instrument_idx} sample {sample_idx}", rate, period, 'C-4')
 
     def set_sample_loop(self, instrument_idx: int, sample_idx: int, start: int, length: int,
@@ -1730,9 +1873,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             return rows[row]
 
         patterns = [None if idx in self._missing_patterns else pat for idx, pat in enumerate(self.patterns)]
-        tempo = self.initial_tempo
-        if not 32 <= tempo <= 255:
-            tempo = min(255, max(32, tempo))
+        tempo = min(0xFFFF / 256, max(32, self.initial_tempo))     # Velvet Studio 2.02: up to 255.996
         return TimingSetup(family='it', orders=list(self.pattern_seq), patterns=patterns,
                            commands=commands, tick_duration=self.get_tick_duration,
                            speed=min(255, max(1, self.initial_speed)), tempo=tempo,
@@ -1741,6 +1882,21 @@ class AMSSong(InstrumentMemoryMixin, Song):
 
     def _played_rows(self, pat: Pattern) -> list[list[tuple[int, str, int]]]:
         rows: list[list[tuple[int, str, int]]] = [[] for _ in range(pat.n_rows)]
+        for ch, row, cmds in self._played_cells(pat):
+            found_cmd = _timing_command(*_played_effect(cmds))
+            if found_cmd is not None:
+                rows[row].append((ch, *found_cmd))
+        for row in rows:
+            row.sort(key=lambda item: item[0])
+        return rows
+
+    def _row_commands(self, pat: Pattern, row: int) -> list[list[tuple[int, int]]]:
+        """The commands of each cell of a pattern's row that has some, as they play."""
+        return [cmds for _, at, cmds in self._played_cells(pat) if at == row]
+
+    def _played_cells(self, pat: Pattern):
+        """Yield ``(channel, row, commands)`` for each cell with commands: an unchanged loaded cell's as stored,
+        another's as nodmod writes them."""
         stored = self._valid_stored(pat)
         keys = stored.keys if stored is not None else {}
         kept = stored.commands if stored is not None else {}
@@ -1761,12 +1917,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 cmds = self._note_commands(note)
             else:
                 continue
-            found_cmd = _timing_command(*_played_effect(cmds))
-            if found_cmd is not None:
-                rows[row].append((ch, *found_cmd))
-        for row in rows:
-            row.sort(key=lambda item: item[0])
-        return rows
+            yield ch, row, cmds
 
     @staticmethod
     def _note_commands(note: AMSNote) -> list[tuple[int, int]]:
@@ -1801,7 +1952,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         self.load_warnings = []
         self._token = _Token()
         self._stored = {}
-        self._missing_patterns = frozenset()
+        self._placeholders = []
         self.artist = ''
         self.message = ''
         self.linear_slides = False
@@ -1918,15 +2069,15 @@ class AMSSong(InstrumentMemoryMixin, Song):
         self._stored.update(composer=composer_raw, channels=channel_raw, description=(head + text, self.message))
         self.pattern_seq = [r.u16() for _ in range(n_orders)]
         self.patterns, self.pattern_names = [], []
-        missing = set()
+        missing = []
         used_channels = 1
         for p_idx in range(n_patterns):
             if r.left() < 4:
                 if not missing:
                     self.load_warnings.append(f"The file ends before pattern {p_idx}; the missing patterns are "
                                               "not played (they are saved as empty ones).")
-                missing.add(p_idx)
-                self.patterns.append(self._new_pattern(64))
+                missing.append(self._new_pattern(64))
+                self.patterns.append(missing[-1])
                 self.pattern_names.append('')
                 continue
             size = r.u32()
@@ -1939,10 +2090,12 @@ class AMSSong(InstrumentMemoryMixin, Song):
             name_len = chunk[2] if len(chunk) > 2 else 0
             name = chunk[2:3 + name_len]
             self.pattern_names.append(_decode_text(name[1:]))
+            if len(name) != 1 + name_len:
+                name = b''                        # cut short: its length byte would claim the rows saved after it
             pat = self._read_pattern(chunk[3 + name_len:], n_rows, header, name, p_idx)
             self.patterns.append(pat)
             used_channels = max(used_channels, (header & 0x1F) + 1, pat.n_channels)
-        self._missing_patterns = frozenset(missing)
+        self._placeholders = missing
         self._n_channels = used_channels
         for pat in self.patterns:
             pat.n_channels = used_channels
@@ -2005,8 +2158,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             bits = env_flags >> (3 * k)
             env.loop, env.sustain, env.enabled = bool(bits & 1), bool(bits & 2), bool(bits & 4)
             env.break_loop = bool(env_flags & (1 << (9 + k)))
-        inst._ams_raw = (self._token, r.data[start:r.pos], inst._record_fields(), shadow_at,
-                         (vibrato_fadeout & 0xC000, env_flags & 0xF000))
+        record = r.data[start:r.pos]
         for local in range(n_samples):
             name = r.pascal()
             header = r.take(_V2_SAMPLE_HEADER)
@@ -2021,6 +2173,9 @@ class AMSSong(InstrumentMemoryMixin, Song):
             smp._ams_length, smp._ams_flags = length, flags
             smp._ams_raw_header = (name + header, loop_start, loop_end)
             inst.samples.append(smp)
+        # The record as stored, compared on save with what the instrument holds once its samples are in.
+        inst._ams_raw = (self._token, record, inst._record_fields(), shadow_at,
+                         (vibrato_fadeout & 0xC000, env_flags & 0xF000))
         return inst, shadow
 
     def _finish_sample(self, smp: AMSSample, length: int, flags: int) -> None:
@@ -2052,7 +2207,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 self.load_warnings.append(f"{what} has no packed data; it is silent.")
                 return None
             packed_size = struct.unpack_from('<I', r.data, r.pos + 4)[0]
-            frames = min(length, min(packed_size, left) * 85 // width)
+            # Each 3 packed bytes (a run) give at most 255 bytes: 85 per packed byte after the 9-byte header.
+            frames = min(length, min(packed_size, left - 9) * 85 // width)
             take = min(9 + packed_size, left)
             data = r.take(take)
             if take < 9 + packed_size:
@@ -2060,7 +2216,9 @@ class AMSSong(InstrumentMemoryMixin, Song):
             elif frames < length:
                 self.load_warnings.append(f"{what} claims {length} frames, more than its packed data can hold; "
                                           f"{frames} are loaded.")
-            return _Stored(data, frames, wide, True, length, pack_bits)
+            # Packed data read whole is saved as stored (its header says how many bytes it has); cut short, it
+            # would claim the bytes saved after it.
+            return _Stored(data, frames, wide, True, length, pack_bits, take == 9 + packed_size)
         frames = _frames_to_load(length, left, width)
         if frames < length:
             self.load_warnings.append(f"{what} claims {length} frames, but the file ends after {frames}; "
@@ -2068,7 +2226,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         data = r.take(min(frames * width, left))
         if len(data) < frames * width:
             self.load_warnings.append(f"{what} is cut short by the end of the file; the rest is silent.")
-        return _Stored(data, frames, wide, False, length, pack_bits)
+        return _Stored(data, frames, wide, False, length, pack_bits, frames == length and len(data) == length * width)
 
     def _read_pattern(self, data: bytes, n_rows: int, header: int, name: bytes, p_idx: int) -> Pattern:
         """A pattern's cells from its stored rows (Extreme's Tracker: channels past the song's are not shown)."""
@@ -2397,8 +2555,11 @@ class AMSSong(InstrumentMemoryMixin, Song):
         return plan, shadows
 
     def _own_data(self, smp: AMSSample, ref: _Stored | None) -> tuple:
-        """``(data, length field, pack bits, 16-bit)`` a sample stores (an empty one keeps its stored pack bits)."""
-        if ref is not None:
+        """``(data, length field, pack bits, 16-bit)`` a sample stores (an empty one keeps its stored pack bits).
+
+        Data the file cut short is saved whole (unpacked, as loaded), so that it does not claim the bytes after it.
+        """
+        if ref is not None and ref.whole:
             return ref.data, ref.length, ref.pack_bits, ref.wide
         wave = smp.waveform
         wide = wave.typecode == 'h' if len(wave) else bool(smp.is_16bit)
@@ -2557,11 +2718,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             self._check_v1()
         else:
             self._check_range("speed", self.initial_speed, 1, 255)
-            if not 32 <= self.initial_tempo < 256:
-                raise ValueError(f"Invalid tempo {self.initial_tempo} (expected 32-255).")
-            if self.version < 0x202 and self.initial_tempo != int(self.initial_tempo):
-                raise ValueError(f"Velvet Studio {_version_text(self.version)} files store whole tempos; set the "
-                                 "version to 0x202 to keep a fractional one.")
+            self._check_tempo(self.initial_tempo)
         if self._loaded_version is not None and self.version != self._loaded_version:
             return self._converted()._build_file()
         self._non_ascii = False
@@ -2572,9 +2729,11 @@ class AMSSong(InstrumentMemoryMixin, Song):
                           stacklevel=_user_stacklevel())
         return data + self._stored.get('trailer', b'')
 
-    def _patterns_out(self, v1: bool) -> bytes:
+    def _patterns_out(self, v1: bool, rows: list | None = None) -> bytes:
+        """The patterns as stored; ``rows``: each one's ``_pattern_rows`` if already made."""
         out = bytearray()
-        rows = [self._pattern_rows(pat) for pat in self.patterns]
+        if rows is None:
+            rows = [self._pattern_rows(pat) for pat in self.patterns]
         if v1:
             for data, _, _ in rows:
                 out += struct.pack('<I', len(data)) + data
@@ -2630,9 +2789,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 out += self._encode_sample_header(smp, length, pack, wide, False)
         out += self._put_text(stored.get('composer'), self.artist, 'Composer name')
         channel_raw = stored.get('channels') or [None] * 32
-        for ch in range(32):
-            name = self.channel_names[ch] if ch < self.n_channels else ''
-            out += self._put_text(channel_raw[ch], name, 'Channel name')
+        for ch in range(32):          # all 32 names: set_n_channels clears those of the channels it drops
+            out += self._put_text(channel_raw[ch], self.channel_names[ch], 'Channel name')
         out += self._encode_message(2)
         out += struct.pack(f'<{len(self.pattern_seq)}H', *self.pattern_seq)
         out += self._patterns_out(False)
@@ -2646,13 +2804,12 @@ class AMSSong(InstrumentMemoryMixin, Song):
     def _build_v1(self) -> bytes:
         stored = self._stored
         config, midi, extra = stored.get('v1_head', (None, 0, b''))
-        rows = None
-        if config is None:
-            most = 0
-            rows = [self._pattern_rows(pat) for pat in self.patterns]
-            most = max((m for _, _, m in rows), default=0)
-            config = min(7, max(1, most)) << 5
-        config = (config & 0xE0) | (self.n_channels - 1)
+        rows = [self._pattern_rows(pat) for pat in self.patterns]
+        # The most commands a cell has: kept as stored unless rewritten patterns have more.
+        most = max((m for pat, (data, _, m) in zip(self.patterns, rows)
+                    if (kept := self._valid_stored(pat)) is None or data != kept.data), default=0)
+        commands = max(config >> 5, min(7, most)) if config is not None else min(7, max(1, most))
+        config = commands << 5 | (self.n_channels - 1)
         samples = [inst.samples[0] if inst.samples else None for inst in self.instruments]
         out = bytearray(_V1_MAGIC)
         out += bytes([self.version & 0xFF, 1, config, len(samples)])
@@ -2684,9 +2841,12 @@ class AMSSong(InstrumentMemoryMixin, Song):
             name = self.pattern_names[idx] if idx < len(self.pattern_names) else ''
             out += self._put_text(old, name, 'Pattern name')
         message = self._encode_message(1)
+        if len(message) > 0xFFFF:
+            raise ValueError(f"The song message takes {len(message)} bytes; Extreme's Tracker files hold at most "
+                             "65535.")
         out += struct.pack('<H', len(message)) + message
         out += struct.pack(f'<{len(self.pattern_seq)}H', *self.pattern_seq)
-        out += self._patterns_out(True)
+        out += self._patterns_out(True, rows)
         for data, _, _, _ in plan:
             out += data
         return bytes(out)
