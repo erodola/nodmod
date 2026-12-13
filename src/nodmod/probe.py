@@ -905,14 +905,14 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
     from .medsong import MEDSong, tempo_to_bpm
     head = src.head
+    if head[:4] == b'MMDC':          # packed: its pointers are not those of the module it unpacks to
+        return ProbeResult(path, 'med', False, None, (), (
+            "OctaMED modules packed with MMDC are not supported; nodmod loads MMD0 and MMD1.",), {'version': 'MMDC'})
     problem = _med_header_problem(head, src.size)
     if problem:
         return ProbeResult(path, 'med', False, None, (), (f"Not an OctaMED module: {problem}.",), {})
     variant = head[:4].decode('latin-1')
     metadata: dict[str, object] = {'version': variant}
-    if variant == 'MMDC':
-        return ProbeResult(path, 'med', False, None, (), (
-            "OctaMED modules packed with MMDC are not supported; nodmod loads MMD0 and MMD1.",), metadata)
     if variant not in ('MMD0', 'MMD1'):
         return ProbeResult(path, 'med', False, None, (), (
             f"{variant} modules (OctaMED Professional 5 and later, OctaMED SoundStudio) are not supported yet; "

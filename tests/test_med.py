@@ -8,8 +8,8 @@ import warnings
 
 import pytest
 
-from nodmod import MEDNote, MEDSample, MEDSong, detect_format, detect_format_from_bytes, load_song, probe_bytes, \
-    probe_file
+from nodmod import MEDNote, MEDSample, MEDSong, detect_format, detect_format_from_bytes, load_song, \
+    load_song_from_bytes, probe_bytes, probe_file
 from nodmod.effects import decode_effect
 from nodmod.medsong import med_header_problem, tempo_to_bpm
 
@@ -600,3 +600,75 @@ def test_placeholder_left_untouched_stays_skipped() -> None:
     reloaded = MEDSong()
     reloaded.load(io.BytesIO(song.to_bytes()))
     assert reloaded.get_effective_row_count(1) == 0  # the file still lacks it: skipped again
+
+
+# v1.2.3 audit: copies, channels, empty songs, packed files, save-time checks (#266) -----------------
+
+def test_opaque_instruments_survive_copies_and_compaction() -> None:
+    src = _load(_mmd(1, [(4, 4, {})], [0], [_synth(3)]))
+    dst = MEDSong()
+    dst.copy_sample_from(src, 1, 1)
+    back = _reload(dst)
+    assert back.samples[0].is_opaque and back.samples[0].instrument_type == -1
+    song = _load(_mmd(1, [(4, 4, {(0, 0): (13, 2, 0, 0)})], [0], [None, _synth(2)]))
+    song.remove_unused_samples()
+    back = _reload(song)
+    assert back.samples[0].is_opaque and _at(back, 0, 0, 0).instrument_idx == 1
+
+
+def test_blocks_copied_between_mmd0_and_mmd1_songs() -> None:
+    cells = {(0, 0): (13, 1, 0x0C, 0x20), (1, 2): (25, 2, 0x09, 0x03)}
+    for src_version, dst_version in ((0, 1), (1, 0)):
+        src = _load(_mmd(src_version, [(4, 4, cells)], [0], [_sample(PCM)]))
+        for materialize in (False, True):
+            dst = _load(_mmd(dst_version, [(4, 2, {})], [0], [_sample(PCM)]))
+            idx = dst.copy_pattern_from(src, 0)
+            if materialize:
+                dst.patterns[idx].data
+            back = _reload(dst)
+            assert [repr(_at(back, 1, ch, row)) for ch, row in ((0, 0), (2, 1))] == ['C-5 01 0C20', 'C-6 02 0903']
+
+
+def test_a_wider_block_copied_keeps_the_song_width() -> None:
+    src = _load(_mmd(1, [(8, 4, {(0, 0): (13, 1, 0, 0)})], [0], [_sample(PCM)]))
+    dst = MEDSong()
+    dst.copy_pattern_from(src, 0)
+    back = _reload(dst)
+    assert back.n_channels == 4 and back.diff(dst) == []
+
+
+def test_removing_the_only_track_of_a_block_keeps_one() -> None:
+    song = _load(_mmd(1, [(1, 4, {}), (4, 4, {(0, 3): (13, 1, 0, 0)})], [0, 1], [_sample(PCM)]))
+    song.remove_channel(0)
+    back = _reload(song)
+    assert back._unplayable == [] and back.get_effective_row_count(0) == 4
+
+
+def test_a_song_without_blocks_saves_a_file_that_loads() -> None:
+    song = MEDSong()
+    song.remove_all_patterns(False)
+    out = song.to_bytes()
+    assert med_header_problem(out) is None and _load(out).patterns == []
+    assert load_song_from_bytes(out).patterns == []
+
+
+def test_packed_files_probe_as_packed() -> None:
+    result = probe_bytes(b'MMDC' + struct.pack('>I', 12345) + bytes(range(100)))
+    assert (result.detected_format, result.supported, result.metadata) == ('med', False, {'version': 'MMDC'})
+    assert 'MMDC' in result.errors[0]
+
+
+@pytest.mark.parametrize('edit, error', [
+    (lambda s: setattr(s, 'version', True), ValueError),
+    (lambda s: setattr(s, 'version', 1.0), ValueError),
+    (lambda s: (setattr(s.samples[0], 'repeat_point', 2 ** 32), setattr(s.samples[0], 'repeat_len', 10)), ValueError),
+    (lambda s: setattr(s.samples[0], 'repeat_len', 2 ** 32), ValueError),
+    (lambda s: setattr(s.samples[0], 'instrument_type', 0.0), TypeError),
+    (lambda s: setattr(s.samples[0], 'instrument_type', True), TypeError),
+    (lambda s: setattr(s.samples[0], 'waveform', [1000]), ValueError),
+])
+def test_bad_values_fail_cleanly_on_save(edit, error) -> None:
+    song = _load(_rich())
+    edit(song)
+    with pytest.raises(error):
+        song.to_bytes()

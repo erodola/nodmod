@@ -276,6 +276,22 @@ class MEDSample(Sample):
         """Whether the instrument is kept as stored (synthetic, hybrid, or not decoded): see the class docstring."""
         return self.__dict__.get('_med_opaque') is not None and self._frame_count() == 0
 
+    def _set_waveform(self, value) -> None:
+        Sample.waveform.fset(self, value)    # type: ignore[attr-defined]
+        if len(value):
+            self._data_given()
+
+    waveform = property(Sample.waveform.fget, _set_waveform, doc=Sample.waveform.__doc__)   # type: ignore[attr-defined]
+
+    def _data_given(self) -> None:
+        """The instrument got sample data: one kept as stored becomes a plain sample, and a multi-octave one
+        whose data no longer splits into its octaves a one-octave sample."""
+        if self.__dict__.pop('_med_opaque', None) is not None or self.instrument_type not in _PLAIN_TYPES:
+            self.instrument_type = TYPE_SAMPLE
+        parts = _OCTAVE_PARTS.get(self.instrument_type)
+        if parts and self._frame_count() % ((1 << parts) - 1):
+            self.instrument_type = TYPE_SAMPLE
+
 
 class _MEDVolumes(_scaling._Volumes):
     """``scale_volume`` for MED: ``0Cxx`` sets the volume (in decimal digits unless the song's
@@ -604,7 +620,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             pat.n_channels -= 1
             tracks = getattr(pat, '_med_tracks', None)
             if tracks is not None and tracks > channel:
-                pat._med_tracks = tracks - 1
+                pat._med_tracks = max(1, tracks - 1)    # (a block stores one track at least)
         self._n_channels -= 1
         self._channel_removed(channel)
         self._on_mutation()
@@ -654,6 +670,9 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         except ValueError as exc:
             raise ValueError(f"Source pattern {src_pattern_idx}: {exc}") from None
         self._own_pattern(pat)
+        tracks = getattr(pat, '_med_tracks', None)
+        if tracks is not None and tracks > self.n_channels:
+            pat._med_tracks = self.n_channels       # its channels past this song's are empty (else refused)
 
     # A placeholder block stands for one the file lacks (see _PlaceholderPatterns): written into, resized
     # or copied, it is a block of the song's own from then on, saved and played even once cleared again.
@@ -771,6 +790,12 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             for name in ('_med_fields', '_med_slot'):
                 self.samples[idx - 1].__dict__.pop(name, None)
         return idx
+
+    def _pcm_set(self, target) -> None:
+        if target._frame_count():
+            target._data_given()
+
+    _sample_replaced = _pcm_set
 
     def _sample_frame_limit(self, is_16bit: bool) -> int | None:
         return self.MAX_SAMPLE_BYTES
@@ -1017,6 +1042,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
             pat = Pattern._from_cells(rows, tracks, MEDNote, cells)
             pat._med_raw = (rows, tracks, body)
+            pat._med_width = width
             pat._med_tracks = tracks
             pat._med_cut = cut
             if version == 1:
@@ -1097,7 +1123,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             self.load_warnings.append(f"Instrument {slot + 1} is not in the file (at {at}); it is empty.")
             return 0
         length, kind = struct.unpack_from('>Ih', data, at)
-        smp.instrument_type = kind
+        smp.instrument_type = smp._med_kind = kind
         if kind in _PLAIN_TYPES:
             frames = _frames_to_load(length, len(data) - at - _INSTR_HEADER_SIZE, 1)
             raw = self._region(('instr', slot), at, _INSTR_HEADER_SIZE + length)
@@ -1202,7 +1228,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             print('done.')
 
     def _check_save(self) -> None:
-        if self.version not in (0, 1):
+        if isinstance(self.version, bool) or not isinstance(self.version, int) or self.version not in (0, 1):
             raise ValueError(f"Invalid version {self.version!r} (0 for MMD0, 1 for MMD1).")
         seq = list(self.pattern_seq)
         if len(seq) > _MAX_ORDERS:
@@ -1231,12 +1257,29 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
                                         ("MIDI preset", smp.midi_preset, 0, 255)):
                 self._check_range(f"{where}{what}", value, lo, hi)
             self._check_loop_ints(smp.repeat_point, smp.repeat_len)
-            if smp.repeat_point < 0 or smp.repeat_len < 0:
+            if not (0 <= smp.repeat_point <= 0xFFFFFFFF and 0 <= smp.repeat_len <= 0xFFFFFFFF):
                 raise ValueError(f"{where}invalid loop ({smp.repeat_point}, {smp.repeat_len}).")
-            if smp._frame_count() > self.MAX_SAMPLE_BYTES:
-                raise ValueError(f"{where}{smp._frame_count()} bytes long (at most {self.MAX_SAMPLE_BYTES}).")
-            if smp._frame_count() and getattr(smp.waveform, 'typecode', 'b') != 'b':
+            kind = smp.instrument_type
+            if isinstance(kind, bool) or not isinstance(kind, int):
+                raise TypeError(f"{where}instrument_type is an int, not {type(kind).__name__}.")
+            self._check_range(f"{where}instrument type", kind, -0x8000, 0x7FFF)
+            frames = smp._frame_count()
+            if smp.is_opaque and kind != getattr(smp, '_med_kind', kind):
+                raise ValueError(f"{where}the type of an instrument kept as stored cannot change (it is "
+                                 f"{smp._med_kind}); give it a waveform to make it a sample.")
+            parts = _OCTAVE_PARTS.get(kind)
+            if frames and (kind not in _PLAIN_TYPES or (parts and frames % ((1 << parts) - 1))):
+                raise ValueError(f"{where}instrument type {kind} does not hold a sample of {frames} bytes (0 holds "
+                                 "any; 1-6 multi-octave data that splits into its octaves).")
+            if frames > self.MAX_SAMPLE_BYTES:
+                raise ValueError(f"{where}{frames} bytes long (at most {self.MAX_SAMPLE_BYTES}).")
+            if frames and getattr(smp.waveform, 'typecode', 'b') != 'b':
                 raise ValueError(f"{where}OctaMED samples are 8-bit.")
+            if frames and not isinstance(smp.waveform, array.array):
+                try:
+                    array.array('b', smp.waveform)
+                except (OverflowError, TypeError) as exc:
+                    raise ValueError(f"{where}8-bit sample values are integers from -128 to 127 ({exc}).") from None
 
     # A save plan: every structure to store, in the order a new file holds them, as
     # ``key -> (size, build(place, inplace), size in place)``. ``place`` maps keys to offsets;
@@ -1329,7 +1372,10 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
             out[:4] = f"MMD{version}".encode('ascii')
             for at, key in ((8, ('song',)), (16, ('blockarr',)), (24, ('smplarr',)), (32, ('exp',))):
                 stored_at = struct.unpack_from('>I', out, at)[0]
-                struct.pack_into('>I', out, at, self._pointer(place, inplace, key, stored_at))
+                pointer = self._pointer(place, inplace, key, stored_at)
+                if key == ('blockarr',) and not pointer and not inplace:
+                    pointer = place[('song',)]     # no blocks: an empty array, which must still lie in the file
+                struct.pack_into('>I', out, at, pointer)
             if not inplace:
                 out[51] = 0                  # no other songs
             return bytes(out)
@@ -1432,8 +1478,8 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         version = self.version
         width = 3 if version == 0 else 4
         stored = getattr(pat, '_med_raw', None)
-        if self._hdr_raw[3:4] != b'01'[version:version + 1]:
-            stored = None                   # loaded as the other version: its cells are laid out differently
+        if getattr(pat, '_med_width', width) != width:
+            stored = None                   # loaded from MMD0 into MMD1 or back: its cells are laid out differently
         raw = stored[2] if stored is not None and stored[0] == pat.n_rows and stored[1] == tracks else None
         if raw is not None and pat._stored_cells() is not None:
             return raw                      # the grid was never built: nothing changed
@@ -1485,23 +1531,23 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         raw = getattr(smp, '_med_instr', None)
         loaded = self._regions.get(('instr', slot))
         frames = smp._frame_count()
-        if raw is not None and self._data_unchanged(smp) and loaded is not None:
-            opaque = smp.__dict__.get('_med_opaque')
+        opaque = smp.__dict__.get('_med_opaque')
+        if raw is not None and self._data_unchanged(smp) and (loaded is not None or opaque is not None):
             if opaque is not None and getattr(smp, '_med_capped', False):
                 full = b''                   # dropped from a new file (see _rebuild)
             elif opaque is not None:
                 full = opaque.ljust(smp._med_extent, b'\x00')
             else:
                 full = struct.pack('>Ih', frames, smp.instrument_type) + smp._med_body
+            if loaded is None:               # copied or moved to a slot the file did not store: a new file
+                if full:
+                    add(('instr', slot), len(full), lambda place, inplace: full)
+                return
             add(('instr', slot), len(full), lambda place, inplace: raw if inplace else full, len(raw))
             return
         if not frames:
             return
-        kind = smp.instrument_type if smp.instrument_type in _PLAIN_TYPES else TYPE_SAMPLE
-        parts = _OCTAVE_PARTS.get(kind)
-        if parts and frames % ((1 << parts) - 1):
-            kind = TYPE_SAMPLE     # no longer splits into its octaves: a plain sample
-        body = struct.pack('>Ih', frames, kind) + array.array('b', smp.waveform).tobytes()
+        body = struct.pack('>Ih', frames, smp.instrument_type) + array.array('b', smp.waveform).tobytes()
         add(('instr', slot), len(body), lambda place, inplace: body)
 
     @staticmethod
@@ -1510,7 +1556,7 @@ class MEDSong(_ProTrackerSong, _PlaceholderPatterns):
         if smp.__dict__.get('_med_opaque') is not None:
             return smp._frame_count() == 0
         body = getattr(smp, '_med_body', None)
-        if body is None:
+        if body is None or smp.instrument_type != getattr(smp, '_med_kind', None):
             return False
         pending = smp.__dict__.get('_pending')
         if pending is not None:
