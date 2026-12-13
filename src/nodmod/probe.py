@@ -907,23 +907,33 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     head = src.head
     if head[:4] == b'MMDC':          # packed: its pointers are not those of the module it unpacks to
         return ProbeResult(path, 'med', False, None, (), (
-            "OctaMED modules packed with MMDC are not supported; nodmod loads MMD0 and MMD1.",), {'version': 'MMDC'})
+            "OctaMED modules packed with MMDC are not supported; nodmod loads MMD0 to MMD3.",), {'version': 'MMDC'})
     problem = _med_header_problem(head, src.size)
     if problem:
         return ProbeResult(path, 'med', False, None, (), (f"Not an OctaMED module: {problem}.",), {})
     variant = head[:4].decode('latin-1')
     metadata: dict[str, object] = {'version': variant}
-    if variant not in ('MMD0', 'MMD1'):
-        return ProbeResult(path, 'med', False, None, (), (
-            f"{variant} modules (OctaMED Professional 5 and later, OctaMED SoundStudio) are not supported yet; "
-            "nodmod loads MMD0 and MMD1.",), metadata)
     song_at, blocks_at, exp_at = (struct.unpack_from('>I', head, at)[0] for at in (8, 16, 32))
     song = src.at(song_at, 788)
     n_blocks, n_orders = struct.unpack_from('>HH', song, 504)
     n_slots = song[787]
-    if n_slots > 63 or n_blocks > 0x7FFF or n_orders > 256:
+    modern = variant in ('MMD2', 'MMD3')
+    if n_slots > 63 or n_blocks > 0x7FFF or (not modern and n_orders > 256):
         return ProbeResult(path, 'med', False, None, (), (
             f"Damaged OctaMED module: {n_slots} instruments, {n_blocks} blocks, {n_orders} orders.",), metadata)
+    if modern:
+        # MMD2/MMD3: the song length counts sections; the orders are the first play sequence's (as loaded).
+        table, n_seqs = struct.unpack_from('>I', song, 508)[0], struct.unpack_from('>H', song, 522)[0]
+        first = struct.unpack('>I', src.at(table, 4).ljust(4, b'\x00'))[0] if table >= 52 and n_seqs else 0
+        n_orders = 0
+        if first >= 52:
+            raw = src.at(first, 42)
+            if len(raw) == 42:
+                length = struct.unpack_from('>H', raw, 40)[0]
+                entries = src.at(first + 42, 2 * length)
+                n_orders = sum(1 for (order,) in struct.iter_unpack('>H', entries[:len(entries) // 2 * 2])
+                               if order < 0x8000)
+        metadata['n_subsongs'] = max(1, n_seqs)
     ptrs = src.at(blocks_at, 4 * n_blocks).ljust(4 * n_blocks, b'\x00')
     head_size = 2 if variant == 'MMD0' else 8
     tracks = []

@@ -157,9 +157,8 @@ def test_detect_probe_and_load(tmp_path) -> None:
     assert "song structure" in med_header_problem(b'MMD1' + bytes(48))
 
 
-@pytest.mark.parametrize('variant, message', [(b'MMD2', 'MMD2 modules'), (b'MMD3', 'MMD3 modules'),
-                                              (b'MMDC', 'packed with MMDC')])
-def test_later_versions_and_packed_files_are_recognized_and_refused(tmp_path, variant, message) -> None:
+@pytest.mark.parametrize('variant, message', [(b'MMDC', 'packed with MMDC')])
+def test_packed_files_are_recognized_and_refused(tmp_path, variant, message) -> None:
     data = variant + _rich()[4:]
     assert detect_format_from_bytes(data) == 'med'
     result = probe_bytes(data)
@@ -555,13 +554,13 @@ def test_damaged_files_load_or_refuse() -> None:
 def test_huge_lengths_are_cut_to_the_file() -> None:
     data = bytearray(_mmd(1, [(4, 4, {})], [0], [_sample(PCM), _sample(PCM, kind=0x30)]))
     at = struct.unpack_from('>I', data, struct.unpack_from('>I', data, 24)[0] + 4)[0]
-    struct.pack_into('>I', data, at, 0x7FFFFFF0)              # a 16-bit sample claiming 4 GiB
+    struct.pack_into('>I', data, at, 0x7FFFFFF0)              # a 16-bit stereo sample claiming 4 GiB
     song = _load(bytes(data))
-    assert song.samples[1].is_opaque and song.to_bytes() == bytes(data)
+    assert any('claims' in w for w in song.load_warnings) and song.to_bytes() == bytes(data)
+    frames = song.samples[1]._frame_count()
     song.add_pattern(4)
-    with pytest.warns(UserWarning, match=r'instrument\(s\) 2'):
-        out = song.to_bytes()
-    assert len(out) < len(data) + 200 and not _load(out).samples[1].is_opaque
+    out = song.to_bytes()
+    assert len(out) < len(data) + 200 and _load(out).samples[1]._frame_count() == frames
 
 
 # Placeholder blocks (an order naming a block the file lacks) ------------------------------------------------
