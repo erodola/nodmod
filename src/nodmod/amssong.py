@@ -442,6 +442,16 @@ def _effect_text(code: int, param: int) -> str:
     return f"{code:02X}{param:02X}"
 
 
+_MODIFIERS = frozenset(f"{code:02X}" for code in range(0x2D, 0x40))   # 2D-3F: change the slot's parameter
+
+
+def _text_command(text: str) -> tuple[int, int]:
+    """A cell effect's ``(code, param)``; ``(0, 0)`` (no effect) for ``''`` or text that is not an AMS effect."""
+    if len(text) == 4 and all(c in _HEX for c in text.upper()) and int(text[:2], 16) <= 0x3F:
+        return int(text[:2], 16), int(text[2:], 16)
+    return 0, 0
+
+
 def _parse_body(body: bytes, has_note: bool) -> tuple[int, int, list[tuple[int, int]]]:
     """``(note, instrument, commands)`` of a cell's stored bytes (after its flags byte)."""
     pos = 0
@@ -862,7 +872,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 return None
             return lambda: setattr(self, 'initial_tempo', new)
         new = _scaling.scaled(125, factor)
-        first = next((p for p in self.pattern_seq if 0 <= p < len(self.patterns)), None)
+        missing = self._missing_patterns       # skipped by playback (a Velvet Studio file saved as 1.x keeps them)
+        first = next((p for p in self.pattern_seq if 0 <= p < len(self.patterns) and p not in missing), None)
         if new == 125 or first is None:
             return None
         pat = self.patterns[first]
@@ -998,21 +1009,33 @@ class AMSSong(InstrumentMemoryMixin, Song):
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay, with the
         ``2D``-``3F`` commands that change their parameter: those after them in the cell while they hold its
-        effect slot, across empty columns and dropped channel effects)."""
+        effect slot, across empty columns and dropped channel effects). A cell whose effect slot a channel
+        effect holds plays none of its global effects, so they go too: kept alone, they would start playing
+        (``('0E62', '0110')``: the portamento drops the loop, and the cell becomes empty). A channel effect
+        that ``2D``-``3F`` commands make a speed, tempo, jump, break, loop or row delay stays with them
+        (``('0E31', '3FEE')`` plays a row delay)."""
         self._check_channel(channel)
         for pat in self.patterns:
             new_column: list[Note] = []
             for note in pat.data[channel]:
                 kept: list[str] = []
+                texts = [getattr(note, column) for column in _EFFECTS]
                 kind, param, slot_kept = 'none', 0, False     # the cell's effect slot so far, and if it stays
-                for text in (getattr(note, column) for column in _EFFECTS):
-                    code, value = (int(text[:2], 16), int(text[2:], 16)) if text else (0, 0)
+                holder = 0                                    # the column of the command holding the slot
+                for idx, text in enumerate(texts):
+                    code, value = _text_command(text)
                     modifier = code >= 0x2D
                     keep = slot_kept if modifier else bool(self._preserved_effect(text))
                     kind, param, took = _slot_step(kind, param, code, value)
                     if took and not modifier:
-                        slot_kept = keep
+                        slot_kept, holder = keep, idx
                     kept.append(text if keep else '')
+                if not slot_kept:
+                    # None of the cell's global effects played: they go. What it played stays if it is a timing
+                    # command: its command and the 2D-3F after it (all of which change its parameter).
+                    timing = _timing_command(kind, param) is not None
+                    kept = [text if timing and (idx == holder or (idx > holder and text[:2].upper() in _MODIFIERS))
+                            else '' for idx, text in enumerate(texts)]
                 new_column.append(AMSNote(0, '', kept[0], kept[1], -1, kept[2], kept[3]))
             pat.data[channel] = new_column
         self._on_mutation()
@@ -1185,7 +1208,10 @@ class AMSSong(InstrumentMemoryMixin, Song):
         (0: none); ``volume`` 0-63 (-1: none). Without an effect or the volume the
         cell keeps its current one; an effect of ``''`` clears it unless it is a
         global effect (speed, tempo, jump, break, pattern loop or delay, global
-        volume), which is kept.
+        volume), which is kept, or a ``2D``-``3F`` command changing the parameter
+        of a global effect the cell keeps (one before it that holds the cell's
+        effect slot, as in :meth:`clear_channel_notes`), which is kept with it:
+        ``('0F60', '2D80')`` plays 128 BPM, and stays.
         """
         period = self._canonical_note(period)
         self._check_cell_instrument(instrument_idx)
@@ -1193,10 +1219,28 @@ class AMSSong(InstrumentMemoryMixin, Song):
         if volume is not None:
             self._check_range("volume", volume, -1, 63)
         cur = self._cell(sequence_idx, channel, row)
-        texts = []
-        for column, text in zip(_EFFECTS, given):
-            current = getattr(cur, column)
-            texts.append(current if text is None else (self._preserved_effect(current) if text == '' else text))
+        currents = [getattr(cur, column) for column in _EFFECTS]
+        if not any(text == '' and current[:2].upper() in _MODIFIERS for text, current in zip(given, currents)):
+            texts = [current if text is None else (self._preserved_effect(current) if text == '' else text)
+                     for text, current in zip(given, currents)]
+        else:
+            # A cleared 2D-3F stays if it changes a global effect the cell keeps: one holding the effect slot.
+            texts = []
+            kind, param, slot_kept = 'none', 0, False   # the new cell's effect slot so far, and if a kept global holds it
+            for text, current in zip(given, currents):
+                if text is None:
+                    new, kept_global = current, bool(self._preserved_effect(current))
+                elif text == '':
+                    modifier = current[:2].upper() in _MODIFIERS
+                    new = (current if slot_kept else '') if modifier else self._preserved_effect(current)
+                    kept_global = bool(new)
+                else:
+                    new, kept_global = text, False
+                code, value = _text_command(new)
+                kind, param, took = _slot_step(kind, param, code, value)
+                if took and code < 0x2D:
+                    slot_kept = kept_global
+                texts.append(new)
         self._get_sequence_pattern(sequence_idx).data[channel][row] = AMSNote(
             instrument_idx, period, texts[0], texts[1], cur.volume if volume is None else volume, texts[2], texts[3])
         self._on_mutation()
