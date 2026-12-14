@@ -3165,8 +3165,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             smp = self.samples[slot]
             at = slot * _ENTRY_SIZE
             if 'repeat_point' in changed or 'repeat_len' in changed:
-                looping = smp._frame_count() and smp.repeat_len > 1
-                words = (smp.repeat_point // 2, smp.repeat_len // 2) if looping else (0, 0)
+                frames = smp._frame_count()
+                looping = frames and smp.repeat_len > 1
+                # A loop ending at the sample's end plays up to it, also when its words reach one byte past.
+                end_words = (smp.repeat_point + smp.repeat_len + 1) // 2 * 2 \
+                    if smp.repeat_point + smp.repeat_len == frames else smp.repeat_point + smp.repeat_len
+                words = (smp.repeat_point // 2, (end_words - smp.repeat_point) // 2) if looping else (0, 0)
                 if max(words) > 0xFFFF and ext_size < 18:
                     raise ValueError(f"Sample {slot + 1}: loop ({smp.repeat_point}, {smp.repeat_len}) is too long "
                                      "for this file (loops in words, at most 131070 bytes).")

@@ -1521,3 +1521,13 @@ def test_removing_the_widest_block_keeps_the_song_s_channels(version) -> None:
     assert song.remove_unused_patterns() == {0: 0}
     again = _reload(song)
     assert again.n_channels == 8 and again.diff(song) == []
+
+
+def test_an_odd_loop_ending_at_the_sample_s_end_keeps_its_last_byte() -> None:
+    odd = PCM[:101]                                               # loop words 8-58: bytes 16-116, cut to 16-101
+    song = _load(_mmd(1, [(4, 4, {(0, 0): (13, 2, 0, 0)})], [0], [_sample(PCM), _sample(odd)],
+                      entries=[(0, 1, 64, 0), (8, 50, 64, 0)]))
+    assert (song.samples[1].repeat_point, song.samples[1].repeat_len) == (16, 85)
+    song.remove_unused_samples()                                  # sample 2 is saved anew as sample 1
+    again = _reload(song)
+    assert (again.samples[0].repeat_point, again.samples[0].repeat_len) == (16, 85)
