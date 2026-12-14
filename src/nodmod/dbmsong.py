@@ -641,6 +641,7 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
     _NOTE_CLASS = DBMNote                  # (_InstrumentBankMixin)
     _INSTRUMENT_CLASS = DBMInstrument
+    _CHANNEL_COUNT_TEXT = 'DBM supports 1-{max}'
 
     ROWS = 64
     MIN_ROWS = 1
@@ -835,15 +836,6 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def set_n_channels(self, n: int) -> None:
-        """Add or remove channels at the end so the song has ``n`` (1-128)."""
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
-            raise ValueError(f"Invalid channel count {n!r} (DBM supports 1-{self.MAX_CHANNELS}).")
-        if n > self.n_channels:
-            self.add_channel(n - self.n_channels)
-        while self.n_channels > n:
-            self.remove_channel(self.n_channels - 1)
-
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels to every pattern (up to 128)."""
         if isinstance(count, bool) or not isinstance(count, int):
@@ -859,19 +851,13 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         self._n_channels += count
         self._on_mutation()
 
-    def remove_channel(self, channel: int) -> None:
-        """Delete a channel from every pattern; later channels move one place left (with their echo setting)."""
-        self._check_channel(channel)
-        if self.n_channels <= 1:
-            raise ValueError("Cannot remove the last channel.")
-        for pat in self.patterns:
-            pat.data.pop(channel)
-            pat.n_channels -= 1
+    def _drop_channel_settings(self, channel: int) -> None:
         if self._dspe is not None and channel < len(self._dspe[0]):
-            del self._dspe[0][channel]
-        self._n_channels -= 1
-        self._channel_removed(channel)
-        self._on_mutation()
+            del self._dspe[0][channel]     # later channels move one place left with their echo setting
+
+    def _cut_channel_settings(self, old: int, n: int) -> None:
+        if self._dspe is not None:
+            del self._dspe[0][n:old]       # the dropped channels' echo settings go with them
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         if self._dspe is not None:
@@ -907,18 +893,6 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         self._sequence_changed()
         self._on_mutation()
         return len(self.patterns) - 1
-
-    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
-        """Change the row count (1-1024) of the pattern at a sequence position; rows are cut or added at the end."""
-        self._check_rows(n_rows)
-        pat = self._get_sequence_pattern(sequence_idx)
-        if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing)
-            for column in pat.data:
-                del column[n_rows:]
-                column.extend(DBMNote() for _ in range(n_rows - len(column)))
-            pat.n_rows = n_rows
-            self._own_pattern(pat)     # a resized placeholder is saved (and played), with its rows
-        self._on_mutation()
 
     @staticmethod
     def _is_placeholder(pat: Pattern) -> bool:

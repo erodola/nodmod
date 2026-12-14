@@ -8,7 +8,7 @@ import math
 import operator
 import sys
 import warnings
-from typing import TYPE_CHECKING, Any, Iterator, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
@@ -18,10 +18,10 @@ from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
+from ._instrument_bank import _InstrumentBankMixin
 from . import _module_io, _samplefile, _wav
 from . import scaling as _scaling
 from .playback import TimingSetup, cell_columns
-from .views import SampleView
 
 __all__ = ['XMSong']
 
@@ -37,7 +37,7 @@ _TIMING_LETTERS = frozenset('BDEF')
 _XMSongT = TypeVar('_XMSongT', bound='XMSong')   # copy() returns the song's own class
 
 
-class XMSong(InstrumentMemoryMixin, Song):
+class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
     """
     XM (FastTracker 2 Extended Module) song format.
     
@@ -48,6 +48,8 @@ class XMSong(InstrumentMemoryMixin, Song):
 
     # Channels: FastTracker 2 plays up to 32; newer trackers write and play XM files with up to 127.
     MAX_CHANNELS = 127
+    _NOTE_CLASS = XMNote                   # (_InstrumentBankMixin)
+    _INSTRUMENT_CLASS = Instrument
     FT2_CHANNELS = 32
     _MAX_ORDERS = 256
     _MAX_PATTERNS = 256     # orders are bytes
@@ -158,15 +160,6 @@ class XMSong(InstrumentMemoryMixin, Song):
     @initial_tempo.setter
     def initial_tempo(self, value: int) -> None:
         self.default_tempo = value
-
-    def _volume_targets(self, sample, instrument) -> set:
-        if instrument is not None:
-            inst = self.get_instrument(instrument)
-            return {(instrument, s + 1) for s in range(len(inst.samples))}
-        if not (isinstance(sample, tuple) and len(sample) == 2):
-            raise TypeError("XM samples are (instrument, sample) pairs: give sample=(instrument, sample).")
-        self.get_sample(*sample)  # checks the numbers
-        return {tuple(sample)}
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the XM default tempo in BPM.
@@ -1441,31 +1434,12 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         return cast(XMNote, pat.data[channel][row])   # an XM cell
 
-    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
-        """Yield immutable snapshots for XM samples flattened across instruments.
+    @staticmethod
+    def _sample_view_finetune(sample: Any) -> int:
+        return sample.finetune
 
-        ``sample_idx`` is the flattened 1-based index. ``instrument_idx`` and
-        ``instrument_sample_idx`` are the 1-based pair accepted by ``get_sample()``.
-        """
-        sample_idx = 1
-        for inst_idx, inst in enumerate(self.instruments, start=1):
-            for inst_sample_idx, sample in enumerate(inst.samples, start=1):
-                length = sample._frame_count()   # without decoding data still pending
-                if not include_empty and length == 0:
-                    sample_idx += 1
-                    continue
-                yield SampleView(
-                    sample_idx=sample_idx,
-                    name=sample.name,
-                    length=length,
-                    finetune=sample.finetune,
-                    volume=sample.volume,
-                    loop_start=sample.repeat_point,
-                    loop_length=sample.repeat_len,
-                    instrument_idx=inst_idx,
-                    instrument_sample_idx=inst_sample_idx,
-                )
-                sample_idx += 1
+    def _sample_changed(self, sample: Sample) -> None:
+        """An XM sample keeps its loop points while its loop is off (the file stores them)."""
 
     '''
     -------------------------------------
@@ -1719,19 +1693,6 @@ class XMSong(InstrumentMemoryMixin, Song):
         self.instruments[inst_idx - 1] = Instrument()
         # Keep public header-style count synchronized with the live instrument list.
         self.n_instruments = len(self.instruments)
-
-    def remove_unused_instruments(self) -> dict[int, int]:
-        """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
-
-        Notes are renumbered to match. An instrument counts as used when a note in
-        any stored pattern names it (call ``remove_unused_patterns()`` first to
-        count only the patterns the song plays).
-        """
-        used = self._note_numbers_used(len(self.instruments))
-        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
-        self._renumber_notes(mapping)
-        self._on_mutation()
-        return mapping
 
     def remove_unused_samples(self) -> dict[tuple[int, int], int]:
         """Remove the samples of each instrument that its sample map never plays.
@@ -2240,39 +2201,10 @@ class XMSong(InstrumentMemoryMixin, Song):
     -------------------------------------
     '''
 
-    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
-        """
-        Resizes a sequence pattern to the given number of rows (1-256).
-        Truncates or extends with empty notes as needed.
-        """
+    def _check_rows(self, n_rows: int) -> None:
+        """The row counts ``resize_pattern`` takes (1-256)."""
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows} (expected 1-256).")
-        pat = self._get_sequence_pattern(sequence_idx)
-        if n_rows == pat.n_rows:
-            return
-        if n_rows < pat.n_rows:
-            for c in range(pat.n_channels):
-                pat.data[c] = pat.data[c][:n_rows]
-        else:
-            for c in range(pat.n_channels):
-                pat.data[c].extend([XMNote() for _ in range(n_rows - pat.n_rows)])
-        pat.n_rows = n_rows
-        self._on_mutation()
-
-
-    def clear_pattern(self, sequence_idx: int):
-        """
-        Clears completely a specified sequence pattern.
-        The pattern is not removed from the song sequence, but all the notes are set to empty.
-
-        :param sequence_idx: The 0-based sequence index to clear.
-        :return: None.
-        """
-        pat = self._get_sequence_pattern(sequence_idx)
-        for r in range(pat.n_rows):
-            for c in range(pat.n_channels):
-                pat.data[c][r] = XMNote()
-        self._on_mutation()
 
     def add_pattern(self, n_rows: int = 64) -> int:
         """
@@ -2293,23 +2225,6 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         self._on_mutation()
         return n
-
-    def get_used_instruments(
-        self,
-        *,
-        scope: str = "sequence",
-        order: str = "sorted",
-        resolved: bool = True,
-    ) -> list[int]:
-        """Return instrument indices used under sequence or reachable scope.
-
-        With ``resolved=True`` (default), note cells without an instrument count
-        the instrument recalled from channel memory (see
-        ``nodmod.instrument_memory``). ``resolved=False`` only counts instrument
-        numbers stored in cells.
-        """
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
     def get_used_samples(
         self,

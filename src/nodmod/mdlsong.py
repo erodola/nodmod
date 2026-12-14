@@ -88,7 +88,7 @@ import functools
 import struct
 import sys
 import warnings
-from typing import Any, Iterator, Mapping, NamedTuple, TypeVar, cast
+from typing import Any, Mapping, NamedTuple, TypeVar, cast
 
 from . import _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes
@@ -102,7 +102,7 @@ from .song import (Song, _PATTERN_REPEAT_SLACK, _REPEAT_FACTOR, _Padding, _frame
                    _user_stacklevel)
 from .song import _decode_padded as _decode_text   # a space-padded text field
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
-from .views import CellView, SampleView
+from .views import CellView
 from ._mdl_codec import (
     _code_table as _code_table, _long_code as _long_code, _unpack_sample as _unpack_sample,
 )
@@ -756,6 +756,7 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     _NOTE_CLASS = MDLNote                  # (_InstrumentBankMixin)
     _SAMPLE_FILE_VOLUME_MAX = 255
     _INSTRUMENT_CLASS = MDLInstrument
+    _CHANNEL_DEFAULTS = ('', 64, True)     # names, pannings, switches
 
     ROWS = 64
     MIN_ROWS = 1
@@ -933,49 +934,9 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def set_n_channels(self, n: int) -> None:
-        """Set the number of channels (1-32), adding empty channels or dropping the last ones."""
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
-            raise ValueError(f"Invalid channel count {n!r} (expected 1-{self.MAX_CHANNELS}).")
-        old = self._n_channels
-        for pat in self.patterns:
-            if pat.n_channels < n:
-                pat.data.extend([MDLNote() for _ in range(pat.n_rows)] for _ in range(n - pat.n_channels))
-            else:
-                del pat.data[n:]
-            pat.n_channels = n
-        for ch in range(min(old, n), 32):
-            self._reset_channel(ch)
-        self._n_channels = n
-        self._on_mutation()
-
-    def _reset_channel(self, ch: int) -> None:
-        self.channel_names[ch] = ''
-        self.channel_panning[ch] = 64
-        self.channel_enabled[ch] = True
-
-    def remove_channel(self, channel: int) -> None:
-        """Delete a channel from every pattern; later channels (and their settings) move one place left."""
-        self._check_channel(channel)
-        if self.n_channels <= 1:
-            raise ValueError("Cannot remove the last channel.")
-        for pat in self.patterns:
-            pat.data.pop(channel)
-            pat.n_channels -= 1
-        for settings in self._channel_settings_lists():
-            settings.append(settings.pop(channel))   # the freed slot goes last, reset below
-        self._reset_channel(31)
-        self._n_channels -= 1
-        self._channel_removed(channel)
-        self._on_mutation()
-
     def _channel_settings_lists(self) -> tuple[list[Any], ...]:
         """The per-channel settings (names, pannings, switches), 32 entries each."""
         return (self.channel_names, self.channel_panning, self.channel_enabled)
-
-    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
-        for settings in self._channel_settings_lists():
-            settings[ch1], settings[ch2] = settings[ch2], settings[ch1]
 
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay).
@@ -1053,18 +1014,6 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         self._sequence_changed()
         self._on_mutation()
         return len(self.patterns) - 1
-
-    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
-        """Change the row count (1-256) of the pattern at a sequence position; rows are cut or added at the end."""
-        self._check_rows(n_rows)
-        pat = self._get_sequence_pattern(sequence_idx)
-        if n_rows == pat.n_rows:
-            return                      # the rows it has: nothing changes, and a loaded pattern stays as stored
-        for column in pat.data:
-            del column[n_rows:]
-            column.extend(MDLNote() for _ in range(n_rows - len(column)))
-        pat.n_rows = n_rows
-        self._on_mutation()
 
     def _check_pattern_index(self, pattern_idx: int) -> None:
         if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
@@ -1734,19 +1683,6 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         inst = self.get_instrument(instrument_idx)
         return inst.samples[self._local_sample(inst, sample_idx)]
 
-    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
-        """Yield a snapshot of every sample, numbered across instruments (``instrument_idx`` and
-        ``instrument_sample_idx`` are the pair ``get_sample`` takes)."""
-        flat = 1
-        for inst_idx, inst in enumerate(self.instruments, start=1):
-            for local, smp in enumerate(inst.samples, start=1):
-                length = smp._frame_count()
-                if include_empty or length:
-                    yield SampleView(sample_idx=flat, name=smp.name, length=length, finetune=0,
-                                     volume=smp.volume, loop_start=smp.repeat_point, loop_length=smp.repeat_len,
-                                     instrument_idx=inst_idx, instrument_sample_idx=local)
-                flat += 1
-
     def add_sample(self, instrument_idx: int, sample: MDLSample) -> int:
         """Append a sample object to an instrument and return its number within it."""
         if not isinstance(sample, MDLSample):
@@ -1941,15 +1877,6 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             smp.repeat_point, smp.repeat_len = max(0, start), max(0, length)
         smp.loop_type = kind
         self._on_mutation()
-
-    def _volume_targets(self, sample, instrument) -> set:
-        if instrument is not None:
-            inst = self.get_instrument(instrument)
-            return {(instrument, s + 1) for s in range(len(inst.samples))}
-        if not (isinstance(sample, tuple) and len(sample) == 2):
-            raise TypeError("MDL samples are (instrument, sample) pairs: give sample=(instrument, sample).")
-        self.get_sample(*sample)
-        return {tuple(sample)}
 
     def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                          resolved: bool = True) -> list[int]:

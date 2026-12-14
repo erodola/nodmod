@@ -32,7 +32,7 @@ import copy
 import functools
 import numbers
 import struct
-from typing import Any, Iterable, Iterator, TypeVar, cast
+from typing import Any, Iterable, TypeVar, cast
 
 from . import _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes, pcm_from_le
@@ -45,7 +45,7 @@ from .playback import ORDER_SKIP, TimingSetup, is_blank
 from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
                    _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
-from .views import CellView, SampleView
+from .views import CellView
 
 __all__ = ['IMFEnvelope', 'IMFInstrument', 'IMFNote', 'IMFSample', 'IMFSong']
 
@@ -437,6 +437,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     _NOTE_CLASS = IMFNote                  # (_InstrumentBankMixin)
     _INSTRUMENT_CLASS = IMFInstrument
+    _CHANNEL_DEFAULTS = ('', 0, 0, 128, _STATUS_ENABLED)   # names, chorus, reverb, pannings, statuses
 
     ROWS = 64
     MIN_ROWS = 1
@@ -567,30 +568,6 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def set_n_channels(self, n: int) -> None:
-        """Set the number of channels (1-32), adding empty channels or dropping the last ones."""
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
-            raise ValueError(f"Invalid channel count {n!r} (expected 1-{self.MAX_CHANNELS}).")
-        old = self._n_channels
-        if n < old:
-            self._check_last_channel(self.channel_status[n - 1], n - 1)
-        for pat in self.patterns:
-            if pat.n_channels < n:
-                pat.data.extend([IMFNote() for _ in range(pat.n_rows)] for _ in range(n - pat.n_channels))
-            else:
-                del pat.data[n:]
-            pat.n_channels = n
-        for ch in range(min(old, n), 32):
-            self._reset_channel(ch)
-        self._n_channels = n
-        self._on_mutation()
-
-    def _reset_channel(self, ch: int) -> None:
-        self.channel_names[ch] = ''
-        self.channel_chorus[ch] = self.channel_reverb[ch] = 0
-        self.channel_panning[ch] = 128
-        self.channel_status[ch] = _STATUS_ENABLED
-
     @staticmethod
     def _check_last_channel(status: int, channel: int) -> None:
         """Refuse an edit that would leave a disabled channel last: IMF files end at the last channel that is not."""
@@ -598,23 +575,8 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             raise ValueError(f"Channel {channel} is disabled and would be the last one, but IMF files end at the "
                              "last channel that is not: enable it (set_channel_enabled) or remove it first.")
 
-    def remove_channel(self, channel: int) -> None:
-        """Delete a channel from every pattern; later channels (and their settings) move one place left."""
-        self._check_channel(channel)
-        if self.n_channels <= 1:
-            raise ValueError("Cannot remove the last channel.")
-        last = self.n_channels - 1
-        if channel == last:
-            self._check_last_channel(self.channel_status[last - 1], last - 1)
-        for pat in self.patterns:
-            pat.data.pop(channel)
-            pat.n_channels -= 1
-        for settings in self._channel_settings_lists():
-            settings.append(settings.pop(channel))   # the freed slot goes last, reset below
-        self._reset_channel(31)
-        self._n_channels -= 1
-        self._channel_removed(channel)
-        self._on_mutation()
+    def _check_new_last_channel(self, channel: int) -> None:
+        self._check_last_channel(self.channel_status[channel], channel)
 
     def swap_channels(self, ch1: int, ch2: int):
         """Swap two channels: their columns in every pattern and their settings (name, panning, status...).
@@ -632,10 +594,6 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         """The per-channel settings (names, chorus, reverb, pannings, statuses), 32 entries each."""
         return (self.channel_names, self.channel_chorus, self.channel_reverb, self.channel_panning,
                 self.channel_status)
-
-    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
-        for settings in self._channel_settings_lists():
-            settings[ch1], settings[ch2] = settings[ch2], settings[ch1]
 
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, instruments and channel effects in every pattern (global effects stay)."""
@@ -714,18 +672,6 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         self._sequence_changed()
         self._on_mutation()
         return len(self.patterns) - 1
-
-    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
-        """Change the row count (1-256) of the pattern at a sequence position; rows are cut or added at the end."""
-        self._check_rows(n_rows)
-        pat = self._get_sequence_pattern(sequence_idx)
-        if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing)
-            for column in pat.data:
-                del column[n_rows:]
-                column.extend(IMFNote() for _ in range(n_rows - len(column)))
-            pat.n_rows = n_rows
-            self._own_pattern(pat)     # a resized placeholder is saved (and played), with its rows
-        self._on_mutation()
 
     @staticmethod
     def _is_placeholder(pat: Pattern) -> bool:
@@ -1002,19 +948,6 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         inst = self.get_instrument(instrument_idx)
         return inst.samples[self._local_sample(inst, sample_idx)]
 
-    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
-        """Yield a snapshot of every sample, numbered across instruments (``instrument_idx`` and
-        ``instrument_sample_idx`` are the pair ``get_sample`` takes)."""
-        flat = 1
-        for inst_idx, inst in enumerate(self.instruments, start=1):
-            for local, smp in enumerate(inst.samples, start=1):
-                length = smp._frame_count()
-                if include_empty or length:
-                    yield SampleView(sample_idx=flat, name=smp.name, length=length, finetune=0,
-                                     volume=smp.volume, loop_start=smp.repeat_point, loop_length=smp.repeat_len,
-                                     instrument_idx=inst_idx, instrument_sample_idx=local)
-                flat += 1
-
     def add_sample(self, instrument_idx: int, sample: IMFSample) -> int:
         """Append a sample object to an instrument and return its number within it."""
         if not isinstance(sample, IMFSample):
@@ -1215,15 +1148,6 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
                 changed = True
         if changed:
             self._on_mutation()
-
-    def _volume_targets(self, sample, instrument) -> set:
-        if instrument is not None:
-            inst = self.get_instrument(instrument)
-            return {(instrument, s + 1) for s in range(len(inst.samples))}
-        if not (isinstance(sample, tuple) and len(sample) == 2):
-            raise TypeError("IMF samples are (instrument, sample) pairs: give sample=(instrument, sample).")
-        self.get_sample(*sample)
-        return {tuple(sample)}
 
     def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                          resolved: bool = True) -> list[int]:

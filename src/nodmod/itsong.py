@@ -21,6 +21,7 @@ from .song import (ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cu
 from ._openmpt_ext import OpenMPTExtensions
 from ._song_util import _one_based_text
 from .instrument_memory import InstrumentMemoryMixin
+from ._instrument_bank import _InstrumentListMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
 from ._it_codec import (
     _WORD32 as _WORD32, _BIT_MASKS as _BIT_MASKS, _compressed_channel_end as _compressed_channel_end,
@@ -214,7 +215,7 @@ def _without_opl(smp: ITSample) -> ITSample:
 _ITSongT = TypeVar('_ITSongT', bound='ITSong')   # copy() returns the song's own class (MPTMSong)
 
 
-class ITSong(InstrumentMemoryMixin, Song):
+class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     """Impulse Tracker song.
 
     Notes reference instruments when :attr:`uses_instruments` is True
@@ -235,6 +236,7 @@ class ITSong(InstrumentMemoryMixin, Song):
     """
 
     _MAX_PATTERNS = 0xFE   # order values 254 and 255 are +++ and ---
+    _INSTRUMENT_CLASS = ITInstrument       # (_InstrumentListMixin)
     _MAX_SPEED = 255       # Axx
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
@@ -1116,12 +1118,6 @@ class ITSong(InstrumentMemoryMixin, Song):
             inst.keyboard = [(note, sample_idx) for note in range(120)]
         return self.add_instrument(inst)
 
-    def remove_instrument(self, instrument_idx: int) -> None:
-        """Empty an instrument slot. Indices are kept, so notes still refer to the same slots."""
-        self.get_instrument(instrument_idx)
-        self.instruments[instrument_idx - 1] = ITInstrument()
-        self._on_mutation()
-
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
 
@@ -1133,11 +1129,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         """
         if not self.uses_instruments:
             raise ValueError("This IT song is in sample mode: notes play samples, not instruments.")
-        used = self._note_numbers_used(len(self.instruments))
-        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
-        self._renumber_notes(mapping)
-        self._on_mutation()
-        return mapping
+        return super().remove_unused_instruments()
 
     def remove_unused_samples(self) -> dict[int, int]:
         """Remove the samples nothing plays and renumber the rest; return ``{old: new}``.

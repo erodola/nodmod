@@ -85,7 +85,7 @@ import functools
 import struct
 import sys
 import warnings
-from typing import Any, Iterator, Mapping, NamedTuple, TypeVar, cast
+from typing import Any, Mapping, NamedTuple, TypeVar, cast
 
 from . import _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes
@@ -96,7 +96,7 @@ from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup, is_blank
 from .song import Song, _Padding, _PlaceholderPatterns, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
-from .views import CellView, SampleView
+from .views import CellView
 from ._ams_codec import (
     _ROTATE_LEFT as _ROTATE_LEFT, _BIT_SPREAD as _BIT_SPREAD, _DELTA_STEP as _DELTA_STEP, _LOW_BYTES as _LOW_BYTES,
     _unrun as _unrun, _unpack as _unpack,
@@ -707,6 +707,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     _NOTE_CLASS = AMSNote                  # (_InstrumentBankMixin)
     _SAMPLE_FILE_VOLUME_MAX = 127
     _INSTRUMENT_CLASS = AMSInstrument
+    _CHANNEL_DEFAULTS = ('',)               # names
 
     ROWS = 64
     MIN_ROWS = 1
@@ -945,38 +946,13 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def set_n_channels(self, n: int) -> None:
-        """Set the number of channels (1-32), adding empty channels or dropping the last ones."""
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
-            raise ValueError(f"Invalid channel count {n!r} (expected 1-{self.MAX_CHANNELS}).")
-        old = self._n_channels
-        for pat in self.patterns:
-            if pat.n_channels < n:
-                pat.data.extend([AMSNote() for _ in range(pat.n_rows)] for _ in range(n - pat.n_channels))
-            else:
-                del pat.data[n:]
-            pat.n_channels = n
-        for ch in range(min(old, n), 32):
-            self.channel_names[ch] = ''
-        self._n_channels = n
-        self._on_mutation()
+    def _channel_settings_lists(self) -> tuple[list[Any], ...]:
+        """The per-channel settings (names), 32 entries."""
+        return (self.channel_names,)
 
-    def remove_channel(self, channel: int) -> None:
-        """Delete a channel from every pattern; later channels (and their names) move one place left."""
-        self._check_channel(channel)
-        if self.n_channels <= 1:
-            raise ValueError("Cannot remove the last channel.")
-        for pat in self.patterns:
-            pat.data.pop(channel)
-            pat.n_channels -= 1
-        self.channel_names.pop(channel)
-        self.channel_names.append('')
-        self._n_channels -= 1
-        self._channel_removed(channel)
-        self._on_mutation()
-
-    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
-        self.channel_names[ch1], self.channel_names[ch2] = self.channel_names[ch2], self.channel_names[ch1]
+    @staticmethod
+    def _sample_view_finetune(sample: Any) -> int:
+        return sample.finetune
 
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay, with the
@@ -1055,19 +1031,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         self._sequence_changed()
         self._on_mutation()
         return len(self.patterns) - 1
-
-    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
-        """Change the row count (1-256) of the pattern at a sequence position; rows are cut or added at the end."""
-        self._check_rows(n_rows)
-        pat = self._get_sequence_pattern(sequence_idx)
-        if n_rows == pat.n_rows:
-            return                      # the rows it has: nothing changes, and a loaded pattern stays as stored
-        for column in pat.data:
-            del column[n_rows:]
-            column.extend(AMSNote() for _ in range(n_rows - len(column)))
-        pat.n_rows = n_rows
-        self._own_pattern(pat)          # a resized placeholder is saved (and played), with its rows
-        self._on_mutation()
 
     @property
     def _missing_patterns(self) -> frozenset[int]:
@@ -1551,19 +1514,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         inst = self.get_instrument(instrument_idx)
         return inst.samples[self._local_sample(inst, sample_idx)]
 
-    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
-        """Yield a snapshot of every sample, numbered across instruments (``instrument_idx`` and
-        ``instrument_sample_idx`` are the pair ``get_sample`` takes)."""
-        flat = 1
-        for inst_idx, inst in enumerate(self.instruments, start=1):
-            for local, smp in enumerate(inst.samples, start=1):
-                length = smp._frame_count()
-                if include_empty or length:
-                    yield SampleView(sample_idx=flat, name=smp.name, length=length, finetune=smp.finetune,
-                                     volume=smp.volume, loop_start=smp.repeat_point, loop_length=smp.repeat_len,
-                                     instrument_idx=inst_idx, instrument_sample_idx=local)
-                flat += 1
-
     def add_sample(self, instrument_idx: int, sample: AMSSample) -> int:
         """Append a sample object to an instrument and return its number within it."""
         if not isinstance(sample, AMSSample):
@@ -1767,15 +1717,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             self._refuse_v1("reversed samples")
         smp.reverse = bool(reverse)
         self._on_mutation()
-
-    def _volume_targets(self, sample, instrument) -> set:
-        if instrument is not None:
-            inst = self.get_instrument(instrument)
-            return {(instrument, s + 1) for s in range(len(inst.samples))}
-        if not (isinstance(sample, tuple) and len(sample) == 2):
-            raise TypeError("AMS samples are (instrument, sample) pairs: give sample=(instrument, sample).")
-        self.get_sample(*sample)
-        return {tuple(sample)}
 
     def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                          resolved: bool = True) -> list[int]:
