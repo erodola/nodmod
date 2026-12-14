@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- MED: a loop loaded from loops in words, cut to its sample (an odd length ending at the sample's end), keeps loops in words only while it still ends at the sample's end (#308). With longer data, a loop of (64, 65) was saved in words and reloaded as (64, 66), or as (64, 64) once copied to another song with `copy_sample_from`; it is now saved in bytes.
+
 ## [1.2.7] - 2026-12-14
 
 ### Fixed

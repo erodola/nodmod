@@ -3801,10 +3801,18 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         """The instrument extension entry size a sample's fields need in ``slot`` (0: none). A loop of odd
         bytes, of 2 bytes (a loop of one word plays as none) or past 131070 bytes needs loops in bytes, but
         for the loop a sample was loaded with (cut to its sample) in its own slot (see :meth:`_owns`), or
-        from loops in words (an odd length ending at the sample's end) in any slot or song."""
+        from loops in words (an odd length ending at the sample's end) in any slot or song: while the loop
+        still reads back so (in its own slot, its stored loop cut to the sample's length now; from loops in
+        words, it still ends at the sample's end), else a new waveform's length would change it."""
         loop = (smp.repeat_point, smp.repeat_len)
-        as_loaded = loop == getattr(smp, '_med_loop', None) and (
-            self._owns(smp, slot) or len(getattr(smp, '_med_ext', b'')) < 18 and smp.repeat_len != 2)
+        as_loaded = False
+        if loop == getattr(smp, '_med_loop', None):
+            if self._owns(smp, slot):
+                ext = smp._med_ext if slot < self._n_slots else b''
+                as_loaded = self._stored_loop(smp._med_entry, ext, smp._loop_frames()) == loop
+            else:
+                as_loaded = len(getattr(smp, '_med_ext', b'')) < 18 and smp.repeat_len != 2 \
+                    and sum(loop) == smp._loop_frames()
         if smp.repeat_len > 1 and not as_loaded and (
                 smp.repeat_point % 2 or smp.repeat_len % 2 or smp.repeat_len == 2 or max(loop) > 0x1FFFE):
             return 18

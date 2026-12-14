@@ -2310,3 +2310,24 @@ def test_a_page_given_commands_takes_no_command_data_it_did_not_play(missing) ->
     song.set_effect(0, 0, 0, '2910', column='effect2')           # page 0's cell, over its array's byte
     assert song.get_song_duration() == pytest.approx(0.6) and _reload(song).get_song_duration() == pytest.approx(0.6)
     assert _reload(song).patterns[0]._med_cmdext[1] == _Z
+
+
+def test_an_odd_loop_from_loops_in_words_survives_longer_data() -> None:
+    # #308: a loop loaded from loops in words, cut to its sample (an odd length ending at its end), was saved in
+    # words once the sample got longer data: it reloaded as (64, 66), or (64, 64) once copied to another song.
+    src = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM + b'\x01')], entries=[(32, 33, 64, 0)]))
+    smp = src.samples[0]
+    assert (smp.repeat_point, smp.repeat_len) == (64, 65)
+    smp.waveform = array.array('b', bytes(len(smp.waveform) + 100))
+    back = _load(src.to_bytes())
+    assert (back.samples[0].repeat_point, back.samples[0].repeat_len) == (64, 65)
+    dst = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp={'iext': [_ext()[:6]]}))
+    dst.copy_sample_from(src, 1, 2)
+    again = _load(dst.to_bytes())
+    assert (again.samples[1].repeat_point, again.samples[1].repeat_len) == (64, 65)
+    # (with its data, the loop keeps loops in words: still cut to the sample's end)
+    plain = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM + b'\x01')], entries=[(32, 33, 64, 0)]))
+    assert plain._ext_size == 0 and _load(plain.to_bytes())._ext_size == 0
+    other = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp={'iext': [_ext()[:6]]}))
+    other.copy_sample_from(plain, 1, 2)
+    assert _load(other.to_bytes())._ext_size == 6
