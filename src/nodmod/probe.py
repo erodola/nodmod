@@ -9,7 +9,7 @@ import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, cast
 
-from . import _module_io
+from . import _containers, _module_io
 from .types import FileSource
 from . import _ssb
 from . import soundtracker as _stk
@@ -49,6 +49,8 @@ class ProbeResult:
 
     ``path`` is the probed path, or for a file object or bytes the file name
     they go by (the ``filename`` hint, else a file object's ``name``; '' if none).
+    ``container`` is the compressed container the module was found in
+    (``'gzip'``, ``'bzip2'``, ``'xz'`` or ``'zip'``), or None.
     """
 
     path: str
@@ -58,6 +60,7 @@ class ProbeResult:
     warnings: tuple[str, ...]
     errors: tuple[str, ...]
     metadata: dict[str, object]
+    container: str | None = None
 
 
 def _looks_like_mod_tag(tag: bytes) -> bool:
@@ -296,7 +299,8 @@ def _sfx_signature(data: bytes) -> bool:
     return (data[60:64] == b'SONG' or data[124:128] == b'SO31') and sfx_header_problem(data) is None
 
 
-def detect_format(path: FileSource, *, filename: str | None = "") -> str | None:
+def detect_format(path: FileSource, *, filename: str | None = "", decompress: bool = True,
+                  max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
     """Detect likely tracker format from lightweight file signatures.
 
     :param path: A path, or a readable binary file object (read from its current
@@ -304,15 +308,29 @@ def detect_format(path: FileSource, *, filename: str | None = "") -> str | None:
     :param filename: For a file object, the file name to go by (default: the
         object's ``name``, if it has one), for modules recognized by their
         extension only. Ignored for paths.
+    :param decompress: True (the default) to look inside a gzip, bzip2, xz or
+        single-module zip container, told by its first bytes (see
+        :func:`~nodmod.load_song`); False to detect the bytes as they are.
+    :param max_uncompressed_size: The most bytes a container may decompress to
+        (default 64 MiB); past it, ``ValueError``. Detection decompresses only
+        the module's first 64 KiB, unless a header check needs more.
     :return: The format's name (``'mod'``, ``'xm'``...), or None.
     """
-    with _module_io.Peek(path, _HEAD_SIZE) as src:
-        return _detect(_detection_name(path, filename), src)
+    limit = _containers.check_limit(max_uncompressed_size)
+    with _module_io.Peek(path, _HEAD_SIZE) as src, \
+            _containers.unwrap(src, _detection_name(path, filename), limit, decompress) as inner:
+        return _detect(inner.name, inner.src)
 
 
-def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> str | None:
-    """:func:`detect_format` for a module held in memory (``filename``: optional, as there)."""
-    return _detect_format_from_data(_module_io.name_hint(filename), _module_io.as_payload(data))
+def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "",
+                             decompress: bool = True,
+                             max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
+    """:func:`detect_format` for a module held in memory (``filename``, ``decompress`` and
+    ``max_uncompressed_size``: as there)."""
+    limit = _containers.check_limit(max_uncompressed_size)
+    src = _module_io.Peek.of(_module_io.as_payload(data))
+    with _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress) as inner:
+        return _detect(inner.name, inner.src)
 
 
 def _detection_name(source, filename: str | None) -> str:
@@ -1371,7 +1389,8 @@ def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'mtm', True, 'MTMSong', (), (), metadata)
 
 
-def probe_file(path: FileSource, *, filename: str | None = "") -> ProbeResult:
+def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool = True,
+               max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> ProbeResult:
     """Probe module format, support, and lightweight metadata without full song loading.
 
     Only headers are read: the start of the file and, for some formats, the headers it points
@@ -1383,22 +1402,36 @@ def probe_file(path: FileSource, *, filename: str | None = "") -> ProbeResult:
     :param filename: For a file object, the file name to go by (default: the
         object's ``name``, if it has one), for modules recognized by their
         extension only; it is also the result's ``path``. Ignored for paths.
+    :param decompress: True (the default) to probe the module inside a gzip,
+        bzip2, xz or single-module zip container (see :func:`~nodmod.load_song`);
+        the result's ``container`` names it. False to probe the bytes as they are.
+    :param max_uncompressed_size: The most bytes a container may decompress to
+        (default 64 MiB); past it, ``ValueError``. Only as much is decompressed as
+        the probe reads.
     :return: A :class:`ProbeResult`. Its ``path`` is the path as given
         (``os.fspath``), or for a file object the name above ('' if none).
     """
+    limit = _containers.check_limit(max_uncompressed_size)
+    source: FileSource
+    resolved: str | bytes
     if _module_io.is_reader(path):
-        with _module_io.Peek(path, _HEAD_SIZE) as src:
-            name = _module_io.stream_name(path, filename)
-            return _probe(name, src, name)
-    resolved = os.fspath(path)
-    with _module_io.Peek(resolved, _HEAD_SIZE) as src:
-        return _probe(resolved, src, os.fsdecode(resolved))
+        source, resolved = path, _module_io.stream_name(path, filename)
+    else:
+        source = resolved = os.fspath(path)
+    with _module_io.Peek(source, _HEAD_SIZE) as src, \
+            _containers.unwrap(src, os.fsdecode(resolved), limit, decompress) as inner:
+        return inner.tag(_probe(resolved, inner.src, inner.name))
 
 
-def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> ProbeResult:
-    """:func:`probe_file` for a module held in memory (``filename``: optional, as there; ``path`` is it, or '')."""
+def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", decompress: bool = True,
+                max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> ProbeResult:
+    """:func:`probe_file` for a module held in memory (``filename``, ``decompress`` and
+    ``max_uncompressed_size``: as there; ``path`` is ``filename``, or '')."""
+    limit = _containers.check_limit(max_uncompressed_size)
     name = _module_io.name_hint(filename)
-    return _probe_data(name, _module_io.as_payload(data), name)
+    src = _module_io.Peek.of(_module_io.as_payload(data))
+    with _containers.unwrap(src, name, limit, decompress) as inner:
+        return inner.tag(_probe(name, inner.src, inner.name))
 
 
 def _probe_data(resolved, data: bytes, name: str | None = None, *, song: Song | None = None) -> ProbeResult:

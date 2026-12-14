@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import os
 
-from . import _module_io
+from . import _containers, _module_io
 from .types import FileSource
 from .song import Song
 from .modsong import MODSong
@@ -34,8 +34,20 @@ from .xmsong import XMSong
 __all__ = ["load_song", "load_song_from_bytes"]
 
 
-def load_song(path: FileSource, *, verbose: bool = False, filename: str | None = "") -> Song:
+def load_song(path: FileSource, *, verbose: bool = False, filename: str | None = "", decompress: bool = True,
+              max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> Song:
     """Detect file format, instantiate the matching Song subtype, and load it.
+
+    A module in a compressed container is unwrapped first: gzip (``.gz``, and
+    the ``.mdz``, ``.xmz``, ``.s3z`` and ``.itz`` files of ``.mod``, ``.xm``,
+    ``.s3m`` and ``.it`` modules), bzip2 (``.bz2``), xz (``.xz``), or a zip
+    archive holding one module. Containers are told by their first bytes, not
+    their name; the module's name is the container's without its extension
+    (``song.mod.gz``: ``song.mod``; ``song.mdz``: ``song.mod``), or the zip
+    member's. Zip members that are folders, text, readme or system files
+    (``.txt``, ``.nfo``, ``file_id.diz``, ``__MACOSX/``...) are ignored; an
+    archive with no other member, or several, raises ``ValueError``. One layer
+    is unwrapped: a container in a container is not a module.
 
     :param path: The module: a path, or a readable binary file object (an open
         file, ``io.BytesIO``, a ``zipfile`` member...), read from its current
@@ -46,7 +58,13 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
         object's ``name``, if it has one). Only its extension matters here, for
         modules without a signature (15-sample Soundtracker MODs are recognized
         by their name). Ignored for paths.
+    :param decompress: True (the default) to unwrap a compressed container;
+        False to load the bytes as they are.
+    :param max_uncompressed_size: The most bytes a container may decompress to
+        (default 64 MiB): decompression stops past it, with ``ValueError``,
+        whatever the container's headers declare. A positive int.
     """
+    limit = _containers.check_limit(max_uncompressed_size)
     if _module_io.is_reader(path):
         data = _module_io.read(path)       # read once: detection, probe and loader share it
         name = _module_io.stream_name(path, filename)
@@ -56,6 +74,8 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
         with open(path, 'rb') as handle:
             data = handle.read()           # read once: detection, probe and loader share it
         name = label = os.fsdecode(path)
+    with _containers.unwrap(_module_io.Peek.of(data), name, limit, decompress) as inner:
+        data, name = inner.src.whole(), inner.name
     detected = _detect_format_from_data(name, data)
     if detected is None:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")
@@ -89,12 +109,16 @@ _SONG_TYPES: dict[str, type[Song]] = {
 }
 
 
-def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", verbose: bool = False) -> Song:
+def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", verbose: bool = False,
+                         decompress: bool = True, max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> Song:
     """:func:`load_song` for a module held in memory.
 
     :param data: The module's bytes.
     :param filename: The file name to go by (optional): only its extension
         matters, for modules without a signature (15-sample Soundtracker MODs).
     :param verbose: True to print progress messages (default: quiet).
+    :param decompress: As for :func:`load_song`.
+    :param max_uncompressed_size: As for :func:`load_song`.
     """
-    return load_song(io.BytesIO(_module_io.as_payload(data)), verbose=verbose, filename=filename)
+    return load_song(io.BytesIO(_module_io.as_payload(data)), verbose=verbose, filename=filename,
+                     decompress=decompress, max_uncompressed_size=max_uncompressed_size)

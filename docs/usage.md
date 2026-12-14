@@ -45,6 +45,34 @@ print(probe_bytes(data).detected_format)  # 'xm'
 - A keyword-only `filename=` names a file object or bytes: only its extension matters for telling formats apart (the untagged 15-sample Soundtracker MODs are recognized by their name), and it feeds `metadata_from_filename` and messages. By default a file object's `name` is used.
 - A `bytes` argument to `load_song` or `probe_file` is still a path; `ProbeResult.path` is a file object's or bytes' name, or `''`.
 
+### Compressed modules
+
+`load_song`, `load_song_from_bytes`, `probe_file`, `probe_bytes`, `detect_format` and `detect_format_from_bytes` unwrap a module stored in a compressed container. They use the standard library only:
+
+| Container | Told by its first bytes | Usual names |
+|---|---|---|
+| gzip | `1F 8B 08` | `.gz`, `.mdz`, `.xmz`, `.s3z`, `.itz` |
+| bzip2 | `BZh` | `.bz2` |
+| xz | `FD 37 7A 58 5A 00` | `.xz` |
+| zip | `PK 03 04` | `.zip` |
+
+```python
+from nodmod import load_song, probe_file
+
+song = load_song("songs/tune.mdz")                 # a gzip-compressed .mod
+info = probe_file("songs/pack.zip")
+print(info.detected_format, info.container)        # 'xm' 'zip'
+raw = probe_file("songs/tune.mdz", decompress=False)   # the bytes as they are: no module
+```
+
+- Containers are told by their content, not their name, so bytes and file objects (seekable or not) work as paths do. `probe_file` and `detect_format` put a seekable file object back where it was.
+- The module goes by the container's name without its extension, for the formats told by their name (untagged 15-sample Soundtracker MODs): `song.mod.gz`, `song.mod.bz2` and `song.mod.xz` hold `song.mod`; `.mdz`, `.xmz`, `.s3z` and `.itz` files hold `.mod`, `.xm`, `.s3m` and `.it` modules. In a zip archive, the module goes by its member's name.
+- A zip archive must hold one module. Folders, text and readme files (`.txt`, `.nfo`, `.diz`, `file_id.diz`, `README`...) and system files (`__MACOSX/`, `._*`, `.DS_Store`, `Thumbs.db`) are ignored; with no other member, or several, `ValueError` names them. To pick one member, open it with `zipfile` and pass it on.
+- One layer is unwrapped: a container inside a container is not a module.
+- `max_uncompressed_size` (keyword-only, default 64 MiB, a positive int) is the most bytes a container may decompress to. Decompression is incremental and stops one byte past it, with `ValueError`, whatever the container's headers declare, so a small file inflating to gigabytes is refused at a bounded memory cost. `detect_format` and `probe_file` decompress only what they read (the first 64 KiB, and more where a header check needs it). A damaged container raises `ValueError` (bytes after the end of a gzip stream, such as padding, are ignored).
+- `decompress=False` (keyword-only) reads the bytes as they are, as before. `ProbeResult.container` is `'gzip'`, `'bzip2'`, `'xz'` or `'zip'`, or None for a module that was not in one.
+- Other archives (`.rar`, `.7z`, `.lha`, PowerPacker and XPK) are not read, and `save()` writes no container: compress `song.to_bytes()` with `gzip.compress()` and the like.
+
 ## Indices and coordinates
 
 - **Sequence position vs pattern.** `song.pattern_seq` is the order list: position `i` plays stored pattern `pattern_seq[i]`. Cell functions (`set_note`, `set_effect`, `get_note`, the effect helpers) take a *sequence position* and edit the stored pattern behind it, so every position that plays the same pattern changes too. `add_pattern()` appends a new pattern *and* a new sequence position and returns the pattern's index in `song.patterns`; `insert_pattern()` and `duplicate_pattern()` copy an existing pattern.
