@@ -36,22 +36,24 @@ def is_writer(target: object) -> TypeIs[BinaryWriter]:
 def seekable(stream) -> bool:
     """Whether ``stream`` can seek: ``seekable()`` says so (a ZIP member has ``seek`` but cannot).
 
-    One with no ``seekable()`` can if it has ``seek`` and its ``tell()`` gives a position: on Python
-    3.10, a ``tempfile.SpooledTemporaryFile`` or an ``mmap.mmap`` (#274).
+    The standard library's files with no ``seekable()`` can (#274): an ``mmap.mmap`` before Python
+    3.13 and a ``tempfile.SpooledTemporaryFile`` on Python 3.10. Other objects without one are not
+    sought, as their ``seek`` may not work.
     """
     method = getattr(stream, 'seekable', None)
     if method is None:
-        told = getattr(stream, 'tell', None)
-        if told is None or not callable(getattr(stream, 'seek', None)):
-            return False
-        try:
-            return isinstance(told(), int)
-        except (OSError, ValueError, AttributeError):
-            return False
+        return _seeks_without_saying(stream)
     try:
         return bool(method())
     except (OSError, ValueError, AttributeError):  # a streaming tar member's seekable() asks its stream, which has none
         return False
+
+
+def _seeks_without_saying(stream) -> bool:
+    mmap = sys.modules.get('mmap')                 # not imported: ``stream`` is not an mmap
+    tempfile = sys.modules.get('tempfile')
+    return ((mmap is not None and isinstance(stream, mmap.mmap))
+            or (tempfile is not None and isinstance(stream, tempfile.SpooledTemporaryFile)))
 
 
 def tell(stream) -> int | None:

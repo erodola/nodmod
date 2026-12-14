@@ -48,8 +48,9 @@ class _NoTell(_SeekTellOnly):
 
 
 def test_seekable_without_a_seekable_method() -> None:
-    assert _module_io.seekable(_SeekTellOnly(b"abc"))
-    assert not _module_io.seekable(_NoTell(b"abc"))         # tell() does not answer
+    """The standard library's files without ``seekable()`` seek; other objects without one are not sought."""
+    assert not _module_io.seekable(_SeekTellOnly(b"abc"))
+    assert not _module_io.seekable(_NoTell(b"abc"))
     assert not _module_io.seekable(_ReadOnly())
     with tempfile.SpooledTemporaryFile() as f:
         assert _module_io.seekable(f)
@@ -60,12 +61,24 @@ def test_seekable_without_a_seekable_method() -> None:
             assert _module_io.seekable(m)
 
 
-def test_a_reader_with_seek_and_tell_but_no_seekable_is_put_back() -> None:
+class _SeekFails(_SeekTellOnly):
+    def seek(self, position: int, whence: int = 0) -> int:
+        raise NotImplementedError("seek")
+
+
+class _SeekWithoutDefault(_SeekTellOnly):
+    def seek(self, position: int, whence: int) -> int:     # type: ignore[override]
+        return self._data.seek(position, whence)
+
+
+@pytest.mark.parametrize("cls", [_SeekTellOnly, _SeekFails, _SeekWithoutDefault])
+def test_a_reader_of_ones_own_without_seekable_is_read_where_it_is(cls) -> None:
+    """Such a reader is read from where it is and never sought: its ``seek`` may not work as a file's does."""
     data = nodmod.MODSong().to_bytes()
-    reader = _SeekTellOnly(b"\x00" * 3 + data)
-    reader.seek(3)
-    assert detect_format(reader) == "mod" and reader.tell() == 3
-    assert probe_file(reader) == probe_bytes(data) and reader.tell() == 3
+    assert detect_format(cls(data)) == "mod"
+    assert probe_file(cls(data)) == probe_bytes(data)
+    reader = cls(b"\x00" * 3 + data)
+    reader._data.seek(3)
     assert type(load_song(reader)) is nodmod.MODSong
 
 

@@ -1031,6 +1031,8 @@ class Song(_EffectHelpersMixin, ABC):
             no pattern: one naming a pattern the file does not store, or a placeholder, which playback
             skips, and a MOD order byte of 0xFF naming no stored pattern, which ends the song.
         :raises IndexError: ``sequence_idx`` is not a position in ``pattern_seq``.
+        :raises ValueError: An order names a pattern number the format cannot store (as
+            :meth:`get_song_duration` does).
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
