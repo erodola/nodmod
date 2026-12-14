@@ -154,8 +154,9 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # instruments count apart: slots that name one instrument share its bytes, and the zeros of instruments cut
 # short have their own budget (see song._Padding). Each block and play sequence listed loads into an object of
 # a few hundred bytes, however little the file stores for it: at most _LOAD_CUT_ENTRIES of them, blocks and play
-# sequences together, may lie past the pointers the file holds (the end of the file cuts their pointers off, or
-# their array's pointer is 0), so that a tiny file listing tens of thousands of them is refused.
+# sequences together, may load nothing from the file (a pointer of 0, past the end of the file or cut off by
+# it, an array pointer of 0, or a block whose header holds no playable size), so that a small file listing tens
+# of thousands of them is refused.
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
@@ -196,6 +197,12 @@ def _entries_held(at: int, count: int, size: int) -> int:
     """How many of the ``count`` pointers of an array at ``at`` a file of ``size`` bytes holds (none when ``at``
     is 0)."""
     return max(0, min(count, (size - at) // 4)) if at else 0
+
+
+def _entries_empty(pointers: Iterable[int], size: int, head: int) -> int:
+    """How many ``pointers`` (blocks or play sequences) name nothing a file of ``size`` bytes holds: 0, or
+    a structure of ``head`` bytes past its end (see ``_LOAD_CUT_ENTRIES``)."""
+    return sum(1 for at in pointers if not _HEADER_SIZE <= at <= size - head)
 
 
 def _load_too_large(size: int) -> str:
@@ -2488,6 +2495,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         sequences = []
         self._claim_entries(table, n_seqs)
         self._pseq_ptrs = self._read_pointers(('pseqarr',), table, n_seqs)
+        self._claim_empty(self._pseq_ptrs[:_entries_held(table, n_seqs, len(self._image))], _PSEQ_HEAD)
         for k, at in enumerate(self._pseq_ptrs):
             seq = MEDSequence()
             sequences.append(seq)
@@ -2579,6 +2587,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         if claimed[2] > _LOAD_CUT_ENTRIES:
             raise NotImplementedError(_load_too_large(size))
 
+    def _claim_empty(self, pointers: Iterable[int], head: int) -> None:
+        """Count the entries of a pointer array the file holds (blocks or play sequences) that load nothing
+        from it: see ``_LOAD_CUT_ENTRIES``."""
+        claimed = getattr(self, '_claimed', None)
+        if claimed is None:
+            return
+        claimed[2] += _entries_empty(pointers, len(self._image), head)
+        if claimed[2] > _LOAD_CUT_ENTRIES:
+            raise NotImplementedError(_load_too_large(len(self._image)))
+
     def _exp_pointer(self, name: str) -> int:
         offset = next(at for at, field in _EXP_POINTERS.items() if field == name)
         return struct.unpack_from('>I', self._exp_raw.ljust(_EXP_SIZE, b'\x00'), offset)[0] if self._exp_raw else 0
@@ -2633,6 +2651,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         if self._mmdc:
             _mmdc.check_size(data, self._block_ptrs)
         self._claim_entries(array_at, n_blocks)
+        self._claim_empty(self._block_ptrs[:_entries_held(array_at, n_blocks, len(data))], head)
         self._unplayable = []
         stored: dict[int, Pattern] = {}
         high_notes = 0
@@ -2652,6 +2671,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                     "it is kept as stored while the file is saved in place"
                 self.load_warnings.append(f"Block {idx} ({tracks} tracks, {rows} rows) cannot be played; {kept}.")
                 self._unplayable.append(idx)
+                self._claim_empty((0,), head)         # (loads as an empty block, as one the file lacks)
                 continue
             size = tracks * rows * width
             if self._mmdc:

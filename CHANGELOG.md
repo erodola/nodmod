@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- MED: null block and play sequence pointers the file holds count against the 1,024 entries that may load nothing (#311). Pointers of 0, pointers past the end of the file, and blocks whose header holds no playable size all load into empty blocks or play sequences; only the pointers past the end of the file counted before. A 264 KiB `MMD2` file of 32,767 null block pointers and 65,535 null play sequence pointers in one buffer of zeros took 28 MB to load (92 MB after `copy()` and `diff()`), and `probe_file` called it supported; both now refuse it. Files with a few hundred null pointers still load.
 - MED: a loop loaded from loops in words, cut to its sample (an odd length ending at the sample's end), keeps loops in words only while it still ends at the sample's end (#308). With longer data, a loop of (64, 65) was saved in words and reloaded as (64, 66), or as (64, 64) once copied to another song with `copy_sample_from`; it is now saved in bytes.
+- MED `probe_file` counts what loading claims from block info (highlight masks, names, command pages and command data), play sequences (their orders and command tables), sections and track settings, as `load()` does (#306). A file whose block info or play sequences repeat onto one large region was refused by `load()` and called supported by the probe. The probe reads these structures where the file stores them, a few bytes each; repeated pointers are read once.
 
 ## [1.2.7] - 2026-12-14
 

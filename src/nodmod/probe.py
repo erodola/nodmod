@@ -996,8 +996,8 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
 
 def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
-    from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CUT_ENTRIES, _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_STORED_SLACK,
-                          _entries_held, _load_too_large)
+    from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CUT_ENTRIES, _LOAD_FACTOR, _LOAD_STORED_SLACK,
+                          _PSEQ_HEAD, _entries_empty, _entries_held, _load_too_large)
     from . import _mmdc
     head = src.head
     problem = _med_header_problem(head, src.size)
@@ -1009,6 +1009,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     song = src.at(song_at, 788)
     n_blocks, n_orders = struct.unpack_from('>HH', song, 504)
     n_slots = song[787]
+    n_sections = n_orders
     modern = variant in ('MMD2', 'MMD3')
     if n_slots > 63 or n_blocks > 0x7FFF or (not modern and n_orders > 256):
         return ProbeResult(path, 'med', False, None, (), (
@@ -1031,45 +1032,78 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     old_style = variant in ('MMD0', 'MMDC')      # MMDC: an MMD0 module with packed blocks (headers as stored)
     head_size = 2 if old_style else 8
     tracks = []
-    # The blocks and play sequences listed past the pointers the file holds (see MEDSong._claim_entries).
-    listed_cut = n_blocks - _entries_held(blocks_at, n_blocks, src.size)
+    too_large = ProbeResult(path, 'med', False, None, (), (_load_too_large(src.size),), metadata)
+    # The blocks and play sequences that load nothing from the file (see MEDSong._claim_entries and _claim_empty):
+    # those listed past the pointers the file holds, those whose pointer names nothing in the file, and (counted
+    # below) blocks whose header holds no playable size.
+    held_blocks = _entries_held(blocks_at, n_blocks, src.size)
+    block_ptrs = struct.unpack(f'>{n_blocks}I', ptrs.ljust(4 * n_blocks, b'\x00'))
+    listed_cut = n_blocks - held_blocks + _entries_empty(block_ptrs[:held_blocks], src.size, head_size)
+    seq_ptrs: tuple[int, ...] = ()
     if modern:
         listed_cut += n_seqs - _entries_held(table, n_seqs, src.size)
+        if table and n_seqs:
+            held_ptrs = src.at(table, 4 * _entries_held(table, n_seqs, src.size))
+            seq_ptrs = struct.unpack(f'>{len(held_ptrs) // 4}I', held_ptrs)
+            listed_cut += _entries_empty(seq_ptrs, src.size, _PSEQ_HEAD)
     if listed_cut > _LOAD_CUT_ENTRIES:
-        return ProbeResult(path, 'med', False, None, (), (_load_too_large(src.size),), metadata)
+        return too_large
     # The bytes the blocks claim (see MEDSong._claim): the pointers the file holds, zeros for those its end cuts off;
     # MMD2/MMD3: the play sequences' pointers too.
     stored, cut = len(ptrs), 4 * n_blocks - len(ptrs) if blocks_at else 0
     if modern and table and n_seqs:
         held = max(0, min(4 * n_seqs, src.size - table))
         stored, cut = stored + held, cut + 4 * n_seqs - held
-    ptrs = ptrs.ljust(4 * n_blocks, b'\x00')
+        stored += _med_sequence_claims(src, seq_ptrs, _LOAD_FACTOR * src.size + _LOAD_STORED_SLACK - stored)
+        if _med_past_budget(stored, cut, src.size):
+            return too_large
+    if modern:
+        # (the sections, and the tracks' volumes and panning: see MEDSong._load_play_sequences)
+        sections_at, vols_at, n_tracks, pans_at = (struct.unpack_from('>IIHxxI', song, 512))
+        for at, length in ((sections_at, 2 * n_sections), (vols_at, n_tracks), (pans_at, n_tracks)):
+            if at and length:
+                stored += max(0, min(length, src.size - at))
+    infos: dict[tuple[int, int, int], tuple[int, int]] = {}   # (info, rows, tracks) -> what its block info claims
     unpacked = 0                           # MMDC: what the blocks unpack to (see _mmdc.check_size)
     packed: dict[int, int | None] = {}     # MMDC: the bytes each block takes, packed (by offset)
-    for idx, at in enumerate(struct.unpack(f'>{n_blocks}I', ptrs)):    # (as MEDSong._load_blocks loads them)
+    for idx, at in enumerate(block_ptrs):    # (as MEDSong._load_blocks loads them)
         if variant == 'MMDC' and at:
             sizes = src.at(at, 2)
             unpacked += sizes[0] * (sizes[1] + 1) * 3 if len(sizes) == 2 else 0
         block = src.at(at, head_size) if at >= 52 else b''
-        if len(block) == head_size:
-            n, lines = (block[0], block[1]) if old_style else struct.unpack_from('>HH', block)
-            if 1 <= n <= 64 and lines < 4096:
-                tracks.append(n)
-                if variant == 'MMDC':
-                    # Packed: what the block's packed bytes take (see MEDSong._unpack_block).
-                    if at not in packed:
-                        size = n * (lines + 1) * 3
-                        held = _mmdc.packed_size(src.at(at + 2, 2 * size), size)
-                        packed[at] = None if held is None else 2 + held
-                    if packed[at] is None:
-                        return ProbeResult(path, 'med', False, None, (), (
-                            f"Damaged MMDC module: block {idx}'s packed data is cut short by the end of the file.",),
-                            metadata)
-                    stored += packed[at] or 0
-                    continue
-                size = head_size + n * (lines + 1) * (3 if variant == 'MMD0' else 4)
-                held = max(0, min(size, src.size - at))
-                stored, cut = stored + held, cut + size - held
+        if len(block) != head_size:
+            continue
+        n, lines = (block[0], block[1]) if old_style else struct.unpack_from('>HH', block)
+        if not (1 <= n <= 64 and lines < 4096):
+            listed_cut += 1                    # (loads as an empty block: see MEDSong._load_blocks)
+            if listed_cut > _LOAD_CUT_ENTRIES:
+                return too_large
+            continue
+        tracks.append(n)
+        if variant == 'MMDC':
+            # Packed: what the block's packed bytes take (see MEDSong._unpack_block).
+            if at not in packed:
+                size = n * (lines + 1) * 3
+                held = _mmdc.packed_size(src.at(at + 2, 2 * size), size)
+                packed[at] = None if held is None else 2 + held
+            if packed[at] is None:
+                return ProbeResult(path, 'med', False, None, (), (
+                    f"Damaged MMDC module: block {idx}'s packed data is cut short by the end of the file.",),
+                    metadata)
+            stored += packed[at] or 0
+            continue
+        size = head_size + n * (lines + 1) * (3 if variant == 'MMD0' else 4)
+        held = max(0, min(size, src.size - at))
+        stored, cut = stored + held, cut + size - held
+        info = 0 if old_style else struct.unpack_from('>I', block, 4)[0]
+        if info:
+            # MMD1-MMD3: the block info, its highlight mask, name, command pages and command data.
+            key = (info, lines + 1, n)
+            if key not in infos:
+                infos[key] = _med_block_info_claims(src, info, lines + 1, n)
+            stored, cut = stored + infos[key][0], cut + infos[key][1]
+        if _med_past_budget(stored, cut, src.size):
+            return too_large
     if exp_at:
         # The MMDInfo chain (see MEDSong._load_exp): each entry's 12-byte header and data, cut at the end of
         # the file.
@@ -1079,8 +1113,8 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             entry = src.at(at, 12)
             stored += min(12 + struct.unpack_from('>I', entry, 8)[0], src.size - at)
             at = struct.unpack_from('>I', entry)[0]
-    if stored > _LOAD_FACTOR * src.size + _LOAD_STORED_SLACK or cut > _LOAD_FACTOR * src.size + _LOAD_CUT_SLACK:
-        return ProbeResult(path, 'med', False, None, (), (_load_too_large(src.size),), metadata)
+    if _med_past_budget(stored, cut, src.size):
+        return too_large
     if unpacked > _mmdc.MAX_RATIO * src.size:
         return ProbeResult(path, 'med', False, None, (), (
             f"Damaged MMDC module: its blocks unpack to {unpacked} bytes, more than {_mmdc.MAX_RATIO} times the "
@@ -1105,6 +1139,86 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                     default_speed=min(32, max(1, song[769])),
                     default_tempo=tempo_to_bpm(struct.unpack_from('>H', song, 764)[0], song[767], song[768]) or 125.0)
     return ProbeResult(path, 'med', True, MEDSong.__name__, tuple(warnings), (), metadata)
+
+
+def _med_past_budget(stored: int, cut: int, size: int) -> bool:
+    """Whether the bytes a MED load claims are past its budget (see ``MEDSong._claim``)."""
+    from .medsong import _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_STORED_SLACK
+    return stored > _LOAD_FACTOR * size + _LOAD_STORED_SLACK or cut > _LOAD_FACTOR * size + _LOAD_CUT_SLACK
+
+
+def _med_pointer_ok(at: int, size: int, length: int = 1) -> bool:
+    return 52 <= at and at + length <= size       # (see MEDSong._pointer_ok)
+
+
+def _med_block_info_claims(src: _module_io.Peek, info: int, rows: int, tracks: int) -> tuple[int, int]:
+    """The bytes loading a block's info claims (read from the file, and zeros for what its end cuts off): the
+    info, its highlight mask and name, its command page table and pages, and its command data table and data
+    (see ``MEDSong._load_block_info``)."""
+    size = src.size
+    if not _med_pointer_ok(info, size, 36):
+        return 0, 0
+    stored, cut = 36, 0
+    mask, name, name_len, table, ext_table = struct.unpack_from('>IIIII', src.at(info, 20))
+    if mask and _med_pointer_ok(mask, size):
+        stored += min((rows + 31) // 32 * 4, size - mask)
+    if name and name_len and _med_pointer_ok(name, size):
+        stored += min(name_len, size - name)
+    cells = rows * tracks
+    n_pages = 0
+    for at, length, first in ((table, 2 * cells, True), (ext_table, cells, False)):
+        if not (at and _med_pointer_ok(at, size, 4)):
+            continue
+        count = min(struct.unpack('>H', src.at(at, 2))[0], 256) if first else 1 + n_pages
+        n_pages = count if first else n_pages
+        start = at + 4 if first else at        # (the page table: a 4-byte head, then its pointers)
+        kept = max(0, min(4 * count, size - start))
+        stored, cut = stored + kept + (start - at), cut + 4 * count - kept
+        raw = src.at(start, kept).ljust(4 * count, b'\x00')
+        for ptr in struct.unpack(f'>{count}I', raw):
+            if ptr and _med_pointer_ok(ptr, size):
+                held = min(length, size - ptr)
+                stored, cut = stored + held, cut + length - held
+    return stored, cut
+
+
+def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit: int) -> int:
+    """The bytes loading MMD2/MMD3 play sequences claims: each one's head and orders, and its command table
+    (see ``MEDSong._load_play_sequences``); counted until past ``limit``."""
+    from .medsong import _PSEQ_HEAD
+    size = src.size
+    claims: dict[int, int] = {}            # (by offset: sequences that repeat claim the same bytes again)
+    total = 0
+    for at in pointers:
+        if not _med_pointer_ok(at, size, _PSEQ_HEAD):
+            continue
+        if at not in claims:
+            head = src.at(at, _PSEQ_HEAD)
+            commands_at, length = struct.unpack_from('>I', head, 32)[0], struct.unpack_from('>H', head, 40)[0]
+            claims[at] = min(_PSEQ_HEAD + 2 * length, size - at)
+            if commands_at and _med_pointer_ok(commands_at, size, 4):
+                claims[at] += _med_command_span(src, commands_at)
+        total += claims[at]
+        if total > limit:
+            break
+    return total
+
+
+def _med_command_span(src: _module_io.Peek, at: int) -> int:
+    """The bytes a play sequence's command table at ``at`` takes, up to its end mark, cut at the end of the
+    file (see ``MEDSong._load_sequence_commands``)."""
+    size, pos, count = src.size, at, 0
+    buf, buf_at = b'', at
+    while pos + 4 <= size and count < 0x10000:
+        if pos + 4 > buf_at + len(buf):
+            buf_at, buf = pos, src.at(pos, 1 << 16)
+        offset, length = struct.unpack_from('>H', buf, pos - buf_at)[0], buf[pos - buf_at + 3]
+        pos += 4
+        if offset == 0xFFFF:
+            break
+        count += 1
+        pos += length
+    return min(pos, size) - at
 
 
 def _probe_mtm(path: str, data: bytes) -> ProbeResult:
