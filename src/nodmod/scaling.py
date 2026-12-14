@@ -244,7 +244,8 @@ def scale_tempo(song, factor: float) -> list[str]:
 # Volume (MOD, XM, S3M) --------------------------------------------------------
 
 class _Volumes:
-    """What ``scale_volume`` needs to know about one format (MOD, XM or S3M)."""
+    """What ``scale_volume`` needs to know about one format: by default, ``Cxx``-style set-volume effects and
+    volume slides in every effect column of the song's ``_EFFECT_COLUMNS``."""
 
     MAX = 64                 # the loudest set-volume value
     SAMPLE_DEFAULTS = True   # samples have a default volume to scale
@@ -270,31 +271,42 @@ class _Volumes:
         return self.song.get_sample(key)
 
     def explicit(self, note) -> list[tuple[str, int]]:
-        """The set-volume values in a cell: ``('column', v)`` and ``('effect', v)``."""
+        """The set-volume values in a cell: ``('column', v)``, and ``(where, v)`` for each effect column
+        ``where`` of the song's ``_EFFECT_COLUMNS`` setting it (at most ``MAX``)."""
         out = []
-        if note.effect:
-            info = _decode(note.effect, self.fmt)
+        for where in self.song._EFFECT_COLUMNS:
+            text = getattr(note, where)
+            info = _decode(text, self.fmt) if text else None
             if info is not None and info.name == 'volume':
-                out.append(('effect', min(info.value, 64)))
+                out.append((where, min(info.value, self.MAX)))
         return out
 
     def write(self, note, where: str, value: int) -> None:
-        note.effect = format_named_effect(self.fmt, 'volume', value)
+        setattr(note, where, format_named_effect(self.fmt, 'volume', value))
+
+    def slide_flags(self, info) -> tuple[bool, bool]:
+        """``scale_slide_arg``'s ``st3_style`` and ``extended`` for a volume slide (``info``, as decoded)."""
+        return self.fmt in _FINE_SLIDES_IN_COMMAND, info.is_extended
 
     def slides(self, note, factor: float) -> list[Callable[[], None]]:
-        """Edits that scale the cell's volume slides (none if it has none)."""
-        if not note.effect:
-            return []
-        info = _decode(note.effect, self.fmt)
-        if info is None or info.name not in _VOLUME_SLIDES:
-            return []
-        arg = scale_slide_arg(info.arg, factor, self.fmt in _FINE_SLIDES_IN_COMMAND, info.is_extended)
-        new = f"{info.raw[0]}{arg:02X}"
-        return [lambda: setattr(note, 'effect', new)] if new != info.raw else [lambda: None]
+        """Edits that scale the cell's volume slides, in any effect column (none if it has none)."""
+        out: list[Callable[[], None]] = []
+        for where in self.song._EFFECT_COLUMNS:
+            text = getattr(note, where)
+            info = _decode(text, self.fmt) if text else None
+            if info is None or info.name not in _VOLUME_SLIDES:
+                continue
+            arg = scale_slide_arg(info.arg, factor, *self.slide_flags(info))
+            new = f"{info.raw[0]}{arg:02X}"
+            if new == info.raw:
+                out.append(lambda: None)
+            else:
+                out.append(functools.partial(setattr, note, where, new))
+        return out
 
     def free_place(self, note) -> str | None:
-        """Where a set-volume value can be added to a cell that has none, or None."""
-        return 'effect' if not note.effect else None
+        """Where a set-volume value can be added to a cell that has none (its first free effect column), or None."""
+        return next((where for where in self.song._EFFECT_COLUMNS if not getattr(note, where)), None)
 
     def extra_notes(self) -> list[str]:
         """Notes of the format's own on what the edits made did not scale exactly (once they are made)."""

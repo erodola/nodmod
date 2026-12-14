@@ -387,33 +387,6 @@ class _ULTVolumes(_scaling._Volumes):
     MAX = 255
     DEFAULT_MAX = 255
 
-    def explicit(self, note):
-        out = []
-        for where in ('effect', 'effect2'):
-            info = _scaling._decode(getattr(note, where), self.fmt) if getattr(note, where) else None
-            if info is not None and info.name == 'volume':
-                out.append((where, info.value))
-        return out
-
-    def write(self, note, where, value):
-        setattr(note, where, f"C{value:02X}")
-
-    def slides(self, note, factor):
-        out = []
-        for where in ('effect', 'effect2'):
-            text = getattr(note, where)
-            info = _scaling._decode(text, self.fmt) if text else None
-            if info is None or info.name not in _scaling._VOLUME_SLIDES:
-                continue
-            arg = _scaling.scale_slide_arg(info.arg, factor, False, info.is_extended)
-            new = f"{info.raw[0]}{arg:02X}"
-            out.append((lambda note=note, where=where, new=new: setattr(note, where, new))
-                       if new != info.raw else (lambda: None))
-        return out
-
-    def free_place(self, note):
-        return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
-
 
 _ULTSongT = TypeVar('_ULTSongT', bound='ULTSong')   # copy() returns the song's own class
 

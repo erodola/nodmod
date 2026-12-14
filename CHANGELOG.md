@@ -5,7 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Changed
-- Internal refactor, with no change to what any call returns or writes (#295): AMS keeps the patterns standing for those a cut-short file lacks through the placeholder mechanism the S3M family, IMF, DBM and MED use, in place of its own copy. Checked on the AMS corpus (untouched saves, durations, saves after edits, `scale_volume`, `remove_unused_patterns`) against 1.2.9.
+- Internal refactor, with no change to what any call returns or writes (#295): AMS keeps the patterns standing for those a cut-short file lacks through the placeholder mechanism the S3M family, IMF, DBM and MED use, in place of its own copy: the same patterns are left unplayed and unsaved, and the same edits make them patterns of the song's own. Checked against 1.2.9 on cut-short files and on the AMS corpus (untouched saves, durations, saves after edits and resizes, `scale_volume`, `remove_unused_patterns`).
+- Internal refactor, with no change to what any call returns or writes (#295): `scale_volume` reads set-volume effects and volume slides in every effect column of a format through one shared code path, with each format's slide rules as a setting; IMF, DBM and ULT no longer carry their own copies. Checked on the IMF, DBM, ULT and AMS corpora and 50 files each of XM, IT, S3M and MOD (`scale_volume` 0.5 and 1.5 by channel, instrument and sample) against 1.2.9.
 
 ## [1.2.9] - 2026-12-14
 
