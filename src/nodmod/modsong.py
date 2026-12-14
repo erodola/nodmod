@@ -466,7 +466,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return duration
 
     def save_sample(self, sample_idx: int, fname: FileTarget, period: str | None = "C-5",
-                    force_sample_rate: int | None = None, *, file_format: str | None = None):
+                    force_sample_rate: int | None = None, *, file_format: str | None = None) -> None:
         """
         Save one MOD sample as a WAV file (or an 8SVX file).
 

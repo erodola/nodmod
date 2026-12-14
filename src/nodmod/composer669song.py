@@ -488,7 +488,8 @@ class Composer669Song(_ScreamTrackerSong):
         return idx
 
     def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot, resampled to 8363 Hz and reduced to 8 bits."""
+        """Load a WAV or 8SVX file (told apart by their header bytes) into a sample slot, resampled to
+        8363 Hz and reduced to 8 bits. An 8SVX file's name and loop are kept (669 samples have no volume)."""
         idx = super().load_sample(fname, sample_idx, name)
         self._fix_sample(self.get_sample(idx))
         return idx

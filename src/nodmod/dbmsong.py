@@ -1417,11 +1417,12 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
     @_samplefile.loads_sample_files(lambda result, args: (result,))
     def load_sample(self, fname: FileSource, name: str | None = None, *, instrument_idx: int | None = None) -> int:
-        """Load a WAV file as the sample of an instrument and return the instrument's number.
+        """Load a WAV or 8SVX file (told apart by their header bytes) as the sample of an instrument and
+        return the instrument's number. An 8SVX file's name, volume and loop are kept.
 
         The sample goes to ``instrument_idx`` (replacing its sample), or to a new
         instrument. Stereo audio is mixed to mono, and 24- or 32-bit audio is
-        reduced to 16 bits. The rate is set so that ``C-5`` plays the WAV at its
+        reduced to 16 bits. The rate is set so that ``C-5`` plays the file at its
         own rate. The instrument is named after the file (30 characters are
         kept) unless ``name`` is given (at most 30).
         """

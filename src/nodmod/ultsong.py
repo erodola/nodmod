@@ -831,7 +831,8 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     @_samplefile.loads_sample_files(lambda result, args: (result,))
     def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot (see :meth:`S3MSong.load_sample`); it plays at full volume (255).
+        """Load a WAV or 8SVX file into a sample slot (see :meth:`S3MSong.load_sample`); it plays at full
+        volume (255), or an 8SVX file's volume.
 
         In version 1-3 files, which play every sample at 8363 Hz, the audio is resampled to 8363 Hz.
         """

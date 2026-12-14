@@ -2210,7 +2210,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         force_sample_rate: int | None = None,
         *,
         file_format: str | None = None,
-    ):
+    ) -> None:
         """
         Save a sample as a WAV file (or an 8SVX file).
 

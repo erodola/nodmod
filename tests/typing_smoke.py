@@ -134,6 +134,38 @@ def samples(out: Path) -> None:
     med_idx, _ = med.load_sample(wav)
     med.save_sample(med_idx, io.BytesIO())
     assert_type(med.tempo_to_bpm(33), float)
+    instrument_files(out)
+
+
+def instrument_files(out: Path) -> None:
+    """8SVX and .its samples (``file_format=``), .xi and .iti instruments (#236)."""
+    mod = MODSong()
+    mod.load_sample_from_raw([0.0, 0.5, -0.5, 0.25] * 16, 1)
+    assert_type(mod.save_sample(1, out / "sample.8svx"), None)
+    mod.save_sample(1, io.BytesIO(), file_format="8svx")
+    mod.load_sample(out / "sample.8svx")
+
+    it = ITSong()
+    smp = it.load_sample_from_raw(b"\x01\x02\x03\x04", 1)
+    assert_type(it.save_sample(smp, out / "sample.its"), None)
+    it.save_sample(smp, io.BytesIO(), file_format="its")
+    assert_type(it.load_sample(out / "sample.its"), int)
+    inst = it.new_instrument("lead", smp)
+    assert_type(it.save_instrument(inst, out / "lead.iti"), None)
+    it.save_instrument(inst, io.BytesIO(), file_format="iti")
+    assert_type(it.load_instrument(out / "lead.iti"), int)
+    it.replace_sample(smp, out / "sample.its")
+    mptm = nodmod.MPTMSong()
+    assert_type(mptm.load_instrument(out / "lead.iti"), int)
+
+    xm = XMSong()
+    xm_inst = xm.new_instrument("pad")
+    xm.load_sample(xm_inst, out / "sample.8svx")
+    assert_type(xm.save_sample(xm_inst, 1, io.BytesIO(), file_format="wav"), None)
+    assert_type(xm.save_instrument(xm_inst, out / "pad.xi"), None)
+    with open(out / "pad.xi", "rb") as stream:
+        assert_type(xm.load_instrument(stream), int)
+    xm.save_instrument(xm_inst, io.BytesIO(), file_format="xi")
 
 
 def probing(path: Path) -> None:

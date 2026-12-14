@@ -419,7 +419,8 @@ class FARSong(_ScreamTrackerSong):
         return idx
 
     def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot, resampled to 8363 Hz (so ``C-4`` plays it at its pitch)."""
+        """Load a WAV or 8SVX file (told apart by their header bytes) into a sample slot, resampled to
+        8363 Hz (so ``C-4`` plays it at its pitch). An 8SVX file's name, volume and loop are kept."""
         idx = super().load_sample(fname, sample_idx, name)
         self._fix_sample(self.get_sample(idx))
         return idx

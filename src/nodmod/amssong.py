@@ -1625,10 +1625,11 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))
     def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
-        """Load a WAV file as a new sample of an instrument and return its number within it.
+        """Load a WAV or 8SVX file (told apart by their header bytes) as a new sample of an instrument and
+        return its number within it. An 8SVX file's name, volume and loop are kept.
 
         Stereo audio is mixed to mono, and 24- or 32-bit audio is reduced to 16
-        bits. The rate is the WAV's (at most 65535 Hz), so ``C-4`` plays it at its
+        bits. The rate is the file's (at most 65535 Hz), so ``C-4`` plays it at its
         pitch. The name defaults to the file's name (22 characters are kept).
         """
         if name is not None:

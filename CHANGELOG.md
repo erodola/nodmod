@@ -14,6 +14,9 @@ All notable changes to this project will be documented in this file.
 - XM `.xi`: an instrument with no samples loads with `sample_map == []`, as in modules (#321); it got 96 zeros (saved bytes were the same).
 - 8SVX (#324): `save_sample` with a negative `repeat_point` starts the loop at the first frame (it raised `struct.error`); FAR keeps 31-character 8SVX names (cut to 30); MED saves loops of 2 frames (dropped as no loop); a chunk that runs past the end of the FORM gets a load warning (it loaded silently).
 
+### Changed
+- Docs for sample and instrument files (#325): the README, the usage guide and the format notes describe 8SVX, `.its`, `.xi` and `.iti` files, `load_instrument` / `save_instrument` and `file_format=`; the `load_sample` docstrings of AMS, MDL, IMF, DBM, 669, FAR and ULT say they read 8SVX files too; the IT notes name `save_sample`'s second parameter `fname`, as the method does. `save_sample` in MOD (and the formats sharing its code) and XM is annotated `-> None`, and `tests/typing_smoke.py` checks `file_format=`, `load_instrument` and `save_instrument`.
+
 ## [1.2.9] - 2026-12-14
 
 ### Fixed
