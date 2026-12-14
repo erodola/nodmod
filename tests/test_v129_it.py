@@ -249,3 +249,31 @@ def test_save_refuses_a_right_channel_without_a_left_one(cls) -> None:
         song.to_bytes()
     song.samples[0].waveform_right = array.array('h')
     song.to_bytes()
+
+
+def test_opl_header_loop_bits_follow_loop_type_and_sustain_loop_type() -> None:
+    from nodmod.types import Sample
+    song = ITSong()
+    song.load_sample_from_raw(bytes(400), 2)
+    smp = song.samples[0]
+    smp.loop_type = smp.sustain_loop_type = Sample.LOOP_PINGPONG
+    smp.repeat_point, smp.repeat_len, smp.sustain_loop_start, smp.sustain_loop_len = 2, 10, 0, 5
+    song = _load(ITSong, song.to_bytes(compress_samples=True))
+    opl = ITSample()
+    opl.opl_patch = bytes(range(12))
+    song.replace_sample(1, opl, keep_loop=False)
+    back = _load(ITSong, song.to_bytes()).samples[0]
+    assert back.opl_patch == bytes(range(12))
+    assert back.loop_type == back.sustain_loop_type == Sample.LOOP_NONE        # (before: 2 and 2)
+    # A loaded OPL sample: a loop switched off is saved off, a ping-pong one switched on is saved on.
+    back.loop_type = Sample.LOOP_PINGPONG
+    again = _load(ITSong, _song_with(back).to_bytes()).samples[0]
+    assert again.loop_type == Sample.LOOP_PINGPONG and again.sustain_loop_type == Sample.LOOP_NONE
+    again.loop_type = Sample.LOOP_NONE
+    assert _load(ITSong, _song_with(again).to_bytes()).samples[0].loop_type == Sample.LOOP_NONE
+
+
+def _song_with(smp: ITSample) -> ITSong:
+    song = ITSong()
+    song.add_sample(smp)
+    return song
