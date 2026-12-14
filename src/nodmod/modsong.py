@@ -4,7 +4,7 @@ from __future__ import annotations
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
-from .song import Song, _InvalidNote, _encode_name, _user_stacklevel
+from .song import Song, _InvalidNote, _Padding, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Sample, Pattern, Note
 import array
 import contextlib
@@ -486,32 +486,6 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             audio = _wav.resample(audio, force_sample_rate)
         _wav.write_wav(fname, audio)
 
-    def get_used_samples(
-        self,
-        *,
-        scope: str = "sequence",
-        order: str = "sorted",
-        resolved: bool = True,
-    ) -> list[int]:
-        """Return MOD sample indices referenced under sequence or reachable scope.
-
-        Definitions:
-
-        - raw sample: the 4+4-bit sample number stored in a MOD cell (`00..31`)
-        - effective sample: channel-memory resolved sample used when a note period
-          is present with raw sample `00`
-
-        By default (`resolved=True`), MOD sample-memory semantics are applied:
-        note rows with raw `00` inherit the channel's most recently latched sample,
-        including across pattern boundaries in sequence/reachable traversal order.
-        If no sample has been latched yet in that channel, effective sample is `0`.
-
-        `resolved=False` returns legacy raw-cell behavior.
-        """
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
-
-
     '''
     -------------------------------------
     PATTERNS
@@ -756,7 +730,7 @@ class MODSong(_ProTrackerSong):
         for i, x in enumerate(self.pattern_seq):
             if len(self.patterns) <= x < stored_limit:
                 raise ValueError(
-                    f"Order {i} names pattern {x}, which the song does not have (patterns 0-{len(self.patterns) - 1}): "
+                    f"Order {i} names pattern {x}, which the song does not have ({self._patterns_text()}): "
                     f"a {self._FORMAT_NAME} file stores every pattern up to the highest one its orders name, so "
                     "it would play there as a blank pattern. Add the pattern, or change the order.")
 
@@ -987,6 +961,7 @@ class MODSong(_ProTrackerSong):
 
             # all the waveforms are stored right after the pattern data
             waveform_idx = 1084 + n_unique_patterns * pattern_bytes
+            padding = _Padding(len(data))
 
             for i in range(MODSong.SAMPLES):
 
@@ -1020,9 +995,13 @@ class MODSong(_ProTrackerSong):
                 else:
                     raw = bytes(data[waveform_idx:waveform_idx + sample_lengths[i]])
                     if len(raw) < sample_lengths[i]:
-                        self.load_warnings.append(
-                            f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
-                        raw = raw.ljust(sample_lengths[i], b'\x00')
+                        # The zeros for the missing part count against the load's budget (see _Padding).
+                        if _frames_to_load(sample_lengths[i], len(raw), 1, padding) < sample_lengths[i]:
+                            self.load_warnings.append(_cut_sample_text(f"Sample {i + 1}", sample_lengths[i], len(raw)))
+                        else:
+                            self.load_warnings.append(
+                                f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
+                            raw = raw.ljust(sample_lengths[i], b'\x00')
                     smp.waveform = array.array('b', raw)  # raw signed 8-bit values
                     waveform_idx += sample_lengths[i]
 
@@ -1100,6 +1079,7 @@ class MODSong(_ProTrackerSong):
         self._order_tail = bytes(data[472 + song_length:600])
         self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
         offset = _stk.HEADER_SIZE + n_patterns * _stk.PATTERN_SIZE
+        padding = _Padding(len(data))
         for i in range(15):
             name, length, finetune, volume, loop_start, loop_words = _stk.sample_header(data, i)
             smp = Sample()
@@ -1110,8 +1090,13 @@ class MODSong(_ProTrackerSong):
             smp.repeat_len = 2 * loop_words
             raw = bytes(data[offset:offset + 2 * length])
             if len(raw) < 2 * length:
-                self.load_warnings.append(f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
-                raw = raw.ljust(2 * length, b'\x00')
+                # The zeros for the missing part count against the load's budget (see _Padding).
+                if _frames_to_load(2 * length, len(raw), 1, padding) < 2 * length:
+                    self.load_warnings.append(_cut_sample_text(f"Sample {i + 1}", 2 * length, len(raw)))
+                else:
+                    self.load_warnings.append(
+                        f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
+                    raw = raw.ljust(2 * length, b'\x00')
             smp.waveform = array.array('b', raw)
             offset += 2 * length
             self.samples[i] = smp
@@ -1205,20 +1190,27 @@ class MODSong(_ProTrackerSong):
 
         if len(self.pattern_seq) == 0:
             raise ValueError("A MOD song needs at least one order (see add_to_sequence / set_sequence).")
+        if not self.patterns:   # (#303)
+            raise ValueError("A MOD song needs at least one pattern: a MOD file stores pattern 0 at least "
+                             "(see add_pattern).")
         if len(self.pattern_seq) > 128 or len(self.patterns) > 128:
             raise OverflowError(f"Too many patterns (sequence: {len(self.pattern_seq)}, unique: {len(self.patterns)}). MOD supports up to 128.")
+        stk = self._stk_version is not None
         if len(self.patterns) > 64 and self._is_flt8():
             raise OverflowError(f"Too many patterns ({len(self.patterns)}). A {self._tag_for_save()} MOD supports "
                                 "up to 64: its orders name 4-channel halves, pattern n as 2n.")
-        # An order byte holds 0-255 (FLT8 / EXO8: the 4-channel half 2n, so patterns 0-127); orders
-        # naming a pattern the song does not have are kept (players skip them) where their value names
-        # no stored pattern (see _check_orders_name_patterns).
-        order_limit = 128 if self._is_flt8() else 256
-        for i, x in enumerate(self.pattern_seq):
-            if not 0 <= x < order_limit:
-                held = (f"a {self._tag_for_save()} order holds patterns 0-127 (as 4-channel halves, pattern n as 2n)"
-                        if order_limit == 128 else "a MOD order holds 0-255")
-                raise ValueError(f"Order {i} names pattern {x}, which cannot be saved: {held}.")
+        if len(self.patterns) > 64 and stk:   # (#297)
+            raise OverflowError(f"Too many patterns ({len(self.patterns)}). A 15-sample Soundtracker MOD holds "
+                                "up to 64: its orders name patterns 0-63.")
+        # An order byte holds 0-255 (FLT8 / EXO8: the 4-channel half 2n, so patterns 0-127; a 15-sample
+        # module 0-63); orders naming a pattern the song does not have are kept (players skip them)
+        # where their value names no stored pattern (see _check_orders_name_patterns).
+        if self._is_flt8():
+            held = f"a {self._tag_for_save()} order holds patterns 0-127 (as 4-channel halves, pattern n as 2n)"
+            self._check_saved_orders(127, held)
+        else:
+            self._check_saved_orders(63 if stk else 255, "a 15-sample Soundtracker order holds patterns 0-63" if stk
+                                     else "a MOD order holds 0-255")
         self._check_orders_name_patterns()
 
         data = bytearray()
@@ -1235,7 +1227,6 @@ class MODSong(_ProTrackerSong):
         # Write the sample headers
         # ----------------------------
 
-        stk = self._stk_version is not None
         if stk:
             extra = [s + 1 for s in range(15, MODSong.SAMPLES) if len(self.samples[s].waveform)]
             # (as _note_numbers_used, reading the stored cells only while a grid is not built)
@@ -1568,6 +1559,10 @@ class MODSong(_ProTrackerSong):
         if len(self.patterns) >= 64 and self._is_flt8():
             raise ValueError(f"{self._tag_for_save()} MOD files hold at most 64 patterns "
                              "(their orders name 4-channel halves, pattern n as 2n).")
+        # A 15-sample Soundtracker module's orders name patterns 0-63 (#297).
+        if len(self.patterns) >= 64 and self._stk_version is not None:
+            raise ValueError("15-sample Soundtracker MOD files hold at most 64 patterns (their orders name patterns "
+                             "0-63; see convert_to_31_samples).")
         super()._check_new_pattern(new_orders)
 
     def _tag_for_save(self) -> str:

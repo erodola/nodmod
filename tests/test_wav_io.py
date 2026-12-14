@@ -179,7 +179,7 @@ def test_compressed_wavs_and_bad_rates_are_refused_clearly(tmp_path: Path) -> No
 
 # #156: S3M, STM, STX, 669 and IT read and write WAVs through nodmod._wav, as MOD and XM do.
 
-from nodmod import Composer669Song, ITSong, S3MSong, STMSong, STXSong  # noqa: E402
+from nodmod import Composer669Song, ITSong, PTMSong, S3MSong, STMSong, STXSong  # noqa: E402
 
 _SHARED_WAV_FORMATS = [S3MSong, STMSong, STXSong, Composer669Song, ITSong]
 
@@ -213,20 +213,25 @@ def test_s3m_and_it_load_float_and_many_channel_wavs(tmp_path: Path, cls) -> Non
         song = cls()
         smp = song.get_sample(song.load_sample(str(path)))
         assert smp.is_16bit and len(smp.waveform) == 64
-        assert getattr(smp, "is_stereo", False) == (cls is ITSong and channels == 2)
+        assert smp.is_stereo == (channels == 2)      # S3M keeps stereo too since #241
 
 
-def test_s3m_wav_loads_match_xm_and_it_keeps_stereo(tmp_path: Path) -> None:
+def test_s3m_family_wav_loads_match_xm_and_it_and_s3m_keeps_stereo(tmp_path: Path) -> None:
     path = tmp_path / "s.wav"
     path.write_bytes(_wav_bytes(3, 2, 44100))
-    s3m = S3MSong()
+    ptm = PTMSong()                                     # the S3M family's mono formats mix down as XM does
     xm = XMSong()
     inst = xm.new_instrument("x")
-    assert list(s3m.get_sample(s3m.load_sample(str(path))).waveform) == \
-        list(xm.get_sample(inst, xm.load_sample(inst, str(path))).waveform)    # same mixdown and width
+    mono = ptm.get_sample(ptm.load_sample(str(path)))
+    assert not mono.is_stereo and mono.waveform_right is None
+    assert list(mono.waveform) == list(xm.get_sample(inst, xm.load_sample(inst, str(path))).waveform)
     it = ITSong()
     smp = it.get_sample(it.load_sample(str(path)))
     assert smp.is_stereo and len(smp.waveform) == len(smp.waveform_right) == 64
+    s3m = S3MSong()
+    s3m_smp = s3m.get_sample(s3m.load_sample(str(path)))   # #241: S3M keeps stereo, as IT does
+    assert s3m_smp.is_stereo and (list(s3m_smp.waveform), list(s3m_smp.waveform_right)) == \
+        (list(smp.waveform), list(smp.waveform_right))
 
 
 def test_truncated_fmt_chunk_raises_value_error(tmp_path: Path) -> None:

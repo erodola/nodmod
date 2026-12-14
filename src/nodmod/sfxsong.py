@@ -31,7 +31,7 @@ from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cel
 from ._effect_helpers import _effect_helper
 from .playback import TimingSetup, cell_columns, pattern_notes, row_cells
 from . import scaling as _scaling
-from .song import _cut_sample_text
+from .song import _Padding, _cut_sample_text, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['SFXSong']
@@ -520,6 +520,7 @@ class SFXSong(_ProTrackerSong):
             self.patterns.append(Pattern._from_cells(_ROWS, 4, Note, {}))
         self.pattern_seq = seq
 
+        padding = _Padding(len(data))
         for idx, smp in enumerate(self.samples, start=1):
             length, _, _, _, loop_start, loop_words = smp._sfx_header
             body = bytes(data[pos:pos + length])
@@ -532,6 +533,9 @@ class SFXSong(_ProTrackerSong):
                 self.load_warnings.append(f"Sample {idx} is {played} bytes long by its header but stores {length}; "
                                           "the rest is silent.")
             smp._sfx_body = body
+            # The zeros for the part the file lacks count against the load's budget (see _Padding): past it, the
+            # sample keeps the bytes the file holds.
+            played = _frames_to_load(played, len(body), 1, padding)
             smp.waveform = array.array('b', body[:played].ljust(played, b'\x00'))
             smp.repeat_point, smp.repeat_len = self._played_loop(played, loop_start, loop_words)
             smp._sfx_loop = (smp.repeat_point, smp.repeat_len)
@@ -661,12 +665,11 @@ class SFXSong(_ProTrackerSong):
         seq = list(self.pattern_seq)
         if len(seq) > 128:
             raise ValueError(f"SoundFX order lists hold at most 128 entries ({len(seq)} given).")
-        if any(not 0 <= p <= 255 for p in seq):
-            raise ValueError("SoundFX orders name patterns 0-255.")
+        self._check_saved_orders(255)
         for i, p in enumerate(seq):
             if p >= len(self.patterns):   # (in the song, such an order plays no rows, #284)
                 raise ValueError(
-                    f"Order {i} names pattern {p}, which the song does not have (patterns 0-{len(self.patterns) - 1}): "
+                    f"Order {i} names pattern {p}, which the song does not have ({self._patterns_text()}): "
                     "a SoundFX file stores every pattern up to the highest one its orders name, so it would play "
                     "there as a blank pattern. Add the pattern, or change the order.")
         stored = self._stored_patterns()

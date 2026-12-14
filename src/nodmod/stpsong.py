@@ -1104,8 +1104,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         seq = list(self.pattern_seq)
         if len(seq) > 128:
             raise ValueError(f"Soundtracker Pro II order lists hold at most 128 orders ({len(seq)} given).")
-        if any(not 0 <= p <= 255 for p in seq):
-            raise ValueError("Soundtracker Pro II orders name patterns 0-255.")
+        self._check_saved_orders(255, "Soundtracker Pro II orders name patterns 0-255")
         if not 0 <= self._speed <= 0xFFFF or not 1 <= self.timer <= 0xFFFF:
             raise ValueError(f"Invalid speed {self._speed} or CIA timer value {self.timer}.")
 

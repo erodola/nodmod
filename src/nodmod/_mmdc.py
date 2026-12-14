@@ -9,7 +9,8 @@ each, row after row) as runs, each starting with a byte ``n``:
 - ``n`` of 0-127: the next ``n + 1`` bytes are the cells' bytes as they are;
 - ``n`` of 128-255: ``256 - n`` zero bytes (1 to 128).
 
-A run that reaches past the block's end ends with it. The packing has no
+A run that reaches past the block's end ends with it, so a block packs into at
+most twice its bytes (runs of one byte as it is). The packing has no
 references back into what was unpacked, so a block unpacks to at most 128
 bytes per packed byte; as a guard against files that claim more (many block
 pointers to one small packed block), a module's blocks unpack to at most
@@ -18,12 +19,14 @@ pointers to one small packed block), a module's blocks unpack to at most
 
 from __future__ import annotations
 
+from typing import Iterable
+
 __all__: list[str] = []
 
 MAX_RATIO = 128     # bytes a packed byte gives at most (a run of 128 zeros)
 
 
-def check_size(data: bytes, pointers: list[int]) -> None:
+def check_size(data: bytes, pointers: Iterable[int]) -> None:
     """Refuse a file whose blocks (``pointers``, each block loaded once per pointer) would unpack to more than
     ``MAX_RATIO`` times its size, before any is unpacked.
 
@@ -37,8 +40,8 @@ def check_size(data: bytes, pointers: list[int]) -> None:
 
 def packed_size(packed: bytes, size: int) -> int | None:
     """How many bytes from the start of ``packed`` pack ``size`` bytes of a block's cells (as
-    :func:`unpack_block` reads them), or None when ``packed`` ends first. At most ``size`` plus one byte for
-    every 128 of it."""
+    :func:`unpack_block` reads them), or None when ``packed`` ends first. At most ``2 * size``: runs of one
+    byte as it is, each taking two."""
     at, filled, end = 0, 0, len(packed)
     while filled < size:
         if at >= end:

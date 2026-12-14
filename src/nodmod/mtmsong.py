@@ -590,8 +590,8 @@ class MTMSong(_ProTrackerSong):
         seq = list(self.pattern_seq)
         if not 1 <= len(seq) <= 128:
             raise ValueError(f"MTM order lists hold 1-128 entries ({len(seq)} given).")
-        if any(not 0 <= p < len(self.patterns) for p in seq):
-            raise ValueError("The order list names a pattern the song does not have.")
+        # An MTM file stores every pattern its orders name (#291).
+        self._check_saved_orders(len(self.patterns) - 1, f"MTM orders name the song's patterns ({self._patterns_text()})")
         raw = self._order_raw
         if len(raw) == 128 and list(raw[:len(seq)]) == seq:
             return raw  # unchanged: keep the entries after the song's end too

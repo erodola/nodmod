@@ -95,12 +95,16 @@ from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .effects import format_named_effect
+from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
 from .song import Song, _Padding, _frames_to_load, _user_stacklevel
 from .song import _decode_padded as _decode_text   # a space-padded text field
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
+from ._mdl_codec import (
+    _code_table as _code_table, _long_code as _long_code, _unpack_sample as _unpack_sample,
+)
 
 __all__ = ['MDLEnvelope', 'MDLInstrument', 'MDLNote', 'MDLSample', 'MDLSong']
 
@@ -179,105 +183,6 @@ def _info_channels(setup: bytes) -> int:
 
 
 # Packed samples (pack types 1 and 2) ----------------------------------------------------------
-
-@functools.lru_cache(maxsize=1)
-def _code_table() -> list[int]:
-    """For every 16 bits ahead in the stream (the next bit lowest): ``bits << 8 | delta``, or 0 when the code
-    is longer than 16 bits."""
-    table = [0] * 65536
-    for window in range(65536):
-        if window & 2:
-            value, bits = (window >> 2) & 7, 5
-        else:
-            pos = 2
-            while pos < 16 and not (window >> pos) & 1:
-                pos += 1
-            if pos + 5 > 16:
-                continue
-            value, bits = (8 + 16 * (pos - 2) + ((window >> (pos + 1)) & 15)) & 0xFF, pos + 5
-        if window & 1:
-            value ^= 0xFF
-        table[window] = bits << 8 | value
-    return table
-
-
-def _long_code(data: bytes, bitpos: int, total: int) -> tuple[int, int] | None:
-    """``(bits, delta)`` of a code longer than 16 bits at ``bitpos``, or None if the data ends inside it."""
-    if bitpos + 2 > total:
-        return None
-    sign = data[bitpos >> 3] >> (bitpos & 7) & 1
-    pos = bitpos + 2                       # the second bit is 0: a long code
-    zeros = 0
-    while True:
-        if pos >= total:
-            return None
-        byte = data[pos >> 3] >> (pos & 7)
-        if byte:
-            run = (byte & -byte).bit_length() - 1
-            zeros += run
-            pos += run
-            break
-        skipped = 8 - (pos & 7)
-        zeros += skipped
-        pos += skipped
-        if not pos & 7:                    # whole zero bytes: skip them at once
-            index = pos >> 3
-            rest = data[index:total >> 3]
-            nonzero = len(rest) - len(rest.lstrip(b'\x00'))
-            zeros += 8 * nonzero
-            pos += 8 * nonzero
-    if pos + 5 > total:
-        return None
-    nibble = (data[(pos + 1) >> 3] | data[min((pos + 1 >> 3) + 1, len(data) - 1)] << 8) >> ((pos + 1) & 7) & 15
-    value = (8 + 16 * zeros + nibble) & 0xFF
-    if sign:
-        value ^= 0xFF
-    return pos + 5 - bitpos, value
-
-
-def _unpack_sample(packed: bytes, frames: int, wide: bool) -> array.array:
-    """Digitrakker's packed sample data: Huffman-coded byte deltas (16-bit: a raw low byte before each).
-
-    The sample is ``frames`` long; when the data ends, the rest is silent.
-    """
-    out = array.array('h' if wide else 'b', bytes(frames * (2 if wide else 1)))
-    if not frames:
-        return out
-    total = len(packed) * 8
-    data = packed + bytes(8)
-    words = array.array('I')
-    if words.itemsize != 4:                # pragma: no cover - every platform nodmod runs on
-        words = array.array('L')
-    words.frombytes(data[:len(data) // 4 * 4])
-    if sys.byteorder == 'big':
-        words.byteswap()
-    table = _code_table()
-    bitpos = 0
-    delta = 0
-    lead = 8 if wide else 0
-    for j in range(frames):
-        k = bitpos >> 5
-        window = (words[k] | words[k + 1] << 32) >> (bitpos & 31)
-        entry = table[(window >> lead) & 0xFFFF]
-        if entry:
-            bits = lead + (entry >> 8)
-            value = entry & 0xFF
-        else:
-            found = _long_code(data, bitpos + lead, total)
-            if found is None:
-                break
-            bits, value = lead + found[0], found[1]
-        if bitpos + bits > total:
-            break
-        bitpos += bits
-        delta = (delta + value) & 0xFF
-        if wide:
-            word = (window & 0xFF) | delta << 8
-            out[j] = word - 0x10000 if word & 0x8000 else word
-        else:
-            out[j] = delta - 0x100 if delta & 0x80 else delta
-    return out
-
 
 def _decode_bank_data(data: bytes, frames: int, wide: bool, packed: bool) -> list[array.array]:
     """A stored sample's PCM (``[array]``) from the bytes it takes in the SA chunk."""
@@ -844,8 +749,11 @@ class _MDLVolumes(_scaling._Volumes):
 _MDLSongT = TypeVar('_MDLSongT', bound='MDLSong')   # copy() returns the song's own class
 
 
-class MDLSong(InstrumentMemoryMixin, Song):
+class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, Song):
     """A Digitrakker module (``.mdl``). See the module docstring for the format."""
+
+    _NOTE_CLASS = MDLNote                  # (_InstrumentBankMixin)
+    _INSTRUMENT_CLASS = MDLInstrument
 
     ROWS = 64
     MIN_ROWS = 1
@@ -922,9 +830,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
     def copy(self: _MDLSongT) -> _MDLSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
-
-    def _all_samples(self) -> list:
-        return [smp for inst in self.instruments for smp in inst.samples]
 
     @property
     def _v0(self) -> bool:
@@ -1026,10 +931,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
-            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
-
     def set_n_channels(self, n: int) -> None:
         """Set the number of channels (1-32), adding empty channels or dropping the last ones."""
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
@@ -1050,14 +951,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self.channel_names[ch] = ''
         self.channel_panning[ch] = 64
         self.channel_enabled[ch] = True
-
-    def add_channel(self, count: int = 1) -> None:
-        """Append ``count`` empty channels."""
-        if isinstance(count, bool) or not isinstance(count, int):
-            raise TypeError(f"Invalid channel count {count!r} (expected an int).")
-        if count <= 0:
-            raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        self.set_n_channels(self.n_channels + count)
 
     def remove_channel(self, channel: int) -> None:
         """Delete a channel from every pattern; later channels (and their settings) move one place left."""
@@ -1081,13 +974,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         for settings in self._channel_settings_lists():
             settings[ch1], settings[ch2] = settings[ch2], settings[ch1]
-
-    def clear_channel(self, channel: int) -> None:
-        """Clear every cell of a channel in every pattern."""
-        self._check_channel(channel)
-        for pat in self.patterns:
-            pat.data[channel] = [MDLNote() for _ in range(pat.n_rows)]
-        self._on_mutation()
 
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay).
@@ -1178,17 +1064,11 @@ class MDLSong(InstrumentMemoryMixin, Song):
         pat.n_rows = n_rows
         self._on_mutation()
 
-    def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear every cell of the pattern at a sequence position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        pat.data = [[MDLNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
-        self._on_mutation()
-
     def _check_pattern_index(self, pattern_idx: int) -> None:
         if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
             raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
         if not 0 <= pattern_idx < len(self.patterns):
-            raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns) - 1}).")
+            raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
 
     def get_pattern_name(self, pattern_idx: int) -> str:
         """A pattern's name ('' if it has none)."""
@@ -1552,11 +1432,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
 
     def get_instrument(self, instrument_idx: int) -> MDLInstrument:
         """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
-        if not 1 <= instrument_idx <= len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
-        return self.instruments[instrument_idx - 1]
+        return super().get_instrument(instrument_idx)
 
     def list_instruments(self) -> list[MDLInstrument]:
         """Return the instruments in order."""
@@ -1572,12 +1448,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self.instruments.append(inst)
         self._on_mutation()
         return len(self.instruments)
-
-    def remove_instrument(self, instrument_idx: int) -> None:
-        """Empty an instrument (name and samples) without renumbering the others."""
-        self.get_instrument(instrument_idx)
-        self.instruments[instrument_idx - 1] = MDLInstrument()
-        self._on_mutation()
 
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``."""
@@ -1602,10 +1472,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """A deep copy of ``src``'s instrument or sample; one of this song keeps naming the same stored samples."""
         memo = {id(src._bank_token): src._bank_token} if src is self else {}
         return copy.deepcopy(item, memo)
-
-    def duplicate_instrument(self, instrument_idx: int) -> int:
-        """Append a copy of an instrument, samples included, and return the copy's number."""
-        return self.copy_instrument_from(self, instrument_idx)
 
     def copy_instrument_from(self, src: 'MDLSong', instrument_idx: int) -> int:
         """Append a copy of another MDL song's instrument (samples included); return its number here.
@@ -1632,13 +1498,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         name = self._check_text(name, 32, 'Instrument name')
         self.get_instrument(instrument_idx).name = name
         self._on_mutation()
-
-    def _local_sample(self, inst: MDLInstrument, sample_idx: int) -> int:
-        if isinstance(sample_idx, bool) or not isinstance(sample_idx, int):
-            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
-        if not 1 <= sample_idx <= len(inst.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
-        return sample_idx - 1
 
     def _plays(self, smp: MDLSample) -> bool:
         """Whether a sample takes part in its instrument's note ranges.
@@ -1967,25 +1826,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         smp.rate = rate
         return self.add_sample(instrument_idx, smp)
 
-    def save_sample(self, instrument_idx: int, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
-                    force_sample_rate: int | None = None) -> None:
-        """Save a sample as a WAV file (at its rate unless ``sample_rate`` is given)."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if not len(smp.waveform):
-            raise ValueError(f"Instrument {instrument_idx} sample {sample_idx} has no waveform data")
-        audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, sample_rate or smp.rate or 8363)
-        if force_sample_rate is not None:
-            audio = _wav.resample(audio, force_sample_rate)
-        _wav.write_wav(fname, audio)
-
-    def get_sample_pcm(self, instrument_idx: int, sample_idx: int, *, normalized: bool = False):
-        """Return a copy of a sample's data (``array('b')`` / ``array('h')``, or floats with ``normalized``)."""
-        return self._get_pcm(self.get_sample(instrument_idx, sample_idx), normalized)
-
-    def set_sample_pcm(self, instrument_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
-        """Replace a sample's data, keeping its settings (the loop is cut to the new length)."""
-        self._set_pcm(self.get_sample(instrument_idx, sample_idx), pcm, sample_width)
-
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
         """Replace a sample's audio from a WAV path or an ``MDLSample``, keeping its slot and settings.
@@ -2098,61 +1938,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         smp.loop_type = kind
         self._on_mutation()
 
-    def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
-        """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
-            return 'none'
-        return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
-
-    def validate_sample_loop(self, instrument_idx: int, sample_idx: int) -> None:
-        """Raise ValueError if a sample's loop is enabled but empty or reaches past the end of the sample."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE:
-            return
-        if smp.repeat_len <= 0:
-            raise ValueError("Loop length must be >0 when the loop is enabled.")
-        if smp.repeat_point < 0 or smp.repeat_point + smp.repeat_len > smp._frame_count():
-            raise ValueError(f"Loop end {smp.repeat_point + smp.repeat_len} exceeds sample length "
-                             f"{smp._frame_count()}.")
-
-    def validate_samples(self) -> None:
-        """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
-        for inst_idx, inst in enumerate(self.instruments, start=1):
-            for sample_idx in range(1, len(inst.samples) + 1):
-                try:
-                    self.validate_sample_loop(inst_idx, sample_idx)
-                except ValueError as exc:
-                    raise ValueError(f"Instrument {inst_idx} sample {sample_idx}: {exc}") from exc
-
-    def sanitize_samples(self, *, mode: str = "coerce") -> None:
-        """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
-
-        Negative values become 0 and a loop running past the end is shortened to
-        end there; an empty loop, or one starting past the end, is turned off.
-        """
-        if mode != "coerce":
-            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
-        changed = False
-        for smp in self._all_samples():
-            if smp.loop_type == Sample.LOOP_NONE:
-                continue
-            frames = smp._frame_count()
-            start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
-            length = min(length, frames - start) if start < frames else 0
-            kind = smp.loop_type if length > 0 else Sample.LOOP_NONE
-            if length <= 0:
-                start = length = 0
-            if (start, length, kind) != (smp.repeat_point, smp.repeat_len, smp.loop_type):
-                smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
-                changed = True
-        if changed:
-            self._on_mutation()
-
-    def _sample_changed(self, sample) -> None:
-        if sample.loop_type == Sample.LOOP_NONE:
-            sample.repeat_point = sample.repeat_len = 0
-
     def _volume_targets(self, sample, instrument) -> set:
         if instrument is not None:
             inst = self.get_instrument(instrument)
@@ -2161,12 +1946,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
             raise TypeError("MDL samples are (instrument, sample) pairs: give sample=(instrument, sample).")
         self.get_sample(*sample)
         return {tuple(sample)}
-
-    def get_used_instruments(self, *, scope: str = 'sequence', order: str = 'sorted',
-                             resolved: bool = True) -> list[int]:
-        """Return the instruments the song's notes use (see ``XMSong.get_used_instruments``)."""
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
     def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                          resolved: bool = True) -> list[int]:
@@ -2298,11 +2077,11 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self._read_info_channels(info)
         for kind in _ENV_KINDS:
             self._read_envelopes(kind, first.get(_ENV_TAGS[kind]))
-        self._read_bank(first.get(b'IS'), first.get(b'SA'))
+        padding = self._read_bank(first.get(b'IS'), first.get(b'SA'))
         if self._v0:
-            self._instruments_from_bank()
+            self._instruments_from_bank(padding)
         else:
-            self._read_instruments(first.get(b'II'))
+            self._read_instruments(first.get(b'II'), padding)
         self._loaded_pattern_names = self._padded_pattern_names()
         while self.pattern_names and not self.pattern_names[-1]:
             self.pattern_names.pop()
@@ -2419,8 +2198,9 @@ class MDLSong(InstrumentMemoryMixin, Song):
         setattr(self, f"{kind}_envelopes", table)
         self._raw[f'{kind} records'] = {number: (records[number], env._fields()) for number, env in table.items()}
 
-    def _read_bank(self, info: bytes | None, data: bytes | None) -> None:
-        """The IS records and their data, in file order (the data follows in the same order)."""
+    def _read_bank(self, info: bytes | None, data: bytes | None) -> _Padding:
+        """The IS records and their data, in file order (the data follows in the same order). Returns the
+        load's budget (see ``_Padding``), for the samples the instruments make of them."""
         self._bank = []
         width = 57 if self._v0 else 59
         pos = 1
@@ -2476,7 +2256,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                             self.load_warnings.append(f"{what}'s packed data claims {size} bytes (less than 4); "
                                                       "it is silent, and the next sample's data starts at its "
                                                       "size field.")
-                            frames = _frames_to_load(frames, 0, 1, padding)
+                            frames = _frames_to_load(frames, 0, 2 if wide else 1, padding)
                     elif frames:
                         self.load_warnings.append(f"{what} has no packed data; it is silent.")
                 elif frames:
@@ -2505,9 +2285,12 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self._raw['IS tail'] = info[pos:] if info is not None else b''
         self._raw['SA tail'] = sa[cursor:]
         self._raw['IS complete'] = all(len(entry.header) == width for entry in self._bank)
+        return padding
 
-    def _sample_from_bank(self, ref: int | None, number: int) -> MDLSample:
-        """A sample holding stored sample ``ref``'s bank part (None: none)."""
+    def _sample_from_bank(self, ref: int | None, number: int, padding: _Padding | None = None) -> MDLSample:
+        """A sample holding stored sample ``ref``'s bank part (None: none). With ``padding``, a stored sample
+        that other samples hold too counts against the load's budget (see ``_Padding``): each decodes a
+        waveform of its own."""
         smp = MDLSample()
         smp._mdl_ref = (self._bank_token, ref, number)
         if ref is None:
@@ -2515,6 +2298,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
         entry = self._bank[ref]
         (smp.name, smp.filename, smp.rate, smp.is_16bit, smp.loop_type, smp.repeat_point,
          smp.repeat_len) = entry.fields
+        if entry.frames and padding is not None:
+            padding.claim_stored(ref, entry.frames * (2 if entry.wide else 1))
         if entry.frames:
             smp._pending = (_decode_bank_data, (entry.data, entry.frames, entry.wide, entry.packed), entry.frames)
         else:
@@ -2525,18 +2310,18 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """Each stored sample number's entry (the last one with that number)."""
         return {entry.number: idx for idx, entry in enumerate(self._bank)}
 
-    def _instruments_from_bank(self) -> None:
+    def _instruments_from_bank(self, padding: _Padding | None = None) -> None:
         """Version 0: each stored sample ``n`` is instrument ``n``, one sample covering every note."""
         numbers = self._bank_numbers()
         self.instruments = [MDLInstrument() for _ in range(max(numbers, default=0))]
         for number, ref in numbers.items():
-            smp = self._sample_from_bank(ref, number)
+            smp = self._sample_from_bank(ref, number, padding)
             smp.volume = self._bank[ref].volume
             self.instruments[number - 1].samples.append(smp)
         self._bank_unused = frozenset(set(range(len(self._bank))) - set(numbers.values()))
         self._raw['II records'] = {}
 
-    def _read_instruments(self, raw: bytes | None) -> None:
+    def _read_instruments(self, raw: bytes | None, padding: _Padding | None = None) -> None:
         numbers = self._bank_numbers()
         top = max(numbers, default=0)
         self.instruments = []
@@ -2559,7 +2344,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                 for k in range(n_samples):
                     rng = record[34 + _RANGE_SIZE * k:34 + _RANGE_SIZE * (k + 1)]
                     ref = numbers.get(rng[0]) if 1 <= rng[0] <= top else None
-                    smp = self._sample_from_bank(ref, rng[0])
+                    smp = self._sample_from_bank(ref, rng[0], padding)
                     self._apply_range(smp, rng)
                     inst.samples.append(smp)
                 while len(self.instruments) < number:
@@ -3067,8 +2852,9 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self._check_range("format version", self.version, 0, 0x1F)
         if len(self.instruments) > self.MAX_INSTRUMENTS:
             raise ValueError(f"MDL files hold at most {self.MAX_INSTRUMENTS} instruments.")
-        if len(self.pattern_seq) > 0xFFFF or any(not 0 <= order <= 255 for order in self.pattern_seq):
-            raise ValueError("MDL orders name patterns 0-255.")
+        if len(self.pattern_seq) > 0xFFFF:
+            raise ValueError(f"MDL order lists hold at most 65535 orders ({len(self.pattern_seq)} given).")
+        self._check_saved_orders(255)
         if self._v0:
             self._check_v0()
         if self._loaded_states is not None and self.version >> 4 != self._loaded_version >> 4:

@@ -8,18 +8,15 @@ Format-specific implementations are in modsong.py, xmsong.py, etc.
 import array
 import copy
 import dataclasses
-import functools
 import io
 import numbers
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Callable, Iterator, TypeVar
-from difflib import SequenceMatcher
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TypeVar
 
 from .effects import EffectInfo, _unnamed_effect_command, decode_effect
 from . import effects as _effects
@@ -32,139 +29,21 @@ from . import _diff
 from . import _module_io
 from ._effect_helpers import _EffectHelpersMixin
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
+# The module helpers, in _song_util: the format modules (and tests) import them from here.
+from ._song_util import (
+    ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
+    _MAX_TRUNCATED_SAMPLE_FRAMES as _MAX_TRUNCATED_SAMPLE_FRAMES, _PADDING_SLACK as _PADDING_SLACK,
+    _Padding as _Padding, _REPEAT_FACTOR as _REPEAT_FACTOR, _REPEAT_SLACK as _REPEAT_SLACK,
+    _cut_sample_text as _cut_sample_text, _decode_padded as _decode_padded, _encode_latin1 as _encode_latin1,
+    _encode_name as _encode_name, _frames_to_load as _frames_to_load, _parse_effect as _parse_effect,
+    _planar_frames_to_load as _planar_frames_to_load, _rebuild_order_list as _rebuild_order_list,
+    _repeats_too_large as _repeats_too_large, _user_stacklevel as _user_stacklevel,
+)
 
 if TYPE_CHECKING:
-    from types import FrameType
-
     from .types import Note, Pattern
 
 __all__ = ['Song']
-
-
-@functools.lru_cache(maxsize=8192)
-def _parse_effect(effect: str, upper: bool) -> tuple[str, int] | None:
-    """``'F06'`` -> ``('F', 6)`` (see Song._timing_effect); cached, as songs repeat the same few effects."""
-    try:
-        return (effect[0].upper() if upper else effect[0]), int(effect[1:], 16)
-    except ValueError:
-        return None
-
-ORDER_SKIP_MARKER = 0xFE  # S3M/IT "+++": an order entry that is skipped when playing
-ORDER_END_MARKER = 0xFF   # S3M/IT "---": the end of the song
-
-
-def _rebuild_order_list(raw: list[int], seq: list[int], skip: int = ORDER_SKIP_MARKER,
-                        end_marker: int = ORDER_END_MARKER) -> list[int]:
-    """Return the S3M/IT order list to store for the order list ``seq``.
-
-    ``raw`` is the order list as loaded, with ``+++`` and ``---`` entries, and
-    ``seq`` the song's ``pattern_seq`` (its played entries, possibly edited).
-    The edit is applied to ``raw``: ``+++`` entries stay before the order they
-    preceded (a removed order's ``+++`` moves to the next one), and the entries
-    after the first ``---`` (IT subsongs, unused orders) are kept as they are
-    (like played orders, they may name patterns the song does not have; players
-    skip those). ``Bxx`` jumps count ``+++`` entries, so keeping them keeps the
-    jumps on target.
-    """
-    end = raw.index(end_marker) if end_marker in raw else len(raw)
-    head, tail = raw[:end], raw[end:]
-    old = [order for order in head if order != skip]
-    if old == list(seq):
-        return list(raw)
-    # skips[i]: the +++ entries before old[i]; skips[-1]: those after the last order.
-    skips: list[list[int]] = [[]]
-    for order in head:
-        if order == skip:
-            skips[-1].append(order)
-        else:
-            skips.append([])
-    new_skips: list[list[int]] = [[] for _ in range(len(seq) + 1)]
-    carried: list[int] = []  # +++ entries of removed orders, waiting for the next kept one
-    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, list(seq), autojunk=False).get_opcodes():
-        for k in range(i2 - i1):
-            carried += skips[i1 + k]
-            if j1 + k < j2:  # old[i1+k] is kept (or replaced) at seq[j1+k]
-                new_skips[j1 + k] += carried
-                carried = []
-    new_skips[-1] += carried + skips[-1]
-    out: list[int] = []
-    for before, order in zip(new_skips, seq):
-        out += before + [order]
-    out += new_skips[-1]
-    return out + tail
-
-
-# Samples up to this many frames keep their stored length even when the file ends early.
-_MAX_TRUNCATED_SAMPLE_FRAMES = 0x40000
-
-# The zeros one load may add for samples the end of the file cuts short, past the file's own size (see _Padding).
-_PADDING_SLACK = 1 << 20
-
-_HEX_DIGITS = frozenset('0123456789ABCDEF')
-
-
-class _Padding:
-    """The zeros one load may add, in all, for the parts of samples the end of the file cuts off: as many
-    bytes as the file has, plus ``_PADDING_SLACK`` (1 MiB). A loader makes one per file and passes it to
-    ``_frames_to_load`` for each sample, so that a small damaged or crafted file (many sample headers
-    claiming long samples past its end) cannot make loading take much more memory than its size."""
-
-    __slots__ = ('left',)
-
-    def __init__(self, file_size: int) -> None:
-        self.left = file_size + _PADDING_SLACK
-
-    def take(self, size: int) -> bool:
-        """Count ``size`` more bytes of zeros; False (counting nothing) when they do not fit."""
-        if size > self.left:
-            return False
-        self.left -= size
-        return True
-
-
-def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int, padding: _Padding | None = None) -> int:
-    """How many of a sample's ``frames`` are loaded when ``bytes_left`` bytes of the file follow its start.
-
-    Samples of up to 0x40000 frames keep their length, and a part past the end
-    of the file is silent (ProTracker modules rely on this), while the zeros
-    for those parts fit the load's ``padding`` (see ``_Padding``). Longer ones,
-    and those past that, keep only the frames the file holds, so that damaged
-    lengths cannot claim gigabytes.
-    """
-    held = -(-max(bytes_left, 0) // bytes_per_frame)
-    if frames <= held:
-        return frames
-    if frames > _MAX_TRUNCATED_SAMPLE_FRAMES or (padding is not None
-                                                 and not padding.take((frames - held) * bytes_per_frame)):
-        return held
-    return frames
-
-
-def _planar_frames_to_load(frames: int, bytes_left: int, width: int, channels: int,
-                           padding: _Padding | None = None) -> int:
-    """``_frames_to_load`` for a sample of ``channels`` stored one after the other, each ``frames`` values of
-    ``width`` bytes (IT and MED stereo samples: the left channel, then the right one).
-
-    A sample the file holds whole, or of up to 0x40000 frames whose zeros fit the ``padding``, keeps its
-    length. Otherwise it keeps the frames the file holds of its first channel, the later channels' missing
-    parts silent, while those zeros fit the ``padding``; past that, only the frames every channel holds.
-    """
-    if channels == 1:
-        return _frames_to_load(frames, bytes_left, width, padding)
-    left = max(bytes_left, 0)
-    size = channels * frames * width
-    if left >= size or (frames <= _MAX_TRUNCATED_SAMPLE_FRAMES and (padding is None or padding.take(size - left))):
-        return frames
-    held = min(frames, -(-left // width))
-    present = sum(max(0, min(held * width, left - ch * frames * width)) for ch in range(channels))
-    if padding is None or padding.take(channels * held * width - present):
-        return held
-    return max(0, min(held, (left - (channels - 1) * frames * width) // width))
-
-
-def _cut_sample_text(what: str, frames: int, kept: int) -> str:
-    return (f"{what} claims {frames} frames, but the file ends after {kept}; "
-            "only those are loaded.")
 
 
 class _InvalidNote(ValueError, KeyError):
@@ -173,39 +52,6 @@ class _InvalidNote(ValueError, KeyError):
     A ``ValueError``, and a ``KeyError`` too, as MOD's period lookup raised before.
     """
     __str__ = Exception.__str__
-
-
-def _user_stacklevel() -> int:
-    """Return the ``warnings.warn`` stacklevel of the first caller outside nodmod (for the caller of this function's caller)."""
-    package_dir = os.path.dirname(os.path.abspath(__file__))
-    frame: FrameType | None = sys._getframe(1)
-    level = 1
-    while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(package_dir + os.sep):
-        frame, level = frame.f_back, level + 1
-    return level
-
-
-def _encode_name(text: str, length: int, pad: int = 0) -> bytes:
-    """Encode a song, sample or instrument name into a fixed-width file field.
-
-    Module names are 8-bit text: characters outside Latin-1 are written as ``?``
-    (with a warning, so the loss is not silent), and longer names are cut.
-    """
-    return _encode_latin1(text)[:length].ljust(length, bytes([pad]))
-
-
-def _decode_padded(raw: bytes | bytearray) -> str:
-    """Decode a fixed-width text field: it ends at its first 0 byte, and trailing spaces are dropped."""
-    return raw.split(b'\x00', 1)[0].decode('latin-1').rstrip(' ')
-
-
-def _encode_latin1(text: str, what: str = 'Name') -> bytes:
-    """Encode module text as Latin-1, characters outside it as ``?``, with a warning so the loss is not silent."""
-    raw = text.encode('latin-1', errors='replace')
-    if raw.count(b'?') > text.count('?'):
-        warnings.warn(f"{what} {text!r} has characters module files cannot store; they are saved as '?'.",
-                      UserWarning, stacklevel=_user_stacklevel())
-    return raw
 
 
 _SongT = TypeVar('_SongT', bound='Song')   # copy() returns the song's own class
@@ -219,6 +65,11 @@ class Song(_EffectHelpersMixin, ABC):
     Note: Sample/instrument storage is format-specific:
     - MODSong stores samples directly (notes reference samples)
     - XMSong stores instruments (notes reference instruments, which contain samples)
+
+    Every song has a ``load_warnings`` list: what ``load`` found wrong or left out in the file it
+    read (parts missing or cut short by the end of the file, data nodmod does not keep), one message
+    each. It is empty on a new song, and each load replaces it. It is not saved, and :meth:`diff`
+    does not compare it.
     """
 
     PERIOD_SEQ = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-']
@@ -856,10 +707,9 @@ class Song(_EffectHelpersMixin, ABC):
         if verbose:
             print("done.")
 
-    # S3M/IT tempo slides (T0x/T1x) change the tempo tick by tick, as in real
-    # playback. The song length ``openmpt123 --info`` reports instead charges
-    # every tick of a row at the tempo reached at the end of the row; False
-    # reproduces that estimate (used by the corpus checks against it).
+    # S3M/IT tempo slides (T0x/T1x) change the tempo tick by tick, as in
+    # playback (True). False times the whole row at the tempo reached at its
+    # end, a length estimate (see ``tempo_slide_per_tick`` in nodmod.playback).
     _SLIDE_TEMPO_PER_TICK = True
 
     def _timing_setup(self) -> TimingSetup:
@@ -1066,7 +916,7 @@ class Song(_EffectHelpersMixin, ABC):
             :meth:`get_song_duration` does).
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         setup = self._timing_setup()
         pattern_idx = self.pattern_seq[sequence_idx]
         if (not 0 <= pattern_idx < min(len(self.patterns), len(setup.patterns))
@@ -1111,6 +961,26 @@ class Song(_EffectHelpersMixin, ABC):
             raise ValueError(f"Pattern sequence too long ({n_orders}). {self._format_label()} supports up to "
                              f"{self._MAX_ORDERS} orders.")
 
+    def _check_saved_orders(self, top: int, held: str = '', orders: Iterable[int] | None = None,
+                            where: str = '') -> None:
+        """Raise ValueError naming the first order (of ``orders``, default ``pattern_seq``) outside 0-``top``,
+        the patterns the format's orders name (#291). ``held`` is the rule in the message (default:
+        "<format> orders name patterns 0-<top>"); ``where`` a prefix, such as the sequence."""
+        for i, x in enumerate(self.pattern_seq if orders is None else orders):
+            if not 0 <= x <= top:
+                raise ValueError(f"{where}{'order' if where else 'Order'} {i} names pattern {x}, which cannot be saved: "
+                                 f"{held or f'{self._format_label()} orders name patterns 0-{top}'}.")
+
+    def _patterns_text(self, lead: str = 'patterns') -> str:
+        """The song's patterns in a message: "<lead> 0-<last>", or "the song has no patterns" (#303)."""
+        n = len(self.patterns)
+        return f"{lead} 0-{n - 1}" if n else "the song has no patterns"
+
+    def _orders_text(self) -> str:
+        """The order list in a message: "expected 0-<last>", or "the order list is empty"."""
+        n = len(self.pattern_seq)
+        return f"expected 0-{n - 1}" if n else "the order list is empty"
+
     def _check_new_pattern(self, new_orders: int = 1) -> None:
         """Raise ValueError unless one more pattern, and ``new_orders`` more orders, fit the format."""
         # The new pattern is number len(self.patterns), whatever the file stores: it must be one orders can name.
@@ -1129,7 +999,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
         self._check_order_count(len(self.pattern_seq) + 1)
         if pattern_idx < 0 or pattern_idx >= len(self.patterns):
-            raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns)-1}).")
+            raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
         if sequence_position is None:
             self.pattern_seq.append(pattern_idx)
             self._sequence_changed()
@@ -1152,7 +1022,7 @@ class Song(_EffectHelpersMixin, ABC):
             if not isinstance(idx, int) or isinstance(idx, bool):
                 raise ValueError(f"Invalid pattern index {idx!r} (expected int).")
             if idx < 0 or idx >= len(self.patterns):
-                raise IndexError(f"Invalid pattern index {idx} (expected 0-{len(self.patterns)-1}).")
+                raise IndexError(f"Invalid pattern index {idx} ({self._patterns_text('expected')}).")
         self._check_order_count(len(seq))
         self.pattern_seq = list(seq)
         self._sequence_changed()
@@ -1168,7 +1038,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
 
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
         self.pattern_seq = self.pattern_seq[:sequence_idx + 1]
         self._sequence_changed()
@@ -1186,7 +1056,7 @@ class Song(_EffectHelpersMixin, ABC):
         :param sequence_idx: The 0-based sequence index to remove.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
         self.pattern_seq = self.pattern_seq[:sequence_idx] + self.pattern_seq[sequence_idx + 1:]
         self._sequence_changed()
@@ -1212,7 +1082,7 @@ class Song(_EffectHelpersMixin, ABC):
         :param sequence_idx: The 0-based sequence index to keep.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
         self.pattern_seq = [self.pattern_seq[sequence_idx]]
         self._sequence_changed()
@@ -1227,7 +1097,7 @@ class Song(_EffectHelpersMixin, ABC):
         :return: The new 0-based pattern pool index.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pat = self._get_sequence_pattern(sequence_idx)
         self._check_new_pattern()
         self.patterns.append(copy.deepcopy(pat))
@@ -1246,7 +1116,7 @@ class Song(_EffectHelpersMixin, ABC):
         :return: The new 0-based pattern pool index.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pat = self._get_sequence_pattern(sequence_idx)
         self._check_new_pattern()
         self.patterns.append(copy.deepcopy(pat))
@@ -1274,7 +1144,8 @@ class Song(_EffectHelpersMixin, ABC):
         """
         self._check_same_format(src_song, 'copy_pattern_from')
         if src_pattern_idx < 0 or src_pattern_idx >= len(src_song.patterns):
-            raise IndexError(f"Invalid source pattern index {src_pattern_idx} (expected 0-{len(src_song.patterns)-1}).")
+            raise IndexError(f"Invalid source pattern index {src_pattern_idx} "
+                             f"({src_song._patterns_text('expected').replace('the song', 'the source song')}).")
         self._check_new_pattern()
         pat = copy.deepcopy(src_song.patterns[src_pattern_idx])
         self._check_copied_pattern(pat, src_pattern_idx)
@@ -2091,11 +1962,11 @@ class Song(_EffectHelpersMixin, ABC):
         :return: The concrete pattern object referenced by that sequence entry.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pattern_idx = self.pattern_seq[sequence_idx]
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Order {sequence_idx} names pattern {pattern_idx}, which the song does not have "
-                             f"(patterns 0-{len(self.patterns) - 1}), so the order plays no rows.")
+                             f"({self._patterns_text()}), so the order plays no rows.")
         return self.patterns[pattern_idx]
 
     def _check_same_format(self, src: 'Song', method: str) -> None:
@@ -2197,58 +2068,5 @@ class Song(_EffectHelpersMixin, ABC):
         return effect if self._global_effect_kind(effect) else ''
 
 
-class _PlaceholderPatterns(Song):
-    """A song whose loader can add placeholder patterns (S3M family, DIGI, OKT, IMF, STP).
-
-    A placeholder stands for a pattern the file lacks (an order naming a pattern
-    past those stored): blank and flagged ``_unstored``, it is skipped by playback
-    and not saved. Written into, it is a pattern of the song's own from then on:
-    saved and played even once cleared again. Resized to another row count (or
-    given another value of its own, such as a 669 speed or break row) it is one
-    too, through ``_own_pattern``: a resize to the rows it has changes nothing.
-    A copy of one (duplicate_pattern, insert_pattern, copy_pattern_from) is a
-    new pattern of the song's own too.
-    The placeholders are collected from the pattern flags when the pattern list
-    changes, so edits of songs without placeholders scan nothing.
-    """
-
-    # (the pattern list, its length, its placeholders still blank): collected again when the list changes.
-    _placeholder_scan: tuple | None = None
-
-    @staticmethod
-    def _is_placeholder(pat: 'Pattern') -> bool:
-        return getattr(pat, '_unstored', False)
-
-    def _own_pattern(self, pat: 'Pattern') -> None:
-        """Make a placeholder a pattern of the song's own."""
-        setattr(pat, '_unstored', False)
-
-    def _on_mutation(self) -> None:
-        patterns = getattr(self, 'patterns', None)
-        if patterns is not None:
-            scan = self._placeholder_scan
-            if scan is None or scan[0] is not patterns or scan[1] != len(patterns):
-                blank = [pat for pat in patterns if self._is_placeholder(pat)]
-            else:
-                blank = scan[2]
-            if blank:
-                for pat in blank:
-                    if not _playback.is_blank(pat):
-                        self._own_pattern(pat)
-                blank = [pat for pat in blank if self._is_placeholder(pat)]
-            self._placeholder_scan = (patterns, len(patterns), blank)
-        super()._on_mutation()
-
-    def _check_copied_pattern(self, pat: 'Pattern', src_pattern_idx: int) -> None:
-        super()._check_copied_pattern(pat, src_pattern_idx)
-        self._own_pattern(pat)
-
-    def insert_pattern(self, sequence_idx: int, after: bool = True) -> int:
-        new_idx = super().insert_pattern(sequence_idx, after)
-        self._own_pattern(self.patterns[new_idx])
-        return new_idx
-
-    def duplicate_pattern(self, sequence_idx: int) -> int:
-        new_idx = super().duplicate_pattern(sequence_idx)
-        self._own_pattern(self.patterns[new_idx])
-        return new_idx
+# _PlaceholderPatterns subclasses Song: imported once Song is defined (re-exported for the format modules).
+from ._placeholders import _PlaceholderPatterns as _PlaceholderPatterns  # noqa: E402

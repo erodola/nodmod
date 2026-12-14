@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 __all__: list[str] = []
 
+_BUFFERS = (array.array, bytes, bytearray, memoryview)
+
 
 def diff_songs(a, b, *, waveforms: bool = True, max_differences: int | None = None) -> list[SongDifference]:
     """List what differs between songs ``a`` and ``b`` (checked by ``Song.diff``: same format)."""
@@ -160,7 +162,10 @@ class _DiffCollector:
     def compare_value(self, section: str, index: tuple, field: str, a: Any, b: Any) -> None:
         if a is b:
             return
-        if isinstance(a, (array.array, bytes, bytearray, memoryview)) and isinstance(b, type(a)):
+        if not self.waveforms and field.startswith('waveform') and (
+                isinstance(a, _BUFFERS) or isinstance(b, _BUFFERS)):
+            return                              # sample data, also a channel one side lacks (``None``)
+        if isinstance(a, _BUFFERS) and isinstance(b, type(a)):
             if not field.startswith('waveform') or self.waveforms:
                 self._compare_buffer(section, index, field, a, b)
             return

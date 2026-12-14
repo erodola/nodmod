@@ -289,6 +289,10 @@ class XMSong(InstrumentMemoryMixin, Song):
         if verbose:
             print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
 
+        # The order table holds 256 bytes (#291).
+        self._check_order_count(len(self.pattern_seq))
+        self._check_saved_orders(255)
+
         data = bytearray()
 
         def str_to_bytes_padded(s: str, max_len: int, pad: int = 0x00) -> bytes:

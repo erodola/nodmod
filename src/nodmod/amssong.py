@@ -82,7 +82,6 @@ from __future__ import annotations
 import array
 import copy
 import functools
-import itertools
 import struct
 import sys
 import warnings
@@ -92,11 +91,16 @@ from . import _wav
 from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
+from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
 from .song import Song, _Padding, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
+from ._ams_codec import (
+    _ROTATE_LEFT as _ROTATE_LEFT, _BIT_SPREAD as _BIT_SPREAD, _DELTA_STEP as _DELTA_STEP, _LOW_BYTES as _LOW_BYTES,
+    _unrun as _unrun, _unpack as _unpack,
+)
 
 __all__ = ['AMSEnvelope', 'AMSInstrument', 'AMSNote', 'AMSSample', 'AMSSong']
 
@@ -221,72 +225,7 @@ def ams_header_problem(data: bytes) -> str | None:
     return "no 'Extreme' or 'AMShdr' signature"
 
 
-# Packed samples ------------------------------------------------------------------------------------
-# Velvet Studio packs sample data in three steps, undone here in reverse: byte deltas, then the bits
-# spread over bit planes (the first plane holds every byte's top bit, and so on), then runs of a byte
-# written as the pack character, a count and the byte.
-
-_ROTATE_LEFT = [bytes(((b << s) | (b >> (8 - s))) & 0xFF for b in range(256)) for s in range(8)]
-_BIT_SPREAD = [bytes((b >> (7 - i)) & 1 for i in range(8)) for b in range(256)]
-_DELTA_STEP = bytes(((-b) & 0xFF) if b <= 0x80 else b & 0x7F for b in range(256))
-_LOW_BYTES = slice(0, None, 8) if sys.byteorder == 'little' else slice(7, None, 8)
-
-
-def _unrun(src: bytes, n: int, mark: int) -> bytes:
-    """Expand the runs: ``mark, count, byte`` is ``count`` bytes (``mark, 0`` and a last ``mark`` are the mark)."""
-    out = bytearray()
-    i, size = 0, len(src)
-    needle = bytes([mark])
-    while i < size and len(out) < n:
-        at = src.find(needle, i)
-        if at < 0:
-            out += src[i:i + n - len(out)]
-            break
-        out += src[i:min(at, i + n - len(out))]
-        if len(out) >= n:
-            break
-        i = at + 1
-        if i >= size:
-            out.append(mark)
-            break
-        count = min(src[i], n - len(out))
-        i += 1
-        if i < size and count:
-            out += src[i:i + 1] * count
-            i += 1
-        else:
-            out.append(mark)
-    return bytes(out)
-
-
-def _unpack(src: bytes, n: int, mark: int) -> bytes:
-    """``n`` bytes of sample data from Velvet Studio's packed form (silent where the packed data ends)."""
-    temp = _unrun(src, n, mark)
-    used = len(temp)
-    if not used:
-        return bytes(n)
-    # Byte i starts at plane (8 * i) // n; its bits are read starting that many places further on.
-    rotated = bytearray(temp)
-    for shift in range(1, 8):
-        start, end = -(-shift * n // 8), min(used, -(-(shift + 1) * n // 8))
-        if start >= used:
-            break
-        if start < end:
-            rotated[start:end] = temp[start:end].translate(_ROTATE_LEFT[shift])
-    bits = int.from_bytes(rotated, 'big')
-    total = used * 8
-    planes = 0
-    for plane in range(-(-total // n)):
-        lo = plane * n
-        width = min(total, lo + n) - lo
-        chunk = (bits >> (total - lo - width)) & ((1 << width) - 1)
-        size = -(-width // 8)
-        spread = b''.join(map(_BIT_SPREAD.__getitem__, (chunk << (size * 8 - width)).to_bytes(size, 'big')))
-        planes |= int.from_bytes(spread[:width], 'big') << (8 * (n - width) + 7 - plane)
-    data = planes.to_bytes(n, 'big')
-    sums = array.array('q', itertools.accumulate(data[:used].translate(_DELTA_STEP)))
-    return sums.tobytes()[_LOW_BYTES] + data[used:]
-
+# Packed samples (unpacked by _ams_codec._unpack) -----------------------------------------------
 
 class _Stored(NamedTuple):
     """A sample's data as the file stores it."""
@@ -762,8 +701,11 @@ class _AMSVolumes(_scaling._Volumes):
 _AMSSongT = TypeVar('_AMSSongT', bound='AMSSong')   # copy() returns the song's own class
 
 
-class AMSSong(InstrumentMemoryMixin, Song):
+class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, Song):
     """A Velvet Studio (2.x) or Extreme's Tracker (1.x) module (``.ams``). See the module docstring."""
+
+    _NOTE_CLASS = AMSNote                  # (_InstrumentBankMixin)
+    _INSTRUMENT_CLASS = AMSInstrument
 
     ROWS = 64
     MIN_ROWS = 1
@@ -821,9 +763,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
     def copy(self: _AMSSongT) -> _AMSSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
-
-    def _all_samples(self) -> list:
-        return [smp for inst in self.instruments for smp in inst.samples]
 
     @property
     def _v1(self) -> bool:
@@ -998,10 +937,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
-            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
-
     def set_n_channels(self, n: int) -> None:
         """Set the number of channels (1-32), adding empty channels or dropping the last ones."""
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
@@ -1017,14 +952,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
             self.channel_names[ch] = ''
         self._n_channels = n
         self._on_mutation()
-
-    def add_channel(self, count: int = 1) -> None:
-        """Append ``count`` empty channels."""
-        if isinstance(count, bool) or not isinstance(count, int):
-            raise TypeError(f"Invalid channel count {count!r} (expected an int).")
-        if count <= 0:
-            raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        self.set_n_channels(self.n_channels + count)
 
     def remove_channel(self, channel: int) -> None:
         """Delete a channel from every pattern; later channels (and their names) move one place left."""
@@ -1042,13 +969,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         self.channel_names[ch1], self.channel_names[ch2] = self.channel_names[ch2], self.channel_names[ch1]
-
-    def clear_channel(self, channel: int) -> None:
-        """Clear every cell of a channel in every pattern."""
-        self._check_channel(channel)
-        for pat in self.patterns:
-            pat.data[channel] = [AMSNote() for _ in range(pat.n_rows)]
-        self._on_mutation()
 
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay, with the
@@ -1169,17 +1089,11 @@ class AMSSong(InstrumentMemoryMixin, Song):
         if not sequence_only:
             self.pattern_names = []
 
-    def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear every cell of the pattern at a sequence position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        pat.data = [[AMSNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
-        self._on_mutation()
-
     def _check_pattern_idx(self, pattern_idx: int) -> None:
         if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
             raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
         if not 0 <= pattern_idx < len(self.patterns):
-            raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns) - 1}).")
+            raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
 
     def get_pattern_name(self, pattern_idx: int) -> str:
         """A pattern's name ('' if it has none)."""
@@ -1416,11 +1330,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
 
     def get_instrument(self, instrument_idx: int) -> AMSInstrument:
         """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
-        if not 1 <= instrument_idx <= len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
-        return self.instruments[instrument_idx - 1]
+        return super().get_instrument(instrument_idx)
 
     def list_instruments(self) -> list[AMSInstrument]:
         """Return the instruments in order."""
@@ -1438,12 +1348,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
         self.instruments.append(inst)
         self._on_mutation()
         return len(self.instruments)
-
-    def remove_instrument(self, instrument_idx: int) -> None:
-        """Empty an instrument (name and samples) without renumbering the others."""
-        self.get_instrument(instrument_idx)
-        self.instruments[instrument_idx - 1] = AMSInstrument()
-        self._on_mutation()
 
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``."""
@@ -1473,10 +1377,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
     def _copied(src: 'AMSSong', item):
         """A deep copy of ``src``'s instrument or sample (it keeps naming the stored data it came from)."""
         return copy.deepcopy(item)
-
-    def duplicate_instrument(self, instrument_idx: int) -> int:
-        """Append a copy of an instrument, samples included, and return the copy's number."""
-        return self.copy_instrument_from(self, instrument_idx)
 
     def copy_instrument_from(self, src: 'AMSSong', instrument_idx: int) -> int:
         """Append a copy of another AMS song's instrument (samples included); return its number here."""
@@ -1523,13 +1423,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
             self._refuse_v1("vibrato envelopes")
         inst.vibrato_amplify = amplify
         self._on_mutation()
-
-    def _local_sample(self, inst: AMSInstrument, sample_idx: int) -> int:
-        if isinstance(sample_idx, bool) or not isinstance(sample_idx, int):
-            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
-        if not 1 <= sample_idx <= len(inst.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
-        return sample_idx - 1
 
     def _map_index(self, note: str | int) -> int:
         """The note map entry of a note (``'C-0'`` is 0) or of a 0-based map index (0-119)."""
@@ -1774,25 +1667,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
         smp.rate = smp.sampled_rate = rate
         return self.add_sample(instrument_idx, smp)
 
-    def save_sample(self, instrument_idx: int, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
-                    force_sample_rate: int | None = None) -> None:
-        """Save a sample as a WAV file (at its rate unless ``sample_rate`` is given)."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if not len(smp.waveform):
-            raise ValueError(f"Instrument {instrument_idx} sample {sample_idx} has no waveform data")
-        audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, sample_rate or smp.rate or 8363)
-        if force_sample_rate is not None:
-            audio = _wav.resample(audio, force_sample_rate)
-        _wav.write_wav(fname, audio)
-
-    def get_sample_pcm(self, instrument_idx: int, sample_idx: int, *, normalized: bool = False):
-        """Return a copy of a sample's data (``array('b')`` / ``array('h')``, or floats with ``normalized``)."""
-        return self._get_pcm(self.get_sample(instrument_idx, sample_idx), normalized)
-
-    def set_sample_pcm(self, instrument_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
-        """Replace a sample's data, keeping its settings (the loop is cut to the new length)."""
-        self._set_pcm(self.get_sample(instrument_idx, sample_idx), pcm, sample_width)
-
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
         """Replace a sample's audio from a WAV path or an ``AMSSample``, keeping its slot and settings.
@@ -1900,61 +1774,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
         smp.reverse = bool(reverse)
         self._on_mutation()
 
-    def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
-        """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
-            return 'none'
-        return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
-
-    def validate_sample_loop(self, instrument_idx: int, sample_idx: int) -> None:
-        """Raise ValueError if a sample's loop is enabled but empty or reaches past the end of the sample."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE:
-            return
-        if smp.repeat_len <= 0:
-            raise ValueError("Loop length must be >0 when the loop is enabled.")
-        if smp.repeat_point < 0 or smp.repeat_point + smp.repeat_len > smp._frame_count():
-            raise ValueError(f"Loop end {smp.repeat_point + smp.repeat_len} exceeds sample length "
-                             f"{smp._frame_count()}.")
-
-    def validate_samples(self) -> None:
-        """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
-        for inst_idx, inst in enumerate(self.instruments, start=1):
-            for sample_idx in range(1, len(inst.samples) + 1):
-                try:
-                    self.validate_sample_loop(inst_idx, sample_idx)
-                except ValueError as exc:
-                    raise ValueError(f"Instrument {inst_idx} sample {sample_idx}: {exc}") from exc
-
-    def sanitize_samples(self, *, mode: str = "coerce") -> None:
-        """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
-
-        Negative values become 0 and a loop running past the end is shortened to
-        end there; an empty loop, or one starting past the end, is turned off.
-        """
-        if mode != "coerce":
-            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
-        changed = False
-        for smp in self._all_samples():
-            if smp.loop_type == Sample.LOOP_NONE:
-                continue
-            frames = smp._frame_count()
-            start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
-            length = min(length, frames - start) if start < frames else 0
-            kind = smp.loop_type if length > 0 else Sample.LOOP_NONE
-            if length <= 0:
-                start = length = 0
-            if (start, length, kind) != (smp.repeat_point, smp.repeat_len, smp.loop_type):
-                smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
-                changed = True
-        if changed:
-            self._on_mutation()
-
-    def _sample_changed(self, sample) -> None:
-        if sample.loop_type == Sample.LOOP_NONE:
-            sample.repeat_point = sample.repeat_len = 0
-
     def _volume_targets(self, sample, instrument) -> set:
         if instrument is not None:
             inst = self.get_instrument(instrument)
@@ -1963,12 +1782,6 @@ class AMSSong(InstrumentMemoryMixin, Song):
             raise TypeError("AMS samples are (instrument, sample) pairs: give sample=(instrument, sample).")
         self.get_sample(*sample)
         return {tuple(sample)}
-
-    def get_used_instruments(self, *, scope: str = 'sequence', order: str = 'sorted',
-                             resolved: bool = True) -> list[int]:
-        """Return the instruments the song's notes use (see ``XMSong.get_used_instruments``)."""
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
     def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                          resolved: bool = True) -> list[int]:
@@ -2166,7 +1979,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             smp.volume = volume
             smp.is_16bit = bool(flags & 0x84)
             stored = self._read_sample_data(r, length, smp.is_16bit, flags & 3, f"Sample {idx + 1}")
-            self._attach(smp, stored, smp.is_16bit)
+            self._attach(smp, stored, smp.is_16bit, r.padding)
             looped = min(loop_start, length) < min(loop_end, length)
             if looped:
                 smp.loop_type = Sample.LOOP_FORWARD
@@ -2254,7 +2067,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 length, flags = smp.__dict__.pop('_ams_length'), smp.__dict__.pop('_ams_flags')
                 stored = self._read_sample_data(r, length, bool(flags & 4), flags & 3,
                                                 f"Instrument {idx + 1} sample {local + 1}")
-                self._attach(smp, stored, bool(flags & 4))
+                self._attach(smp, stored, bool(flags & 4), r.padding)
                 self._finish_sample(smp, length, flags)
         for idx, inst in enumerate(self.instruments):
             if not shadows[idx]:
@@ -2266,7 +2079,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 ref = None
                 if source is not None and not shadows[shadows[idx] - 1] and local < len(source.samples):
                     ref = source.samples[local].__dict__.get('_ams_ref', (None, None))[1]
-                self._attach(smp, ref, bool(ref.wide) if ref is not None else bool(flags & 4))
+                self._attach(smp, ref, bool(ref.wide) if ref is not None else bool(flags & 4), r.padding)
                 self._finish_sample(smp, length, flags)
         self._stored['trailer'] = data[r.pos:]
 
@@ -2335,10 +2148,14 @@ class AMSSong(InstrumentMemoryMixin, Song):
             smp.repeat_point, smp.repeat_len = start, end - start
         smp._ams_header = (self._token, raw, smp._header_fields(), length, flags & 3)
 
-    def _attach(self, smp: AMSSample, stored: _Stored | None, wide: bool) -> None:
-        """Give a sample its stored data (decoded when first read)."""
+    def _attach(self, smp: AMSSample, stored: _Stored | None, wide: bool, padding: _Padding | None = None) -> None:
+        """Give a sample its stored data (decoded when first read). With ``padding``, stored data that other
+        samples hold too (a shadow instrument's) counts against the load's budget (see ``_Padding``): each
+        decodes a waveform of its own."""
         smp._ams_ref = (self._token, stored)
         smp.is_16bit = wide
+        if stored is not None and stored.frames and padding is not None:
+            padding.claim_stored(id(stored), stored.frames * (2 if stored.wide else 1))
         if stored is not None and stored.frames:
             smp._pending = (_decode_stored, (stored,), stored.frames)
         else:
@@ -2860,8 +2677,9 @@ class AMSSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"AMS files hold at most {self.MAX_INSTRUMENTS} instruments.")
         if not self.patterns or len(self.patterns) > 0xFFFF:
             raise ValueError("AMS files hold 1 to 65535 patterns.")
-        if len(self.pattern_seq) > 0xFFFF or any(not 0 <= order <= 0xFFFF for order in self.pattern_seq):
-            raise ValueError("AMS orders name patterns 0-65535, and there are at most 65535 of them.")
+        if len(self.pattern_seq) > 0xFFFF:
+            raise ValueError(f"AMS order lists hold at most 65535 orders ({len(self.pattern_seq)} given).")
+        self._check_saved_orders(0xFFFF)
         if self._v1:
             self._check_v1()
         else:

@@ -95,6 +95,7 @@ from . import scaling as _scaling
 from ._effect_helpers import _cell_place, _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
+from ._instrument_bank import _InstrumentBankMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
@@ -660,8 +661,11 @@ class _DBMVolumes(_scaling._Volumes):
 _DBMSongT = TypeVar('_DBMSongT', bound='DBMSong')   # copy() returns the song's own class
 
 
-class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
+class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """A DigiBooster Pro module (``.dbm``). See the module docstring for the format."""
+
+    _NOTE_CLASS = DBMNote                  # (_InstrumentBankMixin)
+    _INSTRUMENT_CLASS = DBMInstrument
 
     ROWS = 64
     MIN_ROWS = 1
@@ -856,10 +860,6 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
-            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
-
     def set_n_channels(self, n: int) -> None:
         """Add or remove channels at the end so the song has ``n`` (1-128)."""
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
@@ -904,13 +904,6 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
             if max(ch1, ch2) < len(mask) or min(ch1, ch2) < len(mask):
                 mask.extend([1] * (max(ch1, ch2) + 1 - len(mask)))   # channels past the mask have no echo
                 mask[ch1], mask[ch2] = mask[ch2], mask[ch1]
-
-    def clear_channel(self, channel: int) -> None:
-        """Clear every cell of a channel in every pattern."""
-        self._check_channel(channel)
-        for pat in self.patterns:
-            pat.data[channel] = [DBMNote() for _ in range(pat.n_rows)]
-        self._on_mutation()
 
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, instruments and channel effects in every pattern (global effects stay)."""
@@ -963,12 +956,6 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
         super()._check_copied_pattern(pat, src_pattern_idx)   # the copy of a placeholder is saved (and played)
         pat.__dict__.pop('_dbm_index', None)
-
-    def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear every cell of the pattern at a sequence position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        pat.data = [[DBMNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
-        self._on_mutation()
 
     @staticmethod
     def _skipped_bytes(pat: Pattern) -> bytes | None:
@@ -1229,11 +1216,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
 
     def get_instrument(self, instrument_idx: int) -> DBMInstrument:
         """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
-        if not 1 <= instrument_idx <= len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
-        return self.instruments[instrument_idx - 1]
+        return super().get_instrument(instrument_idx)
 
     def list_instruments(self) -> list[DBMInstrument]:
         """Return the instruments in order."""
@@ -1258,18 +1241,6 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         self.get_instrument(instrument_idx)
         self.instruments[instrument_idx - 1] = DBMInstrument()
         self._on_mutation()
-
-    def remove_unused_instruments(self) -> dict[int, int]:
-        """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
-
-        Notes are renumbered to match. An instrument counts as used when a note in
-        any stored pattern names it.
-        """
-        used = self._note_numbers_used(len(self.instruments))
-        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
-        self._renumber_notes(mapping)
-        self._on_mutation()
-        return mapping
 
     def _copied_instrument(self, src: 'DBMSong', inst: DBMInstrument, instrument_idx: int) -> DBMInstrument:
         """A copy of ``inst`` (of ``src``): within one song the copy keeps sharing the stored sample data.
@@ -1625,20 +1596,10 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         if changed:
             self._on_mutation()
 
-    def _sample_changed(self, sample) -> None:
-        if sample.loop_type == Sample.LOOP_NONE:
-            sample.repeat_point = sample.repeat_len = 0
-
     def _volume_targets(self, sample, instrument) -> set:
         number = instrument if instrument is not None else sample
         self.get_instrument(number)
         return {number}
-
-    def get_used_instruments(self, *, scope: str = 'sequence', order: str = 'sorted',
-                             resolved: bool = True) -> list[int]:
-        """Return the instruments the song's notes use (see ``XMSong.get_used_instruments``)."""
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
     def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                          resolved: bool = True) -> list[int]:
@@ -1944,6 +1905,9 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
                 smp = inst.sample
                 smp.is_16bit = entry.width in (2, 4)
                 if entry.width:
+                    # Instruments naming one stored sample share its bytes; each decodes a waveform of its own,
+                    # which counts against the load's budget (see _Padding).
+                    padding.claim_stored(ref, entry.frames * (1 if entry.width == 1 else 2))
                     smp._pending = (_decode_bank_pcm, (entry.data, entry.width, entry.frames), entry.frames)
                 else:
                     smp.waveform = array.array('b')
@@ -1983,8 +1947,10 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     def _sequence_orders(self, seq: DBMSequence) -> list[int]:
         """The stored orders of ``seq`` for its ``pattern_seq``."""
         for pat_idx in seq.pattern_seq:
-            if isinstance(pat_idx, bool) or not isinstance(pat_idx, int) or not 0 <= pat_idx < _ORDER_SKIP:
-                raise ValueError(f"Invalid DBM order entry {pat_idx!r} (expected 0-{_ORDER_SKIP - 1}).")
+            if isinstance(pat_idx, bool) or not isinstance(pat_idx, int):
+                raise ValueError(f"Invalid DBM order entry {pat_idx!r} (expected an int, 0-{_ORDER_SKIP - 1}).")
+        k = next((k for k, s in enumerate(self.sequences) if s is seq), None)
+        self._check_saved_orders(_ORDER_SKIP - 1, orders=seq.pattern_seq, where='' if k is None else f"Song {k}: ")
         return _rebuild_order_list(seq.order_list_raw, seq.pattern_seq, _ORDER_SKIP, _ORDER_END)
 
     def _pattern_names_key(self) -> tuple:

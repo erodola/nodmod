@@ -413,6 +413,71 @@ def _probe_xm(path: str, data: bytes) -> ProbeResult:
     )
 
 
+def _s3m_sample_repeats(src: _module_io.Peek, offsets: list[int]) -> str | None:
+    """The error S3M and STX loads raise for samples reading stored data again past the load's budget (see
+    ``song._Padding``), from the instrument headers at ``offsets``; None if they do not."""
+    from .song import _Padding
+    padding = _Padding(src.size)
+    for offset in offsets:
+        header = src.at(offset, 32) if offset + 80 <= src.size else b''
+        if len(header) < 32 or header[0] != 1:
+            continue
+        start = (header[13] << 16 | struct.unpack_from('<H', header, 14)[0]) << 4
+        # (16-bit: 2 bytes a frame; stereo: the left channel, then the right one)
+        size = struct.unpack_from('<I', header, 16)[0] * (2 if header[31] & 0x04 else 1) * (2 if header[31] & 0x02 else 1)
+        if start and size:
+            try:
+                padding.claim(start, start + size, size)
+            except NotImplementedError as exc:
+                return str(exc)
+    return None
+
+
+def _stx_sample_repeats(src: _module_io.Peek) -> str | None:
+    """:func:`_s3m_sample_repeats` for an STX module (its sample table, as STXSong.load reads it)."""
+    table, n_samples = struct.unpack_from('<H', src.head, 34)[0] << 4, struct.unpack_from('<H', src.head, 50)[0]
+    pointers = src.at(table, 2 * n_samples)
+    return _s3m_sample_repeats(src, [para << 4 for para in struct.unpack(f'<{len(pointers) // 2}H', pointers)])
+
+
+def _stm_sample_repeats(src: _module_io.Peek) -> str | None:
+    """The error a Scream Tracker 2 load raises for samples reading stored data again past the load's budget
+    (see ``song._Padding``); None if they do not."""
+    from .stmsong import _HEADER_SIZE, _SAMPLE_HEADER_SIZE, _sample_span
+    from .song import _Padding
+    padding = _Padding(src.size)
+    for idx in range(31):
+        header = src.at(_HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE, _SAMPLE_HEADER_SIZE)
+        if len(header) < _SAMPLE_HEADER_SIZE:
+            break
+        offset, length, kept, _ = _sample_span(header, src.size, padding)
+        if length and _HEADER_SIZE < offset < src.size:
+            try:
+                padding.claim(offset, offset + kept, kept)
+            except NotImplementedError as exc:
+                return str(exc)
+    return None
+
+
+def _ptm_sample_repeats(src: _module_io.Peek) -> str | None:
+    """The error a PTM load raises for samples reading stored data again past the load's budget (see
+    ``song._Padding``); None if they do not."""
+    from .ptmsong import _HEADER_SIZE, _SAMPLE_HEADER_SIZE, _loaded_length
+    from .song import _Padding
+    padding = _Padding(src.size)
+    for idx in range(struct.unpack_from('<H', src.head, 34)[0]):
+        header = src.at(_HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE, _SAMPLE_HEADER_SIZE).ljust(_SAMPLE_HEADER_SIZE,
+                                                                                             b'\x00')
+        offset, length = struct.unpack_from('<2I', header, 18)
+        if header[0] & 0x03 == 1 and length:
+            length = _loaded_length(offset, length, 2 if header[0] & 0x10 else 1, src.size, padding)[0]
+            try:
+                padding.claim(offset, offset + length, length)
+            except NotImplementedError as exc:
+                return str(exc)
+    return None
+
+
 def _probe_s3m(path: str, src: _module_io.Peek) -> ProbeResult:
     data = src.head
     warnings: list[str] = []
@@ -466,13 +531,12 @@ def _probe_s3m(path: str, src: _module_io.Peek) -> ProbeResult:
             if inst_type not in (0, 1):
                 errors.append(f"Unsupported S3M instrument type {inst_type} at instrument {inst_idx}.")
                 continue
-            if inst_type == 1:
-                pack = header[30]
-                flags = header[31]
-                if pack != 0:
-                    errors.append(f"Packed S3M samples are unsupported (instrument {inst_idx}).")
-                if flags & 0x02:
-                    errors.append(f"Stereo S3M samples are unsupported (instrument {inst_idx}).")
+            if inst_type == 1 and header[30] != 0:   # (stereo samples, flag 0x02, load)
+                errors.append(f"Packed S3M samples are unsupported (instrument {inst_idx}).")
+        if not errors:
+            problem = _s3m_sample_repeats(src, [para << 4 for para in instrument_ptrs])
+            if problem:
+                errors.append(problem)
 
     supported = len(errors) == 0
     return ProbeResult(
@@ -567,11 +631,27 @@ def _probe_it(path: str, src: _module_io.Peek) -> ProbeResult:
     if src.size < table_offset + table_size:
         errors.append("Truncated IT offset tables.")
     else:
+        from .itsong import _MAX_SAMPLE_LENGTH, _sample_frames
+        from .song import _Padding
         sample_ptrs = struct.unpack(f'<{sample_count}I', src.at(table_offset + 4 * instrument_count, 4 * sample_count))
         compressed = 0
+        padding = _Padding(src.size)     # the samples' data as ITSong._load_sample counts it (see _Padding)
         for smp_idx, ptr in enumerate(sample_ptrs, start=1):
             if ptr == 0:
                 continue
+            raw = src.at(ptr, 0x50).ljust(0x50, b'\x00') if ptr + 4 <= src.size else bytes(0x50)
+            length = min(struct.unpack_from('<I', raw, 0x30)[0], _MAX_SAMPLE_LENGTH)
+            data_ptr, smp_flags = struct.unpack_from('<I', raw, 0x48)[0], raw[0x12]
+            if raw[:4] == b'IMPS' and smp_flags & 0x01 and length and raw[0x2E] != 0x40 and not errors:
+                width = 2 if smp_flags & 0x02 else 1
+                n_channels = 2 if smp_flags & 0x04 and cwt >= 0x214 else 1
+                kept, end, _ = _sample_frames(src.at, src.size, data_ptr, length, width, n_channels,
+                                              bool(smp_flags & 0x08), padding)
+                try:
+                    if kept:
+                        padding.claim(data_ptr, end, n_channels * kept * width)
+                except NotImplementedError as exc:
+                    errors.append(str(exc))
             header = src.at(ptr, 0x30) if ptr + 80 <= src.size else b''
             if header[:4] != b'IMPS':
                 warnings.append(f"Invalid IT sample header at sample {smp_idx}; it loads as empty.")
@@ -781,6 +861,43 @@ def _probe_imf(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'imf', True, IMFSong.__name__, (), (), metadata)
 
 
+def _dbm_sample_repeats(src: _module_io.Peek, places: dict[bytes, tuple[int, int]], n_instruments: int,
+                        n_samples: int) -> str | None:
+    """The error a DigiBooster Pro load raises for instruments naming one stored sample past the load's budget
+    (see ``song._Padding``), from the INST records and the SMPL chunk's sample headers (as
+    ``DBMSong._read_bank`` reads them); None if they do not."""
+    from .dbmsong import _INST_SIZE
+    from .song import _Padding, _frames_to_load
+    if b'SMPL' not in places or b'INST' not in places:
+        return None
+    at, size = places[b'SMPL']
+    padding = _Padding(size)
+    decoded: list[int | None] = []       # the bytes each stored sample decodes to (None: no data)
+    pos = 0
+    for _ in range(n_samples):
+        if pos + 8 > size:
+            decoded.append(None)
+            pos = size
+            continue
+        flags, length = struct.unpack('>2I', src.at(at + pos, 8))
+        width = 0 if not flags & 7 else 4 if flags & 4 else 2 if flags & 2 else 1
+        start, end = pos + 8, pos + 8 + length * width
+        frames = _frames_to_load(length, size - start, width, padding) if width else 0
+        decoded.append(frames * (1 if width == 1 else 2) if width else None)
+        pos = size if width and end > size else end
+    inst_at, inst_size = places[b'INST']
+    records = src.at(inst_at, min(inst_size, n_instruments * _INST_SIZE))
+    for idx in range(len(records) // _INST_SIZE):
+        ref = struct.unpack_from('>H', records, idx * _INST_SIZE + 30)[0]
+        held = decoded[ref - 1] if 1 <= ref <= len(decoded) else None
+        if held is not None:
+            try:
+                padding.claim_stored(ref, held)
+            except NotImplementedError as exc:
+                return str(exc)
+    return None
+
+
 def _probe_dbm(path: str, src: _module_io.Peek) -> ProbeResult:
     from .dbmsong import DBMSong, dbm_header_problem
     problem = dbm_header_problem(src.head)
@@ -790,14 +907,20 @@ def _probe_dbm(path: str, src: _module_io.Peek) -> ProbeResult:
         return ProbeResult(path, 'dbm', False, None, (), (f"Not a DigiBooster Pro module: {problem}.",), {})
     # The first NAME, INFO and SONG chunks (the chunks as dbmsong._read_chunks reads them; the others are skipped).
     chunks: dict[bytes, bytes] = {}
+    places: dict[bytes, tuple[int, int]] = {}    # the first INST and SMPL chunks: where, and how long (as cut)
     pos = 8
     while pos + 8 <= src.size:
         header = src.at(pos, 8)
         tag, length = header[:4], struct.unpack_from('>I', header, 4)[0]
         if tag in (b'NAME', b'INFO', b'SONG') and tag not in chunks:
             chunks[tag] = src.at(pos + 8, length)
+        if tag in (b'INST', b'SMPL') and tag not in places:
+            places[tag] = (pos + 8, max(0, min(length, src.size - pos - 8)))
         pos += 8 + length
     n_instruments, n_samples, n_songs, n_patterns, n_channels = struct.unpack_from('>5H', chunks[b'INFO'])
+    problem = _dbm_sample_repeats(src, places, n_instruments, n_samples)
+    if problem:
+        return ProbeResult(path, 'dbm', False, None, (), (problem,), {})
     song = chunks.get(b'SONG', b'')
     n_orders = 0
     if n_songs and len(song) >= 46:   # no songs: the file plays nothing, whatever the SONG chunk holds
@@ -829,6 +952,8 @@ def _probe_mdl(path: str, data: bytes, song: MDLSong | None = None) -> ProbeResu
         song._load_data(data)
     except (IndexError, struct.error, KeyError) as exc:
         return ProbeResult(path, 'mdl', False, None, (), (f"Damaged Digitrakker module: {exc!r}.",), {})
+    except NotImplementedError as exc:     # (samples reading the same data again past the load's budget)
+        return ProbeResult(path, 'mdl', False, None, (), (str(exc),), {})
     metadata = {
         'version': f"{data[4] >> 4}.{data[4] & 0x0F}",
         'songname': song.songname,
@@ -853,6 +978,8 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
         song._load_data(data)
     except (IndexError, struct.error, KeyError, ValueError) as exc:
         return ProbeResult(path, 'ams', False, None, (), (f"Damaged AMS module: {exc!r}.",), {})
+    except NotImplementedError as exc:     # (samples reading the same data again past the load's budget)
+        return ProbeResult(path, 'ams', False, None, (), (str(exc),), {})
     metadata = {
         'version': f"{song.version >> 8}.{song.version & 0xFF:02d}",
         'tracker': song._tracker_text(),
@@ -869,7 +996,8 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
 
 def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
-    from .medsong import MEDSong, tempo_to_bpm, _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_STORED_SLACK, _load_too_large
+    from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CUT_ENTRIES, _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_STORED_SLACK,
+                          _entries_held, _load_too_large)
     from . import _mmdc
     head = src.head
     problem = _med_header_problem(head, src.size)
@@ -903,8 +1031,18 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     old_style = variant in ('MMD0', 'MMDC')      # MMDC: an MMD0 module with packed blocks (headers as stored)
     head_size = 2 if old_style else 8
     tracks = []
-    # The bytes the blocks claim (see MEDSong._claim): the pointers the file holds, zeros for those its end cuts off.
+    # The blocks and play sequences listed past the pointers the file holds (see MEDSong._claim_entries).
+    listed_cut = n_blocks - _entries_held(blocks_at, n_blocks, src.size)
+    if modern:
+        listed_cut += n_seqs - _entries_held(table, n_seqs, src.size)
+    if listed_cut > _LOAD_CUT_ENTRIES:
+        return ProbeResult(path, 'med', False, None, (), (_load_too_large(src.size),), metadata)
+    # The bytes the blocks claim (see MEDSong._claim): the pointers the file holds, zeros for those its end cuts off;
+    # MMD2/MMD3: the play sequences' pointers too.
     stored, cut = len(ptrs), 4 * n_blocks - len(ptrs) if blocks_at else 0
+    if modern and table and n_seqs:
+        held = max(0, min(4 * n_seqs, src.size - table))
+        stored, cut = stored + held, cut + 4 * n_seqs - held
     ptrs = ptrs.ljust(4 * n_blocks, b'\x00')
     unpacked = 0                           # MMDC: what the blocks unpack to (see _mmdc.check_size)
     packed: dict[int, int | None] = {}     # MMDC: the bytes each block takes, packed (by offset)
@@ -921,7 +1059,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                     # Packed: what the block's packed bytes take (see MEDSong._unpack_block).
                     if at not in packed:
                         size = n * (lines + 1) * 3
-                        held = _mmdc.packed_size(src.at(at + 2, size + -(-size // 128)), size)
+                        held = _mmdc.packed_size(src.at(at + 2, 2 * size), size)
                         packed[at] = None if held is None else 2 + held
                     if packed[at] is None:
                         return ProbeResult(path, 'med', False, None, (), (
@@ -1030,6 +1168,10 @@ def _probe(resolved, src: _module_io.Peek, name: str | None = None, song: Song |
         result = head_probe(resolved, src.head)
         if not result.supported and not src.complete:    # a header check may need more than the head
             result = head_probe(resolved, src.whole())
+        repeats = _SAMPLE_REPEATS.get(detected)
+        problem = repeats(src) if repeats is not None and result.supported else None
+        if problem:
+            result = dataclasses.replace(result, supported=False, loader=None, errors=(problem,))
         return result
     if detected in _SEEKING_PROBES:
         return _SEEKING_PROBES[detected](resolved, src)
@@ -1058,4 +1200,9 @@ _HEAD_PROBES: dict[str | None, Callable[[str, bytes], ProbeResult]] = {
 # Probes that read the headers they need where the module's tables point.
 _SEEKING_PROBES: dict[str | None, Callable[[str, _module_io.Peek], ProbeResult]] = {
     's3m': _probe_s3m, 'it': _probe_it, 'mptm': _probe_mptm, 'dbm': _probe_dbm, 'med': _probe_med,
+}
+# Head probes of formats whose sample headers point at their data: a load refuses samples reading the same
+# data again past its budget (see song._Padding), checked here once the header is.
+_SAMPLE_REPEATS: dict[str | None, Callable[[_module_io.Peek], str | None]] = {
+    'stm': _stm_sample_repeats, 'stx': _stx_sample_repeats, 'ptm': _ptm_sample_repeats,
 }

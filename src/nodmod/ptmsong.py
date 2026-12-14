@@ -36,10 +36,11 @@ from typing import Any, TypeVar, cast
 from . import scaling as _scaling
 from .modsong import _ProTrackerSong
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
+from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
-from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample, Sample
 
 __all__ = ['PTMSong']
 
@@ -152,6 +153,28 @@ def _decode_pcm(raw: bytes, wide: bool) -> array.array:
     return pcm
 
 
+def _loaded_length(offset: int, length: int, width: int, size: int, padding: _Padding) -> tuple[int, int]:
+    """``(the bytes of a sample's length that load, the frames kept)``, its data at ``offset`` in a file of
+    ``size`` bytes: fewer frames than the length holds when a damaged length is cut to what the file holds (see
+    ``_frames_to_load``)."""
+    kept = _frames_to_load(length // width, size - offset, width, padding)
+    if kept * width < length - length % width:
+        return min(kept * width, max(0, size - offset)), kept
+    return length, length // width
+
+
+def _silent_tail(stored: bytes, length: int, width: int) -> bytes:
+    """Sample data the end of the file cuts short, made ``length`` bytes long so that its missing part is
+    silent: a frame cut in two keeps its stored byte (its missing one adds nothing), and the next byte brings
+    the running sum back to 0 (zeros added to the data itself would hold its last value instead)."""
+    if len(stored) >= length:
+        return stored
+    head = stored + bytes(-len(stored) % width)
+    if len(head) >= length:
+        return head[:length]
+    return head + bytes([-sum(head) & 0xFF]) + bytes(length - len(head) - 1)
+
+
 def _decode_sample(raw: bytes, wide: bool) -> list[array.array]:
     """Decode a loaded sample's data (when it is first read: see ``Sample.waveform``)."""
     return [_decode_pcm(raw, wide)]
@@ -203,7 +226,7 @@ class _PTMVolumes(_scaling._S3MVolumes):
 _PTMSongT = TypeVar('_PTMSongT', bound='PTMSong')   # copy() returns the song's own class
 
 
-class PTMSong(_ScreamTrackerSong):
+class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
     """A PolyTracker module (``.ptm``). See the module docstring for how it differs from S3M."""
 
     _FORMAT_NAME = 'PTM'   # in error messages
@@ -387,43 +410,6 @@ class PTMSong(_ScreamTrackerSong):
         """The rate ``C-4`` plays a sample at (a rate of 0 as 8363 Hz)."""
         return self._stored_rate(smp, sample_idx) or 8363
 
-    def set_sample_loop(self, sample_idx: int, start: int, length: int, loop_type: int | str = 'forward') -> None:
-        """Loop the sample from ``start`` for ``length`` samples. ``loop_type``: ``'forward'`` or ``'pingpong'``.
-
-        ``length`` 0 (or ``loop_type='none'``) turns the loop off.
-        """
-        kind = normalize_loop_type(loop_type)
-        smp = self.get_sample(sample_idx)
-        self._check_loop_ints(start, length)
-        if start < 0 or length < 0 or start + length > len(smp.waveform):
-            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
-        if kind == Sample.LOOP_NONE or length == 0:
-            smp.repeat_point, smp.repeat_len, smp.loop_type = 0, 0, Sample.LOOP_NONE
-        else:
-            smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
-        self._sample_changed(smp)
-
-    def get_sample_loop_type(self, sample_idx: int) -> str:
-        """``'none'``, ``'forward'`` or ``'pingpong'``: how the sample's loop plays."""
-        smp = self.get_sample(sample_idx)
-        if smp.repeat_len <= 0:
-            return 'none'
-        return 'pingpong' if self._loop_type(smp) == Sample.LOOP_PINGPONG else 'forward'
-
-    @staticmethod
-    def _loop_type(smp) -> int:
-        """The loop type a sample plays with: forward for samples from formats without one."""
-        if smp.repeat_len <= 0:
-            return Sample.LOOP_NONE
-        kind = getattr(smp, 'loop_type', Sample.LOOP_FORWARD)
-        return Sample.LOOP_PINGPONG if kind == Sample.LOOP_PINGPONG else Sample.LOOP_FORWARD
-
-    def _sample_changed(self, sample) -> None:
-        if sample.repeat_len <= 0:
-            sample.loop_type = Sample.LOOP_NONE
-        elif getattr(sample, 'loop_type', Sample.LOOP_NONE) == Sample.LOOP_NONE:
-            sample.loop_type = Sample.LOOP_FORWARD
-
     # Timing --------------------------------------------------------------------------
 
     def _timing_setup(self) -> TimingSetup:
@@ -511,6 +497,7 @@ class PTMSong(_ScreamTrackerSong):
         self.samples = [_new_sample() for _ in range(self.MAX_SAMPLES)]
         self._n_sample_headers = n_samples
         padding = _Padding(len(data))
+        bodies: dict[tuple[int, int], bytes] = {}
         for idx in range(n_samples):
             at = _HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE
             header = bytes(data[at:at + _SAMPLE_HEADER_SIZE])
@@ -526,16 +513,20 @@ class PTMSong(_ScreamTrackerSong):
                 smp.instrument_type = 1
                 smp.is_16bit = bool(flags & _SMP_16BIT)
                 width = 2 if smp.is_16bit else 1
-                kept = _frames_to_load(length // width, len(data) - offset, width, padding) * width
-                cut = kept < length - length % width          # a damaged length: only what the file holds
+                loaded, kept = _loaded_length(offset, length, width, len(data), padding)
+                cut = kept < length // width             # a damaged length: only what the file holds
                 if cut:
-                    self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept // width))
-                    length = min(kept, max(0, len(data) - offset))
-                body = bytes(data[offset:offset + length])
-                if len(body) < length:
+                    self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept))
+                    length = loaded
+                if offset + length > len(data):
                     self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; "
                                               "the missing part is silent.")
-                    body += bytes(length - len(body))
+                # Headers naming the same data share its bytes (each sample decodes its own waveform), within
+                # the load's budget for data read again (see _Padding).
+                body = bodies.get((offset, length))
+                if body is None:
+                    body = bodies[offset, length] = _silent_tail(bytes(data[offset:offset + length]), length, width)
+                padding.claim(offset, offset + length, len(body))
                 # Decoded when first read (see Sample.waveform): scans and saves do not read it.
                 smp._pending = (_decode_sample, (body, smp.is_16bit), len(body) // width)
                 smp._ptm_body = body
@@ -565,8 +556,7 @@ class PTMSong(_ScreamTrackerSong):
         seq = list(self.pattern_seq)
         if not 1 <= len(seq) <= self.MAX_ORDERS:
             raise ValueError(f"A PTM order list holds 1-{self.MAX_ORDERS} orders (got {len(seq)}).")
-        if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
-            raise ValueError("PTM orders name patterns 0-127.")
+        self._check_saved_orders(self.MAX_PATTERNS - 1)
         raw = list(self._order_raw)
         n = getattr(self, '_n_orders', 0)
         if len(raw) == 256 and n and self._normalized_order_list(raw[:n]) == seq:

@@ -578,7 +578,7 @@ class Sample:
     # pays for decoding audio it does not look at.
     @property
     def waveform(self) -> array.array:
-        """The PCM data (the left channel of a stereo IT sample)."""
+        """The PCM data (the left channel of a stereo sample)."""
         if '_pending' in self.__dict__:
             self._decode_pending()
         return self._waveform
@@ -598,8 +598,8 @@ class Sample:
 
         Floats in ``[-1.0, 1.0)`` by default (``float32``; values divided by 128
         or 32768), or with ``normalized=False`` the integers as ``int8`` /
-        ``int16``. ``right=True`` gives the right channel of a stereo IT
-        or MED sample. To write data back, use the song's ``set_sample_pcm``, which
+        ``int16``. ``right=True`` gives the right channel of a stereo IT, MPTM,
+        S3M or MED sample. To write data back, use the song's ``set_sample_pcm``, which
         takes NumPy arrays (see :mod:`nodmod.pcm`).
         """
         from .pcm import pcm_to_numpy
@@ -735,6 +735,11 @@ class S3MSample(Sample):
     An Adlib instrument has no waveform: its sound is ``opl_registers``, the 12
     OPL2 register bytes Scream Tracker stores (modulator and carrier settings,
     feedback / connection); ``volume`` and ``c2spd`` work as for PCM samples.
+
+    A stereo S3M sample (``is_stereo``) has its left channel in ``waveform`` and
+    its right one in ``waveform_right``, of the same length; ``waveform_right``
+    is ``None`` for mono samples. Only S3M stores stereo samples; STM, STX, 669,
+    PTM, FAR and ULT samples are mono.
     """
 
     def __init__(self) -> None:
@@ -747,6 +752,7 @@ class S3MSample(Sample):
         self.flags = 0
         self.is_16bit = False
         self.is_stereo = False
+        self.waveform_right: array.array | None = None   # a stereo sample's right channel
         # Instrument-header byte 29 ("dsk" in old docs), preserved as-is.
         self.dsk = 0
         self.sample_offset = 0

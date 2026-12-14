@@ -8,7 +8,7 @@ import os
 import struct
 import sys
 import warnings
-from typing import Any, TypeVar, cast
+from typing import Any, Callable, TypeVar, cast
 
 from . import _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
@@ -21,6 +21,10 @@ from .song import (ORDER_END_MARKER, Song, _Padding, _cut_sample_text, _decode_p
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
+from ._it_codec import (
+    _WORD32 as _WORD32, _BIT_MASKS as _BIT_MASKS, _compressed_channel_end as _compressed_channel_end,
+    _compressed_channel_scan as _compressed_channel_scan, _decompress_it_channel as _decompress_it_channel,
+)
 
 __all__ = ['ITSong']
 
@@ -90,25 +94,67 @@ def _encode_volume_column(cmd: str, value: int, table=_VOLUME_COLUMN) -> int:
     raise ValueError(f"Invalid volume-column command {cmd!r}.")
 
 
-# 32-bit unsigned array type, and bit masks for 0-17 bits (IT sample decompression).
-_WORD32 = 'I' if array.array('I').itemsize == 4 else 'L'
-_BIT_MASKS = [(1 << n) - 1 for n in range(18)]
+def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, length: int, width: int,
+                   n_channels: int, compressed: bool, padding: _Padding) -> tuple[int, int, bool]:
+    """How many frames of an IT sample's ``length`` load, its channels stored one after the other from
+    ``data_ptr`` (``read(at, n)``: the file's bytes, ``size`` long), with ``padding`` counting the zeros
+    for the frames the file lacks (see ``_Padding``). The loader and the probe both use it.
 
-def _compressed_channel_end(data: bytes, pos: int, length: int, is_16bit: bool) -> int:
-    """Where one compressed channel's blocks end, found from the block sizes alone (no decoding).
+    An uncompressed sample keeps its frames as in ``_planar_frames_to_load``. A compressed one keeps at most
+    8 frames per byte of the file from ``data_ptr`` on (4 when stereo: a frame takes at least one bit per
+    channel); of those, all while the zeros for its silent frames (see :func:`_compressed_channel_scan`) fit
+    the padding, otherwise the frames its first channel holds while the zeros for the other channels' silent
+    ones fit, and past that the frames every channel holds.
 
-    Walks the blocks exactly as :func:`_decompress_it_channel` consumes them.
+    :return: ``(frames kept, where the stored bytes the sample spans end (past the end of the file when it
+        is cut short), whether some frames kept are silent)``.
     """
-    block_samples = 0x4000 if is_16bit else 0x8000
-    written, end = 0, len(data)
-    while written < length and pos + 2 <= end:
-        block_size = data[pos] | (data[pos + 1] << 8)
-        pos += 2
-        if block_size == 0:
-            continue
-        pos += block_size
-        written += min(length - written, block_samples)
-    return pos
+    if not compressed:
+        kept = _planar_frames_to_load(length, size - data_ptr, width, n_channels, padding)
+        end = data_ptr + (n_channels - 1) * length * width + kept * width
+        return kept, end, end > size
+
+    def scan(frames: int) -> tuple[int, list[int], int]:
+        # (each channel stored ``stored`` frames long, ``frames`` of them decoded)
+        pos, prefixes, silent = data_ptr, [], 0
+        for _ in range(n_channels):
+            end, prefix, quiet = _compressed_channel_scan(read, size, pos, frames, width == 2)
+            prefixes.append(prefix)
+            silent += quiet
+            pos = end if frames == stored else _compressed_channel_scan(read, size, pos, stored, width == 2)[0]
+        return pos, prefixes, silent
+
+    stored, length = length, min(length, max(size - data_ptr, 0) * (8 // n_channels))
+    end, prefixes, silent = scan(length)
+    if not silent or padding.take(silent * width):
+        return length, end, silent > 0
+    kept = prefixes[0]
+    silent = scan(kept)[2] if n_channels > 1 else 0
+    if silent and not padding.take(silent * width):
+        kept, silent = min(prefixes), 0
+    return kept, end, silent > 0
+
+
+def _decode_uncompressed(data: bytes, data_ptr: int, stored: int, length: int, is_16bit: bool, n_channels: int,
+                         cvt: int) -> list[array.array]:
+    """Decode ``length`` frames of each channel of an uncompressed IT sample, the channels stored one after
+    the other from ``data_ptr``, each ``stored`` frames long. Frames past the end of the file are silent
+    (zeros added once decoded, so that unsigned and delta-coded data end in silence too)."""
+    width = 2 if is_16bit else 1
+    channels = []
+    for ch in range(n_channels):
+        start = data_ptr + ch * stored * width
+        chunk = bytes(data[start:start + length * width])
+        if len(chunk) % width:
+            # A frame the end of the file cuts in two: plain signed little-endian data keeps its low byte (its
+            # high byte read as 0); otherwise it is silent too (a 0 byte would not decode to silence).
+            plain = cvt & (_CVT_SIGNED | _CVT_BIG_ENDIAN | _CVT_DELTA) == _CVT_SIGNED
+            chunk = chunk + bytes(width - len(chunk) % width) if plain else chunk[:len(chunk) - len(chunk) % width]
+        wave = ITSong._decode_pcm(chunk, is_16bit, cvt)
+        if len(wave) < length:
+            wave.frombytes(bytes((length - len(wave)) * width))
+        channels.append(wave)
+    return channels
 
 
 def _decompress_it_sample(data: bytes, pos: int, length: int, is_16bit: bool, it215: bool,
@@ -121,110 +167,6 @@ def _decompress_it_sample(data: bytes, pos: int, length: int, is_16bit: bool, it
         channels.append(values)
         pos = end if stored is None or stored == length else _compressed_channel_end(data, pos, stored, is_16bit)
     return channels
-
-
-def _decompress_it_channel(
-    data: bytes, pos: int, length: int, is_16bit: bool, it215: bool
-) -> tuple[array.array, int]:
-    """Decode one channel of an IT 2.14 / 2.15 compressed sample.
-
-    The data is a sequence of blocks,
-    each prefixed by its 16-bit compressed size and holding up to 0x8000 bytes
-    of decoded audio. Values are variable-width delta codes (twice integrated
-    for IT 2.15). Truncated or malformed blocks leave the rest of the block silent.
-
-    :return: ``(signed sample values, position after the consumed blocks)``.
-    """
-    if is_16bit:
-        block_samples, def_width, fetch_a, lower_b, upper_b, mask = 0x4000, 17, 4, -8, 7, 0xFFFF
-    else:
-        block_samples, def_width, fetch_a, lower_b, upper_b, mask = 0x8000, 9, 3, -4, 3, 0xFF
-    sign = (mask + 1) >> 1
-    out = array.array('h' if is_16bit else 'b')
-    written = 0
-    end = len(data)
-
-    while written < length and pos + 2 <= end:
-        block_size = data[pos] | (data[pos + 1] << 8)
-        pos += 2
-        if block_size == 0:
-            continue
-        block = data[pos:pos + block_size]
-        pos += block_size
-
-        target = min(length - written, block_samples)
-        # The block as 64-bit windows starting every 32 bits, so reading the n
-        # (at most 17) bits at bit position p is one index, a shift and a mask.
-        words = array.array(_WORD32)
-        words.frombytes(block + bytes(8 - len(block) % 4))
-        if sys.byteorder == 'big':
-            words.byteswap()
-        windows = [low | high << 32 for low, high in zip(words, words[1:])]
-        n_bits = len(block) * 8
-        p = 0
-        mem1 = mem2 = 0
-        values: list[int] = []
-        append = values.append
-        produced = 0
-        # Per-width constants, recomputed only when the width changes.
-        width = def_width
-        width_mask, top = _BIT_MASKS[width], 1 << (width - 1)
-        b_low, b_high = top + lower_b, top + upper_b
-
-        while produced < target:
-            if p + width > n_bits:
-                break  # the block ends: the rest of it stays silent
-            v = (windows[p >> 5] >> (p & 31)) & width_mask
-            p += width
-            if width <= 6:
-                # Mode A: 1-6 bits; the top-bit value announces a width change.
-                if v == top:
-                    if p + fetch_a > n_bits:
-                        break
-                    new_width = ((windows[p >> 5] >> (p & 31)) & _BIT_MASKS[fetch_a]) + 1
-                    p += fetch_a
-                    width = new_width + 1 if new_width >= width else new_width
-                    width_mask, top = _BIT_MASKS[width], 1 << (width - 1)
-                    b_low, b_high = top + lower_b, top + upper_b
-                    continue
-                if v & top:
-                    v -= top << 1
-            elif width < def_width:
-                # Mode B: 7..8 (16) bits; a small window around the top bit changes width.
-                if b_low <= v <= b_high:
-                    new_width = v - b_low + 1
-                    width = new_width + 1 if new_width >= width else new_width
-                    width_mask, top = _BIT_MASKS[width], 1 << (width - 1)
-                    b_low, b_high = top + lower_b, top + upper_b
-                    continue
-                if v & top:
-                    v -= top << 1
-            elif v & top:
-                # Mode C: 9 (17) bits; the top bit announces a width change.
-                width = (v & ~top) + 1
-                if width > def_width:
-                    break  # invalid width: abandon the rest of this block
-                width_mask, top = _BIT_MASKS[width], 1 << (width - 1)
-                b_low, b_high = top + lower_b, top + upper_b
-                continue
-            mem1 = (mem1 + v) & mask
-            if it215:
-                mem2 = (mem2 + mem1) & mask
-                append((mem2 ^ sign) - sign)
-            else:
-                append((mem1 ^ sign) - sign)
-            produced += 1
-
-        out.extend(array.array(out.typecode, values))
-        # Positions a broken block did not fill stay silent.
-        if len(values) < target:
-            out.frombytes(bytes((target - len(values)) * out.itemsize))
-        written += target
-
-    if written < length:
-        # Missing blocks are silent; fill in bulk (a damaged header can claim a huge length).
-        out.frombytes(bytes((length - written) * out.itemsize))
-    return out, pos
 
 
 _UNPARSED: Any = object()  # cache-miss marker (it stands in for a cached value)
@@ -1378,9 +1320,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def _build_order_list_for_save(self) -> list[int]:
         """Return the raw order list to write, ending with the 0xFF terminator."""
-        for pat_idx in self.pattern_seq:
-            if not 0 <= pat_idx < 0xFE:
-                raise ValueError(f"Invalid IT order entry {pat_idx} (expected 0-253).")
+        self._check_saved_orders(0xFD, "IT orders name patterns 0-253 (254 and 255 are +++ and ---)")
         orders = _rebuild_order_list(self.order_list_raw, self.pattern_seq)
         if ORDER_END_MARKER not in orders:
             orders.append(ORDER_END_MARKER)
@@ -2112,44 +2052,39 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         # A stereo sample stores its left channel, then its right one (each ``stored`` frames).
         n_channels = 2 if smp.is_stereo else 1
+        width = 2 if smp.is_16bit else 1
+        compressed = bool(flags & _SMP_COMPRESSED)
         stored = length
-        if flags & _SMP_COMPRESSED:
-            # A compressed frame takes at least one bit per channel, which bounds the frames the file can hold.
-            kept = min(length, max(len(data) - data_ptr, 0) * (8 // n_channels))
-        else:
-            kept = _planar_frames_to_load(length, len(data) - data_ptr, 2 if smp.is_16bit else 1, n_channels, padding)
+        if padding is None:
+            padding = _Padding(len(data))
+        kept, end, silent = _sample_frames(lambda at, n: data[at:at + n], len(data), data_ptr, length, width,
+                                           n_channels, compressed, padding)
         if kept < length:
             self.load_warnings.append(_cut_sample_text(f"Sample {sample_idx}", length, kept))
             length = kept
             if length == 0:
                 return smp
-        if flags & _SMP_COMPRESSED:
+        elif silent:                           # (one warning a sample)
+            self.load_warnings.append(f"Sample {sample_idx} data is truncated; the missing part is silent.")
+        if compressed:
             # Decoded when the sample data is first read (see ITSample.waveform).
             smp.was_compressed = True
-            pos = data_ptr
-            for _ in range(n_channels):
-                pos = _compressed_channel_end(data, pos, stored, smp.is_16bit)
-            self._blocks.append((data_ptr, pos))
-            smp._pending = (_decompress_it_sample, (bytes(data), data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA),
+            self._blocks.append((data_ptr, end))
+            padding.claim(data_ptr, end, n_channels * length * width)
+            smp._pending = (_decompress_it_sample, (data, data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA),
                                                     n_channels, stored), length)
             return smp
-        else:
-            if not smp.is_16bit and cvt == _CVT_ADPCM:
-                raise NotImplementedError(f"ADPCM-compressed IT samples are not supported (sample {sample_idx} in {name}).")
-            if smp.is_16bit and cvt & _CVT_PTM8TO16:
-                raise NotImplementedError(f"PTM 8-to-16-bit IT samples are not supported (sample {sample_idx} in {name}).")
-            width = 2 if smp.is_16bit else 1
-            channel_bytes = length * width
-            channels = []
-            for ch in range(n_channels):
-                start = data_ptr + ch * stored * width
-                chunk = bytes(data[start:start + channel_bytes])
-                if len(chunk) < channel_bytes:
-                    self.load_warnings.append(f"Sample {sample_idx} data is truncated; the missing part is silent.")
-                    chunk = chunk.ljust(channel_bytes, b'\x00')
-                channels.append(self._decode_pcm(chunk, smp.is_16bit, cvt))
-            self._blocks.append((data_ptr, data_ptr + (n_channels - 1) * stored * width + channel_bytes))
-
+        if not smp.is_16bit and cvt == _CVT_ADPCM:
+            raise NotImplementedError(f"ADPCM-compressed IT samples are not supported (sample {sample_idx} in {name}).")
+        if smp.is_16bit and cvt & _CVT_PTM8TO16:
+            raise NotImplementedError(f"PTM 8-to-16-bit IT samples are not supported (sample {sample_idx} in {name}).")
+        self._blocks.append((data_ptr, data_ptr + (n_channels - 1) * stored * width + length * width))
+        args = (data, data_ptr, stored, length, smp.is_16bit, n_channels, cvt)
+        if padding.claim(data_ptr, end, n_channels * length * width):
+            # Data another sample reads too: shared, each sample decoding its own waveform when first read.
+            smp._pending = (_decode_uncompressed, args, length)
+            return smp
+        channels = _decode_uncompressed(*args)
         smp.waveform = channels[0]
         if smp.is_stereo:
             smp.waveform_right = channels[1]

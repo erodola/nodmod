@@ -9,7 +9,10 @@ not an :class:`STMSong`, nor an :class:`S3MSong`). What differs:
 - ``Axy`` is always read as hex digits (as in Scream Tracker 2.21).
 - Notes run from ``C-0`` to ``B-9``, volumes are stored only when set, and cells
   name samples 1-255 (files hold up to 96).
-- Samples are S3M samples (8-bit; signed, as STX stores them).
+- Samples are S3M samples (8-bit; signed, as STX stores them). They are mono:
+  STM2STX converts Scream Tracker 2 modules, whose samples are 8-bit mono, so a
+  sample header marked stereo (S3M's flag 0x02) is refused on load, and a stereo
+  sample on save (``load_sample`` mixes a stereo WAV down).
 - Many STX files are named ``.stm``; ``load_song`` tells them apart by content.
 """
 
@@ -80,6 +83,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
     _S3M_LOOP_RULES = True                 # and STX loops as S3M ones
 
     MAX_SAMPLES = 96
+    _MONO_SAMPLES_REASON = "STM2STX converts Scream Tracker 2 modules, whose samples are 8-bit mono."
     _CELL_INSTRUMENT_MAX = 255
     _STORES_SAMPLE_FILENAME = True   # S3M's sample headers
     _NOTE_OCTAVES = (0, 9)
@@ -294,8 +298,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
 
     def _orders_for_save(self) -> list[int]:
         seq = list(self.pattern_seq)
-        if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
-            raise ValueError("STX orders name patterns 0-63.")
+        self._check_saved_orders(self.MAX_PATTERNS - 1)
         if len(seq) + 1 > 0x81:
             raise ValueError(f"Pattern sequence too long ({len(seq)}): STX files hold at most 128 orders.")
         raw = list(self.order_list_raw)
@@ -327,6 +330,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             if len(smp.waveform) and (smp.is_16bit or getattr(smp.waveform, 'typecode', 'b') != 'b'):
                 raise ValueError(f"Sample {idx} is 16-bit; STX samples are 8-bit "
                                  "(convert it, for example with set_sample_pcm(..., sample_width=1)).")
+            self._check_stereo_for_save(smp, idx)
         patterns = [self._encode_stx_pattern(self.patterns[p], p) for p in range(n_patterns)]
         if self._pattern_format == 0 and patterns:
             pattern_size = struct.unpack_from('<H', patterns[0])[0]

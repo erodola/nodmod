@@ -24,7 +24,8 @@ def test_s3m_wav_load_save_and_sample_setters(tmp_dir: str) -> None:
     idx = song.load_sample(src)
     assert_true(idx == 1 and song.get_sample_rate(1) == 22050, "first slot, WAV rate")
     smp = song.get_sample(1)
-    assert_true(smp.is_16bit and len(smp.waveform) == 200 and smp.waveform[0] == 1000, "stereo mixed to mono")
+    assert_true(smp.is_16bit and smp.is_stereo and len(smp.waveform) == len(smp.waveform_right) == 200
+                and smp.waveform[0] == smp.waveform_right[0] == 1000, "a stereo WAV stays stereo (#241)")
     song.set_sample_name(1, "pad")
     song.set_sample_volume(1, 40)
     song.set_sample_loop(1, 10, 100)
@@ -35,8 +36,8 @@ def test_s3m_wav_load_save_and_sample_setters(tmp_dir: str) -> None:
     out = os.path.join(tmp_dir, "s3m_out.wav")
     song.save_sample(1, out)
     with wave.open(out) as wav:
-        assert_true((wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getnframes()) == (1, 2, 11025, 200),
-                    "mono 16-bit WAV at c2spd")
+        assert_true((wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getnframes()) == (2, 2, 11025, 200),
+                    "stereo 16-bit WAV at c2spd")
     path = os.path.join(tmp_dir, "edited.s3m")
     song.save(path)
     back = load_song(path)
