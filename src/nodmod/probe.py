@@ -649,7 +649,8 @@ def _probe_it(path: str, src: _module_io.Peek) -> ProbeResult:
                                               bool(smp_flags & 0x08), padding)
                 try:
                     if kept:
-                        padding.claim(data_ptr, end, n_channels * kept * width)
+                        padding.claim(data_ptr, end, n_channels * kept * width if not smp_flags & 0x08
+                                      else max(n_channels * kept * width, min(end, src.size) - data_ptr))
                 except NotImplementedError as exc:
                     errors.append(str(exc))
             header = src.at(ptr, 0x30) if ptr + 80 <= src.size else b''
@@ -666,6 +667,15 @@ def _probe_it(path: str, src: _module_io.Peek) -> ProbeResult:
             elif smp_flags & 0x02 and cvt & 0x08:
                 errors.append(f"PTM 8-to-16-bit IT samples are unsupported (sample {smp_idx}).")
         metadata['compressed_samples'] = compressed
+        from .itsong import _pattern_spans
+        from .song import _check_pattern_repeats
+        pattern_ptrs = list(struct.unpack(f'<{pattern_count}I', src.at(table_offset + 4 * (instrument_count
+                                                                                          + sample_count),
+                                                                         4 * pattern_count)))
+        try:
+            _check_pattern_repeats(_pattern_spans(src.at, src.size, pattern_ptrs), src.size)
+        except NotImplementedError as exc:
+            errors.append(str(exc))
 
     supported = len(errors) == 0
     return ProbeResult(

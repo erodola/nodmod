@@ -6,7 +6,7 @@ import os
 import sys
 import warnings
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -158,6 +158,31 @@ class _Padding:
             return False
         self.repeat(decoded)
         return True
+
+
+# The packed pattern bytes one load may decode again (see _check_pattern_repeats): this many times the
+# file's size, plus this many bytes.
+_PATTERN_REPEAT_SLACK = 1 << 16
+
+
+def _check_pattern_repeats(spans: Iterable[tuple[int, int]], size: int) -> None:
+    """Check the packed patterns of a file of ``size`` bytes, each stored at ``start:end`` (cut at the end of
+    the file). Pattern pointers that repeat or overlap decode the same stored bytes again, each pattern into
+    cells of its own, and a stored cell takes at least one byte: the bytes read again count, up to
+    ``_REPEAT_FACTOR`` (4) times the file's size plus ``_PATTERN_REPEAT_SLACK`` (64 KiB) in all.
+
+    :raises NotImplementedError: Past that.
+    """
+    reads = _Padding(size)
+    reads.repeat_left = _REPEAT_FACTOR * size + _PATTERN_REPEAT_SLACK
+    try:
+        for start, end in spans:
+            reads.claim(start, end, min(end, size) - start)
+    except NotImplementedError:
+        raise NotImplementedError(
+            f"Damaged module: its pattern pointers read the same packed pattern data again (pointers that "
+            f"repeat or overlap), more than {_REPEAT_FACTOR} times the file's {size} bytes plus 64 KiB in all."
+        ) from None
 
 
 def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int, padding: _Padding | None = None) -> int:

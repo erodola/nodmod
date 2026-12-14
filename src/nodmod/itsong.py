@@ -16,8 +16,8 @@ from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _cut_sample_text, _decode_padded, _encode_latin1, _encode_name,
-                   _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
+from .song import (ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
+                   _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
@@ -92,6 +92,20 @@ def _encode_volume_column(cmd: str, value: int, table=_VOLUME_COLUMN) -> int:
                 raise ValueError(f"Invalid volume-column value {cmd}{value} (expected 0-{hi - base}).")
             return base + value
     raise ValueError(f"Invalid volume-column command {cmd!r}.")
+
+
+def _pattern_spans(read: Callable[[int, int], bytes], size: int, pointers: list[int]) -> list[tuple[int, int]]:
+    """The packed bytes of each pattern the pattern ``pointers`` name that loads its cells (``read(at, n)``:
+    the file's bytes, ``size`` long), as ``(start, end)`` with ``end`` cut at the end of the file. The loader
+    and the probe both use it (see ``_check_pattern_repeats``)."""
+    spans = []
+    for ptr in pointers:
+        if ptr == 0 or ptr + 8 > size:
+            continue
+        packed_len, n_rows = struct.unpack('<HH', read(ptr, 4))
+        if ITSong.MIN_ROWS <= n_rows <= ITSong.MAX_ROWS:
+            spans.append((ptr + 8, min(ptr + 8 + packed_len, size)))
+    return spans
 
 
 def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, length: int, width: int,
@@ -1857,6 +1871,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         # Order entries may refer to patterns that are not stored. They stay in pattern_seq
         # and are skipped during traversal, as they are when playing.
+        _check_pattern_repeats(_pattern_spans(lambda at, n: data[at:at + n], len(data), pattern_offsets), len(data))
         decoded = [self._load_pattern_cells(data, ptr, idx) for idx, ptr in enumerate(pattern_offsets)]
         # The channel count is not stored: use the highest channel with notes, or the
         # number of channel names if that is larger.
@@ -2070,7 +2085,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             # Decoded when the sample data is first read (see ITSample.waveform).
             smp.was_compressed = True
             self._blocks.append((data_ptr, end))
-            padding.claim(data_ptr, end, n_channels * length * width)
+            # The stored bytes the blocks span count when they repeat, even where they decode to fewer.
+            padding.claim(data_ptr, end, max(n_channels * length * width, min(end, len(data)) - data_ptr))
             smp._pending = (_decompress_it_sample, (data, data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA),
                                                     n_channels, stored), length)
             return smp

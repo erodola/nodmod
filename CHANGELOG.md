@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- IT/MPTM: compressed samples over long runs of empty blocks (block size 0) load and probe at once (#311). Each sample walked its empty blocks one at a time, and only the bytes it decoded counted as read again, not the stored bytes it spanned: a 63,727-byte file of 500 one-frame samples pointing at 20 KiB of zeros took 4.2 s to load and 2.4 s to probe (which accepted it), and larger ones minutes. A run of empty blocks is now skipped at once, and a compressed sample whose stored bytes repeat counts the bytes its blocks span when they are more than it decodes, within the budget of #292: that file is refused by `load()` and `probe_file` in milliseconds. Files whose samples do not share their data load as before.
+- Load memory: IT/MPTM pattern pointers that repeat or overlap read the packed pattern again, up to 4 times the file's size plus 64 KiB in all; past that `load()` raises `NotImplementedError` and `probe_file` refuses the file (#308). Each such pointer decoded the pattern again: a 14,524-byte IT file of 200 pointers naming one pattern of 200 rows x 64 channels took 397 MiB once its patterns were read. MDL patterns naming tracks count the notes those give, up to 4 times the file's size plus 65,536 notes: a 21,554-byte file of 255 patterns of 256 rows x 32 channels naming one track took 217 MiB to load. No corpus IT, MPTM or S3M file repeats a pattern pointer, and no MDL file gives more than 0.71 notes a byte.
+- PTM: an 8-bit and a 16-bit sample naming one stored sample cut short by the end of the file each pad it with silence their own way (#311); the second read the first one's padded bytes.
+
 ## [1.2.7] - 2026-12-14
 
 ### Fixed
