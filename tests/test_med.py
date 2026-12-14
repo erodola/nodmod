@@ -1859,7 +1859,9 @@ def test_track_settings_follow_channels_removed_and_added() -> None:
     (lambda s: setattr(s.sequences[0], 'commands', [5]), ValueError),
     (lambda s: setattr(s.sequences[0], 'pattern_seq', [False, 1]), TypeError),   # (order_list_raw: [0, 1])
     (lambda s: setattr(s.sequences[0], 'pattern_seq', [0.0, 1]), TypeError),
-    (lambda s: setattr(s.sequences[0], 'order_list_raw', ['bad']), ValueError),
+    (lambda s: setattr(s.sequences[0], 'order_list_raw', ['bad']), TypeError),        # (#321, as pattern_seq)
+    (lambda s: setattr(s.sequences[0], 'order_list_raw', [0, 1.0]), TypeError),
+    (lambda s: setattr(s.sequences[0], 'order_list_raw', [0, 0x10000]), ValueError),
     (lambda s: setattr(s, 'sections', [False, 1, 0]), ValueError),
     (lambda s: setattr(s.sequences[0], 'name', 'a\x00b'), ValueError),
     (lambda s: s._track_vols.__setitem__(0, True), ValueError),

@@ -3182,11 +3182,14 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             for what, values, top in (('order_list_raw', seq.order_list_raw, 0xFFFF),
                                       ('pattern_seq', seq.pattern_seq, blocks)):
                 if not _ints_within(values, 0, top):
-                    if what == 'pattern_seq' and _is_sequence(values):
+                    if _is_sequence(values):
                         bad = next(((i, v) for i, v in enumerate(values) if not _is_int(v)), None)
-                        if bad is not None:                                     # (#314)
+                        if bad is not None and what == 'pattern_seq':           # (#314)
                             raise TypeError(f"Play sequence {k}: order {bad[0]} is {bad[1]!r}, which cannot be saved: "
                                             f"an order names a block by its index, an int.")
+                        if bad is not None:                                     # (#321)
+                            raise TypeError(f"Play sequence {k}: order_list_raw entry {bad[0]} is {bad[1]!r}, which "
+                                            f"cannot be saved: a stored entry is an int from 0 to {top}.")
                     if what == 'pattern_seq' and _is_sequence(values) and all(   # ints, one out of range (#291)
                             _is_int(v) for v in values):
                         i, block = next((i, v) for i, v in enumerate(values) if not 0 <= v <= top)

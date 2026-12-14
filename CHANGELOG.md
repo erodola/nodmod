@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- MED `save()` / `to_bytes()` raise `TypeError` naming the entry for a play sequence `order_list_raw` entry that is not an int (`'x'`, `1.5`, `None`), as for `pattern_seq` since #314 (#321). It raised `ValueError`; an int out of range still does.
+
 ## [1.2.9] - 2026-12-14
 
 ### Fixed
