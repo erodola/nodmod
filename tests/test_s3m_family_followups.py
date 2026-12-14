@@ -213,3 +213,31 @@ def test_probe_and_load_agree_on_cut_s3m_and_stx_files(name: str, data: bytes) -
             loads = False
         result = nodmod.probe_bytes(data[:cut])
         assert result.supported == loads, (name, cut, result.errors)
+
+
+def test_stx_sample_loaded_short_saves_the_length_it_has() -> None:
+    # A header claiming more than 0x40000 frames keeps the frames the file holds; the stored header (its
+    # length and loop) was written back with only those frames, and the reload read past them (#305).
+    song = STXSong()
+    song.set_sample_pcm(1, bytes(range(200)))
+    song.set_sample_pcm(2, bytes(300))
+    data = bytearray(song.to_bytes())
+    header = struct.unpack_from('<H', data, struct.unpack_from('<H', data, 34)[0] << 4)[0] << 4
+    struct.pack_into('<I', data, header + 16, 0x50000)
+    loaded = load_song_from_bytes(bytes(data))
+    kept = len(loaded.get_sample(1).waveform)
+    assert kept < 0x50000 and loaded.load_warnings
+    back = load_song_from_bytes(loaded.to_bytes())
+    assert len(back.get_sample(1).waveform) == kept and back.load_warnings == [] and loaded.diff(back) == []
+    untouched = song.to_bytes()
+    assert load_song_from_bytes(untouched).to_bytes() == untouched
+
+
+def test_s3m_too_long_message_names_the_orders_given_and_the_kept_markers() -> None:
+    song = S3MSong()
+    song.set_sequence([0, 0])
+    song.order_list_raw = [0, 0xFE, 0]
+    song.pattern_seq = [0] * 256
+    with pytest.raises(ValueError, match=r"too long \(256; with the 1 \+\+\+ / --- marker kept from the file, "
+                                         r"257 entries\)"):
+        song.to_bytes()

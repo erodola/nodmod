@@ -155,7 +155,10 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
         self._load_pcm_instruments(data, self._module_label(fname, filename))
         self._n_sample_headers = n_samples
         for smp, offset in zip(self.samples, self.instrument_offsets):
-            smp._stx_header = (bytes(data[offset:offset + _SAMPLE_HEADER_SIZE]), self._sample_key(smp))
+            header = bytes(data[offset:offset + _SAMPLE_HEADER_SIZE])
+            if smp.instrument_type == 1 and smp.sample_offset and struct.unpack_from('<I', header, 16)[0] != len(smp.waveform):
+                continue    # loaded with fewer frames than its header claims (#305): its header is built anew
+            smp._stx_header = (header, self._sample_key(smp))
 
         self._pattern_format = 1
         for p_idx, ptr in enumerate(pattern_ptrs):
