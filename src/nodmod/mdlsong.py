@@ -88,7 +88,7 @@ import functools
 import struct
 import sys
 import warnings
-from typing import Any, Mapping, NamedTuple, TypeVar, cast
+from typing import Any, Iterator, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -1888,7 +1888,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         inst = self.get_instrument(instrument_idx)
         return inst.samples[self._local_sample(inst, sample_idx)]
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """Yield a snapshot of every sample, numbered across instruments (``instrument_idx`` and
         ``instrument_sample_idx`` are the pair ``get_sample`` takes)."""
         flat = 1

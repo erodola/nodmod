@@ -89,7 +89,7 @@ import functools
 import struct
 import sys
 from dataclasses import dataclass, field
-from typing import Mapping, NamedTuple, TypeVar, cast
+from typing import Iterator, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -1412,7 +1412,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         """Return every instrument's sample, in instrument order."""
         return self.samples
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """Yield a snapshot of every instrument's sample (``sample_idx`` is the instrument's number)."""
         for idx, inst in enumerate(self.instruments, start=1):
             smp = inst.sample

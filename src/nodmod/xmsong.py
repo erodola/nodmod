@@ -8,7 +8,7 @@ import math
 import operator
 import sys
 import warnings
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, Iterator, TypeVar, cast
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
@@ -1461,7 +1461,7 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         return cast(XMNote, pat.data[channel][row])   # an XM cell
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """Yield immutable snapshots for XM samples flattened across instruments.
 
         ``sample_idx`` is the flattened 1-based index. ``instrument_idx`` and

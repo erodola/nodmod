@@ -97,7 +97,7 @@ import struct
 import sys
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, TypeVar, cast
+from typing import Any, Callable, Iterable, Iterator, TypeVar, cast
 
 from .modsong import _ProTrackerSong, _PAL_CLOCK
 from ._effect_helpers import _effect_helper, _timing_kind
@@ -111,7 +111,7 @@ from .effects import EffectInfo, decode_effect
 from .song import (Song, _InvalidNote, _Padding, _PlaceholderPatterns, _encode_latin1, _frames_to_load, _cut_sample_text,
                    _user_stacklevel)
 from .types import FileSource, FileTarget, Note, Pattern, Sample
-from .views import CellView
+from .views import CellView, EffectView, SampleView
 
 __all__ = ['MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'MEDSynth', 'med_header_problem']
 
@@ -1074,9 +1074,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             return dataclasses.replace(info, name='hex_volume', value=info.arg)
         return info
 
-    def iter_effects(self, *args, **kwargs):
+    def iter_effects(self, *, sequence_only: bool = True, include_empty: bool = False,
+                     decoded: bool = True) -> Iterator[EffectView]:
         """See :meth:`Song.iter_effects`; ``0Cxx`` decodes as :meth:`decode_effect` does."""
-        for view in super().iter_effects(*args, **kwargs):
+        for view in super().iter_effects(sequence_only=sequence_only, include_empty=include_empty, decoded=decoded):
             yield self._hex_volume(view) if view.command == '0C' else view
 
     def _volume_effect(self, volume: int, wide: bool = False) -> str:
@@ -1653,7 +1654,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._check_range("finetune", finetune, 0, 15)
         self.get_sample(sample_idx).finetune = finetune
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """See :meth:`Song.iter_samples`; an instrument kept as stored (``is_opaque``) is not empty."""
         for view in super().iter_samples(include_empty=True):
             if include_empty or view.length or self.samples[view.sample_idx - 1].is_opaque:
