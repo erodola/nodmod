@@ -931,8 +931,9 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             if len(raw) == 42:
                 length = struct.unpack_from('>H', raw, 40)[0]
                 entries = src.at(first + 42, 2 * length)
+                # (entries from 0x8000 are skipped; load drops those naming blocks past the file's and 255)
                 n_orders = sum(1 for (order,) in struct.iter_unpack('>H', entries[:len(entries) // 2 * 2])
-                               if order < 0x8000)
+                               if order < max(n_blocks, 256))
         metadata['n_subsongs'] = max(1, n_seqs)
     ptrs = src.at(blocks_at, 4 * n_blocks).ljust(4 * n_blocks, b'\x00')
     head_size = 2 if variant == 'MMD0' else 8

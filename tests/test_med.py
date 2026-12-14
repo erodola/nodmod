@@ -1395,3 +1395,39 @@ def test_blocks_the_file_lacks_before_a_stored_one_are_not_null_pointers(version
     assert ptrs[2:6] == (0xFFFFFFFF,) * 4 and all(ptrs[:2] + ptrs[6:])
     again = _load(out)
     assert again.load_warnings == [] and again.get_song_duration() == pytest.approx(32 * ROW)   # openmpt123: 3.84
+
+
+def _jumping(cells, commands) -> MEDSong:
+    """Blocks of 8, 12, 16 and 20 rows played in turn; ``cells``: ``{(block, track, row): effect}``."""
+    song = MEDSong()
+    song.version = 2
+    song.patterns = []
+    for rows in (8, 12, 16, 20):
+        song.add_pattern(rows)
+    song.pattern_seq = [0, 1, 2, 3]
+    for (block, track, row), effect in cells.items():
+        song.patterns[block].data[track][row].effect = effect
+    song.sequences[0].commands = commands
+    song.invalidate_caches()
+    return _reload(song)
+
+
+_BUSY = {(1, ch, 11): '0C20' for ch in range(4)}
+
+
+# Lengths from openmpt123 --info (libopenmpt 0.8.10); a row lasts 0.12 s.
+@pytest.mark.parametrize('cells, commands, rows', [
+    ({}, [(2, 2, b'\x00\x00')], 20),                               # after block 1: back to position 0
+    ({(1, 0, 11): '0B03'}, [(2, 2, b'\x00\x00')], 40),             # the block's own jump plays instead
+    (_BUSY, [(2, 2, b'\x00\x00')], 19),                            # every slot taken: on the row before
+    ({**_BUSY, (1, 3, 11): '2E08'},[(2, 2, b'\x00\x00')], 20),   # a panning moves aside
+    ({}, [(2, 2, b'\x00\x03'), (2, 2, b'\x00\x00')], 20),          # two at one position: the later one
+    ({}, [(1, 2, b'\x00\x03'), (0, 2, b'\x00\x02')], 37)])         # the first one's own row keeps the second out
+def test_play_sequence_jumps_are_written_where_players_write_them(cells, commands, rows) -> None:
+    assert _jumping(cells, commands).get_song_duration() == pytest.approx(rows * ROW)
+
+
+def test_probe_counts_the_play_sequence_entries_load_keeps() -> None:
+    data = _mmd23(2, [(4, 4, {}, [], None)], [(b'', [0, 0x7FFF, 0, 0x8000], [])], [0], [_sample(PCM)])
+    song = _load(data)
+    assert len(song.pattern_seq) == probe_bytes(data, filename='x.mmd2').metadata['n_orders'] == 2

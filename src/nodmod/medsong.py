@@ -1474,6 +1474,55 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                       more: list[bytes]) -> dict[int, list[tuple[str, int]]]:
         """The timing commands ``(letter, parameter)`` each row of a track of a block with command pages
         plays (``column``: its cells by row; ``more``: the block's pages past the third)."""
+        played = self._track_played(pat, column, ch, n_ch, more)
+        out: dict[int, list[tuple[str, int]]] = {}
+        for row, (kind, param) in played.items():
+            if kind in (_K_TEMPO, _K_BREAK, _K_JUMP):
+                below = played.get(row + 1)
+                if below is not None and below[0] == _K_XPARAM:
+                    param = param << 8 | below[1]    # the low byte the row below holds
+            if kind == _K_SPEED:
+                out.setdefault(row, []).append(('A', param))
+            elif kind == _K_TEMPO:
+                if param:
+                    out.setdefault(row, []).append(('T', min(param, self.MAX_TEMPO)))
+            elif kind == _K_BREAK:
+                out.setdefault(row, []).append(('C', param))
+            elif kind == _K_JUMP:
+                out.setdefault(row, []).append(('B', param))
+            elif kind == _K_EXTENDED and param >> 4 == 0x6:
+                out.setdefault(row, []).append(('S', 0xB0 | param & 0x0F))
+            elif kind == _K_EXTENDED and param >> 4 == 0xE:
+                out.setdefault(row, []).append(('S', param))
+        return out
+
+    def _jump_place(self, pat: Pattern) -> tuple[int, int] | None:
+        """``(row, channel)`` where a play sequence's jump command goes in the block played before it, or None.
+
+        The jump goes on the block's last row, into the first channel whose command slot is free (channels
+        past the block's tracks, up to the song's width and at least 4, are), else into the first one
+        holding a panning command (which then plays from the volume column); on a row with neither, on the
+        row before. A row that already has a jump keeps its own, and the command is not written.
+        """
+        n_ch = self._stored_tracks(pat)
+        more = self._more_pages(pat, n_ch)
+        columns = self._block_columns(pat, n_ch)
+        tracks = [self._track_played(pat, columns[ch], ch, n_ch, more) for ch in range(n_ch)]
+        width = max(4, self.n_channels, n_ch)
+        for row in range(pat.n_rows - 1, -1, -1):
+            kinds = [track.get(row, (_K_NONE, 0))[0] for track in tracks]
+            if _K_JUMP in kinds:
+                return None
+            free = [ch for ch, kind in enumerate(kinds) if kind == _K_NONE] + list(range(n_ch, width))
+            free += [ch for ch, kind in enumerate(kinds) if kind == _K_PANNING]   # (moves to the volume column)
+            if free:
+                return row, free[0]
+        return None
+
+    def _track_played(self, pat: Pattern, column: dict[int, Note], ch: int, n_ch: int,
+                      more: list[bytes]) -> dict[int, tuple[int, int]]:
+        """What each row of a track holds in its command slot, ``row -> (kind, parameter byte)`` (see
+        ``_paged_track``), from its cells (``column``, by row) and the block's pages past the third (``more``)."""
         n_rows = pat.n_rows
         raw = getattr(pat, '_med_raw', None)
         extra = getattr(pat, '_med_cmdext', None) if raw is not None and (n_rows, n_ch) == raw[:2] else None
@@ -1497,27 +1546,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                     page[row] = (data[2 * at], data[2 * at + 1], bytes_k[at] if bytes_k else 0)
             pages.append(page)
         notes = {row for row, note in column.items() if note.period}
-        played = _paged_track(pages, notes, n_rows, bool(self.flags & FLAG_VOLHEX), self.flags, self.flags2)
-        out: dict[int, list[tuple[str, int]]] = {}
-        for row, (kind, param) in played.items():
-            if kind in (_K_TEMPO, _K_BREAK, _K_JUMP):
-                below = played.get(row + 1)
-                if below is not None and below[0] == _K_XPARAM:
-                    param = param << 8 | below[1]    # the low byte the row below holds
-            if kind == _K_SPEED:
-                out.setdefault(row, []).append(('A', param))
-            elif kind == _K_TEMPO:
-                if param:
-                    out.setdefault(row, []).append(('T', min(param, self.MAX_TEMPO)))
-            elif kind == _K_BREAK:
-                out.setdefault(row, []).append(('C', param))
-            elif kind == _K_JUMP:
-                out.setdefault(row, []).append(('B', param))
-            elif kind == _K_EXTENDED and param >> 4 == 0x6:
-                out.setdefault(row, []).append(('S', 0xB0 | param & 0x0F))
-            elif kind == _K_EXTENDED and param >> 4 == 0xE:
-                out.setdefault(row, []).append(('S', param))
-        return out
+        return _paged_track(pages, notes, n_rows, bool(self.flags & FLAG_VOLHEX), self.flags, self.flags2)
 
     @staticmethod
     def _has_pages(cells) -> bool:
@@ -1695,31 +1724,41 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         MMD2 and MMD3 songs play their sections: each section's play sequence in turn, as one order list
         with a skipped entry between two sections (``0Bxx`` jumps count its entries). A play sequence's
         stop command ends the song at its position; a jump command jumps from there, as a ``0Bxx`` on the
-        last row of the block before it would (from a first position, a row of its own).
+        last row of the block before it would (from a first position, a row of its own). That row keeps a
+        jump of its own instead; with every command slot of the row taken, the jump goes on the row before
+        (see :meth:`_jump_place`).
         """
         played: dict[int, list] = {}
-        jumps: dict[int, tuple[Pattern | None, int]] = {}      # id(stand-in block) -> (block, jump target)
+        # id(stand-in block) -> (block, jump target, (row, channel) of the jump)
+        jumps: dict[int, tuple[Pattern | None, int, tuple[int, int]]] = {}
 
         def commands(pat: Pattern, row: int) -> list[tuple[int, str, Any]]:
-            source, target = jumps.get(id(pat), (pat, -1))
+            source, target, (at_row, channel) = jumps.get(id(pat), (pat, -1, (-1, 0)))
             if source is None:
                 return [(0, 'B', target)]
             rows = played.get(id(source))
             if rows is None:
                 rows = played[id(source)] = self._played_rows(source)
-            if target >= 0 and row == source.n_rows - 1:
-                return rows[row] + [(_MAX_LOADED_TRACKS + 1, 'B', target)]
+            if row == at_row:
+                return sorted(rows[row] + [(channel, 'B', target)], key=lambda command: command[0])
             return rows[row]
 
         patterns: list[Pattern | None] = [pat if self._pattern_is_stored(pat) else None for pat in self.patterns]
         orders, positions = list(self.pattern_seq), None
         if self.version >= 2:
             orders, positions, seq_jumps = self._section_orders()
-            for at, target in seq_jumps:
+            # Of two jumps at one position the later one counts; they are written in the order of their positions.
+            for at, target in sorted(dict(seq_jumps).items()):
                 before = orders[at - 1] if at > 0 else ORDER_SKIP
                 base = patterns[before] if 0 <= before < len(patterns) else None
+                if base is not None and id(base) in jumps and jumps[id(base)][0] is None:
+                    continue                     # a jump's own row before it: that jump plays
                 source: Pattern | None
+                place: tuple[int, int] | None = (0, 0)
                 if base is not None:
+                    place = self._jump_place(base)
+                    if place is None:
+                        continue                 # the row has a jump of its own: that one plays
                     source = base
                     stand_in = Pattern._from_cells(base.n_rows, 1, MEDNote, {})
                     orders[at - 1] = len(patterns)
@@ -1728,7 +1767,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 else:
                     source, stand_in = None, Pattern._from_cells(1, 1, MEDNote, {})
                     orders[at] = len(patterns)
-                jumps[id(stand_in)] = (source, min(target, 255))
+                jumps[id(stand_in)] = (source, min(target, 255), place)
                 patterns.append(stand_in)
         return TimingSetup(family='it', orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.default_speed,
