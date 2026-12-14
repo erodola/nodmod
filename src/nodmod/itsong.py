@@ -940,13 +940,22 @@ class ITSong(InstrumentMemoryMixin, Song):
     def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 
-        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param source: A WAV, 8SVX or ``.its`` file (a path or a readable binary file object), or a sample
+            object of this format (e.g. from another song). An FM (OPL) instrument, from an ``.its`` file or
+            a sample object, gives its patch.
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (``c5speed``); ``False`` (default) tunes it to the
             WAV's rate, so the new audio plays at its own pitch.
         """
         target = self.get_sample(sample_idx)
+        loaded = None
+        if isinstance(source, (str, os.PathLike)) or _module_io.is_reader(source):
+            # Read once here: an .its file may hold an FM (OPL) instrument, which keeps its patch (#324).
+            scratch = ITSong()
+            loaded = scratch.get_sample(scratch.load_sample(source))
+            if _module_io.is_reader(source) or (loaded.opl_patch is not None and not len(loaded.waveform)):
+                source = loaded
         if isinstance(source, ITSample) and source.opl_patch is not None and not len(source.waveform):
             # An FM (OPL) instrument: it takes the patch instead of audio.
             if type(source) is not type(target):
@@ -970,6 +979,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             return
 
         def load(path: str) -> ITSample:
+            if loaded is not None:
+                return loaded
             scratch = ITSong()
             return scratch.get_sample(scratch.load_sample(path))
 
@@ -1179,10 +1190,15 @@ class ITSong(InstrumentMemoryMixin, Song):
         buf = bytearray(shift) + data
         first = _INSTRUMENT_SIZE if instrument else 0
         headers = [first + _SAMPLE_HEADER_SIZE * i for i in range(n_samples)]
-        for at in headers:
+        data_start = first + _SAMPLE_HEADER_SIZE * n_samples     # the sample data follows the headers
+        for number, at in enumerate(headers, start=1):
             if data[at:at + 4] != b'IMPS' or at + _SAMPLE_HEADER_SIZE > len(data):
-                raise ValueError(f"{label} is truncated or damaged: sample header {headers.index(at) + 1} is missing.")
+                raise ValueError(f"{label} is truncated or damaged: sample header {number} is missing.")
             ptr = struct.unpack_from('<I', data, at + 0x48)[0]
+            length = struct.unpack_from('<I', data, at + 0x30)[0]
+            if data[at + 0x12] & _SMP_DATA and length and ptr < data_start:
+                raise ValueError(f"{label} is damaged: sample {number}'s data offset ({ptr}) is inside the "
+                                 f"headers (its data starts at {data_start} or later).")
             struct.pack_into('<I', buf, shift + at + 0x48, min(0xFFFFFFFF, ptr + shift))
         blob = bytes(buf)
         saved = (self.__dict__.get('_blocks'), self.load_warnings, self.created_with)
@@ -1190,7 +1206,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.created_with = max(self.created_with, 0x214)     # (the stereo flag counts from IT 2.14)
         try:
             inst = self._load_instrument(blob, shift, False) if instrument else None
-            samples = [self._load_sample(blob, shift + at, i + 1, label) for i, at in enumerate(headers)]
+            # One padding for the file, as for a module: data offsets that repeat or overlap are charged (#323).
+            padding = _Padding(len(blob))
+            samples = [self._load_sample(blob, shift + at, i + 1, label, padding) for i, at in enumerate(headers)]
             problems = self.load_warnings
         finally:
             blocks, self.load_warnings, self.created_with = saved
@@ -1252,10 +1270,15 @@ class ITSong(InstrumentMemoryMixin, Song):
         and return its 1-based index.
 
         Its samples become new samples of the song, and its note map is changed to name them.
-        Instrument mode is turned on.
+        Instrument mode is turned on first (see :meth:`set_instrument_mode`), so a song in sample mode
+        gets one instrument per sample it had before. On an error the song is left unchanged.
 
         :param source: A path, an ``os.PathLike`` or a readable binary file object.
-        :raises ValueError: The file is not an ``.iti`` file, or is cut short.
+        :raises ValueError: The file is not an ``.iti`` file, is cut short or damaged (a sample's data
+            offset inside the headers, a truncated OPL patch), or its samples would take numbers past
+            255, which a note map cannot name.
+        :raises NotImplementedError: The samples read the same stored data again, past the budget
+            module loading allows (see :meth:`load`).
         """
         data = _module_io.read(source)
         file_name = _wav.source_name(source)
@@ -1266,9 +1289,21 @@ class ITSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"{label} is truncated: {len(data)} bytes, its header takes {_INSTRUMENT_SIZE}.")
         inst, samples = self._read_file_blocks(data, True, data[0x1E], label)
         assert inst is not None
-        new_index = {i: self.add_sample(smp) for i, smp in enumerate(samples, start=1)}
-        inst.keyboard = [(note, new_index.get(s, 0)) for note, s in inst.keyboard]
-        return self.add_instrument(inst)
+        if samples:                          # checked before the song changes
+            self._check_keyboard_sample(len(self.samples) + len(samples))
+        saved = (list(self.samples), list(self.instruments), self.flags)
+        try:
+            # Instrument mode first: a song in sample mode gets one instrument per sample it has already,
+            # none for the file's samples (#324).
+            if not self.uses_instruments:
+                self.set_instrument_mode(True)
+            new_index = {i: self.add_sample(smp) for i, smp in enumerate(samples, start=1)}
+            inst.keyboard = [(note, new_index.get(s, 0)) for note, s in inst.keyboard]
+            return self.add_instrument(inst)
+        except BaseException:                # (a limit of the format: the song is left as it was)
+            self.samples[:], self.instruments[:], self.flags = saved
+            self._on_mutation()
+            raise
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Rename an instrument (at most 25 characters)."""
@@ -2265,7 +2300,11 @@ class ITSong(InstrumentMemoryMixin, Song):
             return smp
         if cvt == _CVT_OPL:
             # An OPL (FM synth) instrument, an OpenMPT extension: kept as stored, it has no PCM.
-            smp.opl_patch = bytes(data[data_ptr:data_ptr + _OPL_PATCH_SIZE]).ljust(_OPL_PATCH_SIZE, b'\x00')
+            patch = bytes(data[data_ptr:data_ptr + _OPL_PATCH_SIZE])
+            if len(patch) < _OPL_PATCH_SIZE:
+                self.load_warnings.append(f"Sample {sample_idx}'s OPL patch is truncated ({len(patch)} of "
+                                          f"{_OPL_PATCH_SIZE} bytes); the missing part is zeros.")
+            smp.opl_patch = patch.ljust(_OPL_PATCH_SIZE, b'\x00')
             self._blocks.append((data_ptr, min(len(data), data_ptr + _OPL_PATCH_SIZE)))
             return smp
 

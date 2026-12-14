@@ -599,3 +599,314 @@ def test_odd_8svx_loop_survives_a_mod_save():
         again.load(io.BytesIO(song.to_bytes()))
         back = again.get_sample(idx)
         assert (back.repeat_point, back.repeat_len) == (smp.repeat_point, smp.repeat_len)
+
+
+# ---- v1.3.0 follow-ups (#321, #323, #324) -------------------------------------------------------------------
+
+def _opl_its(patch=bytes(range(1, 13)), name='fm') -> bytes:
+    song = ITSong()
+    idx = song.new_sample(name)
+    song.get_sample(idx).opl_patch = patch
+    out = io.BytesIO()
+    song.save_sample(idx, out, file_format='its')
+    return out.getvalue()
+
+
+def _aliased_iti(sample: nodmod.types.ITSample, codec=None, blob: bytes | None = None, n=255) -> bytes:
+    """An .iti whose ``n`` sample headers all point to one stored sample."""
+    song = ITSong()
+    if blob is None:
+        blob = song._encode_sample_data(sample)
+    inst = nodmod.types.ITInstrument()
+    inst.keyboard = [(note, 1) for note in range(120)]
+    inst._num_samples = n
+    ptr = 554 + 80 * n
+    header = song._encode_sample_header(sample, ptr, codec) if codec else song._encode_sample_header(sample, ptr)
+    return song._encode_instrument(inst) + header * n + blob
+
+
+def _peak(fn):
+    import tracemalloc
+    tracemalloc.start()
+    try:
+        fn()
+    finally:
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    return peak
+
+
+@pytest.mark.parametrize('compressed', [False, True])
+def test_iti_aliased_data_offsets_are_charged(compressed):
+    """#323: 255 sample headers naming one stored sample are charged as in a module load, and refused."""
+    smp = nodmod.types.ITSample()
+    if compressed:
+        smp.waveform = array.array('b', bytes(400_000))
+        blob, codec = ITSong._encode_sample_blob(smp, 'it215')
+        data = _aliased_iti(smp, codec, blob)
+        assert len(data) < 100_000
+    else:
+        smp.waveform = array.array('b', [(i % 200) - 100 for i in range(500_000)])
+        data = _aliased_iti(smp)
+
+    def load():
+        song = ITSong()
+        with pytest.raises(NotImplementedError, match='read the same stored data again'):
+            song.load_instrument(io.BytesIO(data))
+        assert song.samples == [] and song.instruments == []
+    assert _peak(load) < 12_000_000
+
+
+def test_iti_a_few_aliased_samples_still_load():
+    smp = nodmod.types.ITSample()
+    smp.waveform = array.array('b', range(-100, 100))
+    song = ITSong()
+    song.load_instrument(io.BytesIO(_aliased_iti(smp, n=3)))
+    assert [list(s.waveform) for s in song.samples] == [list(range(-100, 100))] * 3
+
+
+def _set_ptr(data: bytes, at: int, ptr: int) -> bytes:
+    out = bytearray(data)
+    struct.pack_into('<I', out, at + 0x48, ptr)
+    return bytes(out)
+
+
+@pytest.mark.parametrize('ptr', [0, 4, 79])
+def test_its_data_offset_inside_the_header_is_refused(ptr):
+    src = ITSong()
+    _rich_it_sample(src)
+    out = io.BytesIO()
+    src.save_sample(1, out, file_format='its')
+    with pytest.raises(ValueError, match='inside the headers'):
+        ITSong().load_sample(io.BytesIO(_set_ptr(out.getvalue(), 0, ptr)))
+
+
+@pytest.mark.parametrize('ptr', [0, 100, 554 + 80])
+def test_iti_data_offset_inside_the_headers_is_refused(ptr):
+    src, inst = _it_instrument_song()
+    out = io.BytesIO()
+    src.save_instrument(inst, out)
+    song = ITSong()
+    with pytest.raises(ValueError, match='inside the headers'):
+        song.load_instrument(io.BytesIO(_set_ptr(out.getvalue(), 554, ptr)))
+    assert song.samples == []
+
+
+@pytest.mark.parametrize('how', ['cut', 'far'])
+def test_its_truncated_opl_patch_is_refused_and_a_module_warns(tmp_path, how):
+    data = _opl_its()
+    bad = data[:-5] if how == 'cut' else _set_ptr(data, 0, 999_999)
+    with pytest.raises(ValueError, match='OPL patch is truncated'):
+        ITSong().load_sample(io.BytesIO(bad))
+    ITSong().load_sample(io.BytesIO(data))            # the whole patch loads
+    from tests.test_it_load import build_it, sample_header, write
+    module = build_it(samples=[(sample_header(cvt=0x40, length=12, name=b'fm'), bytes(range(1, 8)))])
+    module = module[:module.index(bytes(range(1, 8))) + 7]        # the file ends inside the patch
+    song = nodmod.load_song(write(tmp_path, module), verbose=False)
+    assert song.samples[0].opl_patch == bytes(range(1, 8)) + bytes(5)
+    assert any('OPL patch is truncated' in w for w in song.load_warnings)
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+@pytest.mark.parametrize('as_stream', [False, True])
+def test_replace_sample_with_an_opl_its_file_keeps_the_patch(tmp_path, cls, as_stream):
+    patch = bytes(range(1, 13))
+    path = tmp_path / 'fm.its'
+    path.write_bytes(_opl_its(patch))
+    song = cls()
+    idx = _rich_it_sample(song)
+    song.replace_sample(idx, io.BytesIO(path.read_bytes()) if as_stream else str(path))
+    smp = song.get_sample(idx)
+    assert smp.opl_patch == patch and len(smp.waveform) == 0 and smp.name == 'rich'
+    # PCM files still replace the audio (and clear a patch)
+    wav = tmp_path / 'a.wav'
+    _wav.write_wav(str(wav), _wav.WavAudio(list(PCM), 1, 1, 11025))
+    song.replace_sample(idx, io.BytesIO(wav.read_bytes()) if as_stream else str(wav))
+    smp = song.get_sample(idx)
+    assert smp.opl_patch is None and list(smp.waveform) == list(PCM) and smp.c5speed == 11025
+
+
+def _iti_bytes(n_samples=2):
+    src, inst = _it_instrument_song()
+    out = io.BytesIO()
+    src.save_instrument(inst, out)
+    assert out.getvalue()[0x1E] == n_samples
+    return out.getvalue()
+
+
+def test_load_instrument_into_a_sample_mode_song_with_notes():
+    """#324: instrument mode comes first, so only the song's own samples get 1:1 instruments."""
+    song = ITSong()
+    song.load_sample_from_raw(bytes(range(10)), 1)
+    song.set_note(0, 0, 0, 1, 'C-5')
+    assert not song.uses_instruments
+    idx = song.load_instrument(io.BytesIO(_iti_bytes()))
+    assert idx == 2 and len(song.instruments) == 2 and len(song.samples) == 3
+    assert {s for _, s in song.instruments[0].keyboard} == {1}
+    assert {s for _, s in song.instruments[1].keyboard} == {2, 3}
+    song.to_bytes()
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+def test_load_instrument_past_255_samples_leaves_the_song_unchanged(cls):
+    song = cls()
+    for _ in range(254):
+        song.new_sample()
+    before = song.to_bytes()
+    with pytest.raises(ValueError, match='1-255'):
+        song.load_instrument(io.BytesIO(_iti_bytes()))
+    assert len(song.samples) == 254 and not song.uses_instruments and song.instruments == []
+    assert song.to_bytes() == before
+
+
+def test_mptm_load_instrument_past_the_instrument_limit_leaves_the_song_unchanged():
+    song = MPTMSong()
+    song.load_sample_from_raw(bytes(range(10)), 1)
+    for _ in range(MPTMSong.MAX_INSTRUMENTS):
+        song.instruments.append(nodmod.types.ITInstrument())
+    song.set_instrument_mode(True)
+    with pytest.raises(ValueError, match='at most'):
+        song.load_instrument(io.BytesIO(_iti_bytes()))
+    assert len(song.samples) == 1 and len(song.instruments) == MPTMSong.MAX_INSTRUMENTS
+
+
+def test_load_instrument_in_sample_mode_rolls_back_the_mode_switch(monkeypatch):
+    song = ITSong()
+    song.load_sample_from_raw(bytes(range(10)), 1)
+    song.set_note(0, 0, 0, 1, 'C-5')
+    data = _iti_bytes()
+
+    def fail(self, inst):
+        raise ValueError('no room')
+    monkeypatch.setattr(ITSong, 'add_instrument', fail)
+    with pytest.raises(ValueError, match='no room'):
+        song.load_instrument(io.BytesIO(data))
+    assert not song.uses_instruments and song.instruments == [] and len(song.samples) == 1
+
+
+class _ForwardOnly(io.BytesIO):
+    """A stream that says it can seek, but fails going back (as gzip over a pipe on Python 3.10)."""
+
+    def seek(self, pos, whence=0):
+        if whence == 0 and pos < self.tell():
+            raise OSError("cannot seek back")
+        return super().seek(pos, whence)
+
+
+def _sample_payload(kind):
+    if kind == 'its':
+        src = ITSong()
+        _rich_it_sample(src)
+        out = io.BytesIO()
+        src.save_sample(1, out, file_format='its')
+        payload = out.getvalue()
+    elif kind == '8svx':
+        payload = svx()
+    else:
+        payload = _wav_bytes(list(PCM), 1, 1, 8363)
+    return payload
+
+
+@pytest.mark.parametrize('kind', ['wav', '8svx', 'its'])
+@pytest.mark.parametrize('how', ['gzip', 'forward-only'])
+def test_sample_files_load_from_streams_that_cannot_seek_back(kind, how):
+    """#324: the first bytes, read to tell the file type, are not lost."""
+    import gzip
+    payload = _sample_payload(kind)
+    if how == 'gzip':
+        stream = gzip.GzipFile(fileobj=_Unseekable(gzip.compress(payload)), mode='rb')
+    else:
+        stream = _ForwardOnly(payload)
+    assert stream.seekable()
+    song = ITSong()
+    smp = song.get_sample(song.load_sample(stream))
+    assert list(smp.waveform)[:len(PCM)] == list(PCM)[:len(smp.waveform)] and len(smp.waveform) == len(PCM)
+
+
+def _envelope_xi(n_points=255) -> bytes:
+    src, inst = _xm_instrument_song()
+    out = io.BytesIO()
+    src.save_instrument(inst, out)
+    data = bytearray(out.getvalue())
+    data[66 + 192] = data[66 + 193] = n_points
+    return bytes(data)
+
+
+def test_xi_envelope_point_counts_are_bounded_to_12():
+    data = _envelope_xi()
+    song = XMSong()
+    song.load_instrument(io.BytesIO(data))
+    inst = song.get_instrument(1)
+    assert len(inst.volume_envelope) == 12 and len(inst.panning_envelope) == 12
+    assert [(p.frame, p.value) for p in inst.volume_envelope[:3]] == [(0, 64), (16, 20), (40, 0)]
+    out = io.BytesIO()
+    song.save_instrument(1, out)
+    assert out.getvalue() == data                     # unchanged: the stored count stays
+    song.set_volume_envelope(1, [(0, 64), (10, 0)])
+    out = io.BytesIO()
+    song.save_instrument(1, out)
+    assert out.getvalue()[66 + 192:66 + 194] == bytes([2, 255])   # (the panning one is as loaded)
+
+
+def test_xm_module_envelope_point_counts_are_bounded_to_12():
+    src, inst = _xm_instrument_song()
+    module = bytearray(src.to_bytes())
+    at = module.index(b'pad\x00') - 4 + 29 + 4 + 192     # the instrument's point counts
+    assert module[at:at + 2] == bytes([3, 2])
+    module[at:at + 2] = bytes([200, 13])
+    song = XMSong()
+    song.load(io.BytesIO(bytes(module)))
+    inst = song.get_instrument(2)
+    assert len(inst.volume_envelope) == 12 and len(inst.panning_envelope) == 12
+    assert song.to_bytes() == bytes(module)
+
+
+def test_xi_instrument_without_samples_keeps_an_empty_sample_map():
+    """#321: a 0-sample instrument round trips with ``sample_map == []``."""
+    src = XMSong()
+    inst = src.new_instrument('empty')
+    assert src.get_instrument(inst).sample_map == []
+    out = io.BytesIO()
+    src.save_instrument(inst, out)
+    song = XMSong()
+    song.load_instrument(io.BytesIO(out.getvalue()))
+    assert song.get_instrument(1).sample_map == []
+    again = io.BytesIO()
+    song.save_instrument(1, again)
+    assert again.getvalue() == out.getvalue()
+
+
+def test_8svx_save_with_a_negative_loop_start():
+    song = MODSong()
+    idx, smp = song.load_sample(io.BytesIO(svx(loop=(0, 0))))
+    smp.repeat_point, smp.repeat_len = -10, 100
+    out = io.BytesIO()
+    song.save_sample(idx, out, file_format='8svx')
+    back = _iff8svx.read(out.getvalue())
+    assert (back.loop_start, back.loop_length) == (0, 100)
+
+
+def test_8svx_far_keeps_31_character_names():
+    song = nodmod.FARSong()
+    idx = song.load_sample(io.BytesIO(svx(name='A' * 31 + 'BCDEF')))
+    assert song.get_sample(idx).name == 'A' * 31
+
+
+def test_8svx_med_keeps_2_frame_loops():
+    song = MEDSong()
+    idx, smp = song.load_sample(io.BytesIO(svx(loop=(0, 0))))
+    song.set_sample_loop(idx, 100, 2)
+    out = io.BytesIO()
+    song.save_sample(idx, out, file_format='8svx')
+    back = _iff8svx.read(out.getvalue())
+    assert (back.loop_start, back.loop_length) == (100, 2)
+
+
+def test_8svx_chunk_past_the_form_end_warns():
+    data = bytearray(svx())
+    struct.pack_into('>I', data, 4, len(data) - 8 - 100)      # the FORM ends 100 bytes into the BODY
+    back = _iff8svx.read(bytes(data))
+    assert len(back.channels[0]) == len(PCM)
+    assert any("'BODY' chunk runs 100 bytes past the end of its FORM" in w for w in back.warnings)
+    with pytest.warns(UserWarning, match='past the end of its FORM'):
+        ITSong().load_sample(io.BytesIO(bytes(data)))

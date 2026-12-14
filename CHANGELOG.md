@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- IT/MPTM `.iti` files: the sample headers of one file share the load budget of samples that read the same stored data again, as in `load()` (#323). Each header had a budget of its own, so data offsets that repeat or overlap were never charged: a 521 KB `.iti` of 255 headers naming one 500 KB sample took 137 MB to load, and a 71 KB one naming one compressed block of 400,000 frames grew to 102 MB once read. `load_instrument` now refuses both (`NotImplementedError`, as `load()` does) at a peak of 2.1 MB and 0.2 MB; a few headers naming one sample still load.
+- IT/MPTM `load_instrument` switches the song to instrument mode before adding the file's samples, and checks that their numbers fit a note map (1-255) before changing the song (#324). A song in sample mode got 1:1 instruments for the file's samples too (4 instruments instead of 2), and a song with 254 samples got a note map naming sample 256, which `save()` refused. On any error (these, or MPTM's sample and instrument limits) the song is left unchanged; samples were left behind.
+- IT/MPTM `.its` / `.iti` files: a sample's data offset of 0 or inside the file's headers raises `ValueError` (#324); header bytes were loaded as audio. An OPL patch the end of the file cuts short raises `ValueError` in these files, and gets a load warning (`Sample N's OPL patch is truncated ...`) in modules, which still load it padded with zeros, as before.
+- IT/MPTM `replace_sample` with an `.its` file of an OPL (FM) instrument takes its patch, as with an OPL sample object (#324); it raised `ValueError` (no waveform data). `replace_sample` also takes readable binary file objects in IT and MPTM, as `load_sample` does.
+- `load_sample` reads the whole file from a stream that says it can seek but cannot go back (a `gzip.GzipFile` over a pipe), buffering it (#324). Reading the first 4 bytes to tell the file type, then failing to seek back, lost them, so WAV, 8SVX and `.its` files failed to load.
+- XM: envelopes hold at most 12 points when loaded from `.xi` files and modules (#324). A count of 255 gave 255 points, 243 of them `(0, 0)`. A count past 12 stays in the saved file while the envelope's points are unchanged, so untouched modules save as before (3 of the 48 corpus XM files have such an instrument, a count of 32).
+- XM `.xi`: an instrument with no samples loads with `sample_map == []`, as in modules (#321); it got 96 zeros (saved bytes were the same).
+- 8SVX (#324): `save_sample` with a negative `repeat_point` starts the loop at the first frame (it raised `struct.error`); FAR keeps 31-character 8SVX names (cut to 30); MED saves loops of 2 frames (dropped as no loop); a chunk that runs past the end of the FORM gets a load warning (it loaded silently).
+
 ## [1.2.9] - 2026-12-14
 
 ### Fixed

@@ -583,9 +583,13 @@ class XMSong(InstrumentMemoryMixin, Song):
             pan_env_data[i * 4 + 2:i * 4 + 4] = point.value.to_bytes(2, byteorder='little')
         data += pan_env_data
 
-        # Envelope point counts
-        data += bytes([len(inst.volume_envelope)])
-        data += bytes([len(inst.panning_envelope)])
+        # Envelope point counts: at most 12, or the count stored past 12 while the points are as loaded
+        stored = getattr(inst, '_envelope_counts', None)
+        for i, envelope in enumerate((inst.volume_envelope, inst.panning_envelope)):
+            count = min(len(envelope), 12)
+            if stored is not None and stored[2 * i + 1] == tuple((p.frame, p.value) for p in envelope):
+                count = stored[2 * i]
+            data += bytes([count])
 
         # Envelope control points
         data += bytes([inst.volume_sustain_point])
@@ -667,7 +671,10 @@ class XMSong(InstrumentMemoryMixin, Song):
         inst.sample_map = list(body[0:96])
         # Envelope points: 12 a envelope, each 2 words (4 bytes): frame (X), value (Y)
         vol_env_bytes, pan_env_bytes = body[96:144], body[144:192]
-        n_vol_points, n_pan_points = body[192], body[193]
+        # An envelope holds at most 12 points: a larger count stored is read as 12 (and kept for saving
+        # while the points are unchanged).
+        stored_counts = body[192], body[193]
+        n_vol_points, n_pan_points = min(12, stored_counts[0]), min(12, stored_counts[1])
         for p in range(n_vol_points):
             frame = int.from_bytes(vol_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
             value = int.from_bytes(vol_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
@@ -676,6 +683,9 @@ class XMSong(InstrumentMemoryMixin, Song):
             frame = int.from_bytes(pan_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
             value = int.from_bytes(pan_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
             inst.panning_envelope.append(EnvelopePoint(frame, value))
+        if max(stored_counts) > 12:
+            inst._envelope_counts = (stored_counts[0], tuple((p.frame, p.value) for p in inst.volume_envelope),
+                                     stored_counts[1], tuple((p.frame, p.value) for p in inst.panning_envelope))
         (inst.volume_sustain_point, inst.volume_loop_start, inst.volume_loop_end,
          inst.panning_sustain_point, inst.panning_loop_start, inst.panning_loop_end) = (
             body[194], body[195], body[196], body[197], body[198], body[199])
@@ -2170,6 +2180,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         inst.name = data[21:43].decode('latin-1').rstrip('\x00')
         self._decode_instrument_body(inst, data[66:296])
         n_samples = int.from_bytes(data[296:298], 'little')
+        if not n_samples:
+            inst.sample_map = []             # (no samples: no sample map, as in XM modules; #321)
         if n_samples > self._XI_MAX_SAMPLES:
             raise ValueError(f"{label} claims {n_samples} samples; .xi files hold at most {self._XI_MAX_SAMPLES}.")
         pos = self._XI_HEADER + 40 * n_samples
