@@ -298,8 +298,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
 
     def _orders_for_save(self) -> list[int]:
         seq = list(self.pattern_seq)
-        if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
-            raise ValueError("STX orders name patterns 0-63.")
+        self._check_saved_orders(self.MAX_PATTERNS - 1)
         if len(seq) + 1 > 0x81:
             raise ValueError(f"Pattern sequence too long ({len(seq)}): STX files hold at most 128 orders.")
         raw = list(self.order_list_raw)

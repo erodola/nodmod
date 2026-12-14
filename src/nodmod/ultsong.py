@@ -1138,9 +1138,8 @@ class ULTSong(_ScreamTrackerSong):
         seq = list(self.pattern_seq)
         if len(seq) > self.MAX_ORDERS:
             raise ValueError(f"A ULT order list holds at most {self.MAX_ORDERS} orders (got {len(seq)}).")
-        if any(not 0 <= p < self._MAX_PATTERNS for p in seq):
-            raise ValueError(f"ULT orders name patterns 0-{self._MAX_PATTERNS - 1} (254 and 255 skip an order and "
-                             "end the list).")
+        self._check_saved_orders(self._MAX_PATTERNS - 1, f"ULT orders name patterns 0-{self._MAX_PATTERNS - 1} "
+                                 "(254 and 255 skip an order and end the list)")
         raw = list(self._order_raw)
         if len(raw) == 256 and self._normalized_order_list(raw) == seq:
             return raw   # unchanged: keep skip markers and the entries past the end

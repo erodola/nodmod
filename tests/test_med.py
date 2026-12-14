@@ -2032,16 +2032,18 @@ def test_sequences_of_ints_save_whatever_their_type(version) -> None:
     assert again.pattern_seq == [0, 1] and again.sections == [0]
 
 
-def test_mmd1_orders_out_of_range_fail_with_one_message() -> None:
-    messages = set()
+def test_mmd1_orders_out_of_range_fail_naming_the_order() -> None:
     for bad in (-1, 256, 65534):
         song = MEDSong()
         song.sequences[0].pattern_seq = [0, bad]
         with pytest.raises(ValueError) as info:
             song.to_bytes()
-        messages.add(str(info.value))
-    assert messages == {'Play sequence 0: pattern_seq is a list of ints from 0 to 255 (MMD1 orders name blocks '
-                        '0-255).'}
+        assert str(info.value) == (f'Play sequence 0: order 1 names block {bad}, which cannot be saved: MMD1 orders '
+                                   'name blocks 0-255.')
+    song = MEDSong()
+    song.sequences[0].pattern_seq = [0, 'x']
+    with pytest.raises(ValueError, match='pattern_seq is a list of ints from 0 to 255'):
+        song.to_bytes()
 
 
 def test_hex_volumes_follow_the_version_the_song_saves_as() -> None:

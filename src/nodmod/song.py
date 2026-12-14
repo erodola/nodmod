@@ -18,7 +18,7 @@ import sys
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Callable, Iterator, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TypeVar
 from difflib import SequenceMatcher
 
 from .effects import EffectInfo, _unnamed_effect_command, decode_effect
@@ -1114,6 +1114,16 @@ class Song(_EffectHelpersMixin, ABC):
         if self._MAX_ORDERS is not None and n_orders > self._MAX_ORDERS:
             raise ValueError(f"Pattern sequence too long ({n_orders}). {self._format_label()} supports up to "
                              f"{self._MAX_ORDERS} orders.")
+
+    def _check_saved_orders(self, top: int, held: str = '', orders: Iterable[int] | None = None,
+                            where: str = '') -> None:
+        """Raise ValueError naming the first order (of ``orders``, default ``pattern_seq``) outside 0-``top``,
+        the patterns the format's orders name (#291). ``held`` is the rule in the message (default:
+        "<format> orders name patterns 0-<top>"); ``where`` a prefix, such as the sequence."""
+        for i, x in enumerate(self.pattern_seq if orders is None else orders):
+            if not 0 <= x <= top:
+                raise ValueError(f"{where}{'order' if where else 'Order'} {i} names pattern {x}, which cannot be saved: "
+                                 f"{held or f'{self._format_label()} orders name patterns 0-{top}'}.")
 
     def _patterns_text(self, lead: str = 'patterns') -> str:
         """The song's patterns in a message: "<lead> 0-<last>", or "the song has no patterns" (#303)."""

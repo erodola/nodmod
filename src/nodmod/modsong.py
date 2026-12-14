@@ -1216,12 +1216,11 @@ class MODSong(_ProTrackerSong):
         # An order byte holds 0-255 (FLT8 / EXO8: the 4-channel half 2n, so patterns 0-127); orders
         # naming a pattern the song does not have are kept (players skip them) where their value names
         # no stored pattern (see _check_orders_name_patterns).
-        order_limit = 128 if self._is_flt8() else 256
-        for i, x in enumerate(self.pattern_seq):
-            if not 0 <= x < order_limit:
-                held = (f"a {self._tag_for_save()} order holds patterns 0-127 (as 4-channel halves, pattern n as 2n)"
-                        if order_limit == 128 else "a MOD order holds 0-255")
-                raise ValueError(f"Order {i} names pattern {x}, which cannot be saved: {held}.")
+        if self._is_flt8():
+            held = f"a {self._tag_for_save()} order holds patterns 0-127 (as 4-channel halves, pattern n as 2n)"
+            self._check_saved_orders(127, held)
+        else:
+            self._check_saved_orders(255, "a MOD order holds 0-255")
         self._check_orders_name_patterns()
 
         data = bytearray()

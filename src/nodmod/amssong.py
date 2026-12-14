@@ -2860,8 +2860,9 @@ class AMSSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"AMS files hold at most {self.MAX_INSTRUMENTS} instruments.")
         if not self.patterns or len(self.patterns) > 0xFFFF:
             raise ValueError("AMS files hold 1 to 65535 patterns.")
-        if len(self.pattern_seq) > 0xFFFF or any(not 0 <= order <= 0xFFFF for order in self.pattern_seq):
-            raise ValueError("AMS orders name patterns 0-65535, and there are at most 65535 of them.")
+        if len(self.pattern_seq) > 0xFFFF:
+            raise ValueError(f"AMS order lists hold at most 65535 orders ({len(self.pattern_seq)} given).")
+        self._check_saved_orders(0xFFFF)
         if self._v1:
             self._check_v1()
         else:

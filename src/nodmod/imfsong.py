@@ -1731,6 +1731,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
             print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
+        self._check_saved_orders(0xFE, "IMF orders name patterns 0-254 (255 is +++)")
         orders = self._orders_for_save()
         if len(orders) > self.MAX_ORDERS:
             raise ValueError(f"An IMF order list holds at most {self.MAX_ORDERS} orders (got {len(orders)}).")

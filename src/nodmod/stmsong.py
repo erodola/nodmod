@@ -504,8 +504,7 @@ class STMSong(_ScreamTracker2Song):
         seq = list(self.pattern_seq)
         if len(seq) > n_orders:
             raise ValueError(f"Pattern sequence too long ({len(seq)}): this STM version holds {n_orders} orders.")
-        if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
-            raise ValueError("STM orders name patterns 0-63.")
+        self._check_saved_orders(self.MAX_PATTERNS - 1)
         raw = list(self.order_list_raw)
         stop = next((i for i, order in enumerate(raw) if order in (_ORDER_END, 255)), len(raw))
         if raw[:stop] != seq:

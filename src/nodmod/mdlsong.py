@@ -3067,8 +3067,9 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self._check_range("format version", self.version, 0, 0x1F)
         if len(self.instruments) > self.MAX_INSTRUMENTS:
             raise ValueError(f"MDL files hold at most {self.MAX_INSTRUMENTS} instruments.")
-        if len(self.pattern_seq) > 0xFFFF or any(not 0 <= order <= 255 for order in self.pattern_seq):
-            raise ValueError("MDL orders name patterns 0-255.")
+        if len(self.pattern_seq) > 0xFFFF:
+            raise ValueError(f"MDL order lists hold at most 65535 orders ({len(self.pattern_seq)} given).")
+        self._check_saved_orders(255)
         if self._v0:
             self._check_v0()
         if self._loaded_states is not None and self.version >> 4 != self._loaded_version >> 4:

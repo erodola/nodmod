@@ -661,8 +661,7 @@ class SFXSong(_ProTrackerSong):
         seq = list(self.pattern_seq)
         if len(seq) > 128:
             raise ValueError(f"SoundFX order lists hold at most 128 entries ({len(seq)} given).")
-        if any(not 0 <= p <= 255 for p in seq):
-            raise ValueError("SoundFX orders name patterns 0-255.")
+        self._check_saved_orders(255)
         for i, p in enumerate(seq):
             if p >= len(self.patterns):   # (in the song, such an order plays no rows, #284)
                 raise ValueError(

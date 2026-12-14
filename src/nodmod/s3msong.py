@@ -979,6 +979,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         if validate_samples:
             self.validate_samples()
 
+        self._check_saved_orders(0xFD, "S3M orders name patterns 0-253 (254 and 255 are +++ and ---)")   # (#291)
         order_list = self._build_order_list_for_save()
         instrument_count = self._instrument_count_for_save()
         pattern_count = self._stored_pattern_count()

@@ -723,8 +723,7 @@ class Composer669Song(_ScreamTrackerSong):
         seq = list(self.pattern_seq)
         if len(seq) > self._MAX_ORDERS:
             raise ValueError(f"Pattern sequence too long ({len(seq)}): 669 files hold {self._MAX_ORDERS} orders.")
-        if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
-            raise ValueError("669 orders name patterns 0-127.")
+        self._check_saved_orders(self.MAX_PATTERNS - 1)
         raw = list(self.order_list_raw[:128])
         if len(raw) == 128 and self._normalized_order_list(raw) == seq:
             return raw  # unchanged: keep skip markers and the entries after the end marker

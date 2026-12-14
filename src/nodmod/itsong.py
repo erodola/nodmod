@@ -1378,9 +1378,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def _build_order_list_for_save(self) -> list[int]:
         """Return the raw order list to write, ending with the 0xFF terminator."""
-        for pat_idx in self.pattern_seq:
-            if not 0 <= pat_idx < 0xFE:
-                raise ValueError(f"Invalid IT order entry {pat_idx} (expected 0-253).")
+        self._check_saved_orders(0xFD, "IT orders name patterns 0-253 (254 and 255 are +++ and ---)")
         orders = _rebuild_order_list(self.order_list_raw, self.pattern_seq)
         if ORDER_END_MARKER not in orders:
             orders.append(ORDER_END_MARKER)

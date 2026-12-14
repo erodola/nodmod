@@ -662,8 +662,7 @@ class FARSong(_ScreamTrackerSong):
         seq = list(self.pattern_seq)
         if len(seq) > self.MAX_ORDERS:
             raise ValueError(f"A FAR order list holds at most {self.MAX_ORDERS} orders (got {len(seq)}).")
-        if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
-            raise ValueError(f"FAR orders name patterns 0-{self.MAX_PATTERNS - 1}.")
+        self._check_saved_orders(self.MAX_PATTERNS - 1)
         raw = list(self._order_raw)
         n = self._order_counts[1]
         if len(raw) == 256 and self._normalized_order_list(raw[:n]) == seq:

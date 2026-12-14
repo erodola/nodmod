@@ -565,8 +565,7 @@ class PTMSong(_ScreamTrackerSong):
         seq = list(self.pattern_seq)
         if not 1 <= len(seq) <= self.MAX_ORDERS:
             raise ValueError(f"A PTM order list holds 1-{self.MAX_ORDERS} orders (got {len(seq)}).")
-        if any(not 0 <= p < self.MAX_PATTERNS for p in seq):
-            raise ValueError("PTM orders name patterns 0-127.")
+        self._check_saved_orders(self.MAX_PATTERNS - 1)
         raw = list(self._order_raw)
         n = getattr(self, '_n_orders', 0)
         if len(raw) == 256 and n and self._normalized_order_list(raw[:n]) == seq:

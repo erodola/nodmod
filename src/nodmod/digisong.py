@@ -348,8 +348,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
         seq = list(self.pattern_seq)
         if not 1 <= len(seq) <= 128:
             raise ValueError(f"DigiBooster order lists hold 1-128 entries ({len(seq)} given).")
-        if any(not 0 <= p <= 255 for p in seq):
-            raise ValueError("DigiBooster orders name patterns 0-255.")
+        self._check_saved_orders(255)
         stored = self._stored_patterns()
         if not 1 <= len(stored) <= self.MAX_PATTERNS:
             raise ValueError(f"DigiBooster files hold 1-{self.MAX_PATTERNS} patterns ({len(stored)}).")

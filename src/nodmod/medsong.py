@@ -3094,6 +3094,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             for what, values, top in (('order_list_raw', seq.order_list_raw, 0xFFFF),
                                       ('pattern_seq', seq.pattern_seq, blocks)):
                 if not _ints_within(values, 0, top):
+                    if what == 'pattern_seq' and _is_sequence(values) and all(   # ints, one out of range (#291)
+                            isinstance(v, int) and not isinstance(v, bool) for v in values):
+                        i, block = next((i, v) for i, v in enumerate(values) if not 0 <= v <= top)
+                        raise ValueError(f"Play sequence {k}: order {i} names block {block}, which cannot be saved: "
+                                         f"MMD{version} orders name blocks 0-{top}.")
                     raise ValueError(f"Play sequence {k}: {what} is a list of ints from 0 to {top}"
                                      f"{f' (MMD{version} orders name blocks 0-255)' if top == 255 else ''}.")
             if not _is_sequence(seq.commands):

@@ -858,8 +858,11 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _sequence_orders(self, seq: MPTMSequence) -> list[int]:
         """The stored orders of ``seq`` for its ``pattern_seq``, without trailing ``---``."""
         for pat_idx in seq.pattern_seq:
-            if isinstance(pat_idx, bool) or not isinstance(pat_idx, int) or not 0 <= pat_idx < self._MAX_PATTERNS:
-                raise ValueError(f"Invalid MPTM order entry {pat_idx!r} (expected 0-{self._MAX_PATTERNS - 1}).")
+            if isinstance(pat_idx, bool) or not isinstance(pat_idx, int):
+                raise ValueError(f"Invalid MPTM order entry {pat_idx!r} (expected an int, 0-{self._MAX_PATTERNS - 1}).")
+        k = next((k for k, s in enumerate(self.sequences) if s is seq), None)
+        self._check_saved_orders(self._MAX_PATTERNS - 1, orders=seq.pattern_seq,
+                                 where='' if k is None else f"Sequence {k}: ")
         raw = _rebuild_order_list(seq.order_list_raw, seq.pattern_seq, ORDER_SKIP_MPTM, ORDER_END_MPTM)
         if len(raw) > self._MAX_ORDERS:
             raise ValueError(f"Sequence {seq.name!r} has {len(raw)} orders (MPTM: at most {self._MAX_ORDERS}).")
