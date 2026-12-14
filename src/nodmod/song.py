@@ -564,29 +564,6 @@ class Song(_EffectHelpersMixin, ABC):
             return first_use_values
         return sorted(first_use_values)
 
-    def _iter_notes_by_scope(self, scope: str):
-        """Yield note objects under the requested row-visibility scope."""
-        if scope == "sequence":
-            for _, pattern_idx in self._iter_pattern_entries(sequence_only=True):
-                if pattern_idx < 0 or pattern_idx >= len(self.patterns):
-                    continue
-                pat = self.patterns[pattern_idx]
-                for row in range(pat.n_rows):
-                    for channel in range(pat.n_channels):
-                        yield pat.data[channel][row]
-            return
-
-        for played_row in self.iter_playback_rows():
-            pattern_idx = played_row.pattern_idx
-            if pattern_idx < 0 or pattern_idx >= len(self.patterns):
-                continue
-            pat = self.patterns[pattern_idx]
-            row = played_row.row
-            if row < 0 or row >= pat.n_rows:
-                continue
-            for channel in range(pat.n_channels):
-                yield pat.data[channel][row]
-
     @staticmethod
     def _cell_effects(note_or_effect) -> list[str]:
         """The effect texts of a cell (each of its columns) or of one effect."""

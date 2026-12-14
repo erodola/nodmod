@@ -39,7 +39,6 @@ __all__ = ['MEDSynth']
 
 HEADER_SIZE = 278                # the instrument header and the synthetic one, up to the waveform offsets
 _FIELDS = '>IhB3sHHHHBBH'        # length, type, default decay, reserved, loop, table lengths, speeds, count
-_FIELDS_SIZE = 22
 _TABLE = 128
 _MAX_WAVEFORMS = 64
 _MAX_WAVEFORM_BYTES = 2 * 0xFFFF

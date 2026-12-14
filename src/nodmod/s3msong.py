@@ -732,11 +732,6 @@ class _S3MSampleHeaders:
         header[48:76] = self._encode_text(sample.name, 28)
         return bytes(header)
 
-    def _sample_byte_length(self, sample: S3MSample) -> int:
-        """Return the serialized sample-data length in bytes."""
-        unit_size = 2 if sample.is_16bit else 1
-        return len(sample.waveform) * unit_size
-
     def _encode_sample_data(self, sample: S3MSample) -> bytes:
         """Encode an in-memory waveform into S3M PCM bytes."""
         if len(sample.waveform) == 0:

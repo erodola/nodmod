@@ -153,25 +153,6 @@ class InstrumentMemoryMixin(_Host):
         resolved.instrument_idx = effective
         return resolved
 
-    def _memory_notes_by_scope(self, scope: str, resolved: bool):
-        """Like ``Song._iter_notes_by_scope`` but optionally with effective instruments."""
-        if not resolved:
-            yield from self._iter_notes_by_scope(scope)
-            return
-        if scope == "sequence":
-            overrides, _ = self._memory_sequence()
-            for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only=True):
-                pat = self.patterns[pattern_idx]
-                for row in range(pat.n_rows):
-                    for channel in range(pat.n_channels):
-                        yield self._memory_view_note(pat.data[channel][row], overrides.get((sequence_idx, row, channel)))
-            return
-        played_rows, overrides, _ = self._memory_reachable()
-        for played in played_rows:
-            pat = self.patterns[played.pattern_idx]
-            for channel in range(pat.n_channels):
-                yield self._memory_view_note(pat.data[channel][played.row], overrides.get((played.visit_idx, channel)))
-
     def _memory_used_instruments(self, scope: str, resolved: bool) -> list[int]:
         """First-use list of instrument indices under ``scope``."""
         return list(dict.fromkeys(instrument for instrument, _ in self._memory_instrument_notes(scope, resolved)))
