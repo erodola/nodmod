@@ -1857,8 +1857,8 @@ def test_track_settings_follow_channels_removed_and_added() -> None:
     (lambda s: setattr(s.sequences[0], 'commands', [(0, True, b'')]), ValueError),
     (lambda s: setattr(s.sequences[0], 'commands', [(0, 2)]), ValueError),
     (lambda s: setattr(s.sequences[0], 'commands', [5]), ValueError),
-    (lambda s: setattr(s.sequences[0], 'pattern_seq', [False, 1]), ValueError),   # (order_list_raw: [0, 1])
-    (lambda s: setattr(s.sequences[0], 'pattern_seq', [0.0, 1]), ValueError),
+    (lambda s: setattr(s.sequences[0], 'pattern_seq', [False, 1]), TypeError),   # (order_list_raw: [0, 1])
+    (lambda s: setattr(s.sequences[0], 'pattern_seq', [0.0, 1]), TypeError),
     (lambda s: setattr(s.sequences[0], 'order_list_raw', ['bad']), ValueError),
     (lambda s: setattr(s, 'sections', [False, 1, 0]), ValueError),
     (lambda s: setattr(s.sequences[0], 'name', 'a\x00b'), ValueError),
@@ -2042,7 +2042,7 @@ def test_mmd1_orders_out_of_range_fail_naming_the_order() -> None:
                                    'name blocks 0-255.')
     song = MEDSong()
     song.sequences[0].pattern_seq = [0, 'x']
-    with pytest.raises(ValueError, match='pattern_seq is a list of ints from 0 to 255'):
+    with pytest.raises(TypeError, match="Play sequence 0: order 1 is 'x', which cannot be saved"):
         song.to_bytes()
 
 

@@ -1946,9 +1946,6 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
     def _sequence_orders(self, seq: DBMSequence) -> list[int]:
         """The stored orders of ``seq`` for its ``pattern_seq``."""
-        for pat_idx in seq.pattern_seq:
-            if isinstance(pat_idx, bool) or not isinstance(pat_idx, int):
-                raise ValueError(f"Invalid DBM order entry {pat_idx!r} (expected an int, 0-{_ORDER_SKIP - 1}).")
         k = next((k for k, s in enumerate(self.sequences) if s is seq), None)
         self._check_saved_orders(_ORDER_SKIP - 1, orders=seq.pattern_seq, where='' if k is None else f"Song {k}: ")
         return _rebuild_order_list(seq.order_list_raw, seq.pattern_seq, _ORDER_SKIP, _ORDER_END)

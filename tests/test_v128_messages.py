@@ -17,9 +17,10 @@ def test_saving_an_order_that_is_not_an_int_raises_a_clear_error(cls, bad) -> No
     song = cls()
     seq = list(song.pattern_seq) or [0]
     song.pattern_seq = seq + [bad]
-    with pytest.raises((TypeError, ValueError)) as info:
+    with pytest.raises(TypeError) as info:
         song.to_bytes()
-    assert repr(bad) in str(info.value) or 'list of ints' in str(info.value)   # MED names the rule
+    assert repr(bad) in str(info.value)
+    assert info.type is TypeError   # every format, DBM, MPTM and MED too (#314)
 
 
 def test_a_numpy_int_order_still_saves() -> None:
@@ -64,3 +65,13 @@ def test_imf_stored_order_out_of_range_says_what_entries_hold() -> None:
     imf.pattern_seq = [0, 300]
     with pytest.raises(ValueError):
         imf.to_bytes()
+
+
+@pytest.mark.parametrize("cls", _ALL_CLASSES, ids=lambda c: c.__name__)
+def test_numpy_int_orders_save_in_every_format(cls) -> None:
+    np = pytest.importorskip('numpy')
+    song = cls()
+    if not song.pattern_seq:
+        pytest.skip("this format's new song has no orders")
+    song.pattern_seq = [np.int64(p) for p in song.pattern_seq]
+    assert nodmod.load_song_from_bytes(song.to_bytes()).pattern_seq == [int(p) for p in song.pattern_seq]

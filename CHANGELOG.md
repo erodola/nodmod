@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- DBM, MPTM and MED `save()` / `to_bytes()` treat orders as the other formats do since #311 (#314). An order that is not an int (`True`, `1.5`, `'x'`, `None`) raises `TypeError` naming the order, where these formats raised `ValueError`. NumPy ints save, where these formats refused them.
+
 ## [1.2.8] - 2026-12-14
 
 ### Fixed
