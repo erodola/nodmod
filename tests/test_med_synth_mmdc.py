@@ -673,16 +673,29 @@ def test_diff_compares_sounds_by_value_and_their_data_only_with_waveforms() -> N
 
 
 @pytest.mark.parametrize('packed', [False, True])
-def test_probe_and_load_agree_on_a_block_array_the_file_cuts_short(packed) -> None:
-    # 20000 block pointers from the file's last byte: what the end of the file cuts off counts as zeros.
+@pytest.mark.parametrize('n_blocks', [200, 20000])
+def test_probe_and_load_agree_on_a_block_array_the_file_cuts_short(packed, n_blocks) -> None:
+    # Block pointers from the file's last byte: what the end of the file cuts off counts as zeros. Each block
+    # listed also claims 256 bytes (#298): 20000 of them in a 976-byte file are refused by both (they loaded,
+    # into 20000 placeholder blocks taking 7 MB).
     data = bytearray(_mmdc([(4, 4, {})], [0]) if packed else _mmd(0, [(4, 4, {})], [0]))
     song_at = struct.unpack_from('>I', data, 8)[0]
     data = data.ljust(976, b'\x00')[:976]
-    struct.pack_into('>H', data, song_at + 504, 20000)
+    struct.pack_into('>H', data, song_at + 504, n_blocks)
     struct.pack_into('>II', data, 4, 976, 52)
     struct.pack_into('>I', data, 16, 975)
     struct.pack_into('>I', data, 24, 0)                         # (no instruments)
     result = probe_bytes(bytes(data))
-    assert result.supported and result.errors == () and result.metadata['n_patterns'] == 20000
-    song = load_song_from_bytes(bytes(data))
-    assert len(song._block_ptrs) == 20000
+    if n_blocks == 200:
+        assert result.supported and result.errors == () and result.metadata['n_patterns'] == 200
+        assert len(load_song_from_bytes(bytes(data))._block_ptrs) == 200
+        return
+    assert not result.supported and 'claim far more than' in result.errors[0]
+    tracemalloc.start()
+    try:
+        with pytest.raises(NotImplementedError, match='claim far more than'):
+            load_song_from_bytes(bytes(data))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 2 ** 20

@@ -385,3 +385,28 @@ def test_med_stereo_sample_cut_short_past_the_padding_budget_keeps_its_left_chan
     assert _channels(song.samples[5]) == (0x8000, 0x8000, 0, 0)
     assert song.load_warnings[-1] == ("Instrument 6 claims 131072 frames, but the file ends after 32768; only "
                                       "those are loaded.")
+
+
+# MED pointer tables (#298) and MMDC packed sizes (#301) ----------------------------------------------------------
+
+def test_med_tiny_files_listing_tens_of_thousands_of_blocks_or_sequences_are_refused() -> None:
+    from .test_med import PCM, _mmd23, _sample
+    pseq = bytearray(_mmd23(2, [(4, 4, {}, [], None)], [(b'', [0], [])], [0], [_sample(PCM)]))
+    struct.pack_into('>I', pseq, 52 + 508, len(pseq) - 4)
+    struct.pack_into('>H', pseq, 52 + 522, 0xFFFF)               # 65,535 play sequences
+    blocks = bytearray(_mmd0([], []))
+    struct.pack_into('>H', blocks, 52 + 504, 0x7FFF)             # 32,767 blocks
+    struct.pack_into('>I', blocks, 16, len(blocks) - 4)
+    for data in (bytes(pseq), bytes(blocks)):
+        song, peak = _peak(lambda: _load_med(data))
+        # Before: 12 to 18 MiB loaded (80 MiB with a diff) from about 1 KiB.
+        assert isinstance(song, NotImplementedError) and peak < 1 << 20
+        assert not nodmod.probe_bytes(data).supported
+
+
+def test_mmdc_block_packed_to_twice_its_size_is_probed_as_it_loads() -> None:
+    from .test_med_synth_mmdc import _mmdc
+    data = _mmdc([], [0], packed=[bytes([4, 63]) + b'\x00\x01' * 768])   # one-byte runs: 2 bytes a byte
+    song = _load_med(data)
+    assert len(song.patterns) == 1
+    assert nodmod.probe_bytes(data).supported            # (before, refused past 1/128 more than its size)

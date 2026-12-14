@@ -99,7 +99,7 @@ import struct
 import sys
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Iterator, TypeVar, cast
+from typing import Any, Callable, Iterable, Iterator, Sequence, TypeVar, cast
 
 from .modsong import _ProTrackerSong, _PAL_CLOCK
 from ._effect_helpers import _effect_helper, _timing_kind
@@ -152,10 +152,15 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # and the MMDInfo entries may claim at most 4 times the file's bytes and 64 KiB (pointers that repeat claim the
 # same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off. The
 # instruments count apart: slots that name one instrument share its bytes, and the zeros of instruments cut
-# short have their own budget (see song._Padding).
+# short have their own budget (see song._Padding). Each block and play sequence the file lists also claims
+# _LOAD_ENTRY_COST bytes with its stored ones, for the objects it loads into (a block the file lacks, or a play
+# sequence of no orders, takes about that much), so that a tiny file listing tens of thousands of them is
+# refused too.
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
+_LOAD_ENTRY_COST = 256
+_UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
 _CLAIMED = frozenset({'blockarr', 'block', 'binfo', 'hlmask', 'bname', 'ptable', 'page', 'cxtable', 'cx', 'pseqarr',
                       'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans', 'mmdinfo'})
 
@@ -189,7 +194,8 @@ _EXP_DROPPED = {'nextmod': "the file's other songs", 'dumps': "MIDI dumps", 'rex
 
 def _load_too_large(size: int) -> str:
     return (f"Not a valid OctaMED module: its blocks, command pages, play sequences and MMDInfo entries claim far "
-            f"more than the file's {size} bytes (pointers that repeat, or sizes past the end of the file).")
+            f"more than the file's {size} bytes (pointers that repeat, sizes past the end of the file, or far more "
+            f"blocks and play sequences than it can hold).")
 
 
 def _note_name(value: int, base: int = _NOTE_BASE) -> str:
@@ -904,7 +910,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._loaded_version: int | None = None
         self._pseq_raw: dict[int, bytes] = {}             # MMD2/MMD3: the play sequences, as stored
         self._pcmd_raw: dict[int, tuple[list, bytes]] = {}  # and their command tables (with their end mark)
-        self._pseq_ptrs: list[int] = []
+        self._pseq_ptrs: Sequence[int] = []
         self._loaded_play: tuple = ()     # MMD2/MMD3: the sections, play sequence count and track volumes loaded
         self._n_slots = 0                 # the song's instrument count, as stored
         self._ext_size = _NEW_EXT_SIZE
@@ -2474,6 +2480,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         song = self._song_raw
         table, sections_at, vols_at, n_tracks, n_seqs, pans_at = struct.unpack_from('>IIIHHI', song, 508)
         sequences = []
+        self._claim(_LOAD_ENTRY_COST * n_seqs, 0)
         self._pseq_ptrs = self._read_pointers(('pseqarr',), table, n_seqs)
         for k, at in enumerate(self._pseq_ptrs):
             seq = MEDSequence()
@@ -2608,6 +2615,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._block_ptrs = self._read_pointers(('blockarr',), array_at, n_blocks)
         if self._mmdc:
             _mmdc.check_size(data, self._block_ptrs)
+        self._claim(_LOAD_ENTRY_COST * n_blocks, 0)
         self._unplayable = []
         stored: dict[int, Pattern] = {}
         high_notes = 0
@@ -2711,12 +2719,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._claim(end - at, 0)
         return body
 
-    def _read_pointers(self, key: tuple, at: int, count: int) -> list[int]:
-        """``count`` pointers of an array at ``at`` (0 for those past the end of the file)."""
+    def _read_pointers(self, key: tuple, at: int, count: int) -> array.array:
+        """``count`` pointers of an array at ``at`` (0 for those past the end of the file), 4 bytes each."""
+        out = array.array(_UINT32)
         if not at or not count:
-            return [0] * count
-        raw = self._padded(self._region(key, at, 4 * count), 4 * count)
-        return list(struct.unpack(f'>{count}I', raw))
+            out.frombytes(bytes(4 * count))
+            return out
+        out.frombytes(self._padded(self._region(key, at, 4 * count), 4 * count))
+        if sys.byteorder == 'little':
+            out.byteswap()
+        return out
 
     def _load_block_info(self, idx: int, info: int, rows: int, tracks: int) -> dict[str, Any]:
         """A block's extra information (MMD1 and later): highlighted rows and name (kept as stored), and
