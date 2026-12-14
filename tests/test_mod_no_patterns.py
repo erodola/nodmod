@@ -72,3 +72,27 @@ def test_pattern_calls_of_other_formats_with_no_patterns(cls_name: str, call: st
     song.remove_all_patterns(sequence_only=False)
     with pytest.raises(IndexError, match=r"Invalid pattern (index )?0 \(the song has no patterns\)"):
         getattr(song, call)(0)
+
+
+_ALL_CLASSES = sorted((getattr(nodmod, n) for n in nodmod.__all__ if n.endswith('Song') and n != 'Song'),
+                      key=lambda c: c.__name__)
+
+
+@pytest.mark.parametrize("cls", _ALL_CLASSES, ids=lambda c: c.__name__)
+def test_copy_pattern_from_a_song_with_no_patterns_says_so(cls) -> None:
+    full, empty = cls(), cls()
+    empty.remove_all_patterns(sequence_only=False)
+    with pytest.raises(IndexError, match=r"Invalid source pattern index 0 \(the source song has no patterns\)"):
+        full.copy_pattern_from(empty, 0)
+
+
+@pytest.mark.parametrize("cls", _ALL_CLASSES, ids=lambda c: c.__name__)
+def test_order_calls_on_an_empty_order_list_say_so(cls) -> None:
+    song = cls()
+    song.pattern_seq = []
+    for call in (lambda: song.remove_pattern(0), lambda: song.duplicate_pattern(0), lambda: song.get_note(0, 0, 0)):
+        with pytest.raises(IndexError, match=r"Invalid sequence index 0 \(the order list is empty\)"):
+            call()
+    full = cls()
+    with pytest.raises(IndexError, match=r"Invalid sequence index 99 \(expected 0-"):
+        full.remove_pattern(99)

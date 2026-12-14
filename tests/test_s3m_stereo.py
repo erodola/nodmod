@@ -267,3 +267,15 @@ def test_stx_refuses_stereo_samples_on_load_and_save(tmp_path: Path) -> None:
     mixed = STXSong()
     smp = mixed.get_sample(mixed.load_sample(str(wav)))   # a stereo WAV is mixed down
     assert not smp.is_stereo and smp.waveform_right is None and len(smp.waveform) == FRAMES
+
+
+def test_diff_without_waveforms_leaves_out_a_right_channel_one_side_lacks() -> None:
+    a = S3MSong()
+    a.load_sample_from_raw(bytes(1000), 1)
+    b = a.copy()
+    smp = b.get_sample(1)
+    smp.is_stereo = True
+    smp.waveform_right = array.array('b', bytes(1000))
+    b._sample_changed(smp)
+    assert {d.field for d in a.diff(b, waveforms=False)} == {'flags', 'is_stereo'}
+    assert 'waveform_right' in {d.field for d in a.diff(b)}

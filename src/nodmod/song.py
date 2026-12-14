@@ -1136,7 +1136,7 @@ class Song(_EffectHelpersMixin, ABC):
             :meth:`get_song_duration` does).
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         setup = self._timing_setup()
         pattern_idx = self.pattern_seq[sequence_idx]
         if (not 0 <= pattern_idx < min(len(self.patterns), len(setup.patterns))
@@ -1196,6 +1196,11 @@ class Song(_EffectHelpersMixin, ABC):
         n = len(self.patterns)
         return f"{lead} 0-{n - 1}" if n else "the song has no patterns"
 
+    def _orders_text(self) -> str:
+        """The order list in a message: "expected 0-<last>", or "the order list is empty"."""
+        n = len(self.pattern_seq)
+        return f"expected 0-{n - 1}" if n else "the order list is empty"
+
     def _check_new_pattern(self, new_orders: int = 1) -> None:
         """Raise ValueError unless one more pattern, and ``new_orders`` more orders, fit the format."""
         # The new pattern is number len(self.patterns), whatever the file stores: it must be one orders can name.
@@ -1253,7 +1258,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
 
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
         self.pattern_seq = self.pattern_seq[:sequence_idx + 1]
         self._sequence_changed()
@@ -1271,7 +1276,7 @@ class Song(_EffectHelpersMixin, ABC):
         :param sequence_idx: The 0-based sequence index to remove.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
         self.pattern_seq = self.pattern_seq[:sequence_idx] + self.pattern_seq[sequence_idx + 1:]
         self._sequence_changed()
@@ -1297,7 +1302,7 @@ class Song(_EffectHelpersMixin, ABC):
         :param sequence_idx: The 0-based sequence index to keep.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
         self.pattern_seq = [self.pattern_seq[sequence_idx]]
         self._sequence_changed()
@@ -1312,7 +1317,7 @@ class Song(_EffectHelpersMixin, ABC):
         :return: The new 0-based pattern pool index.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pat = self._get_sequence_pattern(sequence_idx)
         self._check_new_pattern()
         self.patterns.append(copy.deepcopy(pat))
@@ -1331,7 +1336,7 @@ class Song(_EffectHelpersMixin, ABC):
         :return: The new 0-based pattern pool index.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pat = self._get_sequence_pattern(sequence_idx)
         self._check_new_pattern()
         self.patterns.append(copy.deepcopy(pat))
@@ -1359,7 +1364,8 @@ class Song(_EffectHelpersMixin, ABC):
         """
         self._check_same_format(src_song, 'copy_pattern_from')
         if src_pattern_idx < 0 or src_pattern_idx >= len(src_song.patterns):
-            raise IndexError(f"Invalid source pattern index {src_pattern_idx} (expected 0-{len(src_song.patterns)-1}).")
+            raise IndexError(f"Invalid source pattern index {src_pattern_idx} "
+                             f"({src_song._patterns_text('expected').replace('the song', 'the source song')}).")
         self._check_new_pattern()
         pat = copy.deepcopy(src_song.patterns[src_pattern_idx])
         self._check_copied_pattern(pat, src_pattern_idx)
@@ -2176,7 +2182,7 @@ class Song(_EffectHelpersMixin, ABC):
         :return: The concrete pattern object referenced by that sequence entry.
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+            raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pattern_idx = self.pattern_seq[sequence_idx]
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Order {sequence_idx} names pattern {pattern_idx}, which the song does not have "
