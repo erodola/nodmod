@@ -4,7 +4,7 @@ from __future__ import annotations
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
-from .song import Song, _InvalidNote, _encode_name, _user_stacklevel
+from .song import Song, _InvalidNote, _Padding, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Sample, Pattern, Note
 import array
 import contextlib
@@ -987,6 +987,7 @@ class MODSong(_ProTrackerSong):
 
             # all the waveforms are stored right after the pattern data
             waveform_idx = 1084 + n_unique_patterns * pattern_bytes
+            padding = _Padding(len(data))
 
             for i in range(MODSong.SAMPLES):
 
@@ -1020,9 +1021,13 @@ class MODSong(_ProTrackerSong):
                 else:
                     raw = bytes(data[waveform_idx:waveform_idx + sample_lengths[i]])
                     if len(raw) < sample_lengths[i]:
-                        self.load_warnings.append(
-                            f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
-                        raw = raw.ljust(sample_lengths[i], b'\x00')
+                        # The zeros for the missing part count against the load's budget (see _Padding).
+                        if _frames_to_load(sample_lengths[i], len(raw), 1, padding) < sample_lengths[i]:
+                            self.load_warnings.append(_cut_sample_text(f"Sample {i + 1}", sample_lengths[i], len(raw)))
+                        else:
+                            self.load_warnings.append(
+                                f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
+                            raw = raw.ljust(sample_lengths[i], b'\x00')
                     smp.waveform = array.array('b', raw)  # raw signed 8-bit values
                     waveform_idx += sample_lengths[i]
 
@@ -1100,6 +1105,7 @@ class MODSong(_ProTrackerSong):
         self._order_tail = bytes(data[472 + song_length:600])
         self.samples = [Sample() for _ in range(MODSong.SAMPLES)]
         offset = _stk.HEADER_SIZE + n_patterns * _stk.PATTERN_SIZE
+        padding = _Padding(len(data))
         for i in range(15):
             name, length, finetune, volume, loop_start, loop_words = _stk.sample_header(data, i)
             smp = Sample()
@@ -1110,8 +1116,13 @@ class MODSong(_ProTrackerSong):
             smp.repeat_len = 2 * loop_words
             raw = bytes(data[offset:offset + 2 * length])
             if len(raw) < 2 * length:
-                self.load_warnings.append(f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
-                raw = raw.ljust(2 * length, b'\x00')
+                # The zeros for the missing part count against the load's budget (see _Padding).
+                if _frames_to_load(2 * length, len(raw), 1, padding) < 2 * length:
+                    self.load_warnings.append(_cut_sample_text(f"Sample {i + 1}", 2 * length, len(raw)))
+                else:
+                    self.load_warnings.append(
+                        f"Sample {i + 1} is cut short by the end of the file; the missing part is silent.")
+                    raw = raw.ljust(2 * length, b'\x00')
             smp.waveform = array.array('b', raw)
             offset += 2 * length
             self.samples[i] = smp

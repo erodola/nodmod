@@ -1944,6 +1944,9 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
                 smp = inst.sample
                 smp.is_16bit = entry.width in (2, 4)
                 if entry.width:
+                    # Instruments naming one stored sample share its bytes; each decodes a waveform of its own,
+                    # which counts against the load's budget (see _Padding).
+                    padding.claim_stored(ref, entry.frames * (1 if entry.width == 1 else 2))
                     smp._pending = (_decode_bank_pcm, (entry.data, entry.width, entry.frames), entry.frames)
                 else:
                     smp.waveform = array.array('b')

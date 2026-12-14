@@ -2166,7 +2166,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             smp.volume = volume
             smp.is_16bit = bool(flags & 0x84)
             stored = self._read_sample_data(r, length, smp.is_16bit, flags & 3, f"Sample {idx + 1}")
-            self._attach(smp, stored, smp.is_16bit)
+            self._attach(smp, stored, smp.is_16bit, r.padding)
             looped = min(loop_start, length) < min(loop_end, length)
             if looped:
                 smp.loop_type = Sample.LOOP_FORWARD
@@ -2254,7 +2254,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 length, flags = smp.__dict__.pop('_ams_length'), smp.__dict__.pop('_ams_flags')
                 stored = self._read_sample_data(r, length, bool(flags & 4), flags & 3,
                                                 f"Instrument {idx + 1} sample {local + 1}")
-                self._attach(smp, stored, bool(flags & 4))
+                self._attach(smp, stored, bool(flags & 4), r.padding)
                 self._finish_sample(smp, length, flags)
         for idx, inst in enumerate(self.instruments):
             if not shadows[idx]:
@@ -2266,7 +2266,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
                 ref = None
                 if source is not None and not shadows[shadows[idx] - 1] and local < len(source.samples):
                     ref = source.samples[local].__dict__.get('_ams_ref', (None, None))[1]
-                self._attach(smp, ref, bool(ref.wide) if ref is not None else bool(flags & 4))
+                self._attach(smp, ref, bool(ref.wide) if ref is not None else bool(flags & 4), r.padding)
                 self._finish_sample(smp, length, flags)
         self._stored['trailer'] = data[r.pos:]
 
@@ -2335,10 +2335,14 @@ class AMSSong(InstrumentMemoryMixin, Song):
             smp.repeat_point, smp.repeat_len = start, end - start
         smp._ams_header = (self._token, raw, smp._header_fields(), length, flags & 3)
 
-    def _attach(self, smp: AMSSample, stored: _Stored | None, wide: bool) -> None:
-        """Give a sample its stored data (decoded when first read)."""
+    def _attach(self, smp: AMSSample, stored: _Stored | None, wide: bool, padding: _Padding | None = None) -> None:
+        """Give a sample its stored data (decoded when first read). With ``padding``, stored data that other
+        samples hold too (a shadow instrument's) counts against the load's budget (see ``_Padding``): each
+        decodes a waveform of its own."""
         smp._ams_ref = (self._token, stored)
         smp.is_16bit = wide
+        if stored is not None and stored.frames and padding is not None:
+            padding.claim_stored(id(stored), stored.frames * (2 if stored.wide else 1))
         if stored is not None and stored.frames:
             smp._pending = (_decode_stored, (stored,), stored.frames)
         else:

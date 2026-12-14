@@ -2298,11 +2298,11 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self._read_info_channels(info)
         for kind in _ENV_KINDS:
             self._read_envelopes(kind, first.get(_ENV_TAGS[kind]))
-        self._read_bank(first.get(b'IS'), first.get(b'SA'))
+        padding = self._read_bank(first.get(b'IS'), first.get(b'SA'))
         if self._v0:
-            self._instruments_from_bank()
+            self._instruments_from_bank(padding)
         else:
-            self._read_instruments(first.get(b'II'))
+            self._read_instruments(first.get(b'II'), padding)
         self._loaded_pattern_names = self._padded_pattern_names()
         while self.pattern_names and not self.pattern_names[-1]:
             self.pattern_names.pop()
@@ -2419,8 +2419,9 @@ class MDLSong(InstrumentMemoryMixin, Song):
         setattr(self, f"{kind}_envelopes", table)
         self._raw[f'{kind} records'] = {number: (records[number], env._fields()) for number, env in table.items()}
 
-    def _read_bank(self, info: bytes | None, data: bytes | None) -> None:
-        """The IS records and their data, in file order (the data follows in the same order)."""
+    def _read_bank(self, info: bytes | None, data: bytes | None) -> _Padding:
+        """The IS records and their data, in file order (the data follows in the same order). Returns the
+        load's budget (see ``_Padding``), for the samples the instruments make of them."""
         self._bank = []
         width = 57 if self._v0 else 59
         pos = 1
@@ -2476,7 +2477,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                             self.load_warnings.append(f"{what}'s packed data claims {size} bytes (less than 4); "
                                                       "it is silent, and the next sample's data starts at its "
                                                       "size field.")
-                            frames = _frames_to_load(frames, 0, 1, padding)
+                            frames = _frames_to_load(frames, 0, 2 if wide else 1, padding)
                     elif frames:
                         self.load_warnings.append(f"{what} has no packed data; it is silent.")
                 elif frames:
@@ -2505,9 +2506,12 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self._raw['IS tail'] = info[pos:] if info is not None else b''
         self._raw['SA tail'] = sa[cursor:]
         self._raw['IS complete'] = all(len(entry.header) == width for entry in self._bank)
+        return padding
 
-    def _sample_from_bank(self, ref: int | None, number: int) -> MDLSample:
-        """A sample holding stored sample ``ref``'s bank part (None: none)."""
+    def _sample_from_bank(self, ref: int | None, number: int, padding: _Padding | None = None) -> MDLSample:
+        """A sample holding stored sample ``ref``'s bank part (None: none). With ``padding``, a stored sample
+        that other samples hold too counts against the load's budget (see ``_Padding``): each decodes a
+        waveform of its own."""
         smp = MDLSample()
         smp._mdl_ref = (self._bank_token, ref, number)
         if ref is None:
@@ -2515,6 +2519,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
         entry = self._bank[ref]
         (smp.name, smp.filename, smp.rate, smp.is_16bit, smp.loop_type, smp.repeat_point,
          smp.repeat_len) = entry.fields
+        if entry.frames and padding is not None:
+            padding.claim_stored(ref, entry.frames * (2 if entry.wide else 1))
         if entry.frames:
             smp._pending = (_decode_bank_data, (entry.data, entry.frames, entry.wide, entry.packed), entry.frames)
         else:
@@ -2525,18 +2531,18 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """Each stored sample number's entry (the last one with that number)."""
         return {entry.number: idx for idx, entry in enumerate(self._bank)}
 
-    def _instruments_from_bank(self) -> None:
+    def _instruments_from_bank(self, padding: _Padding | None = None) -> None:
         """Version 0: each stored sample ``n`` is instrument ``n``, one sample covering every note."""
         numbers = self._bank_numbers()
         self.instruments = [MDLInstrument() for _ in range(max(numbers, default=0))]
         for number, ref in numbers.items():
-            smp = self._sample_from_bank(ref, number)
+            smp = self._sample_from_bank(ref, number, padding)
             smp.volume = self._bank[ref].volume
             self.instruments[number - 1].samples.append(smp)
         self._bank_unused = frozenset(set(range(len(self._bank))) - set(numbers.values()))
         self._raw['II records'] = {}
 
-    def _read_instruments(self, raw: bytes | None) -> None:
+    def _read_instruments(self, raw: bytes | None, padding: _Padding | None = None) -> None:
         numbers = self._bank_numbers()
         top = max(numbers, default=0)
         self.instruments = []
@@ -2559,7 +2565,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                 for k in range(n_samples):
                     rng = record[34 + _RANGE_SIZE * k:34 + _RANGE_SIZE * (k + 1)]
                     ref = numbers.get(rng[0]) if 1 <= rng[0] <= top else None
-                    smp = self._sample_from_bank(ref, rng[0])
+                    smp = self._sample_from_bank(ref, rng[0], padding)
                     self._apply_range(smp, rng)
                     inst.samples.append(smp)
                 while len(self.instruments) < number:

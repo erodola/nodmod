@@ -152,6 +152,28 @@ def _decode_pcm(raw: bytes, wide: bool) -> array.array:
     return pcm
 
 
+def _loaded_length(offset: int, length: int, width: int, size: int, padding: _Padding) -> tuple[int, int]:
+    """``(the bytes of a sample's length that load, the frames kept)``, its data at ``offset`` in a file of
+    ``size`` bytes: fewer frames than the length holds when a damaged length is cut to what the file holds (see
+    ``_frames_to_load``)."""
+    kept = _frames_to_load(length // width, size - offset, width, padding)
+    if kept * width < length - length % width:
+        return min(kept * width, max(0, size - offset)), kept
+    return length, length // width
+
+
+def _silent_tail(stored: bytes, length: int, width: int) -> bytes:
+    """Sample data the end of the file cuts short, made ``length`` bytes long so that its missing part is
+    silent: a frame cut in two keeps its stored byte (its missing one adds nothing), and the next byte brings
+    the running sum back to 0 (zeros added to the data itself would hold its last value instead)."""
+    if len(stored) >= length:
+        return stored
+    head = stored + bytes(-len(stored) % width)
+    if len(head) >= length:
+        return head[:length]
+    return head + bytes([-sum(head) & 0xFF]) + bytes(length - len(head) - 1)
+
+
 def _decode_sample(raw: bytes, wide: bool) -> list[array.array]:
     """Decode a loaded sample's data (when it is first read: see ``Sample.waveform``)."""
     return [_decode_pcm(raw, wide)]
@@ -511,6 +533,7 @@ class PTMSong(_ScreamTrackerSong):
         self.samples = [_new_sample() for _ in range(self.MAX_SAMPLES)]
         self._n_sample_headers = n_samples
         padding = _Padding(len(data))
+        bodies: dict[tuple[int, int], bytes] = {}
         for idx in range(n_samples):
             at = _HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE
             header = bytes(data[at:at + _SAMPLE_HEADER_SIZE])
@@ -526,16 +549,20 @@ class PTMSong(_ScreamTrackerSong):
                 smp.instrument_type = 1
                 smp.is_16bit = bool(flags & _SMP_16BIT)
                 width = 2 if smp.is_16bit else 1
-                kept = _frames_to_load(length // width, len(data) - offset, width, padding) * width
-                cut = kept < length - length % width          # a damaged length: only what the file holds
+                loaded, kept = _loaded_length(offset, length, width, len(data), padding)
+                cut = kept < length // width             # a damaged length: only what the file holds
                 if cut:
-                    self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept // width))
-                    length = min(kept, max(0, len(data) - offset))
-                body = bytes(data[offset:offset + length])
-                if len(body) < length:
+                    self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept))
+                    length = loaded
+                if offset + length > len(data):
                     self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; "
                                               "the missing part is silent.")
-                    body += bytes(length - len(body))
+                # Headers naming the same data share its bytes (each sample decodes its own waveform), within
+                # the load's budget for data read again (see _Padding).
+                body = bodies.get((offset, length))
+                if body is None:
+                    body = bodies[offset, length] = _silent_tail(bytes(data[offset:offset + length]), length, width)
+                padding.claim(offset, offset + length, len(body))
                 # Decoded when first read (see Sample.waveform): scans and saves do not read it.
                 smp._pending = (_decode_sample, (body, smp.is_16bit), len(body) // width)
                 smp._ptm_body = body

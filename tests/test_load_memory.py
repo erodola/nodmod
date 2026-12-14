@@ -1,9 +1,13 @@
-"""Load memory stays within a bound relative to the file's size (#282, #283).
+"""Load memory stays within a bound relative to the file's size (#282, #283, #292, #298, #301, #302).
 
 - MED pointers that repeat (blocks, an MMDC file's packed blocks, instruments) claim their bytes again, up to
-  4 times the file's size and 64 KiB; a synthetic instrument whose waveforms repeat is kept as stored.
+  4 times the file's size and 64 KiB; a synthetic instrument whose waveforms repeat is kept as stored. Each
+  block and play sequence listed claims 256 bytes.
 - Samples cut short by the end of the file are padded with at most the file's size plus 1 MiB of zeros in
-  all; past that they keep only the frames the file holds.
+  all (silence after decoding); past that they keep only the frames the file holds.
+- Samples reading stored data again (data pointers that repeat or overlap, instruments naming one stored
+  sample) decode at most 4 times the file's size plus 1 MiB in all; past that the load (and the probe)
+  refuses the file.
 """
 from __future__ import annotations
 
@@ -385,6 +389,270 @@ def test_med_stereo_sample_cut_short_past_the_padding_budget_keeps_its_left_chan
     assert _channels(song.samples[5]) == (0x8000, 0x8000, 0, 0)
     assert song.load_warnings[-1] == ("Instrument 6 claims 131072 frames, but the file ends after 32768; only "
                                       "those are loaded.")
+
+
+# Samples reading the same stored data again (#292) -------------------------------------------------------------
+
+def _imps(data) -> list[int]:
+    return [at for at in range(len(data)) if data[at:at + 4] == b'IMPS']
+
+
+def _it_shared(cls, n: int, frames: int, compressed: bool) -> bytes:
+    """``n`` IT (or MPTM) sample headers pointing at the first one's ``frames`` bytes (compressed: claiming
+    8 frames for each byte from there to the end of the file)."""
+    song = cls()
+    song.load_sample_from_raw(_pcm(frames), 1)
+    for _ in range(n - 1):
+        song.load_sample_from_raw(bytes([0x22]) * 2, 1)
+    data = bytearray(song.to_bytes())
+    heads = _imps(data)
+    ptr = struct.unpack_from('<I', data, heads[0] + 0x48)[0]
+    for at in heads:
+        struct.pack_into('<II', data, at + 0x30, 8 * (len(data) - ptr) if compressed else frames, 0)
+        struct.pack_into('<I', data, at + 0x48, ptr)
+        data[at + 0x12] |= 0x08 if compressed else 0
+    return bytes(data)
+
+
+def _scrs_shared(cls, n: int, frames: int, stereo: bool = False) -> bytes:
+    """``n`` S3M (or STX) sample headers pointing at the first one's ``frames`` bytes (stereo: as many frames
+    of each channel, the left one, then the right one)."""
+    song = cls()
+    song.load_sample_from_raw(_pcm(frames * (2 if stereo else 1)), 1, sample_idx=1)
+    for i in range(2, n + 1):
+        song.load_sample_from_raw(bytes([0x22]) * 2, 1, sample_idx=i)
+    data = bytearray(song.to_bytes())
+    heads = [at - 76 for at in range(len(data)) if data[at:at + 4] == b'SCRS']
+    struct.pack_into('<I', data, heads[0] + 16, frames)
+    pointer = data[heads[0] + 13:heads[0] + 20]                    # (paragraph and length)
+    for at in heads:
+        data[at + 13:at + 20] = pointer
+        data[at + 31] |= 0x02 if stereo else 0
+    return bytes(data)
+
+
+def _ptm_shared(frames: int) -> bytes:
+    song = nodmod.PTMSong()
+    song.load_sample_from_raw(_pcm(frames), 1, sample_idx=1)
+    for i in range(2, 256):
+        song.load_sample_from_raw(bytes([0x22]) * 2, 1, sample_idx=i)
+    data = bytearray(song.to_bytes())
+    pointer = data[608 + 18:608 + 26]                              # (offset and length)
+    for i in range(255):
+        data[608 + 80 * i + 18:608 + 80 * i + 26] = pointer
+    return bytes(data)
+
+
+def _stm_shared(frames: int) -> bytes:
+    song = nodmod.STMSong()
+    song.load_sample_from_raw(_pcm(frames), 1, sample_idx=1)
+    for i in range(2, 32):
+        song.load_sample_from_raw(bytes([0x22]) * 2, 1, sample_idx=i)
+    data = bytearray(song.to_bytes())
+    pointer = data[48 + 14:48 + 18]                                # (paragraph and length)
+    for i in range(31):
+        data[48 + 32 * i + 14:48 + 32 * i + 18] = pointer
+    return bytes(data)
+
+
+def _dbm_shared(frames: int) -> bytes:
+    song = nodmod.DBMSong()
+    song.load_sample_from_raw(_pcm(frames), 1)
+    for _ in range(254):
+        song.load_sample_from_raw(bytes([0x22]) * 2, 1)
+    data = bytearray(song.to_bytes())
+    at = data.find(b'INST') + 8
+    for i in range(255):
+        struct.pack_into('>H', data, at + 50 * i + 30, 1)          # every instrument plays sample 1
+    return bytes(data)
+
+
+def _mdl_chunks(data):
+    pos = 5
+    while pos + 6 <= len(data):
+        size = struct.unpack_from('<I', data, pos + 2)[0]
+        yield bytes(data[pos:pos + 2]), pos, size
+        pos += 6 + size
+
+
+def _mdl_shared(frames: int) -> bytes:
+    song = nodmod.MDLSong()
+    for i in range(255):
+        song.new_instrument(f'i{i}')
+        song.load_sample_from_raw(i + 1, _pcm(frames) if i == 0 else bytes([0x22]) * 2, 1)
+    data = bytearray(song.to_bytes())
+    first = next(data[pos + 7] for tag, pos, _ in _mdl_chunks(data) if tag == b'IS')
+    for tag, pos, _ in _mdl_chunks(data):
+        if tag == b'II':                                           # every range plays the first stored sample
+            at = pos + 7
+            for _ in range(data[pos + 6]):
+                for k in range(data[at + 1]):
+                    data[at + 34 + 14 * k] = first
+                at += 34 + 14 * data[at + 1]
+    return bytes(data)
+
+
+def _ams_shared(frames: int) -> bytes:
+    from .test_ams import _instrument, _sample_v2, _v2
+    source = _instrument([_sample_v2(frames, name=b'big')], name=b'src')
+    shadows = [_instrument([_sample_v2(frames, name=b'echo')], name=b'sh', shadow=1) for _ in range(254)]
+    return _v2([(16, {})], [0], [source] + shadows, _pcm(frames))
+
+
+_SHARED = {
+    'it': lambda: _it_shared(nodmod.ITSong, 99, 40000, False),
+    'it compressed': lambda: _it_shared(nodmod.ITSong, 99, 40000, True),
+    'mptm': lambda: _it_shared(nodmod.MPTMSong, 99, 40000, False),
+    'mptm compressed': lambda: _it_shared(nodmod.MPTMSong, 99, 40000, True),
+    's3m': lambda: _scrs_shared(nodmod.S3MSong, 99, 40000),
+    's3m stereo': lambda: _scrs_shared(nodmod.S3MSong, 60, 20000, stereo=True),
+    'stx': lambda: _scrs_shared(nodmod.STXSong, 31, 60000),
+    'stm': lambda: _stm_shared(60000),
+    'ptm': lambda: _ptm_shared(40000),
+    'dbm': lambda: _dbm_shared(40000),
+    'mdl': lambda: _mdl_shared(40000),
+    'ams': lambda: _ams_shared(40000),
+}
+
+
+@pytest.mark.parametrize('case', list(_SHARED))
+def test_samples_reading_one_stored_sample_again_are_refused_past_4_times_the_file(case: str) -> None:
+    data = _SHARED[case]()
+    song, peak = _peak(lambda: load_song(io.BytesIO(data)))
+    # Before: each header decoded the data again, up to 400 times the file's size.
+    assert isinstance(song, NotImplementedError) and 'read the same stored data again' in str(song)
+    assert peak < 4 * len(data) + (1 << 20)
+    probed = nodmod.probe_bytes(data)
+    assert not probed.supported and 'read the same stored data again' in probed.errors[0]
+
+
+@pytest.mark.parametrize('cls', [nodmod.ITSong, nodmod.MPTMSong])
+@pytest.mark.parametrize('compressed', [False, True])
+def test_it_samples_sharing_their_data_within_the_budget_load(cls, compressed: bool) -> None:
+    data = _it_shared(cls, 3, 40000, compressed)
+    song, peak = _peak(lambda: load_song(io.BytesIO(data)))
+    assert nodmod.probe_bytes(data).supported
+    waves = [bytes(smp.waveform) for smp in song.samples]
+    assert waves[0] == waves[1] == waves[2] and (compressed or waves[0] == _pcm(40000))
+    assert peak < len(data) + (1 << 20)                  # (uncompressed: the first decoded, the others pending)
+
+
+def _tiny_blocks(cls, n: int) -> bytes:
+    """``n`` compressed samples, each a block of 1 byte claiming 0x8000 frames."""
+    song = cls()
+    for _ in range(n):
+        song.load_sample_from_raw(bytes([1, 0, 0]), 1)
+    data = bytearray(song.to_bytes())
+    for at in _imps(data):
+        struct.pack_into('<I', data, at + 0x30, 0x8000)
+        data[at + 0x12] |= 0x08
+    return bytes(data)
+
+
+def test_it_compressed_samples_of_tiny_blocks_are_padded_within_the_budget() -> None:
+    data = _tiny_blocks(nodmod.MPTMSong, 3999)
+    song = load_song(io.BytesIO(data))
+    frames = sum(len(smp.waveform) for smp in song.samples)
+    # Before: 110 million frames (8 a byte of the rest of the file each); now the silent ones count as padding,
+    # each block holding at most 8.
+    assert frames <= len(data) + _PADDING_SLACK + 8 * 3999
+    assert len(song.load_warnings) == 3999               # one a sample
+
+
+# Padding (#302) ------------------------------------------------------------------------------------------------
+
+def _mod_padded() -> bytes:
+    song = nodmod.MODSong()
+    for smp in song.samples:
+        smp.waveform = array.array('b', _pcm(0x1FFFE))
+        smp.volume = 64
+    return song.to_bytes()[:1084 + 1024]
+
+
+def _sfx_padded() -> bytes:
+    song = nodmod.SFXSong()
+    song.samples[0].waveform = array.array('b', _pcm(64))
+    song.samples[0].volume = 64
+    data = bytearray(song.to_bytes())
+    at = (0x7C if len(song.samples) == 31 else 0x3C) + 20
+    for i in range(len(song.samples)):
+        struct.pack_into('>I', data, 4 * i, 0x20000)                # every sample claims 128 KiB
+        struct.pack_into('>H', data, at + 30 * i + 22, 0xFFFF)
+        data[at + 30 * i + 25] = 64
+    return bytes(data[:data.find(_pcm(64))])
+
+
+def _stm_padded() -> bytes:
+    song = nodmod.STMSong()
+    song.load_sample_from_raw(_pcm(64), 1, sample_idx=1)
+    data = bytearray(song.to_bytes())
+    at = data.find(_pcm(64))
+    for i in range(31):                                               # every sample claims 64 KiB from there
+        struct.pack_into('<4H', data, 48 + 32 * i + 14, at >> 4, 0xFFFF, 0, 0xFFFF)
+        data[48 + 32 * i + 22] = 64
+    return bytes(data[:at + 16])
+
+
+@pytest.mark.parametrize('build', [_mod_padded, _sfx_padded, _stm_padded])
+def test_mod_sfx_stm_samples_cut_short_are_padded_within_the_budget(build) -> None:
+    data = build()
+    song, peak = _peak(lambda: load_song(io.BytesIO(data)))
+    frames = sum(len(smp.waveform) for smp in song.samples)
+    assert frames <= len(data) + _PADDING_SLACK                   # (before: 2 to 4 MiB)
+    assert peak < len(data) + 2 * _PADDING_SLACK
+    assert len(song.samples[-1].waveform) <= 16                   # past the budget: the frames the file holds
+
+
+def test_mdl_16_bit_packed_samples_with_no_data_count_2_bytes_a_frame() -> None:
+    song = nodmod.MDLSong()
+    for i in range(20):
+        song.new_instrument(f'i{i}')
+        song.load_sample_from_raw(i + 1, struct.pack('<h', 1000) * 4, 2)
+    data = bytearray(song.to_bytes())
+    for tag, pos, size in _mdl_chunks(data):
+        if tag == b'IS':
+            at = pos + 7
+            for _ in range(data[pos + 6]):
+                struct.pack_into('<I', data, at + 45, 0x80000)        # 0x40000 16-bit frames
+                data[at + 58] |= 0x08 | 0x01                         # packed, 16-bit
+                at += 59
+        if tag == b'SA':                                             # packed sizes under 4: no data
+            payload = struct.pack('<I', 2) + bytes(0x10000)
+            data[pos + 2:pos + 6 + size] = struct.pack('<I', len(payload)) + payload
+            break
+    song = load_song(io.BytesIO(bytes(data)))
+    frames = sum(len(smp.waveform) for smp in _sample_objects(song))
+    assert 0 < 2 * frames <= len(data) + _PADDING_SLACK          # (before: 1 byte a frame, twice the frames)
+
+
+def test_it_unsigned_and_delta_samples_cut_short_are_padded_with_silence() -> None:
+    from .test_it_load import build_it, sample_header
+    for cvt, stored in ((0x00, bytes([0x91]) * 100), (0x05, bytes([0x11]) + bytes(99))):
+        data = build_it(samples=[(sample_header(cvt=cvt, length=1000), stored)])
+        smp = load_song(io.BytesIO(data[:data.find(stored) + 100])).samples[0]
+        # Before: an unsigned sample went on at -128, a delta one at its last value.
+        assert list(smp.waveform) == [0x11] * 100 + [0] * 900, cvt
+
+
+def test_it_stereo_sample_cut_in_its_left_channel_warns_once() -> None:
+    data = _it_stereo(nodmod.ITSong, 0x1000).to_bytes()
+    song = load_song(io.BytesIO(data[:data.find(_pcm(64)) + 0x800]))
+    assert _channels(song.samples[0]) == (0x1000, 0x800, 0, 0)
+    assert song.load_warnings == ["Sample 1 data is truncated; the missing part is silent."]   # (before, twice)
+
+
+def test_ptm_sample_cut_short_is_padded_with_silence() -> None:
+    song = nodmod.PTMSong()
+    song.load_sample_from_raw(_pcm(1000), 1, sample_idx=1)
+    data = song.to_bytes()
+    smp = load_song(io.BytesIO(data[:data.find(bytes([0x11]) + bytes(63)) + 100])).samples[0]
+    assert list(smp.waveform) == [0x11] * 100 + [0] * 900             # (before: 0x11 to the end)
+
+
+def test_med_delta_sample_cut_short_is_padded_with_silence() -> None:
+    data = _mmd0([struct.pack('>Ih', 1000, 0x40) + bytes([0x11]) + bytes(999)], [0])
+    smp = _load_med(data[:len(data) - 900]).samples[0]
+    assert list(smp.waveform) == [0x11] * 100 + [0] * 900             # (before: 0x11 to the end)
 
 
 # MED pointer tables (#298) and MMDC packed sizes (#301) ----------------------------------------------------------

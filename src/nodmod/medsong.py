@@ -2835,8 +2835,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             frames = _planar_frames_to_load(stored, len(data) - at - _INSTR_HEADER_SIZE, width, channels, padding)
             if (at, frames) not in shared:
                 size = frames * width          # (of each channel, read where the file stores it)
-                shared[at, frames] = b''.join(raw[_INSTR_HEADER_SIZE + ch * length:
-                                                  _INSTR_HEADER_SIZE + ch * length + size].ljust(size, b'\x00')
+                shared[at, frames] = b''.join(_silent_tail(raw[_INSTR_HEADER_SIZE + ch * length:
+                                                               _INSTR_HEADER_SIZE + ch * length + size],
+                                                           size, width, bool(kind & TYPE_DELTA))
                                               for ch in range(channels))
             body = shared[at, frames]
             if frames < stored:
@@ -3939,6 +3940,21 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             out[786] = 64                         # the master volume
         out[787] = slots
         return bytes(out)
+
+
+def _silent_tail(stored: bytes, size: int, width: int, delta: bool) -> bytes:
+    """A channel's data the end of the file cuts short, made ``size`` bytes long so that its missing part is
+    silent: zeros, or for delta-coded data (each value added to the one before) a frame cut in two completed
+    with zeros, then the value bringing the sum back to 0, then zeros (zeros alone would hold the last value)."""
+    if len(stored) >= size:
+        return stored
+    if not delta:
+        return stored.ljust(size, b'\x00')
+    head = stored + bytes(-len(stored) % width)
+    if len(head) >= size:
+        return head[:size]
+    total = sum(head) if width == 1 else sum(struct.unpack(f'>{len(head) // 2}H', head))
+    return head + (-total & (1 << 8 * width) - 1).to_bytes(width, 'big') + bytes(size - len(head) - width)
 
 
 def _decode_pcm(body: bytes, flags: int = 0) -> tuple[array.array, ...]:

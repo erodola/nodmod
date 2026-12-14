@@ -14,7 +14,8 @@ from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import ORDER_END_MARKER, Song, _PlaceholderPatterns, _decode_padded, _encode_name, _rebuild_order_list
+from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _decode_padded, _encode_name,
+                   _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, is_blank, row_cells
@@ -609,6 +610,7 @@ class _S3MSampleHeaders:
     def _load_pcm_instruments(self, data: bytes, fname: str) -> None:
         """Load PCM instrument headers and sample bodies from an S3M file image."""
         self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]
+        padding = _Padding(len(data))
 
         for inst_idx, inst_offset in enumerate(self.instrument_offsets, start=1):
             if inst_offset + 80 > len(data):
@@ -671,6 +673,9 @@ class _S3MSampleHeaders:
             if sample.is_stereo and len(sample.waveform):
                 sample.waveform_right = self._decode_sample_waveform(
                     data, sample.sample_offset + byte_length, byte_length, sample.is_16bit)
+            if sample.sample_offset and byte_length:   # data other samples read too counts (see _Padding)
+                stored = byte_length * (2 if sample.is_stereo else 1)    # (stereo: both channels, one after the other)
+                padding.claim(sample.sample_offset, sample.sample_offset + stored, stored)
 
             sample.repeat_point = loop_start
             if sample.flags & 0x01 and loop_end > loop_start:

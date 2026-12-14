@@ -6,6 +6,7 @@ Format-specific implementations are in modsong.py, xmsong.py, etc.
 """
 
 import array
+import bisect
 import copy
 import dataclasses
 import functools
@@ -99,26 +100,91 @@ _MAX_TRUNCATED_SAMPLE_FRAMES = 0x40000
 
 # The zeros one load may add for samples the end of the file cuts short, past the file's own size (see _Padding).
 _PADDING_SLACK = 1 << 20
+# The sample data one load may read again (see _Padding.repeat): this many times the file's size, plus the slack.
+_REPEAT_FACTOR = 4
+_REPEAT_SLACK = 1 << 20
 
 _HEX_DIGITS = frozenset('0123456789ABCDEF')
 
 
-class _Padding:
-    """The zeros one load may add, in all, for the parts of samples the end of the file cuts off: as many
-    bytes as the file has, plus ``_PADDING_SLACK`` (1 MiB). A loader makes one per file and passes it to
-    ``_frames_to_load`` for each sample, so that a small damaged or crafted file (many sample headers
-    claiming long samples past its end) cannot make loading take much more memory than its size."""
+def _repeats_too_large(size: int) -> str:
+    return (f"Damaged module: its samples read the same stored data again (data pointers that repeat or overlap, "
+            f"or many samples naming one stored sample), more than {_REPEAT_FACTOR} times the file's {size} bytes "
+            f"plus 1 MiB in all.")
 
-    __slots__ = ('left',)
+
+class _Padding:
+    """What one load may add to a module's own bytes for its samples. A loader makes one per file and
+    passes it on for each sample, so that a small damaged or crafted file cannot make loading (and reading
+    the waveforms) take much more memory than its size:
+
+    - the zeros for the parts of samples the end of the file cuts off (:meth:`take`, through
+      ``_frames_to_load``): as many bytes as the file has, plus ``_PADDING_SLACK`` (1 MiB);
+    - the samples that read stored data another sample reads too (:meth:`claim`, :meth:`repeat`): sample
+      headers whose data pointers repeat or overlap, or many samples naming one stored sample. Each such
+      sample decodes a waveform of its own, so its decoded bytes count, up to ``_REPEAT_FACTOR`` (4) times
+      the file's size plus ``_REPEAT_SLACK`` (1 MiB) in all; past that the file is refused.
+    """
+
+    __slots__ = ('left', 'size', 'repeat_left', '_starts', '_ends', '_seen')
 
     def __init__(self, file_size: int) -> None:
         self.left = file_size + _PADDING_SLACK
+        self.size = file_size
+        self.repeat_left = _REPEAT_FACTOR * file_size + _REPEAT_SLACK
+        self._starts: list[int] = []    # the stored data claimed so far: disjoint spans, in order
+        self._ends: list[int] = []
+        self._seen: set[object] = set()   # the stored samples claimed so far (claim_stored)
 
     def take(self, size: int) -> bool:
         """Count ``size`` more bytes of zeros; False (counting nothing) when they do not fit."""
         if size > self.left:
             return False
         self.left -= size
+        return True
+
+    def repeat(self, size: int) -> None:
+        """Count ``size`` more bytes of waveforms decoded from stored data that other samples read too.
+
+        :raises NotImplementedError: Past the budget.
+        """
+        self.repeat_left -= size
+        if self.repeat_left < 0:
+            raise NotImplementedError(_repeats_too_large(self.size))
+
+    def claim(self, start: int, end: int, decoded: int) -> bool:
+        """Count a sample reading the stored bytes ``start:end`` of the file (cut at its end) into ``decoded``
+        bytes of waveform: True if another sample read some of those bytes already (the decoded bytes then
+        count through :meth:`repeat`).
+
+        :raises NotImplementedError: Past the budget.
+        """
+        end = min(end, self.size)
+        if start >= end:
+            return False
+        starts, ends = self._starts, self._ends
+        first = bisect.bisect_left(ends, start)        # the spans touching this one (merged into it below)
+        last = bisect.bisect_right(starts, end)
+        overlaps = any(starts[k] < end and ends[k] > start for k in range(first, last))
+        if overlaps:
+            self.repeat(decoded)
+        if first < last:
+            start, end = min(start, starts[first]), max(end, ends[last - 1])
+        starts[first:last] = [start]
+        ends[first:last] = [end]
+        return overlaps
+
+    def claim_stored(self, key: object, decoded: int) -> bool:
+        """Count a sample decoding the stored sample ``key`` names (formats whose instruments name stored
+        samples by number) into ``decoded`` bytes of waveform: True if another sample decodes it too (the
+        decoded bytes then count through :meth:`repeat`).
+
+        :raises NotImplementedError: Past the budget.
+        """
+        if key not in self._seen:
+            self._seen.add(key)
+            return False
+        self.repeat(decoded)
         return True
 
 

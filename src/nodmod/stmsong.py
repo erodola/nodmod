@@ -27,7 +27,7 @@ from typing import TypeVar, cast
 from .playback import ORDER_END, TimingSetup, cell_columns, row_cells, st2_tempo
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song
+from .song import Song, _Padding, _cut_sample_text, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['STMSong']
@@ -313,6 +313,23 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
 _STMSongT = TypeVar('_STMSongT', bound='STMSong')   # copy() returns the song's own class
 
 
+def _sample_span(header: bytes, size: int, padding: _Padding | None) -> tuple[int, int, int, tuple[int, int] | None]:
+    """``(offset, length, frames kept, loop)`` of a sample header in a file of ``size`` bytes, as
+    :meth:`STMSong.load` reads it (the probe too): the length covers a loop running past it, and the zeros
+    for a part past the end of the file count against ``padding`` (see ``_Padding``); ``loop`` is
+    ``(start, length)``, or None for none."""
+    offset_para, length, loop_start, loop_end = struct.unpack_from('<4H', header, 14)
+    if length < 2:
+        length = 0
+    loop = None
+    if loop_start < length and loop_end > loop_start and loop_end != _NO_LOOP_END:
+        length = max(length, loop_end)   # ST2 lets a loop run past the sample into the next one's data
+        loop = (loop_start, loop_end - loop_start)
+    offset = offset_para << 4
+    kept = _frames_to_load(length, size - offset, 1, padding) if length and _HEADER_SIZE < offset < size else length
+    return offset, length, kept, loop
+
+
 class STMSong(_ScreamTracker2Song):
     """A Scream Tracker 2 module (``.stm``). See the module docstring for how it differs from S3M."""
 
@@ -410,7 +427,8 @@ class STMSong(_ScreamTracker2Song):
             self.patterns.append(placeholder)
         self.pattern_seq = seq
 
-        self.samples = [self._read_sample(data, header, idx) for idx, header in enumerate(headers, start=1)]
+        padding = _Padding(len(data))
+        self.samples = [self._read_sample(data, header, idx, padding) for idx, header in enumerate(headers, start=1)]
         self._update_n_actual_samples()
         self._on_mutation()
         if verbose:
@@ -453,29 +471,33 @@ class STMSong(_ScreamTracker2Song):
                 cell.effect = f"{self._EFFECT_LETTERS[command - 1]}{param:02X}" if command else ''
         return pos
 
-    def _read_sample(self, data: bytes, header: bytes, idx: int) -> S3MSample:
+    def _read_sample(self, data: bytes, header: bytes, idx: int, padding: _Padding | None = None) -> S3MSample:
         smp = S3MSample()
         smp.name = self._decode_text(header[:12])
         smp.filename = ''
         smp._stm_zero, smp._stm_disk = header[12], header[13]
-        offset_para, length, loop_start, loop_end = struct.unpack_from('<4H', header, 14)
         smp.volume = min(header[22], 64)
         smp._stm_reserved = header[23]
         smp.c2spd = struct.unpack_from('<H', header, 24)[0]
         smp._stm_reserved3 = bytes(header[26:32])
-        if length < 2:
-            length = 0
-        looped = loop_start < length and loop_end > loop_start and loop_end != _NO_LOOP_END
-        if looped:
-            length = max(length, loop_end)   # ST2 lets a loop run past the sample into the next one's data
-            smp.repeat_point, smp.repeat_len = loop_start, loop_end - loop_start
-        offset = offset_para << 4
+        offset, length, kept, loop = _sample_span(header, len(data), padding)
+        if loop is not None:
+            smp.repeat_point, smp.repeat_len = loop
         if length and offset > _HEADER_SIZE and offset < len(data):
+            if kept < length:
+                self.load_warnings.append(_cut_sample_text(f"Sample {idx}", length, kept))
+                length = kept
+                if smp.repeat_point + smp.repeat_len > length:
+                    smp.repeat_len = max(0, length - smp.repeat_point)
+                    if smp.repeat_len < 2:
+                        smp.repeat_point = smp.repeat_len = 0
             raw = data[offset:offset + length]
             if len(raw) < length:
                 self.load_warnings.append(f"Sample {idx} is cut short by the end of the file; the missing part is silent.")
                 raw += bytes(length - len(raw))
             smp.waveform = array.array('b', raw)
+            if padding is not None:            # data other samples read too counts (see _Padding)
+                padding.claim(offset, offset + length, length)
         elif length:
             self.load_warnings.append(f"Sample {idx} points past the end of the file; it is empty.")
             smp.repeat_point = smp.repeat_len = 0
