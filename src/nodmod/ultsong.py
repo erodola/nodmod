@@ -1228,6 +1228,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
             print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
+        self._refuse_stereo_samples()   # (#304)
         if isinstance(self.version, bool) or not isinstance(self.version, int):
             raise TypeError(f"Invalid ULT version {self.version!r} (expected an int, 1-4).")
         if not 1 <= self.version <= 4:

@@ -1580,7 +1580,7 @@ class Song(_EffectHelpersMixin, ABC):
         data = sample.waveform
         if right:
             right_data = getattr(sample, 'waveform_right', None)
-            if right_data is None:
+            if right_data is None or not getattr(sample, 'is_stereo', True):    # (a mono sample's stale right channel: #310)
                 raise ValueError("This sample is mono; it has no right channel.")
             data = right_data
         return pcm_to_floats(data) if normalized else array.array(data.typecode, data)

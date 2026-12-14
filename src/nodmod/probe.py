@@ -413,21 +413,35 @@ def _probe_xm(path: str, data: bytes) -> ProbeResult:
     )
 
 
-def _s3m_sample_repeats(src: _module_io.Peek, offsets: list[int]) -> str | None:
-    """The error S3M and STX loads raise for samples reading stored data again past the load's budget (see
-    ``song._Padding``), from the instrument headers at ``offsets``; None if they do not."""
-    from .song import _Padding
+def _s3m_sample_repeats(src: _module_io.Peek, offsets: list[int], stereo: bool = True) -> str | None:
+    """The error S3M and STX loads raise for the instrument headers at ``offsets``: a header past the end of
+    the file, a type or packing they do not take, a stereo sample in STX (``stereo=False``), or samples reading
+    stored data again past the load's budget (see ``song._Padding``); None if they raise none. Sample data the
+    end of the file cuts short loads (#305), its frames counted as the load counts them."""
+    from .song import _Padding, _planar_frames_to_load
     padding = _Padding(src.size)
-    for offset in offsets:
-        header = src.at(offset, 32) if offset + 80 <= src.size else b''
-        if len(header) < 32 or header[0] != 1:
-            continue
+    for idx, offset in enumerate(offsets, start=1):
+        if offset + 80 > src.size:
+            return f"Invalid S3M instrument pointer at slot {idx}."
+        header = src.at(offset, 32)
+        if header[0] != 1:
+            if header[0] > 7:
+                return f"Unsupported S3M instrument type {header[0]} at instrument {idx}."
+            continue    # an empty slot, or an Adlib instrument (loaded and saved as stored)
+        if header[30] != 0:
+            return f"Packed S3M samples are unsupported (instrument {idx})."
+        if header[31] & 0x02 and not stereo:     # (#304)
+            from .stxsong import STXSong
+            return (f"Stereo samples are not part of the STX format (instrument {idx}): "
+                    f"{STXSong._MONO_SAMPLES_REASON}")
         start = (header[13] << 16 | struct.unpack_from('<H', header, 14)[0]) << 4
         # (16-bit: 2 bytes a frame; stereo: the left channel, then the right one)
-        size = struct.unpack_from('<I', header, 16)[0] * (2 if header[31] & 0x04 else 1) * (2 if header[31] & 0x02 else 1)
-        if start and size:
+        width, channels = (2 if header[31] & 0x04 else 1), (2 if header[31] & 0x02 else 1)
+        frames = struct.unpack_from('<I', header, 16)[0] if start else 0
+        kept = _planar_frames_to_load(frames, src.size - start, width, channels, padding) if frames else 0
+        if kept:
             try:
-                padding.claim(start, start + size, size)
+                padding.claim(start, start + frames * width * channels, kept * width * channels)
             except NotImplementedError as exc:
                 return str(exc)
     return None
@@ -435,9 +449,15 @@ def _s3m_sample_repeats(src: _module_io.Peek, offsets: list[int]) -> str | None:
 
 def _stx_sample_repeats(src: _module_io.Peek) -> str | None:
     """:func:`_s3m_sample_repeats` for an STX module (its sample table, as STXSong.load reads it)."""
+    patterns, n_patterns = struct.unpack_from('<H', src.head, 32)[0] << 4, struct.unpack_from('<H', src.head, 48)[0]
+    pointers = src.at(patterns, 2 * n_patterns)
+    for p_idx, ptr in enumerate(struct.unpack(f'<{len(pointers) // 2}H', pointers)):
+        if ptr << 4 > src.size:     # (as the load refuses it)
+            return f"Not an STX module: pattern {p_idx} starts past the end of the file."
     table, n_samples = struct.unpack_from('<H', src.head, 34)[0] << 4, struct.unpack_from('<H', src.head, 50)[0]
     pointers = src.at(table, 2 * n_samples)
-    return _s3m_sample_repeats(src, [para << 4 for para in struct.unpack(f'<{len(pointers) // 2}H', pointers)])
+    return _s3m_sample_repeats(src, [para << 4 for para in struct.unpack(f'<{len(pointers) // 2}H', pointers)],
+                               stereo=False)
 
 
 def _stm_sample_repeats(src: _module_io.Peek) -> str | None:
@@ -533,6 +553,12 @@ def _probe_s3m(path: str, src: _module_io.Peek) -> ProbeResult:
                 continue
             if inst_type == 1 and header[30] != 0:   # (stereo samples, flag 0x02, load)
                 errors.append(f"Packed S3M samples are unsupported (instrument {inst_idx}).")
+        pattern_ptrs = struct.unpack(f'<{pattern_count}H', src.at(table_offset + 2 * instrument_count,
+                                                                  2 * pattern_count))
+        for pat_idx, para in enumerate(pattern_ptrs):
+            if para and (para << 4) + 2 > src.size:     # (as the load refuses it)
+                errors.append(f"Invalid S3M pattern pointer for pattern {pat_idx}.")
+                break
         if not errors:
             problem = _s3m_sample_repeats(src, [para << 4 for para in instrument_ptrs])
             if problem:

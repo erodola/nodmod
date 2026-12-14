@@ -183,7 +183,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
     def _sample_key(smp) -> tuple:
         """What a sample header holds, as nodmod reads it (a stored header is kept while this stays the same)."""
         return (smp.name, smp.filename, smp.volume, smp.c2spd, smp.repeat_point, smp.repeat_len, len(smp.waveform),
-                smp.instrument_type, smp.flags, smp.is_16bit)
+                smp.instrument_type, smp.flags, smp.is_16bit, smp.is_stereo)
 
     def _sample_header(self, smp, para: int) -> bytes:
         stored = getattr(smp, '_stx_header', None)
@@ -362,7 +362,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
         if pattern_ptrs and pattern_ptrs[-1] > 0xFFFF:
             raise ValueError("The patterns end past 1 MB: STX pattern pointers cannot reach them.")
         for idx, smp in enumerate(self.samples[:n_samples]):
-            data = self._encode_sample_data(smp) if len(smp.waveform) else b''
+            data = self._encode_sample_data(smp, idx + 1) if len(smp.waveform) else b''
             para = 0
             if data:
                 para = len(out) >> 4
