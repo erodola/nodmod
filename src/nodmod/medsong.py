@@ -337,7 +337,7 @@ def _command_kind(command: int, param: int, param2: int, has_note: bool, volhex:
             return _K_BREAK, 0, None
         if param <= 0xF0:
             bpm = _command_bpm(param, flags, flags2)
-            return _K_TEMPO, bpm, (bpm & 0xFF if bpm > 255 else None)
+            return (_K_TEMPO, bpm, None) if bpm <= 255 else (_K_TEMPO, bpm >> 8, bpm & 0xFF)
         if param in _NOTE_EXTENDED:
             return _K_EXTENDED, _NOTE_EXTENDED[param], None
         return (_K_PORTA_DURATION, 0, None) if param == 0xFD else None
@@ -1471,12 +1471,15 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         played = _paged_track(pages, notes, n_rows, bool(self.flags & FLAG_VOLHEX), self.flags, self.flags2)
         out: dict[int, list[tuple[str, int]]] = {}
         for row, (kind, param) in played.items():
+            if kind in (_K_TEMPO, _K_BREAK, _K_JUMP):
+                below = played.get(row + 1)
+                if below is not None and below[0] == _K_XPARAM:
+                    param = param << 8 | below[1]    # the low byte the row below holds
             if kind == _K_SPEED:
                 out.setdefault(row, []).append(('A', param))
             elif kind == _K_TEMPO:
-                if param > 255 and played.get(row + 1, (_K_NONE,))[0] != _K_XPARAM:
-                    param >>= 8
-                out.setdefault(row, []).append(('T', min(param, self.MAX_TEMPO)))
+                if param:
+                    out.setdefault(row, []).append(('T', min(param, self.MAX_TEMPO)))
             elif kind == _K_BREAK:
                 out.setdefault(row, []).append(('C', param))
             elif kind == _K_JUMP:
@@ -2165,6 +2168,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             if smp.is_opaque and kind != getattr(smp, '_med_kind', kind):
                 raise ValueError(f"{where}the type of an instrument kept as stored cannot change (it is "
                                  f"{smp._med_kind}); give it a waveform to make it a sample.")
+            if getattr(smp, '_med_instr', None) is not None and self._data_unchanged(smp):
+                continue                     # the data and type as loaded: saved as stored
             parts = _OCTAVE_PARTS.get(kind & 0x0F) if kind >= 0 else None
             if frames and (kind < 0 or kind & TYPE_PACKED or kind & 0x0F not in _PLAIN_TYPES
                            or (parts and frames % ((1 << parts) - 1))):

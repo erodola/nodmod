@@ -1297,3 +1297,39 @@ def test_a_command_table_without_its_end_mark_is_stored_with_one() -> None:
     song.add_pattern(4)
     again = _reload(song)
     assert again.sequences[0].commands == song.sequences[0].commands and _reload(again).to_bytes() == again.to_bytes()
+
+
+# v1.2.4 audit -------------------------------------------------------------------------------------
+
+def test_a_multi_octave_type_whose_length_does_not_split_saves_as_stored() -> None:
+    # Type 2 (three octaves) needs a length that splits into 7 parts; an untouched one is kept as stored.
+    data = _mmd(1, [(4, 4, {})], [0], [_sample(bytes(10), kind=2)])
+    song = _load(data)
+    assert song.to_bytes() == data
+    assert len(song.samples[0].waveform) == 10 and song.to_bytes() == data     # (decoded, still unchanged)
+    song.samples[0].waveform = array.array('b', bytes(12))
+    assert song.samples[0].instrument_type == 0                               # new data: a plain sample
+    song.samples[0].instrument_type = 2
+    with pytest.raises(ValueError, match='does not hold a sample of 12 frames'):
+        song.to_bytes()
+
+
+# Lengths from openmpt123 --info (libopenmpt 0.8.10). A tempo past 255 BPM writes its low byte into the next
+# row even when it loses its own cell; the command that wins the cell takes that byte as its high byte.
+@pytest.mark.parametrize('main, page, column, expected, last', [
+    ('0F98', '0F1E', 'effect2', 0.72, 0.8366),    # 112 BPM with the low byte of 576: 0x7040, at most 1000 BPM
+    ('0F98', '0B01', 'effect2', 0.12, 0.12),      # a jump to 0x140, past the song: it ends
+    ('1D02', '0F45', 'effect3', 2.16, 2.16),      # a break to row 0x205, past the block: row 0
+    ('0F45', '1D02', 'effect3', 2.16, 3.72)])     # on the last row the break goes to row 255, past the block
+def test_a_fast_tempo_that_loses_its_cell_still_sends_its_low_byte(main, page, column, expected, last) -> None:
+    song = MEDSong()
+    song.version = 2
+    song.resize_pattern(0, 16)
+    song.add_pattern(16)
+    song.set_sequence([0, 1, 0])
+    song.set_effect(0, 1, 0, main)
+    song.set_effect(0, 1, 0, page, column=column)
+    assert _reload(song).get_song_duration() == pytest.approx(expected, abs=0.0015)
+    song.set_effect(1, 1, 15, main)
+    song.set_effect(1, 1, 15, page, column=column)
+    assert _reload(song).get_song_duration() == pytest.approx(last, abs=0.0015)
