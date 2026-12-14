@@ -1519,7 +1519,10 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         """Build the raw order list to serialize, preserving explicit S3M markers when possible."""
         order_list = _rebuild_order_list(self.order_list_raw, self.pattern_seq)
         if len(order_list) > 256:
-            raise ValueError(f"Pattern sequence too long ({len(order_list)}). S3M supports up to 256 orders.")
+            n_orders, markers = len(self.pattern_seq), len(order_list) - len(self.pattern_seq)
+            kept = (f"; with the {markers} +++ / --- marker{'s' if markers > 1 else ''} kept from the file, "
+                    f"{len(order_list)} entries") if markers > 0 else ''
+            raise ValueError(f"Pattern sequence too long ({n_orders}{kept}). S3M supports up to 256 orders.")
         if ORDER_END_MARKER not in order_list and len(order_list) < 256:   # (256 orders fill the list: no end marker; #305)
             order_list.append(ORDER_END_MARKER)
         return order_list
