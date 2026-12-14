@@ -27,7 +27,8 @@ MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
   breaks to a row (in hex), ``16xx`` loops, ``1Exx`` repeats the row.
   ``0Cxx`` sets the volume in decimal digits (``0C64`` is 64) unless the
   song's hexadecimal-volume flag is set; then in hex, and in a block that
-  stores command data (``MMD3``) as a 7-bit volume (``0C7F`` the loudest).
+  stores command data (``MMD3``; not saved as ``MMD0``) as a 7-bit volume
+  (``0C7F`` the loudest).
 - Blocks of ``MMD1`` and later can have command pages: more commands for every
   cell, played over the block's own. The first three are the cells'
   ``effect2``-``effect4`` columns (``set_effect2``, ``set_effect(...,
@@ -82,6 +83,7 @@ from __future__ import annotations
 
 import array
 import collections
+import collections.abc
 import contextvars
 import copy
 import dataclasses
@@ -742,8 +744,16 @@ class _MEDVolumes(_scaling._Volumes):
             return None
         volume = song._volume_effect(64, id(note) in self.wide)
         where = self._place_of(note)
-        if where is not None and song._fast_tempo_near(where[0], where[1], where[2], volume):
-            return next((column for column in free if song._volume_fits(*where, column, volume)), None)
+        if where is not None:
+            pat, channel, row = where
+            blocks = self.__dict__.setdefault('_blocks', {})
+            if id(pat) not in blocks:            # (read once per block: scale_volume does not change them)
+                n_ch = song._stored_tracks(pat)
+                blocks[id(pat)] = (song._more_pages(pat, n_ch), song._extra_now(pat, n_ch))
+            more, extra = blocks[id(pat)]
+            if song._fast_tempo_near(pat, channel, row, volume, more):
+                return next((column for column in free
+                             if song._volume_fits(pat, channel, row, column, volume, more, extra)), None)
         if len(columns) - len(free) < 2:
             return free[0]                       # a volume plays next to any one command (in the volume column)
         before = song._cell_plays(note)
@@ -799,6 +809,17 @@ def _timing_words(command: tuple[str, int]) -> str:
         return f"loop 16{param & 0x0F:02X}" if param >> 4 == 0xB else f"row repeat 1E{param & 0x0F:02X}"
     return {'A': f"speed {param}", 'T': f"tempo {param} BPM", 'B': f"jump to position {param}",
             'C': f"break to row {param}"}.get(letter, f"{letter}{param:02X}")
+
+
+def _is_sequence(values: Any) -> bool:
+    """Whether ``values`` is a sequence (a list, a tuple, ...; not text or bytes)."""
+    return isinstance(values, collections.abc.Sequence) and not isinstance(values, (str, bytes, bytearray))
+
+
+def _ints_within(values: Any, lo: int, hi: int) -> bool:
+    """Whether ``values`` is a sequence of ints (not bools) from ``lo`` to ``hi``."""
+    return _is_sequence(values) and all(isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+                                        for v in values)
 
 
 def _without_tempos(commands: list[tuple[int, str, Any]]) -> list[tuple]:
@@ -1001,7 +1022,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64: ``0Cxx``, in decimal digits (``0C64``) unless the song's
         hexadecimal-volume flag (``flags & 0x10``) is set; then in hex, and in a block with command data
-        (MMD3) as a 7-bit volume, twice the value (``0C7F`` for 64)."""
+        (MMD3; not in a song saved as MMD0, whose blocks store none) as a 7-bit volume, twice the value
+        (``0C7F`` for 64)."""
         self._check_range("volume", volume, 0, 64)
         if not self.flags & FLAG_VOLHEX:
             return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
@@ -1009,7 +1031,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return self._write_named_effect(sequence_idx, channel, row, 'hex_volume', value, if_occupied=if_occupied)
 
     def _is_vol7bit(self, pat: Pattern) -> bool:
-        """Whether a block stores hex volumes of 0-127 (``0C7F`` the loudest): one with command data."""
+        """Whether a block stores hex volumes of 0-127 (``0C7F`` the loudest): one with command data, as the
+        song's version saves it (``MMD0`` blocks have none)."""
+        return self.version > 0 and self._has_cmdext(pat)
+
+    def _has_cmdext(self, pat: Pattern) -> bool:
+        """Whether a block holds command data (saved in ``MMD1`` to ``MMD3`` files)."""
         data = getattr(pat, '_med_cmdext', None)
         if data is None:
             return self._vol7bit and getattr(pat, '_med_raw', None) is None    # (new blocks of such songs get it)
@@ -1052,11 +1079,15 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         Speeds are not changed. Tempos on command pages are scaled too.
 
         A tempo is scaled from the tempo it plays at (a ``0Fxx`` past 255 BPM that plays at 255, see
-        :meth:`_played_rows`, from 255). ``factor`` 1 changes nothing.
+        :meth:`_played_rows`, from 255). A tempo that does not play (another command of its cell takes its
+        place, such as a break on a command page or a later tempo of the cell) is left as it is. ``factor`` 1
+        changes nothing.
 
         :return: Notes on what did not scale exactly (MED tempo values are steps).
-        :raises ValueError: A tempo would leave the tempos the song's tempo mode plays (for ``0Fxx``, at
-            most 1000 BPM; the song is not changed).
+        :raises ValueError: The song is not changed when a tempo would leave the tempos the song's tempo mode
+            plays (for ``0Fxx``, at most 1000 BPM), or when a tempo scaled past 255 BPM, which takes the next
+            row of its track for its low byte, would take the place of a command there (any command, a volume
+            or a slide too) or could not take its low byte (it would play at 255 BPM).
         """
         factor = _scaling.check_factor(factor, "tempo", allow_zero=False)
         if factor == 1:
@@ -1109,11 +1140,31 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         held = []
         for pat in edited.values():
             pat._build_grid_for_edit()
+        tracks = {(id(pat), ch): pat for pat, ch, _, _, _ in edits}
+        cells_before = {key: self._track_state(pat, key[1]) for key, pat in tracks.items()}
         for pat, ch, row, name, effect in edits:
             held.append((pat.data[ch][row], name, getattr(pat.data[ch][row], name)))
             setattr(pat.data[ch][row], name, effect)
         # A tempo scaled past 255 BPM takes the next row of its track for its low byte (see _TEMPO_RULE): every
-        # other timing command must keep playing, and every tempo too.
+        # command of the track must keep playing (a low byte the tempo no longer needs gives the row its
+        # command back), and every timing command of the block, tempos too.
+        for (pat_id, ch), pat in tracks.items():
+            state = self._track_state(pat, ch)
+            for at, was in sorted(cells_before[(pat_id, ch)].items()):
+                lost = {command for command in was if command[0] != _K_XPARAM} - state.get(at, set())
+                if lost and (_K_XPARAM, None) in state.get(at, set()):
+                    effects = ', '.join(effect.upper() for name in self._EFFECT_COLUMNS
+                                        if (effect := getattr(pat.data[ch][at], name))) or 'nothing'
+                    errors.append(f"pattern {numbers[pat_id]} channel {ch}: the tempo on row {at - 1} would take "
+                                  f"the place of row {at}'s {effects}")
+        for pat, ch, row, name, effect in edits:
+            # The scaled tempo plays as written (not at 255 BPM for want of its low byte).
+            alone = MEDNote(effect=effect)
+            wanted = [param for letter, param in self._cell_timing(alone, ch) if letter == 'T']
+            playing = [param for track, letter, param in self._played_rows(pat)[row] if track == ch and letter == 'T']
+            if wanted and wanted[0] not in playing:
+                errors.append(f"pattern {numbers[id(pat)]} row {row} channel {ch}: tempo {effect} would play at "
+                              f"{', '.join(map(str, playing)) or 'no tempo'} BPM, not {wanted[0]}")
         for key, pat in edited.items():
             for at, (old, new) in enumerate(zip(timing[key], self._played_rows(pat))):
                 if _without_tempos(old) != _without_tempos(new):
@@ -1860,9 +1911,26 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         and its command data (``extra``)."""
         return {row: (cell[0], cell[1]) for row, cell in self._track_cells(pat, column, ch, n_ch, more, extra).items()}
 
+    def _track_state(self, pat: Pattern, ch: int) -> dict[int, set[tuple[int, int | None]]]:
+        """What each row of a track of a block plays, to compare before and after an edit: ``row -> {(kind,
+        parameter)}``, from its command slot and its volume column (see ``_paged_cells``), without the values of
+        tempos and their low bytes."""
+        n_ch = self._stored_tracks(pat)
+        if ch >= n_ch:
+            return {}
+        cells = self._track_cells(pat, dict(enumerate(pat.data[ch])), ch, n_ch, self._more_pages(pat, n_ch),
+                                  self._extra_now(pat, n_ch))
+        out: dict[int, set[tuple[int, int | None]]] = {}
+        for row, (kind, param, volume) in cells.items():
+            for kind, param in [(kind, param)] + ([volume] if volume else []):
+                if kind != _K_NONE:
+                    out.setdefault(row, set()).add((kind, None if kind in (_K_TEMPO, _K_XPARAM) else param))
+        return out
+
     def _track_cells(self, pat: Pattern, column: dict[int, Note], ch: int, n_ch: int, more: list[tuple[int, bytes]],
-                     extra: list[bytes | None] | None) -> dict[int, list]:
-        """:meth:`_track_played`, each row as ``[kind, parameter, volume column]`` (see ``_paged_cells``)."""
+                     extra: list[bytes | None] | None, rows: range | None = None) -> dict[int, list]:
+        """:meth:`_track_played`, each row as ``[kind, parameter, volume column]`` (see ``_paged_cells``); ``rows``:
+        only the cells of these rows (``column`` holding no others)."""
         n_rows = pat.n_rows
         pages: list[dict[int, tuple[int, int, int]]] = []
         for k, name in enumerate(('effect',) + _PAGE_COLUMNS):
@@ -1877,7 +1945,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         for k, data in more:
             bytes_k = extra[k] if extra is not None and k < len(extra) else None
             page = {}
-            for row in range(n_rows):
+            for row in range(n_rows) if rows is None else rows:
                 at = row * n_ch + ch
                 if data[2 * at] or data[2 * at + 1]:
                     page[row] = (data[2 * at], data[2 * at + 1], bytes_k[at] if bytes_k else 0)
@@ -2037,39 +2105,46 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         pat = Pattern._from_cells(self.ROWS, channel + 1, MEDNote, {channel: {0: note}})
         return collections.Counter((letter, param) for _, letter, param in scratch._played_rows(pat)[0])
 
-    def _fast_tempo_near(self, pat: Pattern, channel: int, row: int, new: str) -> bool:
+    def _fast_tempo_near(self, pat: Pattern, channel: int, row: int, new: str,
+                         more: list[tuple[int, bytes]] | None = None) -> bool:
         """Whether ``new`` or a cell of the track on this row or the one above holds a tempo past 255 BPM (on any
-        command page), so that a write there can change what the rows next to it play."""
-        if (self.get_bpm(new) or 0) > 255 or self._more_pages(pat, self._stored_tracks(pat)):
+        command page), so that a write there can change what the rows next to it play; or the block has command
+        pages past the third (``more``: see :meth:`_more_pages`)."""
+        if more is None:
+            more = self._more_pages(pat, self._stored_tracks(pat))
+        if (self.get_bpm(new) or 0) > 255 or more:
             return True
         column = pat.data[channel]
         return any((self.get_bpm(getattr(column[near], name)) or 0) > 255 for near in (row - 1, row)
                    if 0 <= near < len(column) for name in self._EFFECT_COLUMNS)
 
-    def _volume_fits(self, pat: Pattern, channel: int, row: int, column: str, volume: str) -> bool:
+    def _volume_fits(self, pat: Pattern, channel: int, row: int, column: str, volume: str,
+                     more: list[tuple[int, bytes]], extra: list[bytes | None] | None) -> bool:
         """Whether a volume written into a free column of a cell plays there, with the cell playing what it plays,
-        and leaves every other row of its track playing what it plays (see ``_paged_cells``)."""
+        and leaves every other row of its track playing what it plays (see ``_paged_cells``; ``more`` and
+        ``extra``: the block's pages past the third and its command data, see :meth:`_track_cells`).
+
+        A cell's commands change what its own row and the rows next to it play, and what a row plays depends on
+        the cells two rows around it at most: the rows around the cell are enough to tell (so the rows playing
+        the same, the timing commands do too)."""
         n_ch = self._stored_tracks(pat)
         if channel >= n_ch:
             return True
-        more = self._more_pages(pat, n_ch)
-        extra = self._extra_now(pat, n_ch)
         cells = pat.data[channel]
-        before = self._track_cells(pat, dict(enumerate(cells)), channel, n_ch, more, extra)
-        timing = self._played_rows(pat)
+        near = range(max(0, row - 3), min(pat.n_rows, row + 4))
+        before = self._track_cells(pat, {at: cells[at] for at in near}, channel, n_ch, more, extra, near)
         cell = cells[row]
         setattr(cell, column, volume)
         try:
-            after = self._track_cells(pat, dict(enumerate(cells)), channel, n_ch, more, extra)
-            same_timing = self._played_rows(pat) == timing
+            after = self._track_cells(pat, {at: cells[at] for at in near}, channel, n_ch, more, extra, near)
         finally:
             setattr(cell, column, '')
 
         def plays(state: list | None) -> set:
             return set() if state is None else {(state[0], state[1])} | ({state[2]} if state[2] else set())
         here = plays(after.get(row))
-        return same_timing and _K_VOLUME in {kind for kind, _ in here} and plays(before.get(row)) <= here and all(
-            plays(before.get(at)) == plays(after.get(at)) for at in set(before) | set(after) if at != row)
+        return _K_VOLUME in {kind for kind, _ in here} and plays(before.get(row)) <= here and all(
+            plays(before.get(at)) == plays(after.get(at)) for at in (row - 1, row + 1))
 
     def _track_conflict(self, sequence_idx: int, channel: int, row: int, column: str, new: str) -> str | None:
         """Why ``new`` written into a cell's ``column`` would not play as it does alone, would stop a command of
@@ -2133,6 +2208,20 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         for played in _playback_simulate(self._timing_setup()):
             end = played.end
         return end
+
+    def timestamp(self) -> list[list[tuple[float, int, int]]]:
+        """See :meth:`Song.timestamp`. A row of a play sequence's jump that no block holds (left out of
+        :meth:`iter_playback_rows`) is a stretch of its own here, so that the last row ends with the song
+        (:meth:`get_song_duration`, ``get_song_info()['duration_seconds']``)."""
+        timestamps: list[list[tuple[float, int, int]]] = []
+        last_order = None
+        rows: Any = _playback_simulate(self._timing_setup())     # (tempos as Song.timestamp gives them)
+        for played in rows:
+            if played.jumped or played.order_idx != last_order or not timestamps:
+                timestamps.append([])
+                last_order = played.order_idx
+            timestamps[-1].append((played.end, played.speed, played.tempo))
+        return timestamps
 
     def _timing(self) -> tuple[TimingSetup, dict[int, int | None]]:
         """Describe the song for the playback simulation (see :meth:`_played_rows` for the commands).
@@ -2887,18 +2976,19 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         sequences = self.sequences
         if not isinstance(sequences, list) or not 1 <= len(sequences) <= self._MAX_SEQUENCES:
             raise ValueError(f"Invalid play sequences: a list of 1-{self._MAX_SEQUENCES} MEDSequence.")
+        blocks = 255 if version < 2 else _SEQ_SKIP - 1          # the blocks an order can name
         for k, seq in enumerate(sequences):
             if not isinstance(seq, MEDSequence):
                 raise TypeError(f"Play sequence {k} is a {type(seq).__name__}, not a MEDSequence.")
             for what, values, top in (('order_list_raw', seq.order_list_raw, 0xFFFF),
-                                      ('pattern_seq', seq.pattern_seq, _SEQ_SKIP - 1)):
-                if not isinstance(values, list) or any(isinstance(v, bool) or not isinstance(v, int)
-                                                       or not 0 <= v <= top for v in values):
-                    raise ValueError(f"Play sequence {k}: {what} is a list of ints from 0 to {top}.")
-            if not isinstance(seq.commands, (list, tuple)):
+                                      ('pattern_seq', seq.pattern_seq, blocks)):
+                if not _ints_within(values, 0, top):
+                    raise ValueError(f"Play sequence {k}: {what} is a list of ints from 0 to {top}"
+                                     f"{f' (MMD{version} orders name blocks 0-255)' if top == 255 else ''}.")
+            if not _is_sequence(seq.commands):
                 raise ValueError(f"Play sequence {k}: commands is a list of (position, command, extra bytes).")
             for entry in seq.commands:
-                if not isinstance(entry, (tuple, list)) or len(entry) != 3 or not all(
+                if not _is_sequence(entry) or len(entry) != 3 or not all(
                         isinstance(v, int) and not isinstance(v, bool) for v in entry[:2]) \
                         or not 0 <= entry[0] < 0xFFFF or not 0 <= entry[1] <= 255 \
                         or not isinstance(entry[2], (bytes, bytearray)) or len(entry[2]) > 255:
@@ -2906,12 +2996,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                      "0-255, up to 255 extra bytes).")
         for what, values, lo, hi in (('track volumes', self._track_vols, 0, 255),
                                      ('track panning', self._track_pans, -128, 127)):
-            if not isinstance(values, list) or any(isinstance(v, bool) or not isinstance(v, int)
-                                                   or not lo <= v <= hi for v in values):
+            if not _ints_within(values, lo, hi):
                 raise ValueError(f"Invalid {what} {values!r}: ints from {lo} to {hi}.")
-        if not isinstance(self.sections, list) or any(isinstance(v, bool) or not isinstance(v, int)
-                                                      for v in self.sections):
-            raise ValueError(f"Invalid sections {self.sections!r}: a list of play sequence indices.")
+        if not _ints_within(self.sections, 0, 0xFFFF):
+            raise ValueError(f"Invalid sections {self.sections!r}: a list of play sequence indices (0-65535).")
         if version < 2:
             if len(self.sequences) != 1 or list(self.sections) != [0]:
                 raise ValueError(f"MMD{version} files hold one play sequence (the song has {len(self.sequences)}, "
@@ -2919,18 +3007,14 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             seq = list(self.pattern_seq)
             if len(seq) > _MAX_ORDERS:
                 raise ValueError(f"OctaMED order lists hold at most {_MAX_ORDERS} orders ({len(seq)} given).")
-            if any(isinstance(p, bool) or not isinstance(p, int) or not 0 <= p <= 255 for p in seq):
-                raise ValueError("OctaMED orders name blocks 0-255.")
             if self.sequences[0].commands:
                 raise ValueError(f"MMD{version} files store no play sequence commands (stop, jump), which change how "
                                  "the song plays; clear them (sequences[0].commands = []) or save as MMD2 or MMD3 "
                                  "(version = 2).")
             return
-        sections = self.sections
-        if not isinstance(sections, list) or len(sections) > _SECTIONS_MAX or any(
-                isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 0xFFFF for v in sections):
-            raise ValueError(f"Invalid sections {sections!r}: a list of play sequence indices (0-65535), at most "
-                             f"{_SECTIONS_MAX}.")
+        if len(self.sections) > _SECTIONS_MAX:
+            raise ValueError(f"Invalid sections: at most {_SECTIONS_MAX} play sequence indices "
+                             f"({len(self.sections)} given).")
         for k, seq in enumerate(self.sequences):
             try:
                 self._check_sequence_name(seq.name)
@@ -2988,7 +3072,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             pages = getattr(pat, '_med_pages', None) or ()
             if any(page is not None and any(page) for page in pages[len(_PAGE_COLUMNS):]):
                 dropped.setdefault(f"the command pages past the first {len(_PAGE_COLUMNS)}", []).append(str(idx))
-            if self._is_vol7bit(pat):
+            if self._has_cmdext(pat):
                 dropped.setdefault("the command data (with it, hexadecimal volumes of 0-127 become volumes of "
                                    "0-64)" if self.flags & FLAG_VOLHEX else "the command data", []).append(str(idx))
             if any(getattr(pat, '_med_name', None) or b'') or any(getattr(pat, '_med_hlmask', None) or b''):
@@ -3030,7 +3114,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 # A block's command data arrays lie one after the other (players read them from the first);
                 # what follows them starts at an even offset again.
                 pos += length
-                if key[0] != 'cx' or (key[0], key[1], key[2] + 1) not in plan:
+                if key[0] not in ('cx', 'cxgap') or not {('cx', key[1], key[2] + 1),
+                                                         ('cxgap', key[1], key[2] + 1)} & plan.keys():
                     pos += pos & 1
         out = bytearray(pos)
         for key, (length, build, _) in plan.items():
@@ -3331,9 +3416,15 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                for k in range(len(cmdext)))
                 return out[:ext_kept] if inplace and ext_kept is not None else out
             add(('cxtable', idx), size, ext_table, ext_kept)
+            # Players read a block's command data from its first array on, one page after the other: a page
+            # without an array between two with one is given zeros in a new file (its pointer stays 0).
+            held = [k for k, array_bytes in enumerate(cmdext) if array_bytes is not None]
             for k, array_bytes in enumerate(cmdext):
                 if array_bytes is not None:
                     self._add_blob(add, ('cx', idx, k), array_bytes)
+                elif held and held[0] < k < held[-1]:
+                    gap = bytes(len(cmdext[held[0]] or b''))
+                    add(('cxgap', idx, k), len(gap), lambda place, inplace, gap=gap: gap, _NEW_FILE_ONLY)
 
     def _block_columns(self, pat: Pattern, tracks: int) -> list[dict[int, Note]]:
         """Each stored track's cells by row (only the cells a block not built yet stores)."""
