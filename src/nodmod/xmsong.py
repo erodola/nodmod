@@ -11,7 +11,7 @@ import warnings
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
-from ._effect_helpers import _effect_helper
+from ._effect_helpers import _effect_helper, _renamed_keywords
 from .song import Song, _Padding, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from ._song_util import _one_based_text
 from ._openmpt_ext import OpenMPTExtensions
@@ -36,6 +36,12 @@ _TIMING_LETTERS = frozenset('BDEF')
 
 _XMSongT = TypeVar('_XMSongT', bound='XMSong')   # copy() returns the song's own class
 
+# Keywords renamed in 1.3.0 to the names the other instrument formats use; the old ones still work, with a
+# DeprecationWarning.
+_inst_idx_keyword = _renamed_keywords(inst_idx='instrument_idx')
+_inst_indices_keyword = _renamed_keywords(inst_indices='instrument_indices')
+_copy_sample_keywords = _renamed_keywords(src_inst_idx='src_instrument_idx', dst_inst_idx='instrument_idx')
+
 
 class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
     """
@@ -44,6 +50,11 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
     Unlike MOD files where notes reference samples directly, XM files use instruments.
     Each instrument can contain 0, 1, or many samples. Notes in XM files reference
     instruments by index, and the instrument determines which sample(s) to play.
+
+    Instrument arguments are called ``instrument_idx`` (``src_instrument_idx`` and ``instrument_indices`` in
+    the copy calls), as in the other instrument formats. Before 1.3.0 they were called ``inst_idx``
+    (``src_inst_idx``, ``dst_inst_idx`` and ``inst_indices``): the old keywords still work, with a
+    ``DeprecationWarning``.
     """
 
     # Channels: FastTracker 2 plays up to 32; newer trackers write and play XM files with up to 127.
@@ -1490,16 +1501,23 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         """Return the list of instruments in order."""
         return self.instruments
 
-    def get_instrument(self, inst_idx: int) -> Instrument:
+    def list_samples(self) -> list[XMSample]:
+        """Return every instrument's samples as one flat list, in :meth:`iter_samples` order (a new list:
+        changing it changes no instrument)."""
+        return self._all_samples()
+
+    @_inst_idx_keyword
+    def get_instrument(self, instrument_idx: int) -> Instrument:
         """Return the instrument at the given 1-based index."""
-        if isinstance(inst_idx, bool):
-            raise TypeError(f"Invalid instrument index {inst_idx!r} (expected an int).")
-        if inst_idx <= 0 or inst_idx > len(self.instruments):
-            raise IndexError(f"Invalid instrument index {inst_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
-        return self.instruments[inst_idx - 1]
+        if isinstance(instrument_idx, bool):
+            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
+        if instrument_idx <= 0 or instrument_idx > len(self.instruments):
+            raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
+        return self.instruments[instrument_idx - 1]
+    @_inst_idx_keyword
     def set_volume_envelope(
         self,
-        inst_idx: int,
+        instrument_idx: int,
         points: list[EnvelopePoint | tuple[int, int]],
         sustain: int | None = None,
         loop: tuple[int, int] | None = None,
@@ -1510,7 +1528,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
     ) -> None:
         """Shape each note's volume over time with the instrument's volume envelope.
 
-        :param inst_idx: Instrument number (1-based).
+        :param instrument_idx: Instrument number (1-based).
         :param points: Up to 12 ``(tick, volume)`` points (or ``EnvelopePoint``), volume 0-64, ticks increasing from 0.
         :param sustain: Index of the point held while the note is held (until note off), or ``None``.
         :param loop: ``(first, last)`` point indices looped while the note plays, or ``None``.
@@ -1518,7 +1536,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         :param sustain_enabled: Override the sustain flag (default: on when ``sustain`` is given).
         :param loop_enabled: Override the loop flag (default: on when ``loop`` is given).
         :param raw_type: Raw envelope type byte, for exact round trips (overrides the three flags)."""
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.set_volume_envelope(
             points,
             sustain=sustain,
@@ -1529,9 +1547,10 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
             raw_type=raw_type,
         )
 
+    @_inst_idx_keyword
     def set_panning_envelope(
         self,
-        inst_idx: int,
+        instrument_idx: int,
         points: list[EnvelopePoint | tuple[int, int]],
         sustain: int | None = None,
         loop: tuple[int, int] | None = None,
@@ -1541,7 +1560,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         raw_type: int | None = None,
     ) -> None:
         """Move each note's panning over time; values 0 (left) to 64 (right), 32 = centre. See :meth:`set_volume_envelope`."""
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.set_panning_envelope(
             points,
             sustain=sustain,
@@ -1552,79 +1571,101 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
             raw_type=raw_type,
         )
 
-    def clear_volume_envelope(self, inst_idx: int) -> None:
+    @_inst_idx_keyword
+    def clear_volume_envelope(self, instrument_idx: int) -> None:
         """Remove the instrument's volume envelope (no points, disabled)."""
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.set_volume_envelope([], enabled=False, sustain_enabled=False, loop_enabled=False)
 
-    def clear_panning_envelope(self, inst_idx: int) -> None:
+    @_inst_idx_keyword
+    def clear_panning_envelope(self, instrument_idx: int) -> None:
         """Remove the instrument's panning envelope (no points, disabled)."""
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.set_panning_envelope([], enabled=False, sustain_enabled=False, loop_enabled=False)
 
-    def set_sample_for_note(self, inst_idx: int, note: str | int, sample_idx: int) -> None:
+    def clear_envelope(self, instrument_idx: int, kind: str) -> None:
+        """Remove an instrument envelope (no points, disabled): ``kind`` is ``'volume'`` or ``'panning'``."""
+        if kind == 'volume':
+            self.clear_volume_envelope(instrument_idx)
+        elif kind == 'panning':
+            self.clear_panning_envelope(instrument_idx)
+        else:
+            raise ValueError(f"Invalid envelope kind {kind!r} (expected 'volume' or 'panning').")
+
+    @_inst_idx_keyword
+    def set_sample_for_note(self, instrument_idx: int, note: str | int, sample_idx: int) -> None:
         """Make ``note`` (``'C-5'`` or a 0-based note index 0-95) play sample ``sample_idx`` of the instrument.
 
         For a range of notes use :meth:`set_sample_map_range`."""
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.set_sample_for_note(note, sample_idx)
 
-    def duplicate_instrument(self, inst_idx: int) -> int:
+    @_inst_idx_keyword
+    def duplicate_instrument(self, instrument_idx: int) -> int:
         """Append a copy of an instrument, samples included, and return the copy's number."""
-        return self.copy_instrument_from(self, inst_idx)
+        return self.copy_instrument_from(self, instrument_idx)
 
-    def duplicate_sample(self, inst_idx: int, sample_idx: int) -> int:
+    @_inst_idx_keyword
+    def duplicate_sample(self, instrument_idx: int, sample_idx: int) -> int:
         """Append a copy of a sample to the same instrument and return the copy's number within it."""
-        return self.copy_sample_from(self, inst_idx, sample_idx, inst_idx)
+        return self.copy_sample_from(self, instrument_idx, sample_idx, instrument_idx)
 
-    def set_sample_name(self, inst_idx: int, sample_idx: int, name: str) -> None:
+    @_inst_idx_keyword
+    def set_sample_name(self, instrument_idx: int, sample_idx: int, name: str) -> None:
         """Set a sample's name (22 characters are saved)."""
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         smp.name = name
 
-    def set_sample_volume(self, inst_idx: int, sample_idx: int, volume: int) -> None:
+    @_inst_idx_keyword
+    def set_sample_volume(self, instrument_idx: int, sample_idx: int, volume: int) -> None:
         """Set a sample's default volume, 0-64."""
         if volume < 0 or volume > 64:
             raise ValueError(f"Invalid volume {volume} (expected 0-64).")
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         smp.volume = volume
 
-    def set_sample_finetune(self, inst_idx: int, sample_idx: int, finetune: int) -> None:
+    @_inst_idx_keyword
+    def set_sample_finetune(self, instrument_idx: int, sample_idx: int, finetune: int) -> None:
         """
         Sets the XM sample finetune value as a signed byte in the range -128 to 127.
         """
         if finetune < -128 or finetune > 127:
             raise ValueError(f"Invalid finetune {finetune} (expected -128 to 127).")
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         smp.finetune = finetune
 
-    def set_sample_panning(self, inst_idx: int, sample_idx: int, panning: int) -> None:
+    @_inst_idx_keyword
+    def set_sample_panning(self, instrument_idx: int, sample_idx: int, panning: int) -> None:
         """Set a sample's default panning, 0 (left) to 255 (right), 128 = centre."""
         if panning < 0 or panning > 255:
             raise ValueError(f"Invalid panning {panning} (expected 0-255).")
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         smp.panning = panning
 
-    def set_sample_relative_note(self, inst_idx: int, sample_idx: int, rel: int) -> None:
+    @_inst_idx_keyword
+    def set_sample_relative_note(self, instrument_idx: int, sample_idx: int, rel: int) -> None:
         """Transpose a sample by ``rel`` semitones (-96 to 95): with 0, the note ``C-5`` plays it at 8363 Hz (see ``finetune``)."""
         if rel < -96 or rel > 95:
             raise ValueError(f"Invalid relative note {rel} (expected -96 to 95).")
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         smp.relative_note = rel
 
-    def set_instrument_name(self, inst_idx: int, name: str) -> None:
+    @_inst_idx_keyword
+    def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Set an instrument's name (22 characters are saved)."""
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.name = name
 
-    def set_instrument_fadeout(self, inst_idx: int, fadeout: int) -> None:
+    @_inst_idx_keyword
+    def set_instrument_fadeout(self, instrument_idx: int, fadeout: int) -> None:
         """Set how fast a note fades out after note off, 0-65535: larger values fade faster (0 = no fade)."""
         if fadeout < 0 or fadeout > 65535:
             raise ValueError(f"Invalid fadeout {fadeout} (expected 0-65535).")
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.volume_fadeout = fadeout
 
-    def set_instrument_vibrato(self, inst_idx: int, vib_type: int, sweep: int, depth: int, rate: int) -> None:
+    @_inst_idx_keyword
+    def set_instrument_vibrato(self, instrument_idx: int, vib_type: int, sweep: int, depth: int, rate: int) -> None:
         """Set the instrument's automatic vibrato.
 
         :param vib_type: Waveform: 0 sine, 1 square, 2 ramp down, 3 ramp up.
@@ -1635,16 +1676,17 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid vibrato type {vib_type} (expected 0-3).")
         if sweep < 0 or sweep > 255 or depth < 0 or depth > 255 or rate < 0 or rate > 255:
             raise ValueError("Invalid vibrato parameters (expected 0-255).")
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.vibrato_type = vib_type
         inst.vibrato_sweep = sweep
         inst.vibrato_depth = depth
         inst.vibrato_rate = rate
 
 
+    @_inst_idx_keyword
     def set_sample_loop(
         self,
-        inst_idx: int,
+        instrument_idx: int,
         sample_idx: int,
         start: int,
         length: int,
@@ -1657,14 +1699,15 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         :param loop_type: 0 no loop, 1 forward, 2 ping-pong, or a name like 'forward'/'pingpong'/'bidi'/'none'."""
         self._check_loop_ints(start, length)
         loop_type = normalize_loop_type(loop_type)
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         smp.repeat_point = max(0, start)
         smp.repeat_len = max(0, length)
         smp.loop_type = loop_type
 
-    def validate_sample_loop(self, inst_idx: int, sample_idx: int) -> None:
+    @_inst_idx_keyword
+    def validate_sample_loop(self, instrument_idx: int, sample_idx: int) -> None:
         """Raise ValueError if a sample's loop is enabled but empty or reaches past the end of the sample."""
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         n = len(smp.waveform)
         if smp.loop_type == Sample.LOOP_NONE:
             return
@@ -1677,28 +1720,62 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
 
     def validate_samples(self) -> None:
         """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
-        for inst_idx, inst in enumerate(self.instruments, start=1):
+        for instrument_idx, inst in enumerate(self.instruments, start=1):
             for sample_idx in range(1, len(inst.samples) + 1):
                 try:
-                    self.validate_sample_loop(inst_idx, sample_idx)
+                    self.validate_sample_loop(instrument_idx, sample_idx)
                 except ValueError as exc:
-                    raise ValueError(f"Instrument {inst_idx} sample {sample_idx}: {exc}") from exc
+                    raise ValueError(f"Instrument {instrument_idx} sample {sample_idx}: {exc}") from exc
 
-    def validate_instrument(self, inst_idx: int) -> None:
+    def sanitize_samples(self, *, mode: str = "coerce") -> None:
+        """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
+
+        Negative values become 0 and a loop running past the end is shortened to
+        end there; an empty loop, or one starting past the end, is turned off
+        (it would not play). Loops already off are left as they are.
+        """
+        if mode != "coerce":
+            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
+        changed = False
+        for smp in self._all_samples():
+            if smp.loop_type == Sample.LOOP_NONE:
+                continue
+            frames = smp._frame_count()          # (data not decoded yet stays so)
+            start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
+            length = min(length, frames - start) if start < frames else 0
+            kind = smp.loop_type if length > 0 else Sample.LOOP_NONE
+            if length <= 0:
+                start = length = 0
+            if (start, length, kind) != (smp.repeat_point, smp.repeat_len, smp.loop_type):
+                smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
+                changed = True
+        if changed:
+            self._on_mutation()
+
+    def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
+        """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
+        smp = self.get_sample(instrument_idx, sample_idx)
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+            return 'none'
+        return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
+
+    @_inst_idx_keyword
+    def validate_instrument(self, instrument_idx: int) -> None:
         """Raise ValueError if an instrument's envelopes or any of its sample loops are invalid."""
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.validate_envelopes()
         for sidx in range(1, len(inst.samples) + 1):
-            self.validate_sample_loop(inst_idx, sidx)
+            self.validate_sample_loop(instrument_idx, sidx)
 
 
-    def remove_instrument(self, inst_idx: int) -> None:
+    @_inst_idx_keyword
+    def remove_instrument(self, instrument_idx: int) -> None:
         """
         Clears the instrument at the given 1-based index without changing indices.
         """
-        if inst_idx <= 0 or inst_idx > len(self.instruments):
-            raise IndexError(f"Invalid instrument index {inst_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
-        self.instruments[inst_idx - 1] = Instrument()
+        if instrument_idx <= 0 or instrument_idx > len(self.instruments):
+            raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
+        self.instruments[instrument_idx - 1] = Instrument()
         # Keep public header-style count synchronized with the live instrument list.
         self.n_instruments = len(self.instruments)
 
@@ -1709,7 +1786,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         the samples kept; sample maps are renumbered to match.
         """
         mapping: dict[tuple[int, int], int] = {}
-        for inst_idx, inst in enumerate(self.instruments, start=1):
+        for instrument_idx, inst in enumerate(self.instruments, start=1):
             if not inst.samples:
                 continue
             sample_map = inst.sample_map or [0] * 96
@@ -1718,30 +1795,33 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
             inst.samples = [inst.samples[old] for old in used]
             if inst.sample_map:
                 inst.sample_map = [renumber.get(v, v) for v in inst.sample_map]
-            mapping.update({(inst_idx, old + 1): new + 1 for old, new in renumber.items()})
+            mapping.update({(instrument_idx, old + 1): new + 1 for old, new in renumber.items()})
         self._on_mutation()
         return mapping
 
-    def add_sample(self, inst_idx: int, sample: XMSample) -> int:
+    @_inst_idx_keyword
+    def add_sample(self, instrument_idx: int, sample: XMSample) -> int:
         """
         Adds a sample to an instrument and returns its 1-based sample index within that instrument.
         """
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.samples.append(sample)
         if not inst.sample_map:
             inst.sample_map = [0] * 96
         return len(inst.samples)
 
-    def get_sample(self, inst_idx: int, sample_idx: int) -> XMSample:
+    @_inst_idx_keyword
+    def get_sample(self, instrument_idx: int, sample_idx: int) -> XMSample:
         """Return the sample at the given 1-based index within the instrument."""
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         if sample_idx <= 0 or sample_idx > len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         return cast(XMSample, inst.samples[sample_idx - 1])   # an XM sample
 
-    def remove_sample(self, inst_idx: int, sample_idx: int) -> None:
+    @_inst_idx_keyword
+    def remove_sample(self, instrument_idx: int, sample_idx: int) -> None:
         """Remove a sample and update the sample map accordingly."""
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         if sample_idx <= 0 or sample_idx > len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         removed_idx = sample_idx - 1
@@ -1757,19 +1837,21 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
                     new_map.append(v)
             inst.sample_map = new_map
 
-    def set_instrument_sample(self, inst_idx: int, sample: XMSample) -> None:
+    @_inst_idx_keyword
+    def set_instrument_sample(self, instrument_idx: int, sample: XMSample) -> None:
         """
         Replaces the instrument's samples with a single sample.
         """
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         inst.samples = [sample]
         inst.sample_map = [0] * 96
 
-    def get_instrument_sample(self, inst_idx: int) -> XMSample | None:
+    @_inst_idx_keyword
+    def get_instrument_sample(self, instrument_idx: int) -> XMSample | None:
         """
         Returns the single sample if the instrument has exactly one sample, otherwise None.
         """
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         if len(inst.samples) != 1:
             return None
         return cast(XMSample, inst.samples[0])   # an XM sample
@@ -1791,7 +1873,8 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         """Return the rate in Hz at which a note C-5 plays a sample with this tuning."""
         return round(XMSong.BASE_RATE * 2 ** ((relative_note + finetune / 128) / 12))
 
-    def set_sample_rate(self, inst_idx: int, sample_idx: int, hz: float) -> None:
+    @_inst_idx_keyword
+    def set_sample_rate(self, instrument_idx: int, sample_idx: int, hz: float) -> None:
         """Tune a sample so the note ``C-5`` plays it at ``hz`` (sets its relative note and finetune).
 
         XM stores no sample rate: pitch is a transpose (``relative_note``) plus a
@@ -1806,15 +1889,17 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         if not -96.5 <= semitones < 95.5:
             raise ValueError(f"Sample rate {hz} Hz is outside the XM range "
                              f"({self._rate_for_tuning(-96, -64)}-{self._rate_for_tuning(95, 63)} Hz).")
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         smp.relative_note, smp.finetune = self._tuning_for_rate(hz)
 
-    def get_sample_rate(self, inst_idx: int, sample_idx: int) -> int:
+    @_inst_idx_keyword
+    def get_sample_rate(self, instrument_idx: int, sample_idx: int) -> int:
         """Return the rate in Hz at which the note ``C-5`` plays a sample (from its relative note and finetune)."""
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         return self._rate_for_tuning(smp.relative_note, smp.finetune)
 
-    def get_sample_duration(self, inst_idx: int, sample_idx: int, period: str | None = "C-5") -> float:
+    @_inst_idx_keyword
+    def get_sample_duration(self, instrument_idx: int, sample_idx: int, period: str | None = "C-5") -> float:
         """Return how long an instrument's sample plays, in seconds, at the note ``period``.
 
         ``C-5`` (also ``None``) plays it at the rate its relative note and finetune
@@ -1824,22 +1909,24 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
 
         :raises ValueError: The sample has no data, or ``period`` is not an XM note (``C-1`` to ``B-8``).
         """
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         rate = self.BASE_RATE * 2 ** ((smp.relative_note + smp.finetune / 128) / 12)
-        return self._sample_seconds(smp, f"Instrument {inst_idx} sample {sample_idx}", rate, period, "C-5")
+        return self._sample_seconds(smp, f"Instrument {instrument_idx} sample {sample_idx}", rate, period, "C-5")
 
     _SAMPLE_TUNING_FIELDS = ('relative_note', 'finetune')
 
-    def get_sample_pcm(self, inst_idx: int, sample_idx: int, *, normalized: bool = False):
+    @_inst_idx_keyword
+    def get_sample_pcm(self, instrument_idx: int, sample_idx: int, *, normalized: bool = False):
         """Return the data of an instrument's sample (8- or 16-bit).
 
         ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
         ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
         (divided by 128 or 32768; see :mod:`nodmod.pcm`).
         """
-        return self._get_pcm(self.get_sample(inst_idx, sample_idx), normalized)
+        return self._get_pcm(self.get_sample(instrument_idx, sample_idx), normalized)
 
-    def set_sample_pcm(self, inst_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
+    @_inst_idx_keyword
+    def set_sample_pcm(self, instrument_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
         """Replace the data of an instrument's sample.
 
         ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
@@ -1849,9 +1936,10 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         Name, volume, tuning and everything that uses the sample stay; the loop
         stays too, cut to the new length.
         """
-        self._set_pcm(self.get_sample(inst_idx, sample_idx), pcm, sample_width)
+        self._set_pcm(self.get_sample(instrument_idx, sample_idx), pcm, sample_width)
 
-    def replace_sample(self, inst_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
+    @_inst_idx_keyword
+    def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 
@@ -1861,7 +1949,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         :param keep_tuning: Keep the tuning (``relative_note`` and ``finetune``); ``False`` (default) tunes it to the
             WAV's rate, so the new audio plays at its own pitch.
         """
-        target = self.get_sample(inst_idx, sample_idx)
+        target = self.get_sample(instrument_idx, sample_idx)
 
         def load(path: str) -> XMSample:
             scratch = XMSong()
@@ -1870,8 +1958,9 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
 
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
 
-    @_samplefile.loads_sample_files(lambda result, args: (args['inst_idx'], result))
-    def load_sample(self, inst_idx: int, fname: 'FileSource') -> int:
+    @_inst_idx_keyword
+    @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))
+    def load_sample(self, instrument_idx: int, fname: 'FileSource') -> int:
         """
         Load a WAV or 8SVX file (told apart by their header bytes) as a new sample of an instrument and
         return its 1-based index. An 8SVX file gives an 8-bit sample with its name, volume and loop.
@@ -1880,7 +1969,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         The sample's relative note and finetune are set from the WAV's sample rate,
         so the note ``C-5`` plays it at its original pitch.
         """
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         audio = _wav.to_mono(_wav.read_wav(fname))
         if audio.width > 2:
             audio = _wav.to_width(audio, 2)
@@ -1893,23 +1982,24 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
             inst.sample_map = [0] * 96
         return len(inst.samples)
 
+    @_inst_idx_keyword
     def load_sample_from_raw(
         self,
-        inst_idx: int,
+        instrument_idx: int,
         raw_bytes: bytes | bytearray | list[float] | tuple[float, ...],
         sample_width: int,
     ) -> int:
         """
         Loads a raw PCM sample and stores it in the given instrument.
 
-        :param inst_idx: The instrument index (1-based).
+        :param instrument_idx: The instrument index (1-based).
         :param raw_bytes: Raw mono PCM bytes, or normalized float samples in the range [-1.0, 1.0].
         :param sample_width: Sample width in bytes (1 for 8-bit, 2 for 16-bit).
         :return: The 1-based sample index.
         """
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width}. XM supports 1 (8-bit) or 2 (16-bit).")
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         sample = XMSample()
 
         if isinstance(raw_bytes, (list, tuple)):
@@ -1946,9 +2036,10 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
             inst.sample_map = [0] * 96
         return len(inst.samples)
 
+    @_inst_idx_keyword
     def set_sample_map_range(
         self,
-        inst_idx: int,
+        instrument_idx: int,
         sample_idx: int,
         note_low: str | int,
         note_high: str | int,
@@ -1961,7 +2052,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         high_idx = self._note_str_to_idx(note_high)
         if low_idx < 0 or high_idx > 95 or low_idx > high_idx:
             raise ValueError(f"Invalid note range {note_low}-{note_high} (expected 0-95 and low<=high).")
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         if sample_idx < 1 or sample_idx > len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         if not inst.sample_map or len(inst.sample_map) != 96:
@@ -1969,25 +2060,27 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         for note in range(low_idx, high_idx + 1):
             inst.sample_map[note] = sample_idx - 1
 
-    def set_sample_map_all(self, inst_idx: int, sample_idx: int) -> None:
+    @_inst_idx_keyword
+    def set_sample_map_all(self, instrument_idx: int, sample_idx: int) -> None:
         """
         Maps a public 1-based sample index to all note indices 0-95.
         """
-        self.set_sample_map_range(inst_idx, sample_idx, 0, 95)
+        self.set_sample_map_range(instrument_idx, sample_idx, 0, 95)
 
+    @_copy_sample_keywords
     def copy_sample_from(
         self,
         src: 'XMSong',
-        src_inst_idx: int,
+        src_instrument_idx: int,
         src_sample_idx: int,
-        dst_inst_idx: int,
+        instrument_idx: int,
     ) -> int:
         """
         Copies a single sample from another song into a destination instrument.
         Returns the new 1-based sample index in the destination instrument.
         """
         self._check_same_format(src, 'copy_sample_from')
-        src_inst = src.get_instrument(src_inst_idx)
+        src_inst = src.get_instrument(src_instrument_idx)
         if src_sample_idx < 1 or src_sample_idx > len(src_inst.samples):
             raise IndexError(f"Invalid sample index {src_sample_idx} ({_one_based_text(len(src_inst.samples), 'the instrument has no samples')}).")
         smp = src_inst.samples[src_sample_idx - 1]
@@ -2003,14 +2096,15 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         new_smp.repeat_point = smp.repeat_point
         new_smp.repeat_len = smp.repeat_len
         new_smp.waveform = smp.waveform.__class__(smp.waveform.typecode, smp.waveform)
-        return self.add_sample(dst_inst_idx, new_smp)
+        return self.add_sample(instrument_idx, new_smp)
 
+    @_copy_sample_keywords
     def copy_samples_from(
         self,
         src: 'XMSong',
-        src_inst_idx: int,
+        src_instrument_idx: int,
         src_sample_indices: list[int],
-        dst_inst_idx: int,
+        instrument_idx: int,
     ) -> list[int]:
         """
         Copies multiple samples from another song into a destination instrument.
@@ -2018,15 +2112,16 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         """
         new_indices: list[int] = []
         for s_idx in src_sample_indices:
-            new_indices.append(self.copy_sample_from(src, src_inst_idx, s_idx, dst_inst_idx))
+            new_indices.append(self.copy_sample_from(src, src_instrument_idx, s_idx, instrument_idx))
         return new_indices
 
-    def copy_instrument_from(self, src: 'XMSong', inst_idx: int) -> int:
+    @_inst_idx_keyword
+    def copy_instrument_from(self, src: 'XMSong', instrument_idx: int) -> int:
         """
         Copies a single instrument from another XMSong and returns the new index.
         """
         self._check_same_format(src, 'copy_instrument_from')
-        inst = src.get_instrument(inst_idx)
+        inst = src.get_instrument(instrument_idx)
         new_idx = self.new_instrument(inst.name)
         new_inst = self.get_instrument(new_idx)
 
@@ -2083,13 +2178,14 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
 
         return new_idx
 
-    def copy_instruments_from(self, src: 'XMSong', inst_indices: list[int]) -> dict[int, int]:
+    @_inst_indices_keyword
+    def copy_instruments_from(self, src: 'XMSong', instrument_indices: list[int]) -> dict[int, int]:
         """
         Copies multiple instruments from another XMSong.
         Returns a mapping from source index to new destination index.
         """
         mapping: dict[int, int] = {}
-        for idx in inst_indices:
+        for idx in instrument_indices:
             mapping[idx] = self.copy_instrument_from(src, idx)
         return mapping
 
@@ -2099,18 +2195,19 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
     _XI_HEADER = 298          # magic, name, 0x1A, tracker name, version, instrument body, sample count
     _XI_MAX_SAMPLES = 16
 
-    def save_instrument(self, inst_idx: int, target: 'FileTarget', *, file_format: str | None = None) -> None:
+    @_inst_idx_keyword
+    def save_instrument(self, instrument_idx: int, target: 'FileTarget', *, file_format: str | None = None) -> None:
         """Save an instrument, with its envelopes, sample map, vibrato and samples, as a FastTracker II
         ``.xi`` file (samples delta-coded, as in XM files).
 
-        :param inst_idx: The instrument, 1-based.
+        :param instrument_idx: The instrument, 1-based.
         :param target: A path, an ``os.PathLike`` or a writable binary file object.
         :param file_format: ``'xi'`` (the only type, and what ``None`` gives).
         """
         _samplefile.resolve(target, file_format, ('xi',), 'save_instrument')
-        inst = self.get_instrument(inst_idx)
+        inst = self.get_instrument(instrument_idx)
         if len(inst.samples) > self._XI_MAX_SAMPLES:
-            raise ValueError(f"Instrument {inst_idx} has {len(inst.samples)} samples; "
+            raise ValueError(f"Instrument {instrument_idx} has {len(inst.samples)} samples; "
                              f".xi files hold at most {self._XI_MAX_SAMPLES}.")
         data = bytearray(self._XI_MAGIC)
         data += _encode_name(inst.name, 22)
@@ -2170,9 +2267,10 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         self.n_instruments = len(self.instruments)
         return self.n_instruments
 
+    @_inst_idx_keyword
     def save_sample(
         self,
-        inst_idx: int,
+        instrument_idx: int,
         sample_idx: int,
         fname: 'FileTarget',
         sample_rate: int | None = None,
@@ -2191,7 +2289,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
             object without a name, WAV). Instruments go to ``.xi`` files with :meth:`save_instrument`.
         """
         kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
-        smp = self.get_sample(inst_idx, sample_idx)
+        smp = self.get_sample(instrument_idx, sample_idx)
         if sample_rate is None:
             sample_rate = self._rate_for_tuning(smp.relative_note, smp.finetune)
 
@@ -2252,9 +2350,9 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         # Flatten sample numbering to match iter_samples() stable ordering.
         flat_by_instrument: dict[int, list[int]] = {}
         flat_idx = 1
-        for inst_idx, inst in enumerate(self.instruments, start=1):
+        for instrument_idx, inst in enumerate(self.instruments, start=1):
             inst_flat = list(range(flat_idx, flat_idx + len(inst.samples)))
-            flat_by_instrument[inst_idx] = inst_flat
+            flat_by_instrument[instrument_idx] = inst_flat
             flat_idx += len(inst.samples)
 
         seen: set[int] = set()
@@ -2265,11 +2363,11 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
                 seen.add(flat_sample_idx)
                 first_use.append(flat_sample_idx)
 
-        for inst_idx, period in self._memory_instrument_notes(scope, resolved):
-            if inst_idx <= 0 or inst_idx > len(self.instruments):
+        for instrument_idx, period in self._memory_instrument_notes(scope, resolved):
+            if instrument_idx <= 0 or instrument_idx > len(self.instruments):
                 continue
-            inst = self.instruments[inst_idx - 1]
-            inst_flat = flat_by_instrument.get(inst_idx, [])
+            inst = self.instruments[instrument_idx - 1]
+            inst_flat = flat_by_instrument.get(instrument_idx, [])
             if not inst_flat:
                 continue
             if len(inst_flat) == 1:

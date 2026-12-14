@@ -24,6 +24,7 @@ from ._sequences import _MultiSequenceMixin, sequence_attribute
 from .itsong import ITSong, _VOLUME_COLUMN
 from .effects import _unnamed_effect_command
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
+from ._effect_helpers import _renamed_keywords
 from .song import _rebuild_order_list, _user_stacklevel
 from .types import FileSource, FileTarget, Pattern
 
@@ -535,8 +536,9 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         events.update({(row, dst_channel): ev for row, ev in moved.items() if row < dst_pat.n_rows})
         _set_pc(dst_pat, events)
 
-    def copy_pattern_from(self, src_song, src_pattern_idx: int) -> int:
-        new = super().copy_pattern_from(src_song, src_pattern_idx)
+    @_renamed_keywords(src_song='src')    # called ``src_song`` before 1.3.0
+    def copy_pattern_from(self, src, src_pattern_idx: int) -> int:
+        new = super().copy_pattern_from(src, src_pattern_idx)
         pat = self.patterns[new]
         _keep_pc(pat, lambda row, ch: row < pat.n_rows and ch < pat.n_channels)
         return new

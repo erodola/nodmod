@@ -27,7 +27,7 @@ from .pcm import _integer_width, as_pcm, pcm_to_floats
 from . import scaling as _scaling
 from . import _diff
 from . import _module_io
-from ._effect_helpers import _EffectHelpersMixin
+from ._effect_helpers import _EffectHelpersMixin, _renamed_keywords
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
 # The module helpers, in _song_util: the format modules (and tests) import them from here.
 from ._song_util import (
@@ -1170,7 +1170,8 @@ class Song(_EffectHelpersMixin, ABC):
 
         return n
 
-    def copy_pattern_from(self, src_song: 'Song', src_pattern_idx: int) -> int:
+    @_renamed_keywords(src_song='src')    # called ``src_song`` before 1.3.0
+    def copy_pattern_from(self, src: 'Song', src_pattern_idx: int) -> int:
         """
         Copies a source pattern pool entry from another song and appends it to this song and sequence.
 
@@ -1179,18 +1180,19 @@ class Song(_EffectHelpersMixin, ABC):
         padded with empty channels; one with more channels is accepted only if
         the extra channels are empty.
 
-        :param src_song: The source song, of the same format.
+        :param src: The source song, of the same format (called ``src_song`` before 1.3.0: the old keyword
+            still works, with a ``DeprecationWarning``).
         :param src_pattern_idx: The source pattern pool index.
         :return: The destination pattern pool index.
         :raises TypeError: The source song is another format.
         :raises ValueError: The pattern has notes on channels this song does not have.
         """
-        self._check_same_format(src_song, 'copy_pattern_from')
-        if src_pattern_idx < 0 or src_pattern_idx >= len(src_song.patterns):
+        self._check_same_format(src, 'copy_pattern_from')
+        if src_pattern_idx < 0 or src_pattern_idx >= len(src.patterns):
             raise IndexError(f"Invalid source pattern index {src_pattern_idx} "
-                             f"({src_song._patterns_text('expected').replace('the song', 'the source song')}).")
+                             f"({src._patterns_text('expected').replace('the song', 'the source song')}).")
         self._check_new_pattern()
-        pat = copy.deepcopy(src_song.patterns[src_pattern_idx])
+        pat = copy.deepcopy(src.patterns[src_pattern_idx])
         self._check_copied_pattern(pat, src_pattern_idx)
         n_channels = self.n_channels
         if pat.n_channels > n_channels:

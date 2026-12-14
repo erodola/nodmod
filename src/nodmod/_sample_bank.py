@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING, Any, Callable, cast
 
+from . import _samplefile
 from .types import Sample, normalize_loop_type
 
 if TYPE_CHECKING:
@@ -82,6 +83,13 @@ class _SampleBankMixin(_Host):
         :return: The ordered list of sample slots.
         """
         return self.samples
+
+    def get_sample_loop_type(self, sample_idx: int) -> str:
+        """``'none'`` or ``'forward'``: how a sample's loop plays (formats with ping-pong loops can also give
+        ``'pingpong'``). A loop is on when its length is above 0 in the S3M family, above 1 frame in MED,
+        and above 2 frames (1 word) in the ProTracker family."""
+        smp = self.get_sample(sample_idx)
+        return 'forward' if _samplefile._loop_of(smp)[1] > 0 else 'none'
 
     def set_sample(self, sample_idx: int, sample: Sample) -> None:
         """Put ``sample`` in a slot (1-based), replacing what was there.

@@ -19,8 +19,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
 
 import nodmod
-from nodmod import (CellView, EffectInfo, EffectView, ITSong, MODSong, PlaybackRowView, ProbeResult, S3MSong,
-                    SampleView, Song, SongView, XMSong)
+from nodmod import (AMSSample, AMSSong, CellView, EffectInfo, EffectView, IMFSample, IMFSong, ITSample, ITSong,
+                    MDLSample, MDLSong, MODSong, MPTMSong, PlaybackRowView, ProbeResult, S3MSong, SampleView, Song,
+                    SongView, XMSample, XMSong)
 from nodmod.types import FileSource, FileTarget
 
 if TYPE_CHECKING:
@@ -286,6 +287,28 @@ def pcm() -> None:
     assert_type(nodmod.as_pcm([0, 1, -1], 1), array.array)
 
 
+def sample_parity() -> None:
+    """The calls added to every format in 1.3.0 (#295 B10), and the renamed keywords (B11)."""
+    xm = XMSong()
+    inst = xm.new_instrument()
+    xm.load_sample_from_raw(instrument_idx=inst, raw_bytes=[0.0, 0.5, -0.5, 0.0], sample_width=1)
+    assert_type(xm.list_samples(), list[XMSample])
+    assert_type(xm.get_sample_loop_type(inst, 1), str)
+    assert_type(xm.sanitize_samples(), None)
+    assert_type(xm.clear_envelope(inst, "volume"), None)
+    assert_type(xm.get_sample(instrument_idx=inst, sample_idx=1), XMSample)
+    assert_type(xm.copy_instruments_from(xm.copy(), instrument_indices=[inst]), "dict[int, int]")
+    assert_type(xm.copy_pattern_from(src=XMSong(), src_pattern_idx=0), int)
+    assert_type(IMFSong().list_samples(), list[IMFSample])
+    assert_type(MDLSong().list_samples(), list[MDLSample])
+    assert_type(AMSSong().list_samples(), list[AMSSample])
+    for it in (ITSong(), MPTMSong()):
+        assert_type(it.sanitize_samples(mode="coerce"), None)
+        assert_type(it.list_samples(), list[ITSample])
+    assert_type(MODSong().get_sample_loop_type(1), str)
+    assert_type(S3MSong().get_sample_loop_type(1), str)
+
+
 def main() -> None:
     mod_path, xm_path, s3m_path = MUSIC / "spice_it_up.mod", MUSIC / "catch_22.xm", MUSIC / "celestial_lullabye.s3m"
     song = loading(mod_path)
@@ -298,6 +321,7 @@ def main() -> None:
     subclass_copies(song)
     med_sequences()
     pcm()
+    sample_parity()
     print("typing smoke: ok")
 
 
