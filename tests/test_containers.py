@@ -351,9 +351,9 @@ def test_max_uncompressed_size_is_validated(value, error, tmp_path) -> None:
              lambda **kw: probe_file(str(path), **kw), lambda **kw: probe_bytes(MOD, **kw),
              lambda **kw: detect_format(str(path), **kw), lambda **kw: detect_format_from_bytes(MOD, **kw)]
     for call in calls:
-        with pytest.raises(error, match='max_uncompressed_size'):
+        with pytest.raises(error, match='max_uncompressed_size must'):
             call(max_uncompressed_size=value)
-        with pytest.raises(error, match='max_uncompressed_size'):
+        with pytest.raises(error, match='max_uncompressed_size must'):
             call(max_uncompressed_size=value, decompress=False)
 
 
