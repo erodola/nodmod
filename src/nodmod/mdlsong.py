@@ -97,6 +97,7 @@ from .effects import format_named_effect
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
 from .song import Song, _Padding, _frames_to_load, _user_stacklevel
+from .song import _decode_padded as _decode_text   # a space-padded text field
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -160,11 +161,6 @@ def mdl_header_problem(data: bytes) -> str | None:
     if len(info) < _INFO_SIZE:
         return "the IN chunk is cut short"
     return None
-
-
-def _decode_text(raw: bytes) -> str:
-    """A space-padded text field (it ends at a 0 byte, trailing spaces dropped)."""
-    return raw.split(b'\x00', 1)[0].decode('latin-1').rstrip(' ')
 
 
 def _padded(raw: bytes, size: int) -> bytes:

@@ -172,6 +172,11 @@ def _encode_name(text: str, length: int, pad: int = 0) -> bytes:
     return _encode_latin1(text)[:length].ljust(length, bytes([pad]))
 
 
+def _decode_padded(raw: bytes | bytearray) -> str:
+    """Decode a fixed-width text field: it ends at its first 0 byte, and trailing spaces are dropped."""
+    return raw.split(b'\x00', 1)[0].decode('latin-1').rstrip(' ')
+
+
 def _encode_latin1(text: str, what: str = 'Name') -> bytes:
     """Encode module text as Latin-1, characters outside it as ``?``, with a warning so the loss is not silent."""
     raw = text.encode('latin-1', errors='replace')

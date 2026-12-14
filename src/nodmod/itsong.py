@@ -16,7 +16,7 @@ from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _cut_sample_text, _encode_latin1, _encode_name,
+from .song import (ORDER_END_MARKER, Song, _Padding, _cut_sample_text, _decode_padded, _encode_latin1, _encode_name,
                    _frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
@@ -1971,10 +1971,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid IT note {note!r} (expected C-0 to B-9, e.g. 'C-5' or 'F#3').")
         return Song.PERIOD_SEQ.index(text[:2]) + 12 * int(text[2])
 
-    @staticmethod
-    def _decode_text(raw: bytes) -> str:
-        """Decode a fixed-width IT text field."""
-        return raw.split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
+    _decode_text = staticmethod(_decode_padded)     # a fixed-width IT text field
 
     @staticmethod
     def _decode_note(value: int) -> str:

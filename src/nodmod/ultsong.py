@@ -1019,10 +1019,6 @@ class ULTSong(_ScreamTrackerSong):
     # Loading -------------------------------------------------------------------------
 
     @staticmethod
-    def _decode_text(raw: bytes) -> str:
-        return raw.split(b'\x00', 1)[0].decode('latin-1').rstrip(' ')
-
-    @staticmethod
     def _decode_message(raw: bytes) -> str:
         lines = [ULTSong._decode_text(raw[at:at + _LINE]) for at in range(0, len(raw), _LINE)]
         while lines and not lines[-1]:

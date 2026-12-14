@@ -14,7 +14,7 @@ from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import ORDER_END_MARKER, Song, _PlaceholderPatterns, _encode_name, _rebuild_order_list
+from .song import ORDER_END_MARKER, Song, _PlaceholderPatterns, _decode_padded, _encode_name, _rebuild_order_list
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, is_blank, row_cells
@@ -564,10 +564,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         index = min((note_value >> 4) * 12 + (note_value & 0x0F), 119)
         return f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"
 
-    @staticmethod
-    def _decode_text(raw: bytes | bytearray) -> str:
-        """Decode an S3M fixed-width text field."""
-        return raw.split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
+    _decode_text = staticmethod(_decode_padded)     # an S3M fixed-width text field
 
 
 class _S3MSampleHeaders:
