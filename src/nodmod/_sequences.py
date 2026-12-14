@@ -89,12 +89,29 @@ class _MultiSequenceMixin(_Host):
         """A new empty sequence for ``add_sequence`` (MPTM: it starts like the selected one)."""
         return self._SEQUENCE_CLASS(name=name)
 
+    def _check_can_add_sequence(self) -> None:
+        """Raise if the song cannot hold another sequence for a reason of its own (MED: MMD0 and MMD1 have one).
+
+        ``add_sequence`` calls it first, before any other check."""
+
+    def _check_can_name_sequence(self, name: str) -> None:
+        """Raise if the song cannot give a sequence the name ``name`` for a reason of its own (MED: MMD0 and
+        MMD1 sequences have none).
+
+        ``set_sequence_name`` calls it first, before any other check."""
+
+    def _sequence_removed(self, index: int) -> None:
+        """Called by ``remove_sequence`` once ``sequences[index]`` is gone (MED renumbers its sections)."""
+
     def add_sequence(self, name: str = '', *, copy_of: int | None = None) -> int:
         """Append an order list and return its index (the selected one stays selected).
 
         :param copy_of: Index of a sequence to copy (its orders and settings);
             None: an empty order list.
+        :raises ValueError: The song holds as many sequences as it can (MED: an MMD0 or MMD1 song,
+            which has one play sequence), or the name is too long.
         """
+        self._check_can_add_sequence()
         self._seq()
         if len(self.sequences) >= self._MAX_SEQUENCES:
             raise ValueError(f"{self._format_label()} songs hold at most {self._MAX_SEQUENCES} sequences.")
@@ -102,8 +119,9 @@ class _MultiSequenceMixin(_Host):
         if copy_of is not None:
             self._check_sequence(copy_of)
             source = self.sequences[copy_of]
-            new = dataclasses.replace(source, name=name, order_list_raw=list(source.order_list_raw),
-                                      pattern_seq=list(source.pattern_seq))
+            lists = {f.name: list(getattr(source, f.name)) for f in dataclasses.fields(source)
+                     if isinstance(getattr(source, f.name), list)}   # (orders, MED's commands: not shared)
+            new = dataclasses.replace(source, **(lists | {'name': name}))
         else:
             new = self._new_sequence(name)
         self.sequences.append(new)
@@ -113,7 +131,8 @@ class _MultiSequenceMixin(_Host):
     def remove_sequence(self, index: int) -> None:
         """Delete an order list (not the last one); later ones move down by one.
 
-        If it was the selected one, the sequence after it (else the one before) is selected.
+        If it was the selected one, the sequence after it (else the one before) is selected. MED: the sections
+        naming later play sequences move down by one too, and those naming it are removed.
         """
         self._check_sequence(index)
         if len(self.sequences) == 1:
@@ -121,10 +140,16 @@ class _MultiSequenceMixin(_Host):
         del self.sequences[index]
         if self._current_sequence > index or self._current_sequence == len(self.sequences):
             self._current_sequence -= 1
+        self._sequence_removed(index)
         self._on_mutation()
 
     def set_sequence_name(self, index: int, name: str) -> None:
-        """Rename an order list."""
+        """Rename an order list.
+
+        :raises ValueError: The name is too long, or the song's sequences have no name (MED: a name other
+            than ``''`` in an MMD0 or MMD1 song).
+        """
+        self._check_can_name_sequence(name)
         self._check_sequence(index)
         self._check_sequence_name(name)
         self.sequences[index].name = name

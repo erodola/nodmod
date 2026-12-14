@@ -1091,6 +1091,31 @@ def test_play_sequences_follow_the_sequences_api() -> None:
         old.to_bytes()
 
 
+def test_med_sequence_rules_go_through_the_mixin_hooks() -> None:
+    """#295 B12: MEDSong keeps the mixin's sequence methods and states its version rules in the hooks."""
+    from nodmod._sequences import _MultiSequenceMixin
+    for name in ('add_sequence', 'set_sequence_name', 'remove_sequence'):
+        assert getattr(MEDSong, name) is getattr(_MultiSequenceMixin, name)
+    old = MEDSong()                                               # MMD1
+    with pytest.raises(ValueError, match=r'^MMD1 songs have one play sequence; set version = 2 \(MMD2\) or 3 '
+                                         r'for more\.$'):
+        old.add_sequence('more', copy_of=7)                       # the version check comes first
+    with pytest.raises(ValueError, match=r'^MMD1 play sequences have no name; set version = 2 \(MMD2\) or 3 '
+                                         r'to name them\.$'):
+        old.set_sequence_name(5, 'x')                             # before the index check
+    old.set_sequence_name(0, '')
+    song = _load(_pair())
+    song.sequences[0].commands = [(0, 1, b'')]
+    copy = song.add_sequence('copy', copy_of=0)
+    song.sequences[copy].commands.append((1, 1, b''))
+    song.sequences[copy].order_list_raw.append(0)
+    assert song.sequences[0].commands == [(0, 1, b'')]          # nothing is shared with the source
+    assert song.sequences[0].order_list_raw != song.sequences[copy].order_list_raw
+    song.sections = [0, 2, 1, 2]
+    song.remove_sequence(1)
+    assert song.sections == [0, 1, 1]
+
+
 def test_unused_blocks_count_every_play_sequence() -> None:
     song = _load(_mmd23(2, [(4, 4, {}, [], None)] * 4, [(b'a', [0], []), (b'b', [2], [])], [0], [_sample(PCM)]))
     assert song.remove_unused_patterns() == {0: 0, 2: 1}
