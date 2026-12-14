@@ -568,10 +568,11 @@ class Song(_EffectHelpersMixin, ABC):
     def to_bytes(self, **kwargs) -> bytes:
         """Return the module as :meth:`save` would write it, without a file.
 
-        Keyword arguments go to ``save()``: ``verbose``, and ``validate_samples``
-        in every format whose ``save()`` takes it (all but XM, IT and MPTM, whose
-        ``save()`` takes ``verbose`` only: there any ``validate_samples`` raises
-        ``TypeError``). The bytes are those a file save writes.
+        Keyword arguments go to ``save()``: ``verbose``, ``validate_samples``
+        in every format whose ``save()`` takes it (all but XM, IT and MPTM:
+        there any ``validate_samples`` raises ``TypeError``), and
+        ``compress_samples`` in IT and MPTM (see ``ITSong.save()``). The
+        bytes are those a file save writes.
         """
         buffer = io.BytesIO()
         self.save(buffer, **kwargs)

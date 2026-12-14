@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- IT and MPTM `save()` / `to_bytes()` can write compressed samples (#240): `compress_samples=True` or `'it215'` compresses every sample with PCM data as IT 2.15 (double delta), `'it214'` as IT 2.14 (single delta), and `'preserve'` keeps each sample's compression as loaded (`ITSample.was_compressed`), leaving new and uncompressed samples uncompressed. The default, `False`, writes uncompressed samples as before, byte for byte. Any other value raises `ValueError`. A compressed sample not read since loading, whose blocks the file stores whole, is copied as stored when its compression is kept (`'preserve'`, or the same IT version), without decoding it: a compressed file loaded, edited and saved with `'preserve'` keeps its size, and the save skips the decoding an uncompressed save does. Empty samples and OPL patches are never compressed, and the header's `created_with` and `compatible_with` are raised to at least 0x0214 (0x0215 with IT 2.15 samples). The encoder is pure Python and picks each block's bit widths for the fewest bits: on 71 corpus IT and MPTM files with compressed samples, `'it215'` saves them at 63% of their uncompressed size (`'it214'`: 66%), and each sample re-encoded with its own IT version is never larger than the original's. Every mode reloads the same waveforms on those 71 files, and openmpt123 renders the compressed and uncompressed saves of 20 of them identically.
+
 ## [1.2.7] - 2026-12-14
 
 ### Fixed
