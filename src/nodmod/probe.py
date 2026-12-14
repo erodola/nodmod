@@ -1242,37 +1242,66 @@ def _med_block_info_claims(src: _module_io.Peek, info: int, rows: int, tracks: i
     return stored, cut
 
 
+class _BlockReader:
+    """A module's bytes read in blocks of 4 KiB, each read once when first needed: structures that overlap or
+    repeat (play sequences 4 bytes apart, command tables they share) read no byte of the file twice."""
+
+    _BLOCK = 1 << 12
+
+    def __init__(self, src: _module_io.Peek) -> None:
+        self.src = src
+        self.size = src.size
+        self._blocks: dict[int, bytes] = {}
+
+    def at(self, offset: int, length: int) -> bytes:
+        """The ``length`` bytes at ``offset`` (fewer past the end of the module)."""
+        end = min(offset + length, self.size)
+        if offset >= end:
+            return b''
+        first, last = offset // self._BLOCK, (end - 1) // self._BLOCK
+        parts = []
+        for k in range(first, last + 1):
+            block = self._blocks.get(k)
+            if block is None:
+                block = self._blocks[k] = self.src.at(k * self._BLOCK, self._BLOCK)
+            parts.append(block)
+        joined = parts[0] if len(parts) == 1 else b''.join(parts)
+        return joined[offset - first * self._BLOCK:end - first * self._BLOCK]
+
+
 def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit: int) -> int:
     """The bytes loading MMD2/MMD3 play sequences claims: each one's head and orders, and its command table
     (see ``MEDSong._load_play_sequences``); counted until past ``limit``."""
     from .medsong import _PSEQ_HEAD
     size = src.size
+    reader = _BlockReader(src)
     claims: dict[int, int] = {}            # (by offset: sequences that repeat claim the same bytes again)
+    spans: dict[int, int] = {}             # the command tables' bytes (by offset: sequences may share one)
     total = 0
     for at in pointers:
         if not _med_pointer_ok(at, size, _PSEQ_HEAD):
             continue
         if at not in claims:
-            head = src.at(at, _PSEQ_HEAD)
+            head = reader.at(at, _PSEQ_HEAD)
             commands_at, length = struct.unpack_from('>I', head, 32)[0], struct.unpack_from('>H', head, 40)[0]
             claims[at] = min(_PSEQ_HEAD + 2 * length, size - at)
             if commands_at and _med_pointer_ok(commands_at, size, 4):
-                claims[at] += _med_command_span(src, commands_at)
+                if commands_at not in spans:
+                    spans[commands_at] = _med_command_span(reader, commands_at)
+                claims[at] += spans[commands_at]
         total += claims[at]
         if total > limit:
             break
     return total
 
 
-def _med_command_span(src: _module_io.Peek, at: int) -> int:
+def _med_command_span(reader: _BlockReader, at: int) -> int:
     """The bytes a play sequence's command table at ``at`` takes, up to its end mark, cut at the end of the
     file (see ``MEDSong._load_sequence_commands``)."""
-    size, pos, count = src.size, at, 0
-    buf, buf_at = b'', at
+    size, pos, count = reader.size, at, 0
     while pos + 4 <= size and count < 0x10000:
-        if pos + 4 > buf_at + len(buf):
-            buf_at, buf = pos, src.at(pos, 1 << 16)
-        offset, length = struct.unpack_from('>H', buf, pos - buf_at)[0], buf[pos - buf_at + 3]
+        head = reader.at(pos, 4)
+        offset, length = struct.unpack_from('>H', head)[0], head[3]
         pos += 4
         if offset == 0xFFFF:
             break
