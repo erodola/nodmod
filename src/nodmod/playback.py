@@ -75,7 +75,7 @@ class TimingSetup:
     :param tick_duration: Seconds per tick at a given tempo (the song's ``get_tick_duration``).
     :param tempo_slide_per_tick: S3M/IT ``T0x``/``T1x``: change the tempo tick by
         tick, as in playback (True), or time the whole row at the tempo reached at
-        its end, like the song length ``openmpt123 --info`` reports (False).
+        its end, a length estimate (False; see ``Song._SLIDE_TEMPO_PER_TICK``).
     :param hex_break: ``'mod'``/``'xm'``/``'mtm'``: a ``D`` break's parameter is the
         row itself, not two decimal digits (Soundtracker Pro II). In these families
         an ``S6x`` adds ``x`` ticks to the row (STP's timing commands use it for its
@@ -539,7 +539,7 @@ def _row_tempos(tempo: float, n_ticks: int, ticks_per_repeat: int, tempo_cmds: l
         return min(max_tempo, max(min_tempo, t))
 
     if not per_tick:
-        # The length estimate of ``openmpt123 --info``: commands in channel order, each slide applied
+        # The whole-row length estimate: commands in channel order, each slide applied
         # once per non-first tick, and the whole row timed at the final tempo.
         slide_ticks = n_ticks - n_ticks // ticks_per_repeat
         for kind, value in tempo_cmds:

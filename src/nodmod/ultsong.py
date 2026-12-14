@@ -161,9 +161,9 @@ def _encode_pcm(waveform, wide: bool) -> bytes:
     return pcm.tobytes()
 
 
-# How a cell's two effects play. The timing follows OpenMPT's playback, which has one effect
-# column and a volume column: both effects become commands (named as below), one stays in the
-# effect column and the other moves to the volume column if it fits there. A global command
+# How a cell's two effects play. The timing plays each cell with one effect column and a
+# volume column: both effects become commands (named as below), one stays in the effect
+# column and the other moves to the volume column if it fits there. A global command
 # that fits nowhere goes to the first channel of the row whose effect column is free, which is
 # often the cell being loaded (it is then overwritten): what the timing plays depends on it.
 _WEIGHTS = {kind: idx for idx, kind in enumerate((

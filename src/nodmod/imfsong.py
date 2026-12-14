@@ -196,9 +196,9 @@ def _encode_pcm(waveform, wide: bool) -> bytes:
     return data.tobytes()
 
 
-# How a cell's two effects play. The timing follows OpenMPT's playback, which has one effect
-# column and a volume column: both effects become commands (named as below), one stays in the
-# effect column and the other moves to the volume column if it fits there; if it does not,
+# How a cell's two effects play. The timing plays each cell with one effect column and a
+# volume column: both effects become commands (named as below), one stays in the effect
+# column and the other moves to the volume column if it fits there; if it does not,
 # the lower-ranked one is lost.
 _KINDS = ('NONE', 'SPEED', 'TEMPO', 'TONE', 'TONE_VOL', 'VIBRATO', 'VIBRATO_VOL', 'FINEVIBRATO', 'TREMOLO',
           'ARPEGGIO', 'PANNING', 'PANNINGSLIDE', 'VOLUME', 'VOLSLIDE', 'VOLSLIDE', 'FINETUNE', 'NOTESLIDEUP',

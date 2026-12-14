@@ -1274,7 +1274,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                     break
 
             # What follows the last sample is kept as stored and written back after the saved
-            # file's samples: OpenMPT reads its song text, MIDI configuration, pattern and channel
+            # file's samples: OpenMPT stores its song text, MIDI configuration, pattern and channel
             # names, plugins and extension blocks there (see _openmpt_ext).
             tail = bytes(instrument_data[cur_inst_idx:]) if instruments_complete else b''
             self._openmpt_ext = OpenMPTExtensions(tail, self.n_instruments, self.n_channels) if tail else None
