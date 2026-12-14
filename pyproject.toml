@@ -76,6 +76,8 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = [
+    "nodmod._ams_load",
+    "nodmod._ams_save",
     "nodmod._dbm_load",
     "nodmod._dbm_save",
     "nodmod._mdl_load",
