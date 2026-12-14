@@ -64,6 +64,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         super().__init__()
         self.samples: list[S3MSample] = [S3MSample() for _ in range(self.MAX_SAMPLES)]
         self.n_actual_samples = 0
+        # Problems found while loading a damaged file (parts that are missing or cut short; #296).
+        self.load_warnings: list[str] = []
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
     _NOTE_SPECIALS: tuple[str, ...] = ('off',)
@@ -1102,6 +1104,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
 
         if len(data) < 96:
             raise NotImplementedError("Invalid S3M file format (header too short).")
+        self.load_warnings = []
 
         self.artist = ""  # S3M files store no artist
         self.songname = self._decode_text(data[:28])

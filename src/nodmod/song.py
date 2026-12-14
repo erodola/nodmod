@@ -219,6 +219,11 @@ class Song(_EffectHelpersMixin, ABC):
     Note: Sample/instrument storage is format-specific:
     - MODSong stores samples directly (notes reference samples)
     - XMSong stores instruments (notes reference instruments, which contain samples)
+
+    Every song has a ``load_warnings`` list: what ``load`` found wrong or left out in the file it
+    read (parts missing or cut short by the end of the file, data nodmod does not keep), one message
+    each. It is empty on a new song, and each load replaces it. It is not saved, and :meth:`diff`
+    does not compare it.
     """
 
     PERIOD_SEQ = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-']
