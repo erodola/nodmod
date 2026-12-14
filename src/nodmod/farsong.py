@@ -768,10 +768,10 @@ class FARSong(_ScreamTrackerSong):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes:
+        """The bytes :meth:`save` writes."""
         self._refuse_stereo_samples()   # (#304)
         n_orders, orders = self._orders_for_save()
         if not 0 <= self._speed <= 255:
@@ -828,8 +828,5 @@ class FARSong(_ScreamTrackerSong):
             sample_map[idx >> 3] |= 1 << (idx & 7)
         samples = b''.join(self._sample_block(self.samples[idx], idx + 1) for idx in range(_MAX_SAMPLES)
                            if sample_map[idx >> 3] & (1 << (idx & 7)))
-
-        self._write_module(fname, bytes(header) + message + order_header + extra + b''.join(blocks)
-                           + bytes(sample_map) + samples + self._tail)
-        if verbose:
-            print('done.')
+        return (bytes(header) + message + order_header + extra + b''.join(blocks)
+                + bytes(sample_map) + samples + self._tail)

@@ -334,10 +334,10 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         n_channels = self.n_channels
         if not 1 <= n_channels <= self.MAX_CHANNELS:
             raise ValueError(f"DigiBooster files have 1-{self.MAX_CHANNELS} channels ({n_channels}).")
@@ -377,6 +377,4 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
             out += self._encode_pattern(pat, p_idx)
         for smp in self.samples:
             out += bytes(array.array('b', smp.waveform))
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out

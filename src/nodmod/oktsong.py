@@ -583,10 +583,10 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         if len(self.channel_split) != 4 or self.n_channels != 4 + sum(1 for c in self.channel_split if c):
             raise ValueError("channel_split does not match the channel count (use set_channel_split).")
         n_orders, orders = self._orders_for_save()
@@ -614,6 +614,4 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
             if len(smp.waveform):       # no SBOD for an empty sample: empty SBOD chunks are skipped on load
                 body = self._stored_body(smp)
                 out += self._chunk(b'SBOD', body if body is not None else bytes(array.array('b', smp.waveform)))
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out

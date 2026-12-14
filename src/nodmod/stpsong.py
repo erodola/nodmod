@@ -1097,10 +1097,10 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         seq = list(self.pattern_seq)
         if len(seq) > 128:
             raise ValueError(f"Soundtracker Pro II order lists hold at most 128 orders ({len(seq)} given).")
@@ -1168,9 +1168,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         if self.version > 0:
             out += self._scripts_raw
         out += data + self._tail
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out
 
     def _is_last_data(self, idx: int) -> bool:
         """Whether no sample after ``idx`` stores data (the file's data are in sample order)."""

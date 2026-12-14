@@ -628,10 +628,10 @@ class MTMSong(_ProTrackerSong):
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         n_channels = self.n_channels
         if not 1 <= n_channels <= 32:
             raise ValueError(f"MTM files have 1-32 channels ({n_channels}).")
@@ -693,6 +693,4 @@ class MTMSong(_ProTrackerSong):
                            len(message), n_headers, self._attribute, rows_byte, n_channels)
         out += bytes(p & 0xFF for p in self.channel_panning[:32])
         out += sample_headers + orders + tracks + tables + message + sample_data
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out

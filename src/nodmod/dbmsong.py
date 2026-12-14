@@ -659,6 +659,7 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
     _ORDER_SKIP = _ORDER_SKIP
     _ORDER_END = _ORDER_END
     _FORMAT_NAME = 'DBM'
+    _SAVE_MESSAGE, _SAVE_MESSAGE_AFTER_BUILD = 'Saving', True   # (Song.save)
     _NOTE_OCTAVES = (1, 9)
     _NOTE_SPECIALS = ('off',)
     _EFFECT_LETTERS = _COMMANDS
@@ -2282,14 +2283,7 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
-        if validate_samples:
-            self.validate_samples()
-        data = self._build_file()
-        if verbose:
-            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
-        self._write_module(fname, data)
-        if verbose:
-            print('done.')
+        super().save(fname, verbose, validate_samples=validate_samples)
 
 
 def _is_int(value) -> bool:

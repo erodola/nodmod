@@ -319,10 +319,10 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         orders = self._orders_for_save()
         n_patterns = self._stored_pattern_count()
         if n_patterns > self.MAX_PATTERNS:
@@ -385,6 +385,4 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
         struct.pack_into(f'<{n_patterns}H', out, pat_table << 4, *pattern_ptrs)
         struct.pack_into(f'<{n_samples}H', out, smp_table << 4,
                          *[(headers_at >> 4) + 5 * idx for idx in range(n_samples)])
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out

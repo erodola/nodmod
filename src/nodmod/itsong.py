@@ -237,6 +237,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     _MAX_PATTERNS = 0xFE   # order values 254 and 255 are +++ and ---
     _INSTRUMENT_CLASS = ITInstrument       # (_InstrumentListMixin)
+    _SAVE_MESSAGE = 'Saving'   # (Song.save)
     _MAX_SPEED = 255       # Axx
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
@@ -1482,9 +1483,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: FileTarget, verbose: bool = False, *,
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False,
              compress_samples: bool | Literal['it214', 'it215', 'preserve'] = False) -> None:
         """Save the song as an IT file.
+
+        ``validate_samples=True`` refuses (ValueError) a sample whose loop or sustain loop is on and does
+        not fit inside it, before anything is written (see :meth:`validate_samples`).
 
         ``compress_samples`` chooses how sample data is stored:
 
@@ -1510,11 +1514,25 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
         compress = _compress_mode(compress_samples)
-        if verbose:
-            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
-        self._write_module(fname, self._build_file(compress))
-        if verbose:
-            print('done.')
+        self._save(fname, verbose, validate_samples, compress=compress)
+
+    def validate_samples(self) -> None:
+        """Raise ValueError naming the first sample whose loop or sustain loop is on and empty, or does not
+        fit inside the sample (OPL instruments have no loops to check)."""
+        for idx, smp in enumerate(self.samples, start=1):
+            if self._stored_opl_patch(smp) is not None:
+                continue
+            frames = smp._frame_count()          # (data not decoded yet stays so)
+            for what, kind, start, length in (('Loop', smp.loop_type, smp.repeat_point, smp.repeat_len),
+                                              ('Sustain loop', smp.sustain_loop_type, smp.sustain_loop_start,
+                                               smp.sustain_loop_len)):
+                if kind == Sample.LOOP_NONE:
+                    continue
+                if length <= 0:
+                    raise ValueError(f"Sample {idx}: {what} length must be >0 when the loop is on.")
+                if start < 0 or start + length > frames:
+                    raise ValueError(f"Sample {idx}: {what} {start}+{length} does not fit the sample "
+                                     f"({frames} frames).")
 
     def _build_order_list_for_save(self) -> list[int]:
         """Return the raw order list to write, ending with the 0xFF terminator."""

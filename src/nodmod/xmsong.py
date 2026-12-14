@@ -272,17 +272,20 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         if verbose:
             print('done.')
 
-    def save(self, fname: 'FileTarget', verbose: bool = False):
+    def save(self, fname: 'FileTarget', verbose: bool = False, *, validate_samples: bool = False):
         """
         Saves the song as a standard XM file.
-        
+
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
+        :param validate_samples: When True, fail early if any sample loop
+            metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
+        super().save(fname, verbose, validate_samples=validate_samples)
 
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         # The order table holds 256 bytes (#291).
         self._check_order_count(len(self.pattern_seq))
         self._check_saved_orders(255)
@@ -356,7 +359,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         # Number of channels (2 bytes)
         if self.n_channels > self.FT2_CHANNELS:
             warnings.warn(f"This XM has {self.n_channels} channels: FastTracker 2 plays only {self.FT2_CHANNELS} "
-                          "(most modern players play them all).", UserWarning, stacklevel=2)
+                          "(most modern players play them all).", UserWarning, stacklevel=_user_stacklevel())
         data += self.n_channels.to_bytes(2, byteorder='little')
         
         # Number of patterns (2 bytes)
@@ -521,11 +524,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
                 warnings.warn(warning, stacklevel=_user_stacklevel())
             data += tail
 
-        # Write to file
-        self._write_module(fname, data)
-        
-        if verbose:
-            print('done.')
+        return data
 
     def _encode_note(self, period: str) -> int:
         """Return the XM note byte of a cell's note: 0 none, 1-96 ``C-1``-``B-8``, 97 note off."""
@@ -1675,6 +1674,15 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
             raise ValueError("Loop start cannot be negative.")
         if smp.repeat_point + smp.repeat_len > n:
             raise ValueError(f"Loop end {smp.repeat_point + smp.repeat_len} exceeds sample length {n}.")
+
+    def validate_samples(self) -> None:
+        """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
+        for inst_idx, inst in enumerate(self.instruments, start=1):
+            for sample_idx in range(1, len(inst.samples) + 1):
+                try:
+                    self.validate_sample_loop(inst_idx, sample_idx)
+                except ValueError as exc:
+                    raise ValueError(f"Instrument {inst_idx} sample {sample_idx}: {exc}") from exc
 
     def validate_instrument(self, inst_idx: int) -> None:
         """Raise ValueError if an instrument's envelopes or any of its sample loops are invalid."""

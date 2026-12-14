@@ -1200,10 +1200,10 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         self._refuse_stereo_samples()   # (#304)
         if isinstance(self.version, bool) or not isinstance(self.version, int):
             raise TypeError(f"Invalid ULT version {self.version!r} (expected an int, 1-4).")
@@ -1266,6 +1266,4 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
                 out += self._encode_track(self.patterns[p_idx], p_idx, ch)
         out += b''.join(bodies)
         out += self._trailer
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out

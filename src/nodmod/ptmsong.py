@@ -694,10 +694,10 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes:
+        """The bytes :meth:`save` writes."""
         self._refuse_stereo_samples()   # (#304)
         n_orders, orders = self._orders_for_save()
         n_patterns = max(1, self._stored_pattern_count())
@@ -747,7 +747,4 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
             sample_headers.append(sample_header)
             bodies.append(body)
             start += len(body)
-
-        self._write_module(fname, bytes(header) + b''.join(sample_headers) + b''.join(blocks) + b''.join(bodies))
-        if verbose:
-            print('done.')
+        return bytes(header) + b''.join(sample_headers) + b''.join(blocks) + b''.join(bodies)

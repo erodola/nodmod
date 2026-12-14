@@ -707,6 +707,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     _NOTE_CLASS = AMSNote                  # (_InstrumentBankMixin)
     _SAMPLE_FILE_VOLUME_MAX = 127
     _INSTRUMENT_CLASS = AMSInstrument
+    _SAVE_MESSAGE, _SAVE_MESSAGE_AFTER_BUILD = 'Saving', True   # (Song.save)
     _CHANNEL_DEFAULTS = ('',)               # names
 
     ROWS = 64
@@ -2778,11 +2779,4 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         """
-        if validate_samples:
-            self.validate_samples()
-        data = self._build_file()
-        if verbose:
-            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
-        self._write_module(fname, data)
-        if verbose:
-            print('done.')
+        super().save(fname, verbose, validate_samples=validate_samples)

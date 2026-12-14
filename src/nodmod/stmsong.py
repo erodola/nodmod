@@ -543,10 +543,10 @@ class STMSong(_ScreamTracker2Song):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         self._refuse_stereo_samples()   # (#304)
         orders = self._orders_for_save()
         n_patterns = self._stored_pattern_count()
@@ -591,10 +591,7 @@ class STMSong(_ScreamTracker2Song):
                 out += data
             struct.pack_into('32s', out, sample_headers_at + (idx - 1) * _SAMPLE_HEADER_SIZE,
                              self._encode_sample_header(smp, offset >> 4))
-
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out
 
     def _encode_cell(self, cell: S3MNote, p_idx: int, row: int, ch: int) -> bytes:
         try:

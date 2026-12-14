@@ -3114,13 +3114,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
-        self._write_module(fname, self._build())
-        if verbose:
-            print('done.')
+        super().save(fname, verbose, validate_samples=validate_samples)
 
     def _check_save(self) -> None:
         if isinstance(self.version, bool) or not isinstance(self.version, int) or self.version not in (0, 1, 2, 3):
@@ -3290,7 +3284,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     # ``inplace`` is True when the structures go where the loaded file has them (the size in
     # place differs only for a structure the end of the file cuts short, kept as it is).
 
-    def _build(self) -> bytes:
+    def _build_file(self) -> bytes:
         """The module's bytes: the loaded file with the changed structures written in place when they all
         keep their size, else a new file."""
         self._check_save()

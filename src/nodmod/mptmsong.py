@@ -848,17 +848,18 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: FileTarget, verbose: bool = False, *,
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False,
              compress_samples: bool | Literal['it214', 'it215', 'preserve'] = False) -> None:
         """Save the song as an MPTM file (see the class for what is kept).
 
-        ``compress_samples`` chooses how sample data is stored, as in :meth:`ITSong.save`: ``False`` (the
-        default) uncompressed, ``True`` / ``'it215'`` or ``'it214'`` compressed as IT 2.15 or IT 2.14,
-        ``'preserve'`` as loaded.
+        ``validate_samples`` and ``compress_samples`` work as in :meth:`ITSong.save`: ``validate_samples=True``
+        refuses a sample whose loop does not fit (see :meth:`validate_samples`); ``compress_samples`` chooses
+        how sample data is stored, ``False`` (the default) uncompressed, ``True`` / ``'it215'`` or ``'it214'``
+        compressed as IT 2.15 or IT 2.14, ``'preserve'`` as loaded.
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
-        super().save(fname, verbose, compress_samples=compress_samples)
+        super().save(fname, verbose, validate_samples=validate_samples, compress_samples=compress_samples)
 
     def _sequence_orders(self, seq: MPTMSequence) -> list[int]:
         """The stored orders of ``seq`` for its ``pattern_seq``, without trailing ``---``."""

@@ -1539,10 +1539,10 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         self._check_saved_orders(0xFE, "IMF orders name patterns 0-254 (255 is +++)")
         orders = self._orders_for_save()
         if len(orders) > self.MAX_ORDERS:
@@ -1568,6 +1568,4 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             for s_idx, smp in enumerate(inst.samples, start=1):
                 out += self._encode_sample(smp, f"Instrument {i_idx} sample {s_idx}")
         out += self._trailer
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out

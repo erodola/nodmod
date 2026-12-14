@@ -1194,13 +1194,10 @@ class MODSong(_ProTrackerSong):
             metadata is out of bounds.
         :return: None.
         """
+        super().save(fname, verbose, validate_samples=validate_samples)
 
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-
-        if validate_samples:
-            self.validate_samples()
-
+    def _build_file(self) -> bytes:
+        """The bytes :meth:`save` writes."""
         if len(self.pattern_seq) == 0:
             raise ValueError("A MOD song needs at least one order (see add_to_sequence / set_sequence).")
         if not self.patterns:   # (#303)
@@ -1322,14 +1319,7 @@ class MODSong(_ProTrackerSong):
             if len(smp.waveform) % 2:
                 data += b'\x00'  # lengths are whole words
 
-        # ----------------------------
-        # Write the raw data to file
-        # ----------------------------
-
-        self._write_module(fname, bytes(data))
-
-        if verbose:
-            print('done.')
+        return bytes(data)
 
     def _encode_pattern(self, p: int, flt8: bool) -> bytearray:
         """The stored bytes of pattern ``p``: 4 bytes per cell, row by row (FLT8: channels 0-3 of all

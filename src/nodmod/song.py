@@ -88,6 +88,10 @@ class Song(_EffectHelpersMixin, ABC):
     _SAMPLE_FILE_VOLUME_MAX: int | None = 64   # a sample's full volume, for 8SVX files (#236); None: no volume
     _SAMPLE_FILE_LOOP_WORDS = False   # loops stored in words: an 8SVX file's loop is word-aligned on load
     _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
+    # What save(verbose=True) prints first: 'Saving to <file>... ' before the file is built, or as set
+    # here ('Saving <file>... ' in IT and MPTM; in DBM, MDL and AMS once the file is built).
+    _SAVE_MESSAGE = 'Saving to'
+    _SAVE_MESSAGE_AFTER_BUILD = False
 
     if TYPE_CHECKING:
         # For type checkers only: what every format provides, as an attribute, a property or a method.
@@ -111,6 +115,7 @@ class Song(_EffectHelpersMixin, ABC):
         def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                              resolved: bool = True) -> list[int]: ...
         def set_n_channels(self, n: int) -> None: ...
+        def validate_samples(self) -> None: ...
 
     def __init__(self):
         """Initialize shared song metadata, pattern storage, and sequence state."""
@@ -571,10 +576,8 @@ class Song(_EffectHelpersMixin, ABC):
     def to_bytes(self, **kwargs) -> bytes:
         """Return the module as :meth:`save` would write it, without a file.
 
-        Keyword arguments go to ``save()``: ``verbose``, ``validate_samples``
-        in every format whose ``save()`` takes it (all but XM, IT and MPTM:
-        there any ``validate_samples`` raises ``TypeError``), and
-        ``compress_samples`` in IT and MPTM (see ``ITSong.save()``). The
+        Keyword arguments go to ``save()``: ``verbose``, ``validate_samples``,
+        and ``compress_samples`` in IT and MPTM (see ``ITSong.save()``). The
         bytes are those a file save writes.
         """
         buffer = io.BytesIO()
@@ -639,16 +642,35 @@ class Song(_EffectHelpersMixin, ABC):
         """
         pass
 
-    @abstractmethod
-    def save(self, fname: 'FileTarget', verbose: bool = False):
+    def save(self, fname: 'FileTarget', verbose: bool = False, *, validate_samples: bool = False) -> None:
         """
         Saves the song to a file in its native format.
 
         :param fname: Complete file path, or a writable binary file object
             (written at its current position and left open; see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
+        :param validate_samples: When True, fail early (ValueError) if any sample loop
+            metadata is out of bounds (see the format's ``validate_samples()``).
         """
-        pass
+        self._save(fname, verbose, validate_samples)
+
+    def _save(self, fname: 'FileTarget', verbose: bool, validate_samples: bool, **build_options: Any) -> None:
+        """The steps of every format's :meth:`save`: check the samples when asked, build the file with
+        :meth:`_build_file` (``build_options`` go to it), write it, and print progress when ``verbose``."""
+        if verbose and not self._SAVE_MESSAGE_AFTER_BUILD:
+            print(f'{self._SAVE_MESSAGE} {self._module_label(fname)}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
+        data = self._build_file(**build_options)
+        if verbose and self._SAVE_MESSAGE_AFTER_BUILD:
+            print(f'{self._SAVE_MESSAGE} {self._module_label(fname)}... ', end='', flush=True)
+        self._write_module(fname, data)
+        if verbose:
+            print('done.')
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes: every format encodes its file here."""
+        raise NotImplementedError(f"{type(self).__name__} cannot be saved.")
 
     def render(self, fname: str, verbose: bool = False, cleanup: bool = True, channels: int = 1):
         """
