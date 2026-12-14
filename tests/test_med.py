@@ -157,17 +157,6 @@ def test_detect_probe_and_load(tmp_path) -> None:
     assert "song structure" in med_header_problem(b'MMD1' + bytes(48))
 
 
-@pytest.mark.parametrize('variant, message', [(b'MMDC', 'packed with MMDC')])
-def test_packed_files_are_recognized_and_refused(tmp_path, variant, message) -> None:
-    data = variant + _rich()[4:]
-    assert detect_format_from_bytes(data) == 'med'
-    result = probe_bytes(data)
-    assert not result.supported and message in result.errors[0]
-    assert result.metadata == {'version': variant.decode()}
-    with pytest.raises(NotImplementedError, match=message):
-        load_song(str((tmp_path / 'later.med').write_bytes(data) and tmp_path / 'later.med'))
-
-
 def test_a_damaged_header_is_still_an_octamed_file(tmp_path) -> None:
     data = bytearray(_rich())
     struct.pack_into('>I', data, 8, len(data))                # the song structure is past the end
@@ -195,7 +184,7 @@ def test_what_loads() -> None:
     assert synth.is_opaque and len(synth.waveform) == 0 and synth.instrument_type == -1
     assert (bass.name, bass.transpose, bass.finetune, bass.default_pitch) == ('bass', -12, 14, 25)
     assert (bass.repeat_point, bass.repeat_len) == (17, 33)                   # in bytes: the extension's
-    assert any('synthetic' in w for w in song.load_warnings)
+    assert synth.synth is not None and not any('synthetic' in w for w in song.load_warnings)   # read (#191)
 
 
 def test_loops_in_words_unless_the_extension_holds_bytes() -> None:
@@ -654,10 +643,10 @@ def test_a_song_without_blocks_saves_a_file_that_loads() -> None:
     assert load_song_from_bytes(out).patterns == []
 
 
-def test_packed_files_probe_as_packed() -> None:
+def test_damaged_packed_files_probe_as_damaged_octamed_files() -> None:
     result = probe_bytes(b'MMDC' + struct.pack('>I', 12345) + bytes(range(100)))
-    assert (result.detected_format, result.supported, result.metadata) == ('med', False, {'version': 'MMDC'})
-    assert 'MMDC' in result.errors[0]
+    assert (result.detected_format, result.supported) == ('med', False)
+    assert 'Not an OctaMED module' in result.errors[0]
 
 
 @pytest.mark.parametrize('edit, error', [
@@ -807,7 +796,7 @@ def test_unplayable_blocks_follow_renumbering() -> None:
 def test_diff_sees_stored_instruments_and_the_song_transpose() -> None:
     a = _load(_mmd(1, [(4, 4, {})], [0], [_synth(2)]))
     b = _load(_mmd(1, [(4, 4, {})], [0], [_synth(3)]))
-    assert any(d.field.startswith('opaque_instruments') for d in a.diff(b))
+    assert any(d.field.startswith('synths[0].waveforms') for d in a.diff(b))       # (read since #191)
     a.play_transpose = -3
     assert _reload(a).play_transpose == -3 and any(d.field == 'play_transpose' for d in a.diff(b))
     assert a.view().n_samples == 1 and len(list(a.iter_samples(include_empty=False))) == 1

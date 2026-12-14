@@ -1,12 +1,15 @@
-"""OctaMED modules, MMD0 to MMD3 (``.med``, ``.mmd0``-``.mmd3``): load, edit, save, and time them.
+"""OctaMED modules, MMD0 to MMD3 and MMDC (``.med``, ``.mmd0``-``.mmd3``, ``.mmdc``): load, edit, save, time.
 
 MED and OctaMED (Amiga, 1989-1996; OctaMED SoundStudio, 1996-) write modules
 signed ``MMD0`` (MED 3, OctaMED 1-4), ``MMD1`` (OctaMED Professional 3-4),
 ``MMD2`` (OctaMED Professional 5-6) and ``MMD3`` (OctaMED SoundStudio): a
 header of pointers to a song structure, an array of blocks (patterns), an
 array of instruments and an optional expansion structure (instrument names and
-extra settings, the song name, an annotation). ``MEDSong`` shares MOD's cells,
-samples and editing API (not ``MODSong`` itself). What differs:
+extra settings, the song name, an annotation). ``MMDC`` files are ``MMD0``
+modules whose blocks are packed (cells stored as runs of zeros and runs of bytes
+as they are): they load as the ``MMD0`` module they pack
+(:attr:`MEDSong.was_packed`) and save unpacked, as ``MMD0``. ``MEDSong`` shares
+MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
 
 - Blocks have their own row count (``MMD0``: 1-256; later: 1-3200) and track
   count (``MMD0``: up to 16; later: up to 64). The song has as many channels
@@ -56,11 +59,16 @@ samples and editing API (not ``MODSong`` itself). What differs:
   loops in words (or in bytes, when the file's instrument extension holds
   them). Delta-coded samples are decoded (and saved so while their data is
   unchanged). Multi-octave IFF instruments keep all their octaves in
-  ``waveform``. Synthetic and hybrid instruments, and packed samples, are kept
-  as stored: ``waveform`` is empty and :attr:`MEDSample.is_opaque` is True.
+  ``waveform``. Synthetic and hybrid instruments have their sound in
+  :attr:`MEDSample.synth` (:class:`~nodmod.MEDSynth`: a volume and a
+  waveform program, short waveforms, and a hybrid's sample); their
+  ``waveform`` is empty and :attr:`MEDSample.is_opaque` is True. Packed
+  samples (and synthetic instruments that do not read as such) are kept as
+  stored. MIDI instruments are slots with a ``midi_channel``.
 
-Unchanged files save back byte for byte. Edits that keep the size of every
-stored structure are written in place, keeping everything nodmod does not read
+Unchanged files save back byte for byte (MMDC files: as the ``MMD0`` module
+they pack, stored anew). Edits that keep the size of every stored structure
+are written in place, keeping everything nodmod does not read
 (gaps, MIDI data, other songs of a multi-song file); other edits store the
 file anew, without what nodmod cannot place again (with a warning).
 """
@@ -85,12 +93,14 @@ from ._effect_helpers import _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, cell_columns
 from . import scaling as _scaling
+from . import _mmdc, medsynth as _medsynth
+from .medsynth import MEDSynth
 from .effects import EffectInfo, decode_effect
 from .song import Song, _InvalidNote, _PlaceholderPatterns, _encode_latin1, _frames_to_load, _cut_sample_text, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 from .views import CellView
 
-__all__ = ['MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'med_header_problem']
+__all__ = ['MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'MEDSynth', 'med_header_problem']
 
 _HEADER_SIZE = 52
 _SONG_SIZE = 788                    # 63 sample entries of 8 bytes, then the song's own fields
@@ -522,12 +532,23 @@ class MEDSample(Sample):
       type from its width and channels (and drops the delta coding).
     - ``is_16bit``, ``is_stereo``: the sample's width and channels;
       ``waveform_right`` is the right channel of a stereo sample (else None).
-    - ``is_opaque``: an instrument kept as stored (synthetic, hybrid, or a
-      sample stored in a way nodmod does not decode); its ``waveform`` is
-      empty. Giving it a waveform makes it a plain sample.
+    - ``synth``: the sound of a synthetic or hybrid instrument
+      (:class:`~nodmod.MEDSynth`: its programs, its waveforms and a
+      hybrid's sample), or ``None``. Setting one makes the slot such an
+      instrument (``instrument_type`` -1, or -2 with a sample) and empties
+      ``waveform``; setting ``None`` on such an instrument empties the slot. A
+      hybrid instrument's ``repeat_point`` and ``repeat_len`` are its sample's
+      loop.
+    - ``is_opaque``: an instrument whose sound is not in ``waveform``, which
+      is empty: synthetic and hybrid instruments, and samples stored in a way
+      nodmod does not decode (kept as stored; so are synthetic and hybrid
+      instruments whose ``synth`` cannot be read, which is then ``None``).
+      Giving it a waveform makes it a plain sample.
+    - MIDI instruments are slots with a ``midi_channel`` (1-16): ``midi_preset``
+      and ``transpose`` are their settings, and they need no sample data.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.transpose = 0
         self.hold = 0
@@ -563,8 +584,73 @@ class MEDSample(Sample):
 
     @property
     def is_opaque(self) -> bool:
-        """Whether the instrument is kept as stored (synthetic, hybrid, or not decoded): see the class docstring."""
-        return self.__dict__.get('_med_opaque') is not None and self._frame_count() == 0
+        """Whether the instrument's sound is not in ``waveform`` (synthetic, hybrid, or a sample stored in a way
+        nodmod does not decode): see the class docstring."""
+        return (self.__dict__.get('_med_opaque') is not None or self.__dict__.get('_synth') is not None) \
+            and self._frame_count() == 0
+
+    @property
+    def synth(self) -> 'MEDSynth | None':
+        """A synthetic or hybrid instrument's sound, or ``None``: see the class docstring."""
+        if '_synth' in self.__dict__:
+            return self.__dict__['_synth']
+        if self._frame_count():
+            return None
+        synth = _medsynth.loaded_synth(self)              # read when first asked for
+        if synth is not None:
+            self.__dict__['_synth'] = synth
+        return synth
+
+    @synth.setter
+    def synth(self, value: 'MEDSynth | None') -> None:
+        if value is None:
+            if self.__dict__.get('_synth') is None and self.instrument_type not in (TYPE_SYNTH, TYPE_HYBRID):
+                return                       # not such an instrument: nothing to empty
+            self.__dict__.pop('_med_opaque', None)
+            self.instrument_type = TYPE_SAMPLE
+            self.repeat_point = self.repeat_len = 0
+        else:
+            if not isinstance(value, MEDSynth):
+                raise TypeError(f"synth is a MEDSynth or None, not {type(value).__name__}.")
+            value._check()
+            self.instrument_type = TYPE_HYBRID if value.sample is not None else TYPE_SYNTH
+            if value.sample is None:
+                self.repeat_point = self.repeat_len = 0
+        self.__dict__.pop('_pending', None)
+        self.__dict__.pop('_med_kind', None)
+        self._waveform = array.array('b')
+        self._waveform_right = None
+        self.is_16bit = self.is_stereo = False
+        self.__dict__['_synth'] = value
+
+    def _loop_frames(self) -> int:
+        """The frames the loop plays in: the sample's, or a hybrid instrument's sample's."""
+        return self._frame_count() or _medsynth.hybrid_frames(self)
+
+    def _hybrid_stand_in(self) -> Sample | None:
+        """A hybrid instrument's sample and loop as a plain sample (for the loop checks), else None."""
+        synth = self.synth if self.instrument_type == TYPE_HYBRID and not self._frame_count() else None
+        if synth is None or synth.sample is None:
+            return None
+        stand_in = Sample()
+        stand_in.waveform = synth.sample
+        stand_in.repeat_point, stand_in.repeat_len = self.repeat_point, self.repeat_len
+        return stand_in
+
+    def validate_loop(self) -> None:
+        """See :meth:`Sample.validate_loop` (a hybrid instrument's loop is checked against its sample)."""
+        stand_in = self._hybrid_stand_in()
+        if stand_in is None:
+            return super().validate_loop()
+        stand_in.validate_loop()
+
+    def sanitize_loop(self, *, mode: str = "coerce") -> None:
+        """See :meth:`Sample.sanitize_loop` (a hybrid instrument's loop is kept within its sample)."""
+        stand_in = self._hybrid_stand_in()
+        if stand_in is None:
+            return super().sanitize_loop(mode=mode)
+        stand_in.sanitize_loop(mode=mode)
+        self.repeat_point, self.repeat_len = stand_in.repeat_point, stand_in.repeat_len
 
     def _set_waveform(self, value) -> None:
         Sample.waveform.fset(self, value)
@@ -578,6 +664,7 @@ class MEDSample(Sample):
         whose data no longer splits into its octaves a one-octave sample, and the type's flags follow the
         data (16-bit, stereo; not delta-coded)."""
         kind = self.instrument_type
+        self.__dict__.pop('_synth', None)
         if self.__dict__.pop('_med_opaque', None) is not None or not isinstance(kind, int) or kind < 0 \
                 or kind & TYPE_PACKED or kind & 0x0F not in _PLAIN_TYPES:
             kind = TYPE_SAMPLE
@@ -747,6 +834,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self.sections = [0]
         self._vol7bit = False                    # blocks store volumes of 0-127 (MMD3: blocks with command data)
         self._unplayable: list[int] = []         # blocks loaded that cannot be played (skipped)
+        self._mmdc = False                       # loaded from an MMDC file (saved unpacked, as MMD0)
         self.play_transpose = 0
         self._med_ready = True
 
@@ -769,6 +857,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def file_extension(self) -> str:
         """File extension used when saving OctaMED songs."""
         return 'med'
+
+    @property
+    def was_packed(self) -> bool:
+        """Whether the file loaded was packed with MMDC (an ``MMD0`` module with packed blocks). Such a song
+        saves unpacked, as ``MMD0`` (``version`` 0), stored anew."""
+        return self.__dict__.get('_mmdc', False)
 
     def _tracker_text(self) -> str:
         return f"MMD{self.version}"
@@ -1393,8 +1487,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def _diff_fields(self) -> dict:
         fields = super()._diff_fields()
-        # Instruments kept as stored differ by their stored bytes.
-        fields['opaque_instruments'] = [smp._med_opaque if smp.is_opaque else None for smp in self.samples]
+        # Instruments kept as stored differ by their stored bytes; synthetic and hybrid ones by their sound.
+        synths = [smp.synth for smp in self.samples]
+        fields['opaque_instruments'] = [smp.__dict__.get('_med_opaque') if smp.is_opaque and synth is None else None
+                                        for smp, synth in zip(self.samples, synths)]
+        fields['synths'] = synths
 
         def tracks(values: list[int], default: int) -> list[int]:     # (the song's channels)
             return (list(values) + [default] * self.n_channels)[:self.n_channels]
@@ -1431,7 +1528,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                              "finetune values mean something else.")
 
     def copy_sample_from(self, src: Song, src_sample_idx: int, dst_sample_idx: int | None = None) -> int:
-        """See :meth:`MODSong.copy_sample_from` (synthetic and hybrid instruments are copied as stored)."""
+        """See :meth:`MODSong.copy_sample_from` (synthetic and hybrid instruments are copied with their sound)."""
         self._check_same_format(src, 'copy_sample_from')
         src._check_sample_idx(src_sample_idx, 'source ')
         idx = super().copy_sample_from(src, src_sample_idx, self._free_slot() if dst_sample_idx is None
@@ -1894,14 +1991,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def load(self, fname: FileSource, verbose: bool = False, *, metadata_from_filename: bool = False,
              filename: str | None = ""):
-        """Load an OctaMED module (MMD0 to MMD3).
+        """Load an OctaMED module (MMD0 to MMD3, or MMDC: an MMD0 module with packed blocks).
 
         ``fname`` is a path or a readable binary file object, read from its current position to
         the end. ``filename`` names a file object for ``metadata_from_filename`` and messages
-        (default: its ``name``; with neither, the metadata stays as loaded).
+        (default: its ``name``; with neither, the metadata stays as loaded). An MMDC file's
+        blocks are unpacked (see :attr:`was_packed`).
 
-        :raises NotImplementedError: Not an MMD0-MMD3 module (MMDC files, packed, are recognized and
-            refused), or one too damaged to read.
+        :raises NotImplementedError: Not an OctaMED module, or one too damaged to read (for an
+            MMDC file also: packed blocks cut short by the end of the file, or blocks that would
+            unpack to more than 128 times the file's size).
         """
         if verbose:
             print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
@@ -1912,13 +2011,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             print('done.')
 
     def _load_data(self, data: bytes) -> None:
-        if data[:4] == b'MMDC':
-            raise NotImplementedError("OctaMED modules packed with MMDC are not supported; nodmod loads MMD0 to "
-                                      "MMD3.")
-        problem = med_header_problem(data)
+        packed = data[:4] == b'MMDC'          # an MMD0 module whose blocks are packed (see _mmdc)
+        problem = med_header_problem(b'MMD0' + data[4:] if packed else data)
         if problem:
             raise NotImplementedError(f"Not an OctaMED module: {problem}.")
-        version = data[3] - 0x30
+        version = 0 if packed else data[3] - 0x30
         song_at = struct.unpack_from('>I', data, 8)[0]
         n_blocks, n_orders = struct.unpack_from('>HH', data, song_at + 504)   # (MMD2, MMD3: sections)
         n_slots = data[song_at + 787]
@@ -1930,6 +2027,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self.load_warnings = []
         self.artist = ''
         self.version = self._loaded_version = version
+        self._mmdc = packed
         self._pseq_raw, self._pcmd_raw, self._pseq_ptrs, self._loaded_play = {}, {}, [], ()
         self._image = bytes(data)
         self._regions = {}
@@ -2077,6 +2175,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         names = _note_tables(version)[0]
         width, head = (3, 2) if version == 0 else (4, 8)
         self._block_ptrs = self._read_pointers(('blockarr',), array_at, n_blocks)
+        if self._mmdc:
+            _mmdc.check_size(data, self._block_ptrs)
         self._unplayable = []
         stored: dict[int, Pattern] = {}
         high_notes = 0
@@ -2097,7 +2197,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 self._unplayable.append(idx)
                 continue
             size = tracks * rows * width
-            body = self._region(('block', idx), at, head + size)[head:]
+            if self._mmdc:
+                body = self._unpack_block(data, idx, at, size)
+            else:
+                body = self._region(('block', idx), at, head + size)[head:]
             cut = len(body) < size
             if cut:
                 self.load_warnings.append(f"Block {idx} is cut short by the end of the file; its missing rows are "
@@ -2166,6 +2269,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 pat._med_missing = True
             pat.n_channels = self._n_channels    # (a grid not built yet gets empty channels when it is)
             self.patterns.append(pat)
+
+    def _unpack_block(self, data: bytes, idx: int, at: int, size: int) -> bytes:
+        """MMDC: a block's cells, unpacked (see ``_mmdc.check_size`` for how much a file's blocks may unpack to)."""
+        body, end = _mmdc.unpack_block(data, at + 2, size, idx)
+        self._regions[('block', idx)] = (at, end - at)
+        return body
 
     def _read_pointers(self, key: tuple, at: int, count: int) -> list[int]:
         """``count`` pointers of an array at ``at`` (0 for those past the end of the file)."""
@@ -2244,7 +2353,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             length = 0
             if at:
                 length = self._load_instrument(smp, slot, at)
-            loop = self._stored_loop(entry, ext, length)
+            loop = self._stored_loop(entry, ext, length or smp._loop_frames())
             smp.repeat_point, smp.repeat_len = loop
             smp._med_loop = loop
             smp._med_fields = self._sample_fields(smp)
@@ -2302,6 +2411,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         smp._med_extent = extent
         smp._med_capped = extent < full
         smp._med_instr = smp._med_opaque
+        if kind in (TYPE_SYNTH, TYPE_HYBRID) and _medsynth.readable(smp):
+            if len(smp._med_opaque) < extent:
+                self.load_warnings.append(f"Instrument {slot + 1} is cut short by the end of the file; the missing "
+                                          "part is silent.")
+            return 0                         # its sound: smp.synth, read when first asked for
         what = {TYPE_SYNTH: 'a synthetic instrument', TYPE_HYBRID: 'a hybrid instrument'}.get(
             kind, f"stored as type {kind:#x} ({'packed' if kind > 0 and kind & TYPE_PACKED else 'unknown'})")
         self.load_warnings.append(f"Instrument {slot + 1} is {what}: it is kept as stored (no waveform).")
@@ -2526,7 +2640,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         plan = self._plan()
         regions = self._regions
         kept = {key for key, entry in plan.items() if entry[2] != _NEW_FILE_ONLY or key in regions}
-        if self._image and kept == set(regions) and all(plan[key][2] == regions[key][1] for key in kept):
+        if self._image and not self.was_packed and kept == set(regions) \
+                and all(plan[key][2] == regions[key][1] for key in kept):
             out = bytearray(self._image)
             place = {key: at for key, (at, _) in regions.items()}
             blobs = {key: plan[key][1](place, True) for key in kept}
@@ -3032,6 +3147,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def _plan_instrument(self, add: Callable, slot: int) -> None:
         smp = self.samples[slot]
+        synth = _medsynth.stored_bytes(smp, f"Sample {slot + 1}: ")     # a synthetic or hybrid sound changed
+        if synth is not None:
+            add(('instr', slot), len(synth), lambda place, inplace: synth)
+            return
         raw = getattr(smp, '_med_instr', None)
         loaded = self._regions.get(('instr', slot))
         frames = smp._frame_count()
@@ -3149,7 +3268,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                     if at < size and name in changed:
                         raw[at] = value
                 if 'repeat_point' in changed or 'repeat_len' in changed:
-                    looping = smp._frame_count() > 0 and smp.repeat_len > 1
+                    looping = smp._loop_frames() > 0 and smp.repeat_len > 1
                     if size >= 6:
                         raw[5] = raw[5] | _EXT_LOOP if looping else raw[5] & ~_EXT_LOOP & 0xFF
                     if size >= 18:
@@ -3206,7 +3325,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             smp = self.samples[slot]
             at = slot * _ENTRY_SIZE
             if 'repeat_point' in changed or 'repeat_len' in changed:
-                frames = smp._frame_count()
+                frames = smp._loop_frames()
                 looping = frames and smp.repeat_len > 1
                 # A loop ending at the sample's end plays up to it, also when its words reach one byte past.
                 end_words = (smp.repeat_point + smp.repeat_len + 1) // 2 * 2 \

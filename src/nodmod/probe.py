@@ -905,9 +905,6 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
     from .medsong import MEDSong, tempo_to_bpm
     head = src.head
-    if head[:4] == b'MMDC':          # packed: its pointers are not those of the module it unpacks to
-        return ProbeResult(path, 'med', False, None, (), (
-            "OctaMED modules packed with MMDC are not supported; nodmod loads MMD0 to MMD3.",), {'version': 'MMDC'})
     problem = _med_header_problem(head, src.size)
     if problem:
         return ProbeResult(path, 'med', False, None, (), (f"Not an OctaMED module: {problem}.",), {})
@@ -936,12 +933,13 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                                if order < max(n_blocks, 256))
         metadata['n_subsongs'] = max(1, n_seqs)
     ptrs = src.at(blocks_at, 4 * n_blocks).ljust(4 * n_blocks, b'\x00')
-    head_size = 2 if variant == 'MMD0' else 8
+    old_style = variant in ('MMD0', 'MMDC')      # MMDC: an MMD0 module with packed blocks (headers as stored)
+    head_size = 2 if old_style else 8
     tracks = []
     for at in struct.unpack(f'>{n_blocks}I', ptrs):     # the blocks the song loads (see MEDSong._load_blocks)
         block = src.at(at, head_size) if at >= 52 else b''
         if len(block) == head_size:
-            n, lines = (block[0], block[1]) if variant == 'MMD0' else struct.unpack_from('>HH', block)
+            n, lines = (block[0], block[1]) if old_style else struct.unpack_from('>HH', block)
             if 1 <= n <= 64 and lines < 4096:
                 tracks.append(n)
     songname = ''
