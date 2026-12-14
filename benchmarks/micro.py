@@ -79,7 +79,7 @@ SYN_FORMATS = ('mod', 'xm', 's3m', 'it', 'mptm', 'ptm', 'ult', 'imf', 'dbm', 'md
 FIXTURES = {'xm': 'catch_22.xm', 's3m': 'celestial_lullabye.s3m', 'mod': 'spice_it_up.mod'}
 CODEC_FORMATS = ('xm', 'ptm', 'it', 's3m', 'ult', 'imf', 'dbm', 'mdl', 'ams')
 CODEC_SIZES = {'16bit_500k': (2, 250_000), '8bit_64k': (1, 65_536)}
-# Packed or compressed sample data the API cannot write: corpus files (relative to --corpus), tried in order.
+# Packed or compressed sample data, decoded from corpus files (IT's is written only with compress_samples=...) (relative to --corpus), tried in order.
 PACKED = {
     'it': ('moduli_it/1c96o-KijOGeLIvtAeww3UL2KUPq_wqmW.it',),   # IT compressed, 8- and 16-bit
     'mdl': ('mdl/journey.mdl',),                                  # Digitrakker packed, 8- and 16-bit

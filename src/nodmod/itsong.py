@@ -228,7 +228,8 @@ class ITSong(InstrumentMemoryMixin, Song):
     skipped during traversal, as they are when playing.
 
     Loading and saving are supported, including IT 2.14/2.15 compressed and
-    stereo samples (samples are always saved uncompressed). Playback timing
+    stereo samples. Samples are saved uncompressed unless ``save()`` is given
+    ``compress_samples`` (IT214, IT215, or each sample as loaded). Playback timing
     follows Impulse Tracker's rules (see :mod:`nodmod.playback` and
     :meth:`_timing_setup`).
     """

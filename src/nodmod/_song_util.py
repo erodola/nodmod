@@ -206,7 +206,7 @@ def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int, padding:
 def _planar_frames_to_load(frames: int, bytes_left: int, width: int, channels: int,
                            padding: _Padding | None = None) -> int:
     """``_frames_to_load`` for a sample of ``channels`` stored one after the other, each ``frames`` values of
-    ``width`` bytes (IT and MED stereo samples: the left channel, then the right one).
+    ``width`` bytes (IT, MPTM, S3M and MED stereo samples: the left channel, then the right one).
 
     A sample the file holds whole, or of up to 0x40000 frames whose zeros fit the ``padding``, keeps its
     length. Otherwise it keeps the frames the file holds of its first channel, the later channels' missing

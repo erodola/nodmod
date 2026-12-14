@@ -812,7 +812,7 @@ class ITSample(Sample):
         # An FM (OPL) instrument, an OpenMPT extension: its 12-byte patch, kept as stored (it has no PCM); None for PCM samples.
         # Setting PCM data (set_sample_pcm, replace_sample with audio) clears it.
         self.opl_patch: bytes | None = None
-        # How the sample was stored in the loaded file (informational).
+        # How the sample was stored in the loaded file; save(compress_samples='preserve') reads it.
         self.was_compressed = False
         self._flags: int = 0          # raw IT sample flags byte as loaded
         self._cvt: int = 0            # raw IT convert byte as loaded
