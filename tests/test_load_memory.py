@@ -678,3 +678,61 @@ def test_mmdc_block_packed_to_twice_its_size_is_probed_as_it_loads() -> None:
     song = _load_med(data)
     assert len(song.patterns) == 1
     assert nodmod.probe_bytes(data).supported            # (before, refused past 1/128 more than its size)
+
+
+def _med_entry_files(n: int) -> dict[str, bytes]:
+    """Well-formed MED files listing ``n`` small blocks (MMD0, MMD1, MMDC) or ``n`` one-order play sequences."""
+    from .test_med import PCM, _block, _mmd, _mmd23, _sample
+    from .test_med_synth_mmdc import _mmdc, _pack
+    tiny = [(1, 1, {(0, 0): (13, 1, 0, 0)})] * n
+    empty = _block(0, 4, 64, {})
+    return {
+        'mmd0': _mmd(0, tiny, list(range(min(n, 255)))),
+        'mmd1': _mmd(1, tiny, list(range(min(n, 255)))),
+        'mmdc': _mmdc([], list(range(min(n, 255))), packed=[empty[:2] + _pack(empty[2:]) for _ in range(n)]),
+        'mmd2': _mmd23(2, [(4, 4, {}, [], None)], [(b'', [0], [])] * n, [0], [_sample(PCM)]),
+    }
+
+
+def test_med_files_of_many_small_blocks_or_play_sequences_load() -> None:
+    # v1.2.7 before release counted 256 bytes for each one, and refused these from about 300 to 620 of them.
+    for name, data in _med_entry_files(2000).items():
+        song, peak = _peak(lambda: _load_med(data))
+        assert isinstance(song, MEDSong), (name, song)
+        assert nodmod.probe_bytes(data).supported, name
+        assert peak < 2048 * 2000 + (1 << 20), (name, peak, len(data))   # (about 1 KiB a block, as in 1.2.6)
+
+
+@pytest.mark.parametrize('n_blocks, loads', [(1024, True), (1025, False)])
+def test_med_blocks_listed_past_the_pointers_the_file_holds_are_bounded(n_blocks: int, loads: bool) -> None:
+    from .test_med import _mmd
+    data = bytearray(_mmd(0, [(4, 4, {})], [0]))
+    struct.pack_into('>H', data, 52 + 504, n_blocks)
+    struct.pack_into('>I', data, 16, len(data) - 2)               # the block array: 2 bytes of the last pointer
+    song, peak = _peak(lambda: _load_med(bytes(data)))
+    assert isinstance(song, MEDSong) == loads and peak < 1 << 20
+    assert nodmod.probe_bytes(bytes(data)).supported == loads
+
+
+@pytest.mark.parametrize('n', [50, 400, 1500])
+def test_med_probe_and_load_agree_on_play_sequences_and_block_info(n: int) -> None:
+    from .test_med import PCM, _mmd23, _sample
+    seqs = _mmd23(2, [(4, 4, {}, [], None)], [(b'', [0], [])] * n, [0], [_sample(PCM)])
+    info = _mmd23(3, [(1, 1, {}, [{(0, 0): (0x0F, 0x01)}], [bytes(1), bytes(1)])] * n, [(b'', [0], [])], [0],
+                  [_sample(PCM)])
+    for data in (seqs, info):
+        song, _ = _peak(lambda: _load_med(data))
+        assert isinstance(song, MEDSong) and nodmod.probe_bytes(data).supported
+
+
+def test_it_16_bit_sample_cut_inside_a_frame_is_silent_from_there() -> None:
+    from .test_it_load import build_it, sample_header
+    for cvt, frame in ((0x01, struct.pack('<h', 16)), (0x00, struct.pack('<H', 16 + 0x8000)),
+                       (0x05, None), (0x03, struct.pack('>h', 16))):
+        stored = (struct.pack('<h', 16) + bytes(2 * 999)) if frame is None else frame * 1000
+        data = build_it(samples=[(sample_header(flags=0x01 | 0x02, cvt=cvt, length=1000), stored)])
+        cut = data[:data.find(stored) + 2 * 500 + 1]                 # 500 frames, then one byte of frame 500
+        wave = list(load_song(io.BytesIO(cut)).samples[0].waveform)
+        # Plain signed data keeps the cut frame's low byte; the others are silent from it (an unsigned sample
+        # read -32752 there, its missing byte padded before the conversion).
+        assert wave == [16] * (501 if cvt == 0x01 else 500) + [0] * (499 if cvt == 0x01 else 500), cvt

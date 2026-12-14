@@ -146,7 +146,10 @@ def _decode_uncompressed(data: bytes, data_ptr: int, stored: int, length: int, i
         start = data_ptr + ch * stored * width
         chunk = bytes(data[start:start + length * width])
         if len(chunk) % width:
-            chunk += bytes(width - len(chunk) % width)     # a frame the end of the file cuts in two
+            # A frame the end of the file cuts in two: plain signed little-endian data keeps its low byte (its
+            # high byte read as 0); otherwise it is silent too (a 0 byte would not decode to silence).
+            plain = cvt & (_CVT_SIGNED | _CVT_BIG_ENDIAN | _CVT_DELTA) == _CVT_SIGNED
+            chunk = chunk + bytes(width - len(chunk) % width) if plain else chunk[:len(chunk) - len(chunk) % width]
         wave = ITSong._decode_pcm(chunk, is_16bit, cvt)
         if len(wave) < length:
             wave.frombytes(bytes((length - len(wave)) * width))

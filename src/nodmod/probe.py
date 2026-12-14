@@ -996,8 +996,8 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
 
 def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
-    from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CUT_SLACK, _LOAD_ENTRY_COST, _LOAD_FACTOR, _LOAD_STORED_SLACK,
-                          _load_too_large)
+    from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CUT_ENTRIES, _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_STORED_SLACK,
+                          _entries_held, _load_too_large)
     from . import _mmdc
     head = src.head
     problem = _med_header_problem(head, src.size)
@@ -1031,15 +1031,18 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     old_style = variant in ('MMD0', 'MMDC')      # MMDC: an MMD0 module with packed blocks (headers as stored)
     head_size = 2 if old_style else 8
     tracks = []
-    # The bytes the blocks claim (see MEDSong._claim): the pointers the file holds, zeros for those its end cuts off,
-    # and the cost of each block listed (_LOAD_ENTRY_COST); MMD2/MMD3: the play sequences' pointers and entries too.
-    stored, cut = len(ptrs), 4 * n_blocks - len(ptrs) if blocks_at else 0
-    stored += _LOAD_ENTRY_COST * n_blocks
+    # The blocks and play sequences listed past the pointers the file holds (see MEDSong._claim_entries).
+    listed_cut = n_blocks - _entries_held(blocks_at, n_blocks, src.size)
     if modern:
-        stored += _LOAD_ENTRY_COST * n_seqs
-        if table and n_seqs:
-            held = max(0, min(4 * n_seqs, src.size - table))
-            stored, cut = stored + held, cut + 4 * n_seqs - held
+        listed_cut += n_seqs - _entries_held(table, n_seqs, src.size)
+    if listed_cut > _LOAD_CUT_ENTRIES:
+        return ProbeResult(path, 'med', False, None, (), (_load_too_large(src.size),), metadata)
+    # The bytes the blocks claim (see MEDSong._claim): the pointers the file holds, zeros for those its end cuts off;
+    # MMD2/MMD3: the play sequences' pointers too.
+    stored, cut = len(ptrs), 4 * n_blocks - len(ptrs) if blocks_at else 0
+    if modern and table and n_seqs:
+        held = max(0, min(4 * n_seqs, src.size - table))
+        stored, cut = stored + held, cut + 4 * n_seqs - held
     ptrs = ptrs.ljust(4 * n_blocks, b'\x00')
     unpacked = 0                           # MMDC: what the blocks unpack to (see _mmdc.check_size)
     packed: dict[int, int | None] = {}     # MMDC: the bytes each block takes, packed (by offset)

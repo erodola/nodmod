@@ -152,14 +152,14 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # and the MMDInfo entries may claim at most 4 times the file's bytes and 64 KiB (pointers that repeat claim the
 # same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off. The
 # instruments count apart: slots that name one instrument share its bytes, and the zeros of instruments cut
-# short have their own budget (see song._Padding). Each block and play sequence the file lists also claims
-# _LOAD_ENTRY_COST bytes with its stored ones, for the objects it loads into (a block the file lacks, or a play
-# sequence of no orders, takes about that much), so that a tiny file listing tens of thousands of them is
-# refused too.
+# short have their own budget (see song._Padding). Each block and play sequence listed loads into an object of
+# a few hundred bytes, however little the file stores for it: at most _LOAD_CUT_ENTRIES of them, blocks and play
+# sequences together, may lie past the pointers the file holds (the end of the file cuts their pointers off, or
+# their array's pointer is 0), so that a tiny file listing tens of thousands of them is refused.
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
-_LOAD_ENTRY_COST = 256
+_LOAD_CUT_ENTRIES = 1024
 _UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
 _CLAIMED = frozenset({'blockarr', 'block', 'binfo', 'hlmask', 'bname', 'ptable', 'page', 'cxtable', 'cx', 'pseqarr',
                       'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans', 'mmdinfo'})
@@ -190,6 +190,12 @@ _EXP_POINTERS = {0: 'nextmod', 4: 'iext', 12: 'anno', 20: 'iinfo', 32: 'rgb', 40
                  52: 'dumps', 56: 'mmdinfo', 60: 'rexx', 64: 'cmd3x', 68: 'trackinfo', 72: 'effectinfo'}
 _EXP_DROPPED = {'nextmod': "the file's other songs", 'dumps': "MIDI dumps", 'rexx': "ARexx commands",
                 'cmd3x': "MIDI command 3x settings", 'trackinfo': "track names", 'effectinfo': "effect groups"}
+
+
+def _entries_held(at: int, count: int, size: int) -> int:
+    """How many of the ``count`` pointers of an array at ``at`` a file of ``size`` bytes holds (none when ``at``
+    is 0)."""
+    return max(0, min(count, (size - at) // 4)) if at else 0
 
 
 def _load_too_large(size: int) -> str:
@@ -2431,7 +2437,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             raise NotImplementedError(f"Not a valid OctaMED module: {n_blocks} blocks and {n_orders} orders.")
         self._on_mutation()
         self._mmdc = packed
-        self._claimed: list[int] | None = [0, 0]      # (see _claim)
+        self._claimed: list[int] | None = [0, 0, 0]   # (see _claim and _claim_entries)
         try:
             self._load_parts(data, version, song_at, n_blocks, n_orders, n_slots)
         finally:
@@ -2480,7 +2486,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         song = self._song_raw
         table, sections_at, vols_at, n_tracks, n_seqs, pans_at = struct.unpack_from('>IIIHHI', song, 508)
         sequences = []
-        self._claim(_LOAD_ENTRY_COST * n_seqs, 0)
+        self._claim_entries(table, n_seqs)
         self._pseq_ptrs = self._read_pointers(('pseqarr',), table, n_seqs)
         for k, at in enumerate(self._pseq_ptrs):
             seq = MEDSequence()
@@ -2562,6 +2568,17 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         if claimed[0] > _LOAD_FACTOR * size + _LOAD_STORED_SLACK or claimed[1] > _LOAD_FACTOR * size + _LOAD_CUT_SLACK:
             raise NotImplementedError(_load_too_large(size))
 
+    def _claim_entries(self, at: int, count: int) -> None:
+        """Count the entries of a pointer array at ``at`` (blocks or play sequences) past the pointers the file
+        holds: see ``_LOAD_CUT_ENTRIES``."""
+        claimed = getattr(self, '_claimed', None)
+        if claimed is None:
+            return
+        size = len(self._image)
+        claimed[2] += count - _entries_held(at, count, size)
+        if claimed[2] > _LOAD_CUT_ENTRIES:
+            raise NotImplementedError(_load_too_large(size))
+
     def _exp_pointer(self, name: str) -> int:
         offset = next(at for at, field in _EXP_POINTERS.items() if field == name)
         return struct.unpack_from('>I', self._exp_raw.ljust(_EXP_SIZE, b'\x00'), offset)[0] if self._exp_raw else 0
@@ -2615,7 +2632,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._block_ptrs = self._read_pointers(('blockarr',), array_at, n_blocks)
         if self._mmdc:
             _mmdc.check_size(data, self._block_ptrs)
-        self._claim(_LOAD_ENTRY_COST * n_blocks, 0)
+        self._claim_entries(array_at, n_blocks)
         self._unplayable = []
         stored: dict[int, Pattern] = {}
         high_notes = 0
