@@ -200,6 +200,12 @@ def _planar_frames_to_load(frames: int, bytes_left: int, width: int, channels: i
     return max(0, min(held, (left - (channels - 1) * frames * width) // width))
 
 
+def _one_based_text(n: int, empty: str) -> str:
+    """A 1-based index range in a message: "expected 1-<n>", or ``empty`` (such as "the song has no
+    instruments") when there is nothing to name (#305)."""
+    return f"expected 1-{n}" if n else empty
+
+
 def _cut_sample_text(what: str, frames: int, kept: int) -> str:
     return (f"{what} claims {frames} frames, but the file ends after {kept}; "
             "only those are loaded.")

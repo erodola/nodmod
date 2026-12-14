@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Callable
 
 from . import _wav
+from ._song_util import _one_based_text
 from .types import FileTarget, Sample
 
 if TYPE_CHECKING:
@@ -68,7 +69,7 @@ class _InstrumentBankMixin(_Host):
         if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
             raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
         if not 1 <= instrument_idx <= len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
+            raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         return self.instruments[instrument_idx - 1]
 
     def remove_instrument(self, instrument_idx: int) -> None:
@@ -116,7 +117,7 @@ class _NestedSamplesMixin(_Host):
         if isinstance(sample_idx, bool) or not isinstance(sample_idx, int):
             raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
         if not 1 <= sample_idx <= len(inst.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
+            raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         return sample_idx - 1
 
     def _all_samples(self) -> list:

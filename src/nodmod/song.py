@@ -965,8 +965,12 @@ class Song(_EffectHelpersMixin, ABC):
                             where: str = '') -> None:
         """Raise ValueError naming the first order (of ``orders``, default ``pattern_seq``) outside 0-``top``,
         the patterns the format's orders name (#291). ``held`` is the rule in the message (default:
-        "<format> orders name patterns 0-<top>"); ``where`` a prefix, such as the sequence."""
+        "<format> orders name patterns 0-<top>"); ``where`` a prefix, such as the sequence. An order that is not
+        an int (``True``, ``1.5``, ``'x'``, ``None``) raises TypeError (#311)."""
         for i, x in enumerate(self.pattern_seq if orders is None else orders):
+            if isinstance(x, bool) or not isinstance(x, numbers.Integral):
+                raise TypeError(f"{where}{'order' if where else 'Order'} {i} is {x!r}, which cannot be saved: "
+                                f"an order names a pattern by its index, an int.")
             if not 0 <= x <= top:
                 raise ValueError(f"{where}{'order' if where else 'Order'} {i} names pattern {x}, which cannot be saved: "
                                  f"{held or f'{self._format_label()} orders name patterns 0-{top}'}.")

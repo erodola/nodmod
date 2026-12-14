@@ -19,6 +19,7 @@ from ._effect_helpers import _effect_helper
 from .song import (ORDER_END_MARKER, Song, _Padding, _cut_sample_text, _decode_padded, _encode_latin1, _encode_name,
                    _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
+from ._song_util import _one_based_text
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
 from ._it_codec import (
@@ -463,7 +464,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         if isinstance(instrument_idx, bool):
             raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
         if instrument_idx < 1 or instrument_idx > len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
+            raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         return self.instruments[instrument_idx - 1]
 
     def list_instruments(self) -> list[ITInstrument]:
@@ -475,7 +476,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         if isinstance(sample_idx, bool):
             raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
         if sample_idx < 1 or sample_idx > len(self.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(self.samples)}).")
+            raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(self.samples), 'the song has no samples')}).")
         return self.samples[sample_idx - 1]
 
     def list_samples(self) -> list[ITSample]:

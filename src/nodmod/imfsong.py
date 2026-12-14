@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import numbers
 import struct
 from typing import Any, Iterable, Iterator, TypeVar, cast
 
@@ -1642,8 +1643,10 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         orders = self._orders_for_save()
         if len(orders) > self.MAX_ORDERS:
             raise ValueError(f"An IMF order list holds at most {self.MAX_ORDERS} orders (got {len(orders)}).")
-        if any(not 0 <= order <= 255 for order in orders):
-            raise ValueError("IMF orders name patterns 0-254.")
+        for i, order in enumerate(orders):
+            if isinstance(order, bool) or not isinstance(order, numbers.Integral) or not 0 <= order <= 255:
+                raise ValueError(f"Stored order {i} is {order!r}, which cannot be saved: an IMF order list entry "
+                                 f"names a pattern 0-254, or is 255 for +++.")
         n_patterns = self._stored_pattern_count()
         if n_patterns > self.MAX_PATTERNS:
             raise ValueError(f"IMF files hold at most {self.MAX_PATTERNS} patterns ({n_patterns} stored).")

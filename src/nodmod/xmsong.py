@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Iterator, TypeVar, cast
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
+from ._song_util import _one_based_text
 from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
@@ -213,7 +214,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position >= len(self.pattern_seq):
             raise IndexError(
-                f"Invalid song restart position {position} (expected 0-{len(self.pattern_seq)-1})."
+                f"Invalid song restart position {position} ({self._orders_text()})."
             )
         self.song_restart = position
 
@@ -1546,7 +1547,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         if isinstance(inst_idx, bool):
             raise TypeError(f"Invalid instrument index {inst_idx!r} (expected an int).")
         if inst_idx <= 0 or inst_idx > len(self.instruments):
-            raise IndexError(f"Invalid instrument index {inst_idx} (expected 1-{len(self.instruments)}).")
+            raise IndexError(f"Invalid instrument index {inst_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         return self.instruments[inst_idx - 1]
     def set_volume_envelope(
         self,
@@ -1739,7 +1740,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         Clears the instrument at the given 1-based index without changing indices.
         """
         if inst_idx <= 0 or inst_idx > len(self.instruments):
-            raise IndexError(f"Invalid instrument index {inst_idx} (expected 1-{len(self.instruments)}).")
+            raise IndexError(f"Invalid instrument index {inst_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         self.instruments[inst_idx - 1] = Instrument()
         # Keep public header-style count synchronized with the live instrument list.
         self.n_instruments = len(self.instruments)
@@ -1791,14 +1792,14 @@ class XMSong(InstrumentMemoryMixin, Song):
         """Return the sample at the given 1-based index within the instrument."""
         inst = self.get_instrument(inst_idx)
         if sample_idx <= 0 or sample_idx > len(inst.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
+            raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         return cast(XMSample, inst.samples[sample_idx - 1])   # an XM sample
 
     def remove_sample(self, inst_idx: int, sample_idx: int) -> None:
         """Remove a sample and update the sample map accordingly."""
         inst = self.get_instrument(inst_idx)
         if sample_idx <= 0 or sample_idx > len(inst.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
+            raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         removed_idx = sample_idx - 1
         inst.samples.pop(removed_idx)
         if inst.sample_map:
@@ -2016,7 +2017,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid note range {note_low}-{note_high} (expected 0-95 and low<=high).")
         inst = self.get_instrument(inst_idx)
         if sample_idx < 1 or sample_idx > len(inst.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
+            raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         if not inst.sample_map or len(inst.sample_map) != 96:
             inst.sample_map = [0] * 96
         for note in range(low_idx, high_idx + 1):
@@ -2042,7 +2043,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         self._check_same_format(src, 'copy_sample_from')
         src_inst = src.get_instrument(src_inst_idx)
         if src_sample_idx < 1 or src_sample_idx > len(src_inst.samples):
-            raise IndexError(f"Invalid sample index {src_sample_idx} (expected 1-{len(src_inst.samples)}).")
+            raise IndexError(f"Invalid sample index {src_sample_idx} ({_one_based_text(len(src_inst.samples), 'the instrument has no samples')}).")
         smp = src_inst.samples[src_sample_idx - 1]
         new_smp = XMSample()
         new_smp.name = smp.name
