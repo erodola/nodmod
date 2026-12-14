@@ -6,6 +6,8 @@ import json
 import os
 import sys
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CASES = ('fx.mod.load_song', 'fx.mod.iter_effects', 'syn.dbm.save_untouched', 'syn.dbm.set_vibrato_x2048',
          'codec.ams.8bit_64k.load_decode', 'mem.fx_mod.lazy', 'codec.mdl.packed.load_song')
@@ -48,3 +50,67 @@ def test_micro_runs_compares_and_profiles(tmp_path, capsys) -> None:
     assert micro.main(['--list', '--filter', 'syn.*.load_song', *common]) == 0
     listed = capsys.readouterr().out.split()
     assert {f'syn.{fmt}.load_song' for fmt in micro.SYN_FORMATS} <= set(listed)
+
+
+def _run(cases: dict) -> dict:
+    meta = {'nodmod_version': '0', 'nodmod_path': '.', 'python': '3', 'platform': 'p', 'cpu_count': 1,
+            'mode': 'quick', 'warmup': 1, 'repeats': 1}
+    return {'meta': meta, 'cases': cases}
+
+
+def _summary_rows(text: str) -> list[list[str]]:
+    return [line.split()[:4] for line in text.splitlines() if line.startswith('all ')]
+
+
+def test_compare_filters_and_sums_up_time_and_memory_apart(tmp_path, capsys) -> None:
+    """#257: ``--filter`` also narrows the cases found in one run only, and time and memory ratios are
+    summed up in rows of their own."""
+    micro = _micro()
+    timed = {'status': 'ok', 'kind': 'time', 'median_ns': 2_000_000, 'check': 'c'}
+    memory = {'status': 'ok', 'kind': 'memory', 'retained_bytes': 1000, 'check': 'c'}
+    old, new = tmp_path / 'old.json', tmp_path / 'new.json'
+    old.write_text(json.dumps(_run({'fx.mod.a': timed, 'mem.mod.a': {**memory, 'retained_bytes': 4000},
+                                    'fx.mod.gone': timed, 'syn.xm.gone': timed})))
+    new.write_text(json.dumps(_run({'fx.mod.a': {**timed, 'median_ns': 1_000_000}, 'mem.mod.a': memory,
+                                    'fx.mod.added': timed, 'syn.xm.added': timed})))
+    assert micro.main(['--compare', str(old), str(new)]) == 0
+    text = capsys.readouterr().out
+    assert _summary_rows(text) == [['all', 'time', '1', '2.00x'], ['all', 'memory', '1', '4.00x']]
+    assert 'in one run only: fx.mod.added, fx.mod.gone, syn.xm.added, syn.xm.gone\n' in text
+    assert micro.main(['--compare', str(old), str(new), '--filter', 'fx.']) == 0
+    text = capsys.readouterr().out
+    assert 'in one run only: fx.mod.added, fx.mod.gone\n' in text and 'mem.mod.a' not in text
+    assert _summary_rows(text) == [['all', 'time', '1', '2.00x']]
+
+
+def test_a_missing_corpus_is_named_where_packed_cases_are_skipped(tmp_path) -> None:
+    micro = _micro()
+    missing = tmp_path / 'no-corpus'
+    out = tmp_path / 'run.json'
+    assert micro.main(['--quick', '--filter', 'codec.mdl.packed.load_song', '--tmpdir', str(tmp_path),
+                       '--corpus', str(missing), '--json', str(out)]) == 0
+    case = json.loads(out.read_text())['cases']['codec.mdl.packed.load_song']
+    assert case['status'] == 'skipped' and case['reason'].endswith(f"under --corpus {missing} (no such folder)")
+
+
+def _scan():
+    spec = importlib.util.spec_from_file_location('nodmod_scan', os.path.join(ROOT, 'benchmarks', 'scan.py'))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_scan_refuses_repeat_below_one_and_takes_zero_times(tmp_path, capsys, monkeypatch) -> None:
+    """#257: ``--repeat 0`` is refused when parsing (every file was reported refused), and a format
+    scanned in no measurable time prints no files-per-minute rate instead of dividing by zero."""
+    scan = _scan()
+    (tmp_path / 'a.mod').write_bytes(b'')
+    for bad in ('0', '-2'):
+        with pytest.raises(SystemExit) as exit_:
+            scan.main([str(tmp_path), '--repeat', bad])
+        assert exit_.value.code == 2 and 'must be at least 1' in capsys.readouterr().err
+    monkeypatch.setattr(scan, 'scan', lambda path: (0.0, 0.0, 0.0))
+    assert scan.main([str(tmp_path), '--repeat', '2']) == 0
+    line = capsys.readouterr().out.splitlines()[-1].split()
+    assert line[:2] == ['mod', '1'] and line[-1] == '-'

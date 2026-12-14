@@ -86,7 +86,7 @@ import itertools
 import struct
 import sys
 import warnings
-from typing import Any, Mapping, NamedTuple, cast
+from typing import Any, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -768,6 +768,9 @@ class _AMSVolumes(_scaling._Volumes):
 
 # The song -------------------------------------------------------------------------------------
 
+_AMSSongT = TypeVar('_AMSSongT', bound='AMSSong')   # copy() returns the song's own class
+
+
 class AMSSong(InstrumentMemoryMixin, Song):
     """A Velvet Studio (2.x) or Extreme's Tracker (1.x) module (``.ams``). See the module docstring."""
 
@@ -824,7 +827,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             return f"Extreme's Tracker {_version_text(self.version)}"
         return f"Velvet Studio {_version_text(self.version)}"
 
-    def copy(self) -> 'AMSSong':
+    def copy(self: _AMSSongT) -> _AMSSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 
@@ -1137,6 +1140,8 @@ class AMSSong(InstrumentMemoryMixin, Song):
         """Change the row count (1-256) of the pattern at a sequence position; rows are cut or added at the end."""
         self._check_rows(n_rows)
         pat = self._get_sequence_pattern(sequence_idx)
+        if n_rows == pat.n_rows:
+            return                      # the rows it has: nothing changes, and a loaded pattern stays as stored
         for column in pat.data:
             del column[n_rows:]
             column.extend(AMSNote() for _ in range(n_rows - len(column)))
@@ -1191,9 +1196,18 @@ class AMSSong(InstrumentMemoryMixin, Song):
         return self.pattern_names[pattern_idx] if pattern_idx < len(self.pattern_names) else ''
 
     def set_pattern_name(self, pattern_idx: int, name: str) -> None:
-        """Name a pattern (at most 10 characters)."""
+        """Name a pattern (at most 10 characters).
+
+        A pattern standing for one a Velvet Studio file lacks (empty and not
+        played) cannot be named: the file stores a name with its pattern, and
+        orders naming a stored pattern play it. Written into, it is a pattern of
+        the song's own, played, and can be named.
+        """
         self._check_pattern_idx(pattern_idx)
         name = self._check_text(name, 10, 'Pattern name')
+        if name and pattern_idx in self._missing_patterns:
+            raise ValueError(f"Pattern {pattern_idx} stands for one the file lacks (not played): its name would be "
+                             "stored with it, and the pattern played. Write into it first.")
         self.pattern_names.extend([''] * (pattern_idx + 1 - len(self.pattern_names)))
         self.pattern_names[pattern_idx] = name
 

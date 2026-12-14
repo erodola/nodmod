@@ -30,7 +30,7 @@ import copy
 import functools
 import struct
 import sys
-from typing import Any, Iterable
+from typing import Any, Iterable, TypeVar
 
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong, _is_blank
@@ -122,6 +122,9 @@ def _encode_pcm(waveform: array.array) -> bytes:
     return bytes(data)
 
 
+_MTMSongT = TypeVar('_MTMSongT', bound='MTMSong')   # copy() returns the song's own class
+
+
 class MTMSong(_ProTrackerSong):
     """A MultiTracker module (``.mtm``). See the module docstring for how it differs from MOD."""
 
@@ -171,7 +174,7 @@ class MTMSong(_ProTrackerSong):
     def _tracker_text(self) -> str:
         return f"MultiTracker {self.version >> 4}.{self.version & 0x0F}"
 
-    def copy(self) -> 'MTMSong':
+    def copy(self: _MTMSongT) -> _MTMSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

@@ -88,7 +88,7 @@ import functools
 import struct
 import sys
 import warnings
-from typing import Any, Mapping, NamedTuple, cast
+from typing import Any, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -856,6 +856,9 @@ class _MDLVolumes(_scaling._Volumes):
 
 # The song -------------------------------------------------------------------------------------
 
+_MDLSongT = TypeVar('_MDLSongT', bound='MDLSong')   # copy() returns the song's own class
+
+
 class MDLSong(InstrumentMemoryMixin, Song):
     """A Digitrakker module (``.mdl``). See the module docstring for the format."""
 
@@ -931,7 +934,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
     def _tracker_text(self) -> str:
         return f"Digitrakker (format {self.version >> 4}.{self.version & 0x0F})"
 
-    def copy(self) -> 'MDLSong':
+    def copy(self: _MDLSongT) -> _MDLSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 
@@ -1281,9 +1284,14 @@ class MDLSong(InstrumentMemoryMixin, Song):
         start playing (by clearing the other column or the volume):
         ``set_note(..., '', '')`` on ``('E61', 'G01')``, whose volume slide keeps
         the loop from playing, leaves the cell empty. So the cell starts playing
-        one of these commands only through the effects the call writes (a volume
-        it gives can still stop one: a cell with a volume plays one of its two
-        effects).
+        one of these commands only through the effects the call writes.
+
+        Apart from these two rules, the effects and the volume given are written
+        as they are, whatever the cell then plays: a cell with a volume plays
+        only one of its two effects, so a volume given here can stop a speed,
+        tempo, jump, break, loop or row delay the cell played (``volume=40`` on ``('E61', 'G08')`` stops the
+        loop). :meth:`set_volume` checks the volume it writes, and refuses one
+        that would stop such a command.
         """
         period = self._canonical_note(period)
         self._check_cell_instrument(instrument_idx)

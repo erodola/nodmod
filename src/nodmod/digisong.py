@@ -19,7 +19,7 @@ from __future__ import annotations
 import array
 import copy
 import struct
-from typing import Any
+from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from .song import _PlaceholderPatterns, _cut_sample_text, _frames_to_load
@@ -58,6 +58,9 @@ def _grid_keys(pat: Pattern) -> list[list[tuple]]:
     return [[_cell_key(c) for c in col] for col in cell_columns(pat, Note())]
 
 
+_DIGISongT = TypeVar('_DIGISongT', bound='DIGISong')   # copy() returns the song's own class
+
+
 class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
     """A DigiBooster 1.x module (``.digi``). See the module docstring for how it differs from MOD."""
 
@@ -90,7 +93,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
 
     _DIFF_SKIP = _ProTrackerSong._DIFF_SKIP | {'pack_patterns'}   # file layout
 
-    def copy(self) -> 'DIGISong':
+    def copy(self: _DIGISongT) -> _DIGISongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

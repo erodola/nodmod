@@ -172,8 +172,9 @@ _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'mptm': 'S'
                       'ult': 'E', 'imf': 'X', 'dbm': 'E', 'mdl': 'E', 'ams': ('0E', '1E'), 'med': ()}
 
 
-# Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's).
-_FORMAT_ALIASES = {'stx': 'stm', 'sfx2': 'sfx'}
+# Formats whose cells use another format's effect commands (STX stores Scream Tracker 2's; every
+# OctaMED version, OctaMED's).
+_FORMAT_ALIASES = {'stx': 'stm', 'sfx2': 'sfx', 'mmd0': 'med', 'mmd1': 'med', 'mmd2': 'med', 'mmd3': 'med'}
 
 
 def _check_format(fmt: str) -> str:
@@ -686,8 +687,10 @@ _AMS_CODES: dict[str, str] = {
 # OctaMED (MMD0, MMD1): a command byte (MMD0: 00-0F) and a parameter byte. ``0Fxx`` sets a MED tempo
 # value (1-240; how many BPM it plays at depends on the song's tempo mode, see MEDSong.tempo_to_bpm);
 # ``0F00`` breaks to the next block and ``0FF1``-``0FFF`` are note commands. ``0Cxx`` is a volume in
-# decimal digits unless the song stores volumes in hex. ``04xy`` vibrates twice as deep as
-# ProTracker's ``4xy`` (``14xy`` as deep). ``1Fx0`` delays the note, ``1F0y`` retriggers it.
+# decimal digits (``0C64``: 64; ``0C99`` and above set none) unless the song stores volumes in hex
+# (``hex_volume``; ``MEDSong.decode_effect`` decodes those songs' volumes so). ``04xy`` vibrates twice
+# as deep as ProTracker's ``4xy`` (``14xy`` as deep). ``1Fx0`` delays the note, ``1F0y`` retriggers it,
+# ``1Fxy`` does both.
 _MED_CODES: dict[str, str] = {
     'arpeggio': '00{:02X}',
     'portamento_up': '01{:02X}',
@@ -699,7 +702,7 @@ _MED_CODES: dict[str, str] = {
     'tremolo': '07{:02X}',
     'speed': '09{:02X}',                  # 1-32
     'position_jump': '0B{:02X}',
-    'volume': '0C{:02X}',
+    'volume': '0C{:02X}',                 # 0-99, written as two decimal digits
     'volume_slide': '0D{:02X}',           # x = up, y = down (0Axy too)
     'tempo': '0F{:02X}',                  # a MED tempo value, 1-240
     'fine_portamento_up': '11{:02X}',     # 0-15
@@ -796,7 +799,8 @@ _EXTRA_NAMES: dict[str, dict[str, str]] = {
             'panning_envelope_position': '24{:02X}', 'vibrato_envelope_position': '25{:02X}'},
     'med': {'hold_decay': '08{:02X}', 'protracker_volume_slide': '0A{:02X}', 'synth_jump': '0E{:02X}',
             'next_pattern': '0F0{:X}', 'midi_message': '10{:02X}', 'protracker_vibrato': '14{:02X}',
-            'sample_finetune': '15{:02X}', 'midi_program': '1C{:02X}'},
+            'sample_finetune': '15{:02X}', 'midi_program': '1C{:02X}', 'hex_volume': '0C{:02X}',
+            'note_delay_and_retrigger': '1F{:02X}'},
 }
 
 
@@ -854,6 +858,8 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
             return ('tempo', param) if param <= 0xF0 else (_MED_NOTE_COMMANDS.get(param), None)
         if raw[:2] == '09' and param > 0x20:
             return None, None                     # speeds past 32 do nothing
+        if raw[:2] == '0C':                       # two decimal digits (0C4A: 50); 0C99 and above set none
+            return ('volume', (param >> 4) * 10 + (param & 0x0F)) if param < 0x99 else (None, None)
         return _template_meaning(raw, key)
     if key == 'ams':
         if raw[:2] == '0F':
@@ -943,6 +949,12 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
         if not 0 <= value <= 99:
             raise ValueError(f"Invalid pattern break row {value} (expected 0-99: {label} writes it as two "
                              "decimal digits).")
+        tens, ones = divmod(value, 10)
+        value = (tens << 4) | ones
+    if name == 'volume' and key == 'med':
+        if not 0 <= value <= 98:
+            raise ValueError(f"Invalid volume {value} (expected 0-98: {label} writes it as two decimal digits, "
+                             "and 0C99 sets none; hex_volume writes it in hex).")
         tens, ones = divmod(value, 10)
         value = (tens << 4) | ones
     top = _FIXED_VALUES.get(name, (1 << 4 * _template_digits(template)) - 1)

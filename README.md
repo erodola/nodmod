@@ -7,7 +7,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-20-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
+[![Formats](https://img.shields.io/badge/formats-21-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
 
 NodMOD is a Python library for reading, editing, and writing tracker modules, in 21 formats from ProTracker MOD to OpenMPT's MPTM.
 
@@ -39,9 +39,9 @@ The project is built around direct programmatic editing. You load or create a so
 | DBM | `DBMSong` | `.dbm` | 1-128 | instruments of one sample | — | 2 | forward, ping-pong | — | yes (up to 50) |
 | MDL | `MDLSong` | `.mdl` | 1-32 | instruments of up to 16 samples | volume 1-255 | 2 | forward, ping-pong | yes | — |
 | AMS | `AMSSong` | `.ams` | 1-32 | instruments of up to 16 samples | volume 0-63 | 4 | forward, ping-pong | — | — |
-| MED | `MEDSong` | `.med`, `.mmd0`, `.mmd1` | 1-16 (MMD0), 1-64 (MMD1) | 63 samples (synthetic and hybrid kept as stored) | — | 1 | forward | — | — |
+| MED | `MEDSong` | `.med`, `.mmd0`-`.mmd3` | 1-16 (MMD0), 1-64 (MMD1-MMD3) | 63 samples, 8/16-bit, mono/stereo (synthetic, hybrid and packed kept as stored) | — | 1 (MMD1-MMD3: 4, with 3 command pages) | forward | — | yes (MMD2, MMD3: play sequences) |
 
-MOD covers ProTracker, the 15-sample Soundtrackers and multi-channel variants; 669 covers Composer 669 and UNIS 669, SFX SoundFX 1.x and 2.0 and MultiMedia Sound, AMS Velvet Studio and Extreme's Tracker, MED OctaMED's MMD0 and MMD1 modules (MMD2, MMD3 and packed MMDC files are refused). The format is detected from the file's content, so the extensions are only the usual ones. A "full" volume column holds a volume or a command; the other formats with one hold only a volume. A mute kept in the file is saved by `set_channel_enabled`; elsewhere it lives in memory and only `render()` honours it.
+MOD covers ProTracker, the 15-sample Soundtrackers and multi-channel variants; 669 covers Composer 669 and UNIS 669, SFX SoundFX 1.x and 2.0 and MultiMedia Sound, AMS Velvet Studio and Extreme's Tracker, MED OctaMED's MMD0, MMD1, MMD2 and MMD3 modules (packed MMDC files are refused). The format is detected from the file's content, so the extensions are only the usual ones. A "full" volume column holds a volume or a command; the other formats with one hold only a volume. A mute kept in the file is saved by `set_channel_enabled`; elsewhere it lives in memory and only `render()` honours it.
 
 Each format's details (limits, effects, timing rules, what is kept as stored) are in [docs/formats.md](https://github.com/erodola/nodmod/blob/main/docs/formats.md), also in the [hosted docs](https://erodola.github.io/nodmod/formats.html).
 
@@ -186,7 +186,7 @@ The [usage guide](https://erodola.github.io/nodmod/usage.html#indices-and-coordi
 
 ## Core Model
 
-Every format's class (the Class column above) derives from `Song`, which holds the calls shared by all formats. A song has `patterns` (`Pattern`, a grid of cells per channel) and an order list (`pattern_seq`); cells are `Note` objects or a format's own (`XMNote`, `S3MNote`, `ITNote`, `STPNote`, `ULTNote`, `IMFNote`, `DBMNote`, `MDLNote`, `AMSNote`); samples are `Sample` objects or a format's own (`XMSample`, `S3MSample`, `ITSample`, ...); the instrument formats have `Instrument` (XM), `ITInstrument` and `ITEnvelope` (IT and MPTM), and `IMFInstrument`, `DBMInstrument`, `MDLInstrument` and `AMSInstrument` with their envelopes; MPTM and DBM keep their order lists as `MPTMSequence` and `DBMSequence`. The API is intentionally close to tracker structure rather than trying to hide it behind a higher-level composition DSL. The [API reference](https://erodola.github.io/nodmod/api/index.html) documents every class and function.
+Every format's class (the Class column above) derives from `Song`, which holds the calls shared by all formats. A song has `patterns` (`Pattern`, a grid of cells per channel) and an order list (`pattern_seq`); cells are `Note` objects or a format's own (`XMNote`, `S3MNote`, `ITNote`, `STPNote`, `ULTNote`, `IMFNote`, `DBMNote`, `MDLNote`, `AMSNote`, `MEDNote`); samples are `Sample` objects or a format's own (`XMSample`, `S3MSample`, `ITSample`, ...); the instrument formats have `Instrument` (XM), `ITInstrument` and `ITEnvelope` (IT and MPTM), and `IMFInstrument`, `DBMInstrument`, `MDLInstrument` and `AMSInstrument` with their envelopes; MPTM, DBM and MED keep their order lists as `MPTMSequence`, `DBMSequence` and `MEDSequence`. The API is intentionally close to tracker structure rather than trying to hide it behind a higher-level composition DSL. The [API reference](https://erodola.github.io/nodmod/api/index.html) documents every class and function.
 
 ## Inspection & Views
 
@@ -270,7 +270,7 @@ song.set_sample_loop_bytes(1, start_byte=128, length_byte=256)
 `get_song_duration()`, `timestamp()` and `iter_playback_rows()` play the song the way its tracker does (`nodmod.playback` holds the shared engine, `<Format>Song._timing_setup` each format's rules):
 
 - speed and tempo commands (MOD/XM `Fxx`, S3M/IT `Axx` / `Txx` with tempo slides and `T00` memory), position jumps, pattern breaks, row delays (`EEx` / `SEx`, IT `S6x`) and pattern loops (`E6x` / `SBx`), with each tracker's quirks: FastTracker 2's `E60` bug, ProTracker's break-on-delayed-row, Scream Tracker 3's single loop for all channels and its disabled channels, MOD files written for VBlank timing (every `Fxx` sets the speed), the restart position;
-- the song ends when a row would play again in the same state (a backward jump ends it); order entries without a pattern are stepped over (the song starts at its first pattern, and stepping onto a skipped entry a second time ends it); a jump past the order list continues at the restart position. In S3M, IT and STM files a `Bxx` can jump past the `---` end marker to orders stored after it; those rows have `sequence_idx=None`, as they are not in `pattern_seq`.
+- the song ends when a row would play again in the same state (a backward jump ends it); order entries without a pattern are stepped over, except a MOD order byte of `0xFF` naming no stored pattern, which ends the song (the song starts at its first pattern, and stepping onto a skipped entry a second time ends it); a jump past the order list continues at the restart position. In S3M, IT and STM files a `Bxx` can jump past the `---` end marker to orders stored after it; those rows have `sequence_idx=None`, as they are not in `pattern_seq`.
 
 `iter_playback_rows()` yields one view per played row with `sequence_idx`, `pattern_idx`, `row`, start and end time, `speed` and `tempo`. `timestamp()` returns lists of `(end_time, speed, tempo)`, one list per stretch of rows played in a row (a new list starts at every order change, jump, break or loop).
 
@@ -308,7 +308,7 @@ Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) o
 | `set_filter_cutoff(…, 0-127)`, `set_new_note_action` | IT resonant filter, overlapping notes | — | IT `Zxx`, `S73`-`S76` |
 | `set_sample_offset`, `set_finetune`, `set_vibrato_waveform`, `set_tremolo_waveform` | sample start, tuning, LFO shapes | `9xx`, `E5x`, `E4x`, `E7x` | `Oxx`, `S2x`, `S3x`, `S4x` |
 
-Helpers whose effect a format does not have raise `NotImplementedError`; out-of-range values raise `ValueError`. `nodmod.effects.EFFECT_CODES` lists the command used for every effect name and format. Helper values are plain integers (`set_tempo(..., 150)` writes `T96` in S3M/IT); raw effect text is hexadecimal. A helper overwrites the cell's effect, except a global effect of another kind (speed, tempo, jump, break, loop, delay, global volume), which it refuses to replace. In dense songs, `if_occupied=` chooses what happens when the cell already holds an effect: `'raise'`, `'volume_column'` (XM/IT: put it in the volume column when that column has the exact same effect; AMS: an even volume into the cell's volume), `'free_channel'` (speed, tempo, jumps and other global effects: use the nearest channel with a free effect column) or `'second_column'` (ULT, IMF, DBM and MDL: put it in the cell's second effect column when that one is free; AMS: in the next free one of its four). Helpers return the channel they wrote to (`None` for the volume column):
+Helpers whose effect a format does not have raise `NotImplementedError`; out-of-range values raise `ValueError`. `nodmod.effects.EFFECT_CODES` lists the command used for every effect name and format. Helper values are plain integers (`set_tempo(..., 150)` writes `T96` in S3M/IT); raw effect text is hexadecimal. A helper overwrites the cell's effect, except a global effect of another kind (speed, tempo, jump, break, loop, delay, global volume), which it refuses to replace. In dense songs, `if_occupied=` chooses what happens when the cell already holds an effect: `'raise'`, `'volume_column'` (XM/IT: put it in the volume column when that column has the exact same effect; AMS: an even volume into the cell's volume), `'free_channel'` (speed, tempo, jumps and other global effects: use the nearest channel with a free effect column) or `'second_column'` (ULT, IMF, DBM and MDL: put it in the cell's second effect column when that one is free; AMS and MED: in the next free one of their four). Helpers return the channel they wrote to (`None` for the volume column):
 
 ```python
 from nodmod import ULTSong, XMSong
@@ -388,7 +388,7 @@ Scanning a collection (load a file, then `get_song_duration()` and `get_used_sam
 | STM | 1.1 ms | 0.9 ms | 0.2 ms | ~22,000 |
 | MTM | 2.8 ms | 3.0 ms | 2.1 ms | ~5,800 |
 
-Sample data loaded from XM files and compressed IT samples is decoded the first time it is read, so a scan that never looks at the audio never pays for it (lengths, `view()` and the used-sample queries do not decode). In the same way, XM, S3M and IT patterns keep only the cells the file stores until `pattern.data` is first used: lengths and used samples read those cells directly. Reading every cell (for example `iter_rows()` over the whole song) costs about what it did before, since each pattern's grid is then built once. `benchmarks/scan.py FOLDER` measures your own collection (`--profile it` shows where the time goes). Songs pickle, so a scan spreads over cores with a process pool:
+Sample data loaded from XM, PTM, DigiBooster Pro, Digitrakker, AMS and MED files, and compressed IT and MPTM samples, is decoded the first time it is read, so a scan that never looks at the audio never pays for it (lengths, `view()` and the used-sample queries do not decode). In the same way, patterns loaded in every format keep only the cells the file stores until `pattern.data` is first used: lengths, used samples, `iter_cells()`, `iter_effects()`, `to_ascii()`, `diff()`, `copy()` and saving an unchanged pattern read those cells directly. Reading every cell of the grid (for example `iter_rows()` over the whole song) builds each pattern's grid once. `detect_format` and `probe_file` read only the start of a file (its first 64 KiB and the headers it points to), except Digitrakker and AMS files, which `probe_file` checks by loading them. `benchmarks/scan.py FOLDER` measures your own collection (`--profile it` shows where the time goes). Songs pickle, so a scan spreads over cores with a process pool:
 
 ```python
 from concurrent.futures import ProcessPoolExecutor
@@ -402,7 +402,7 @@ def scan(path):
 #     results = list(pool.map(scan, paths, chunksize=16))
 ```
 
-`benchmarks/micro.py` times the library's core workflows without a module collection: the bundled modules, 32-channel songs built through the API in eleven formats, sample codecs, and the memory a loaded song takes per cell (`tracemalloc`). It reports the median of repeated runs, timed with the garbage collector off, plus a check value per case so a faster version can be seen to give the same results. One copy of the script times any checkout, so two versions can be compared (with the same Python, on a quiet machine; alternate the runs to even out drift):
+`benchmarks/micro.py` times the library's core workflows without a module collection: the bundled modules, 32-channel songs built through the API in twelve formats, sample codecs, and the memory a loaded song takes per cell (`tracemalloc`). It reports the median of repeated runs, timed with the garbage collector off, plus a check value per case so a faster version can be seen to give the same results. One copy of the script times any checkout, so two versions can be compared (with the same Python, on a quiet machine; alternate the runs to even out drift):
 
 ```
 python3 benchmarks/micro.py --src ../nodmod-old --json old.json      # --quick: a short run

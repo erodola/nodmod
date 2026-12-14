@@ -104,6 +104,9 @@ class TimingSetup:
         but the first, keeping the tempo within the family's limits). It replaces the family's
         rules (a parameter of 0 repeating the channel's last one; lower ones than the family's
         lowest tempo sliding). Digitrakker's tempo command sets any tempo from 1, and has no memory.
+    :param sequence_positions: When given, the ``PlayedRow.sequence_idx`` of each entry of ``orders``
+        (None: an entry of no position in the song's ``pattern_seq``). OctaMED plays several order
+        lists in turn (sections of play sequences); its ``pattern_seq`` is one of them.
     """
 
     family: str
@@ -123,6 +126,7 @@ class TimingSetup:
     loop_rules: tuple[bool, bool, bool, bool] | None = None
     row_seconds: Callable[[Pattern, int, int, list], float] | None = None
     tempo_command: Callable[[int], tuple[str, int]] | None = None
+    sequence_positions: Sequence[int | None] | None = None
 
 
 class PlayedRow(NamedTuple):
@@ -267,6 +271,8 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
             break
         if pat_idx != ORDER_SKIP:
             seq_of_order[order_idx] = len(seq_of_order)
+    if setup.sequence_positions is not None:
+        seq_of_order = {idx: pos for idx, pos in enumerate(setup.sequence_positions) if pos is not None}
     restart = setup.restart if 0 <= setup.restart < len(orders) else 0
 
     speed, tempo = setup.speed, setup.tempo

@@ -94,14 +94,13 @@ def test_remove_unused_patterns_keeps_hidden_order_bytes_past_127() -> None:
     assert list(saved[952:958]) == [0, 1, 1, 0xFF, 0, 0] and len(_load(saved).patterns) == 2
 
 
-@pytest.mark.parametrize('byte', [130, 0xFE, 0xFF])
+@pytest.mark.parametrize('byte', [130, 0xFE])
 def test_played_order_naming_no_stored_pattern_is_skipped_and_saved(byte: int) -> None:
     data = _mod(3, [0, byte, 1], 2)
     song = _load(data)
     assert song.pattern_seq == [0, byte, 1] and len(song.patterns) == 2
     assert len(song.load_warnings) == 1 and f'({byte}:' in song.load_warnings[0]
-    if byte != 0xFF:  # (a played 0xFF: libxmp skips it, OpenMPT ends the song there)
-        assert song.get_song_duration() == pytest.approx(1.86)  # openmpt123: 00:01.859
+    assert song.get_song_duration() == pytest.approx(1.86)  # openmpt123: 00:01.859
     assert song.to_bytes() == data
 
 

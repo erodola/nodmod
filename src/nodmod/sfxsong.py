@@ -25,7 +25,7 @@ from __future__ import annotations
 import array
 import copy
 import struct
-from typing import Any
+from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from ._effect_helpers import _effect_helper
@@ -137,6 +137,9 @@ class _SFXVolumes(_scaling._Volumes):
         return None              # nowhere to write a volume: such notes are listed instead
 
 
+_SFXSongT = TypeVar('_SFXSongT', bound='SFXSong')   # copy() returns the song's own class
+
+
 class SFXSong(_ProTrackerSong):
     """A SoundFX module (``.sfx``). See the module docstring for how it differs from MOD."""
 
@@ -216,7 +219,7 @@ class SFXSong(_ProTrackerSong):
                     digit = 8
         return digit
 
-    def copy(self) -> 'SFXSong':
+    def copy(self: _SFXSongT) -> _SFXSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

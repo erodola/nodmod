@@ -511,6 +511,16 @@ def test_an_unplayed_pattern_written_into_stays_played_once_cleared(tmp_path) ->
     assert back.get_song_duration() == pytest.approx((64 + 16) * 6 * 0.02)
 
 
+def test_a_resize_to_the_rows_it_has_changes_nothing(tmp_path) -> None:
+    song, data = _unplayed_first(tmp_path)
+    song.resize_pattern(0, song.patterns[0].n_rows)                     # the placeholder's 64 rows (#269)
+    assert song.get_effective_row_count(0) == 0 and _resave(tmp_path, song) == data
+    song.resize_pattern(1, 16)                                          # a loaded pattern stays lazy
+    assert song.patterns[1]._stored_cells() is not None and _resave(tmp_path, song) == data
+    song.resize_pattern(0, 32)
+    assert song.get_effective_row_count(0) == 32                        # another row count: played (#258)
+
+
 @pytest.mark.parametrize("how", ["duplicate", "insert", "copy_from"])
 def test_the_copy_of_an_unplayed_pattern_is_played(tmp_path, how) -> None:
     song, data = _unplayed_first(tmp_path)
@@ -539,6 +549,55 @@ def test_an_unplayed_pattern_written_into_from_another_song_stays_played(tmp_pat
     assert song.get_effective_row_count(0) == 64
     song.select_sequence(0)
     assert song.get_effective_row_count(1) == 64
+
+
+def _names(*names: bytes) -> bytes:
+    """A ``PNAM`` payload: an encoding byte, then each name with its length."""
+    return b'\x00' + b''.join(bytes([len(name)]) + name for name in names)
+
+
+def test_pattern_names_stay_once_an_unplayed_pattern_is_written_into(tmp_path) -> None:
+    # PNAM names the patterns played, in order: one of 0 rows takes none, so 'ab' is pattern 1's (#262).
+    data = _module(songs=[(b'main', [0, 1])], patterns=[_EMPTY_STORED, _pattern({}, 16)],
+                   extra=[(b'PNAM', _names(b'ab'))])
+    song = _load(tmp_path, data)
+    assert _resave(tmp_path, song) == data
+    song.set_note(0, 0, 0, 1, 'C-5')                    # pattern 0 is played now: it takes an empty name
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'', b'ab')
+    song.clear_pattern(0)
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'', b'ab')
+
+
+def test_pattern_names_with_unplayed_patterns_between_and_bytes_after(tmp_path) -> None:
+    big = struct.pack('>HI', 5000, 0)                   # more than 4096 rows: not played
+    patterns = [_pattern({}, 16), _EMPTY_STORED, _pattern({}, 16), big, _pattern({}, 8)]
+    data = _module(songs=[(b'main', [0, 1, 2, 3, 4])], patterns=patterns,
+                   extra=[(b'PNAM', _names(b'one', b'three', b'five', b'spare'))])
+    song = _load(tmp_path, data)
+    song.set_note(3, 0, 0, 1, 'C-5')
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'one', b'three', b'', b'five', b'spare')
+    song.set_note(1, 0, 0, 1, 'C-5')
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'one', b'', b'three', b'', b'five', b'spare')
+    song = _load(tmp_path, _module(songs=[(b'main', [0, 1, 2])], patterns=patterns[:3],
+                                   extra=[(b'PNAM', _names(b'one'))]))   # names for fewer patterns
+    song.set_note(1, 0, 0, 1, 'C-5')
+    assert _chunks(_resave(tmp_path, song))[b'PNAM'] == _names(b'one', b'')
+
+
+@pytest.mark.parametrize("edit", ["add", "remove", "cut name"])
+def test_pattern_names_are_dropped_once_patterns_are_added_or_removed(tmp_path, edit) -> None:
+    names = _names(b'one', b'two') if edit != "cut name" else _names(b'one', b'two')[:-1]
+    data = _module(songs=[(b'main', [0, 1, 2])], patterns=[_pattern({}, 16), _EMPTY_STORED, _pattern({}, 16)],
+                   extra=[(b'PNAM', names)])
+    song = _load(tmp_path, data)
+    if edit == "add":
+        song.add_pattern()
+    elif edit == "remove":
+        song.remove_pattern(0)
+        song.remove_unused_patterns()                   # pattern 0 goes: the others move down
+    else:
+        song.set_note(1, 0, 0, 1, 'C-5')                # names to move, but the last one is cut short
+    assert b'PNAM' not in _chunks(_resave(tmp_path, song))
 
 
 # Songs (sequences) ------------------------------------------------------------------------
@@ -956,10 +1015,11 @@ def test_bools_and_floats_do_not_pass_for_stored_values(tmp_path) -> None:
         setattr(target, field, value)
         with pytest.raises(ValueError, match=repr(value)):
             _resave(tmp_path, song)
-    song = _load(tmp_path, data)
-    song.get_note_raw(0, 0, 0).instrument_idx = True
-    with pytest.raises(TypeError, match="True"):
-        _resave(tmp_path, song)
+    for value in (True, 1.0, False, 0.0):                # also when falsy, on a cell with a note (#256)
+        song = _load(tmp_path, data)
+        song.get_note_raw(0, 0, 0).instrument_idx = value
+        with pytest.raises(TypeError, match=repr(value)):
+            _resave(tmp_path, song)
     song = _load(tmp_path, data)
     song.patterns[0].n_rows = True
     with pytest.raises(ValueError, match="True"):

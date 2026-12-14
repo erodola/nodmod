@@ -26,7 +26,7 @@ from __future__ import annotations
 import array
 import copy
 import struct
-from typing import Any
+from typing import Any, TypeVar
 
 from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, TimingSetup, cell_columns, is_blank, row_cells
@@ -86,6 +86,9 @@ def _decode_cell(raw: bytes | bytearray) -> tuple[str, int, str]:
     return period, sample, effect
 
 
+_OKTSongT = TypeVar('_OKTSongT', bound='OKTSong')   # copy() returns the song's own class
+
+
 class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
     """An Oktalyzer module (``.okt``). See the module docstring for how it differs from MOD."""
 
@@ -138,7 +141,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
     def _tracker_text(self) -> str:
         return 'Oktalyzer'
 
-    def copy(self) -> 'OKTSong':
+    def copy(self: _OKTSongT) -> _OKTSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

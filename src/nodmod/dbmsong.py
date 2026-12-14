@@ -71,9 +71,11 @@ The file is a series of IFF chunks (``NAME``, ``INFO``, ``SONG``, ``INST``,
   song-list names 44 characters, instrument names 30).
 
 Chunks nodmod does not model (``DSPE`` echo settings, ``PNAM`` pattern names,
-``MPEG``, unknown ones) are kept and saved back in their place; pattern names
-are dropped once patterns are removed or reordered. An unchanged file saves
-back byte for byte.
+``MPEG``, unknown ones) are kept and saved back in their place. Pattern names
+are stored for the patterns played, in order (a pattern of 0 or more than 4096
+rows, not played, takes none): such a pattern written into gets an empty name,
+and the names are dropped once patterns are added, removed or reordered. An
+unchanged file saves back byte for byte.
 """
 
 from __future__ import annotations
@@ -87,7 +89,7 @@ import functools
 import struct
 import sys
 from dataclasses import dataclass, field
-from typing import Mapping, NamedTuple, cast
+from typing import Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -655,6 +657,9 @@ class _DBMVolumes(_scaling._Volumes):
         return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
 
 
+_DBMSongT = TypeVar('_DBMSongT', bound='DBMSong')   # copy() returns the song's own class
+
+
 class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """A DigiBooster Pro module (``.dbm``). See the module docstring for the format."""
 
@@ -717,7 +722,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     def _tracker_text(self) -> str:
         return f"DigiBooster Pro {self.version >> 8:x}.{self.version & 0xFF:02x}"
 
-    def copy(self) -> 'DBMSong':
+    def copy(self: _DBMSongT) -> _DBMSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 
@@ -939,11 +944,12 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         """Change the row count (1-1024) of the pattern at a sequence position; rows are cut or added at the end."""
         self._check_rows(n_rows)
         pat = self._get_sequence_pattern(sequence_idx)
-        for column in pat.data:
-            del column[n_rows:]
-            column.extend(DBMNote() for _ in range(n_rows - len(column)))
-        pat.n_rows = n_rows
-        self._own_pattern(pat)         # a resized placeholder is saved (and played), with its rows
+        if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing)
+            for column in pat.data:
+                del column[n_rows:]
+                column.extend(DBMNote() for _ in range(n_rows - len(column)))
+            pat.n_rows = n_rows
+            self._own_pattern(pat)     # a resized placeholder is saved (and played), with its rows
         self._on_mutation()
 
     @staticmethod
@@ -1874,6 +1880,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
                         stored = struct.pack('>HI', n_rows, len(stored) - 6) + stored[6:]   # the size of what is left
                 pat = self._new_pattern()
                 pat._dbm_skipped = stored
+                pat._dbm_index = p_idx
                 self.patterns.append(pat)
                 continue
             if not whole:
@@ -1983,9 +1990,42 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         return _rebuild_order_list(seq.order_list_raw, seq.pattern_seq, _ORDER_SKIP, _ORDER_END)
 
     def _pattern_names_key(self) -> tuple:
-        """Which loaded patterns are where (pattern names are stored for the loaded patterns, in order)."""
+        """Which loaded patterns are where, and whether each is skipped (see :meth:`_pattern_names`)."""
         return tuple((getattr(pat, '_dbm_index', None), self._skipped_bytes(pat) is not None)
                      for pat in self.patterns)
+
+    def _pattern_names(self, payload: bytes) -> bytes | None:
+        """The ``PNAM`` chunk to save (``payload``: as loaded), or None to drop it.
+
+        ``PNAM`` holds an encoding byte, then one name (a length byte and its
+        characters) for each pattern that is played (1-4096 rows), in pattern
+        order: a pattern of 0 or more than 4096 rows takes none. The names are
+        kept while the loaded patterns are where they were. A skipped pattern
+        written into (so played) gets an empty name, so that the others keep
+        theirs; bytes after the names are kept. Once patterns are added, removed
+        or reordered, the names are dropped.
+        """
+        key, loaded = self._pattern_names_key(), self._pnam_key
+        if key == loaded:
+            return payload
+        if loaded is None or not payload or [idx for idx, _ in key] != [idx for idx, _ in loaded]:
+            return None
+        names, pos = [], 1
+        for _, skipped in loaded:
+            if skipped or pos == len(payload):
+                continue                        # no name; or none left (players read an empty one)
+            end = pos + 1 + payload[pos]
+            if end > len(payload):
+                return None                     # a name cut short
+            names.append(payload[pos:end])
+            pos = end
+        found = iter(names)
+        out = bytearray(payload[:1])
+        for (_, was), (_, now) in zip(loaded, key):
+            name = b'\x00' if was else next(found, b'')
+            if not now:                         # a skipped pattern takes no name
+                out += name
+        return bytes(out + payload[pos:])
 
     def _bank_plan(self) -> tuple[list[bytes], list[int]]:
         """The stored samples to save and each instrument's reference to them (1-based; 0: none).
@@ -2083,10 +2123,12 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
                 if cell.period:
                     flags |= 0x01
                     body.append(self._encode_note(cell.period, where))
-                if cell.instrument_idx:
-                    self._check_cell_instrument(cell.instrument_idx)
+                inst = cell.instrument_idx
+                if inst or type(inst) is not int:
+                    self._check_cell_instrument(inst)    # an int: False or 0.0 is refused as True is
+                if inst:
                     flags |= 0x02
-                    body.append(cell.instrument_idx)
+                    body.append(inst)
                 for text, bits in ((cell.effect, (0x04, 0x08)), (cell.effect2, (0x10, 0x20))):
                     command, param = self._encode_effect(text, where)
                     if command:
@@ -2301,8 +2343,11 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         for entry in layout:
             if isinstance(entry, tuple):
                 tag, length, payload = entry
-                if tag == b'PNAM' and self._pattern_names_key() != self._pnam_key:
-                    continue                    # the names no longer match the patterns
+                if tag == b'PNAM':
+                    names = self._pattern_names(payload)
+                    if names is None:
+                        continue                # the names no longer match the patterns
+                    payload, length = names, len(names)
                 out += tag + struct.pack('>I', length) + payload
                 continue
             payload = self._encode_chunk(entry, plan)

@@ -109,14 +109,21 @@ def _ams_modified_cell(note, columns) -> bool:
 def _scale_ams_modified_cell(note, columns, factor: float, lowest: int, where: str, edits: list, errors: list) -> None:
     """Scale the tempo an AMS cell with a parameter-changing command (2D-3F) plays.
 
-    The cell's commands play in order into one effect slot, and the last 2D-3F gives the
-    slot's parameter: a tempo command's own parameter then does not count, the last
-    2D-3F's does (from 0x20 a tempo, below it a tempo slide by the low digit).
+    The cell's commands play in order into one effect slot. A command ranked at least as
+    high as the slot's takes it, with its own parameter; a 2D-3F replaces the parameter of
+    the command holding the slot. The slot's parameter is the last 2D-3F's after the
+    command holding it (from 0x20 a tempo, below it a tempo slide by the low digit), or
+    that command's own when no 2D-3F follows it (a 0Fxx after a 2D-3F takes the slot).
     """
-    from .amssong import _played_effect
+    from .amssong import _played_effect, _slot_step
     attrs = [attr for attr in columns if getattr(note, attr)]
     commands = [(int(getattr(note, attr)[:2], 16), int(getattr(note, attr)[2:], 16)) for attr in attrs]
-    kind, param = _played_effect(commands)
+    kind, param = 'none', 0
+    last = 0                  # the command giving the slot's parameter
+    for idx, (code, value) in enumerate(commands):
+        kind, param, took = _slot_step(kind, param, code, value)
+        if took:
+            last = idx
     if kind != 'tempo':
         return
     if param >= 0x20:
@@ -128,7 +135,6 @@ def _scale_ams_modified_cell(note, columns, factor: float, lowest: int, where: s
         new = (param & 0xF0) | scale_rate(param & 0x0F, factor)
     else:
         return
-    last = max(i for i, (code, _) in enumerate(commands) if code >= _AMS_MODIFIER)
     commands[last] = (commands[last][0], new)
     if _played_effect(commands) != ('tempo', new):
         errors.append(f"{where}: the tempo its commands set cannot be scaled")
@@ -424,7 +430,7 @@ def scale_volume(song, factor: float, targets: set | None, channel: int | None) 
         exclusive = {key for key, chans in channels_of.items() if chans == {channel}}
     for key in sorted(targets if targets is not None and vol.SAMPLE_DEFAULTS else exclusive):
         smp = vol.sample_of(key)
-        if targets is None and not len(smp.waveform):
+        if targets is None and not len(smp.waveform) and not getattr(smp, 'is_opaque', False):
             continue          # a channel's notes naming an empty slot: nothing plays, and some formats do not store it
         exact = smp.volume * factor
         if exact > vol.DEFAULT_MAX + 0.5:

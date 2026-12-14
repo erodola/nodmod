@@ -26,7 +26,7 @@ import array
 import copy
 import struct
 import sys
-from typing import cast
+from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -114,6 +114,9 @@ class _FARVolumes(_scaling._S3MVolumes):
         return [lambda: setattr(note, 'effect', new)] if new != note.effect else [lambda: None]
 
 
+_FARSongT = TypeVar('_FARSongT', bound='FARSong')   # copy() returns the song's own class
+
+
 class FARSong(_ScreamTrackerSong):
     """A Farandole Composer module (``.far``). See the module docstring for how it differs from S3M."""
 
@@ -170,7 +173,7 @@ class FARSong(_ScreamTrackerSong):
     def _tracker_text(self) -> str:
         return 'Farandole Composer'
 
-    def copy(self) -> 'FARSong':
+    def copy(self: _FARSongT) -> _FARSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 

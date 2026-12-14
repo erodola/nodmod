@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError, dataclass, fields
+from dataclasses import MISSING, FrozenInstanceError, dataclass, fields
 from typing import Any, TypeVar
 
 __all__ = [
@@ -21,10 +21,22 @@ _View = TypeVar('_View', bound=type)
 
 def _set_view_state(self, state) -> None:
     """Unpickle a view: its field values in order, or a dict of them (pickled by nodmod 1.2.1 and
-    earlier, whose views had no ``__slots__``)."""
-    items = state.items() if isinstance(state, dict) else zip([field.name for field in fields(self)], state)
-    for name, value in items:
-        object.__setattr__(self, name, value)
+    earlier, whose views had no ``__slots__``). Fields such a dict lacks (added to the view since)
+    take their defaults, and names that are not fields are dropped, as for cells (#255)."""
+    if not isinstance(state, dict):
+        for field, value in zip(fields(self), state):
+            object.__setattr__(self, field.name, value)
+        return
+    for field in fields(self):
+        if field.name in state:
+            value = state[field.name]
+        elif field.default is not MISSING:
+            value = field.default
+        elif field.default_factory is not MISSING:
+            value = field.default_factory()
+        else:
+            continue                               # a field without a default: none to give it
+        object.__setattr__(self, field.name, value)
 
 
 def _refuse_setattr(self, name: str, value: Any) -> None:
@@ -63,8 +75,8 @@ class CellView:
     vol_cmd: str | None = None
     vol_val: int | None = None
     volume: int | None = None
-    effect2: str | None = None   # the second effect column (ULT, IMF, DBM, MDL, AMS); None in formats without one
-    effect3: str | None = None   # the third and fourth effect columns (AMS); None in other formats
+    effect2: str | None = None   # the second effect column (ULT, IMF, DBM, MDL, AMS, MED); None in formats without one
+    effect3: str | None = None   # the third and fourth effect columns (AMS, MED); None in other formats
     effect4: str | None = None
 
 

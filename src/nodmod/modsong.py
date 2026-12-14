@@ -13,7 +13,7 @@ import struct
 import warnings
 from typing import Any, TypeVar
 from . import _wav
-from .playback import TimingSetup, pattern_notes, row_cells, simulate
+from .playback import ORDER_END, TimingSetup, pattern_notes, row_cells, simulate
 from .probe import mod_tag_channels
 from . import soundtracker as _stk
 from .scaling import scaled as _scaling_scaled
@@ -53,6 +53,13 @@ _EMPTY_CELL = bytes(4)   # a stored cell with no note, sample or effect
 def _is_blank(note: Note) -> bool:
     """Whether a cell holds no note, sample or effect, as created (stored as an empty cell, with nothing to check)."""
     return note.period == '' and note.effect == '' and type(note.instrument_idx) is int and note.instrument_idx == 0
+
+
+def _first_played_pattern(song: Song) -> Pattern | None:
+    """The pattern a song starts with, which its first row played is in (None if it plays none): orders
+    before it that players skip (naming a pattern the file does not store, or a placeholder) are passed over."""
+    first = next(iter(song._simulate()), None)
+    return None if first is None else song.patterns[first.pattern_idx]
 
 
 class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
@@ -137,19 +144,22 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         """Make the song start at ``bpm`` (32-255) with an ``Fxx`` on its first row.
 
         The file stores no starting speed or tempo, so this writes the effect on
-        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
-        the tempo there, or uses the first channel with an empty effect. That
-        pattern sets the tempo again each time it is played.
+        row 0 of the first pattern played (orders before it that are skipped, such
+        as those naming a pattern the file does not store, are passed over): it
+        updates the ``Fxx`` already setting the tempo there, or uses the first
+        channel with an empty effect. That pattern sets the tempo again each time
+        it is played.
 
-        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds another effect.
+        :raises ValueError: ``bpm`` is out of range, the song plays no pattern, or every channel on that
+            row holds another effect.
         """
         self._set_first_row_f(bpm, 32, 255, "tempo")
 
 
     def _scaled_initial_tempo(self, factor: float, errors: list[str], notes: list[str]):
-        if not self.pattern_seq:
+        pat = _first_played_pattern(self)
+        if pat is None:
             return None
-        pat = self._get_sequence_pattern(0)
         effects = [pat.data[ch][0].effect for ch in range(pat.n_channels)]
         if any(e[:1] == 'F' and int(e[1:], 16) >= 0x20 for e in effects if len(e) == 3):
             return None  # the first row sets the tempo: scaled with the other commands
@@ -177,7 +187,9 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
         if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
             raise ValueError(f"Invalid {self._FORMAT_NAME} {what} {value!r} (expected {lo}-{hi}).")
-        pat = self._get_sequence_pattern(0)
+        pat = _first_played_pattern(self)
+        if pat is None:
+            raise ValueError(f"The song plays no pattern; add one before setting its starting {what}.")
         same_kind = [ch for ch in range(pat.n_channels)
                      if pat.data[ch][0].effect[:1] == 'F' and lo <= int(pat.data[ch][0].effect[1:], 16) <= hi]
         free = [ch for ch in range(pat.n_channels) if pat.data[ch][0].effect == '']
@@ -640,11 +652,13 @@ class MODSong(_ProTrackerSong):
         """Make the song start at ``bpm`` (32-255) with an ``Fxx`` on its first row.
 
         MOD files store no starting speed or tempo, so this writes the effect on
-        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
-        the tempo there, or uses the first channel with an empty effect. That
-        pattern sets the tempo again each time it is played.
+        row 0 of the first pattern played (orders before it naming no stored
+        pattern, which are skipped, are passed over): it updates the ``Fxx``
+        already setting the tempo there, or uses the first channel with an empty
+        effect. That pattern sets the tempo again each time it is played.
 
-        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds another effect.
+        :raises ValueError: ``bpm`` is out of range, the song plays no pattern, or every channel on that
+            row holds another effect.
         :raises NotImplementedError: A 15-sample Soundtracker module (see :meth:`convert_to_31_samples`).
         """
         self._refuse_soundtracker("set_default_tempo")
@@ -734,13 +748,32 @@ class MODSong(_ProTrackerSong):
             self._order_tail = bytes(tail)
 
     def _names_no_pattern(self, order: int) -> bool:
-        """True for an order byte past the song length that names no pattern the song can store, kept as it is:
-        128-255 in a 31-sample MOD other than FLT8 / EXO8 (from the pattern count up, past 128 patterns)."""
-        return order >= max(128, len(self.patterns)) and self._stk_version is None and not self._is_flt8()
+        """True for an order past the song length that names no pattern the song can store, kept as it is,
+        from the pattern count up: in a 31-sample MOD, 128-255 (FLT8 / EXO8, whose orders name 4-channel
+        halves: 64-127, order bytes of 128 and up)."""
+        if self._stk_version is not None:
+            return False
+        return order >= max(64 if self._is_flt8() else 128, len(self.patterns))
+
+    def _timing_orders(self) -> list[int]:
+        """The played orders for the playback simulation. In a 31-sample MOD other than FLT8 / EXO8,
+        an order byte of 0xFF that names no stored pattern ends the song, as the end of the order
+        list does (a jump past it plays on); other bytes naming none, 0xFE included, are skipped."""
+        orders = list(self.pattern_seq)
+        if 0xFF in orders and self._names_no_pattern(0xFF) and not self._is_flt8():
+            orders = [ORDER_END if x == 0xFF else x for x in orders]
+        return orders
+
+    def _simulate(self, max_steps: int = 250_000):
+        rows = super()._simulate(max_steps)
+        if 0xFF not in self.pattern_seq:
+            return rows
+        # pattern_seq keeps every order, 0xFF included: a row's sequence index is its order index.
+        return (played._replace(sequence_idx=played.order_idx) for played in rows)
 
     def _drop_dangling_order_tail(self) -> None:
         """Forget the orders past the song length if one names a pattern the file does not store (an order
-        byte of 128 and up names none in most MODs: those are kept, see ``_names_no_pattern``)."""
+        byte of 128 and up names none in 31-sample MODs: those are kept, see ``_names_no_pattern``)."""
         if any(x >= len(self.patterns) and not self._names_no_pattern(x) for x in self._order_tail):
             self._order_tail = b''  # saved as 0, as before; later patterns must not take their place
 
@@ -904,10 +937,18 @@ class MODSong(_ProTrackerSong):
                 self.load_warnings.append(
                     f"The file stores {n_unique_patterns} patterns (orders past the song length name patterns "
                     "128 and up); no order plays those from 128 on, which a MOD song cannot hold: they are not read.")
-            if high_missing:
+            skipped = [x for x in high_missing if x != 0xFF]
+            if skipped:
                 self.load_warnings.append(
-                    f"Some orders name patterns the file does not store ({', '.join(map(str, high_missing))}: "
+                    f"Some orders name patterns the file does not store ({', '.join(map(str, skipped))}: "
                     "order bytes of 128 and up): they are skipped in playback, and saved back as they are.")
+            if 0xFF in high_missing:
+                # A played 0xFF naming no stored pattern ends the song (see _timing_orders).
+                at = ', '.join(str(i) for i, x in enumerate(self.pattern_seq) if x == 0xFF)
+                self.load_warnings.append(
+                    f"Some orders are 0xFF (order {at}), naming no pattern the file stores: playback reaching one "
+                    "ends the song, as the end of the order list does (a jump past it plays on); they are saved "
+                    "back as they are.")
             if past_flt8:
                 stored = (f"the file stores {n_unique_patterns} patterns, which a {magic_string} song cannot "
                           "save (see save())" if n_unique_patterns > 64
@@ -1364,7 +1405,9 @@ class MODSong(_ProTrackerSong):
         """Describe the song for the playback simulation (ProTracker rules).
 
         Speed 6 and tempo 125 at the start. After the last order, playback
-        continues at the restart position when the file sets a usable one.
+        continues at the restart position when the file sets a usable one;
+        a played order byte of 0xFF naming no stored pattern ends the song
+        the same way (see :meth:`_timing_orders`).
 
         :param vblank: Time ``Fxx`` >= 0x20 as speed (old Amiga VBlank timing)
             rather than tempo. None guesses from the module: see
@@ -1411,7 +1454,7 @@ class MODSong(_ProTrackerSong):
         tempo = self.soundtracker_tempo   # None unless a 15-sample module (stk)
         if tempo is None:
             tempo = 125
-        return TimingSetup(family='mod', orders=list(self.pattern_seq), patterns=self.patterns,
+        return TimingSetup(family='mod', orders=self._timing_orders(), patterns=self.patterns,
                            commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=tempo, restart=restart, vblank=vblank)
 
     # Tags whose trackers had VBlank timing only (every Fxx plays as a speed).

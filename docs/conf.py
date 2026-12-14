@@ -9,6 +9,7 @@ Build from the repository root, with warnings as errors:
 from __future__ import annotations
 
 import os
+import re
 import sys
 
 # Document the source tree even when nodmod is not installed.
@@ -46,12 +47,37 @@ autodoc_default_options = {
     'show-inheritance': True,
 }
 autodoc_typehints = 'signature'
-# File arguments show their alias (documented in api/types), not its expanded union.
+
+
+def _class_typevars() -> dict[str, str]:
+    """The private ``TypeVar``s of nodmod's modules bound to one of its classes, as that class.
+
+    ``copy(self: _MODSongT) -> _MODSongT`` returns the song's own class: it shows as ``copy() -> MODSong``
+    instead of the private name. A name bound to different classes in two modules is left as it is.
+    """
+    import importlib
+    import pkgutil
+    import typing
+    bounds: dict[str, set[str]] = {}
+    for info in pkgutil.iter_modules(nodmod.__path__):
+        module = importlib.import_module(f'nodmod.{info.name}')
+        for name, value in vars(module).items():
+            if name.startswith('_') and isinstance(value, typing.TypeVar):
+                bound = value.__bound__
+                bound_name = getattr(bound, '__forward_arg__', getattr(bound, '__name__', None))
+                if bound_name in nodmod.__all__:
+                    bounds.setdefault(name, set()).add(f'nodmod.{bound_name}')
+    return {name: targets.pop() for name, targets in sorted(bounds.items()) if len(targets) == 1}
+
+
+_CLASS_TYPEVARS = _class_typevars()
+# File arguments show their alias (documented in api/types), not its expanded union; copy() its class
+# (where annotations stay strings: see _show_class_typevars for the others).
 autodoc_type_aliases = {
     'FilePath': 'nodmod.types.FilePath',
     'FileSource': 'nodmod.types.FileSource',
     'FileTarget': 'nodmod.types.FileTarget',
-    '_ITSongT': 'nodmod.ITSong',     # ITSong.copy() returns the song's own class (MPTM's page lists its own members)
+    **_CLASS_TYPEVARS,
 }
 python_use_unqualified_type_names = True
 autodoc_preserve_defaults = True
@@ -90,5 +116,21 @@ def _skip_protocol_source(app, modname, fullname):
     return None
 
 
+_TYPEVAR_NAME = re.compile(r'(?<![\w.])~?(?:nodmod\.\w+\.)?(_\w+)')
+
+
+def _show_class_typevars(app, what, name, obj, options, signature, return_annotation):
+    """Signatures naming a private ``TypeVar`` of :func:`_class_typevars` show its class instead.
+
+    autodoc_type_aliases applies to annotations kept as strings (``from __future__ import
+    annotations``) only; in a module without it, ``copy() -> _XMSongT`` reaches autodoc as the
+    ``TypeVar`` itself.
+    """
+    def shown(text):
+        return text and _TYPEVAR_NAME.sub(lambda m: _CLASS_TYPEVARS.get(m.group(1), m.group(0)), text)
+    return shown(signature), shown(return_annotation)
+
+
 def setup(app):
     app.connect('viewcode-follow-imported', _skip_protocol_source)
+    app.connect('autodoc-process-signature', _show_class_typevars)

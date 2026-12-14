@@ -36,12 +36,12 @@ import functools
 import numbers
 import struct
 import sys
-from typing import cast
+from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .modsong import _ProTrackerSong
+from .modsong import _ProTrackerSong, _first_played_pattern
 from .playback import ORDER_SKIP, TimingSetup, cell_columns
 from .s3msong import _ScreamTrackerSong
 from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -431,6 +431,9 @@ class _ULTVolumes(_scaling._Volumes):
         return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
 
 
+_ULTSongT = TypeVar('_ULTSongT', bound='ULTSong')   # copy() returns the song's own class
+
+
 class ULTSong(_ScreamTrackerSong):
     """An UltraTracker module (``.ult``). See the module docstring for how it differs from S3M."""
 
@@ -487,7 +490,7 @@ class ULTSong(_ScreamTrackerSong):
     def _tracker_text(self) -> str:
         return f"UltraTracker {('<1.4', '1.4', '1.5', '1.6')[self.version - 1]}"
 
-    def copy(self) -> 'ULTSong':
+    def copy(self: _ULTSongT) -> _ULTSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
 
@@ -707,19 +710,23 @@ class ULTSong(_ScreamTrackerSong):
         """Make the song start at ``bpm`` (48-255) with an ``Fxx`` on its first row.
 
         The file stores no starting speed or tempo, so this writes the effect on
-        row 0 of the first order's pattern: it updates the ``Fxx`` already setting
-        the tempo there (in either effect column), or uses the first channel whose
-        two effect columns are empty. That pattern sets the tempo again each time
-        it is played.
+        row 0 of the first pattern played (orders before it that are skipped, such
+        as those naming a pattern the file does not store, are passed over): it
+        updates the ``Fxx`` already setting the tempo there (in either effect
+        column), or uses the first channel whose two effect columns are empty.
+        That pattern sets the tempo again each time it is played.
 
-        :raises ValueError: ``bpm`` is out of range, or every channel on that row holds an effect.
+        :raises ValueError: ``bpm`` is out of range, the song plays no pattern, or every channel on that
+            row holds an effect.
         """
         self._set_first_row_f(bpm, self._MIN_TEMPO_COMMAND, 255, "tempo")
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
         if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
             raise ValueError(f"Invalid ULT {what} {value!r} (expected {lo}-{hi}).")
-        pat = self._get_sequence_pattern(0)
+        pat = _first_played_pattern(self)
+        if pat is None:
+            raise ValueError(f"The song plays no pattern; add one before setting its starting {what}.")
         cells = [pat.data[ch][0] for ch in range(pat.n_channels)]
         same_kind = [(cell, where) for cell in cells for where in self._EFFECT_COLUMNS
                      if _f_kind(getattr(cell, where)) == what]
@@ -739,9 +746,9 @@ class ULTSong(_ScreamTrackerSong):
         row, where the scaled starting tempo is written).
         """
         new = _scaling.scaled(125, factor)
-        if new == 125 or not self.pattern_seq:
+        first = _first_played_pattern(self) if new != 125 else None
+        if first is None:
             return None
-        first = self._get_sequence_pattern(0)
         n_stored = self._stored_pattern_count()
         for p_idx in sorted(set(self.pattern_seq)):
             if p_idx >= n_stored:

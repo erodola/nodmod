@@ -56,6 +56,20 @@ def test_taking_the_volume_away_does_not_start_the_loop() -> None:
     assert song.get_song_duration() == pytest.approx(64 * ROW)
 
 
+def test_set_note_writes_a_volume_as_given_and_set_volume_checks_it() -> None:
+    # A cell with a volume plays one of its two effects (#261): set_note writes the volume it is given, even
+    # one that stops the loop; set_volume refuses it and leaves the cell as it was.
+    song = _song('E61', 'G08')
+    assert song.get_song_duration() == pytest.approx(65 * ROW)
+    with pytest.raises(ValueError, match="volume 40 would keep a command of the cell.s E61 and G08 from playing"):
+        song.set_volume(0, 0, 0, 40)
+    assert _cell(song) == ('E61', 'G08', 0)
+    assert song.get_song_duration() == pytest.approx(65 * ROW)
+    song.set_note(0, 0, 0, 0, '', None, None, 40)
+    assert _cell(song) == ('E61', 'G08', 40)
+    assert song.get_song_duration() == pytest.approx(64 * ROW)     # openmpt123: 7.68 s (7.80 s with the loop)
+
+
 def test_what_the_cell_plays_and_written_effects_are_kept() -> None:
     song = _song('E61', 'G08')                            # the slide fits the volume column: the loop plays
     assert song.get_song_duration() == pytest.approx(65 * ROW)

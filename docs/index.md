@@ -1,6 +1,6 @@
 # nodmod
 
-nodmod is a Python library for reading, editing and writing tracker modules: MOD, XM, S3M, IT and 16 more formats (see [Supported formats](formats.md)). You load or create a song, edit its patterns, notes, effects, samples and instruments in Python, and save it back, to a file or to memory. It has no dependencies outside the standard library; NumPy is optional.
+nodmod is a Python library for reading, editing and writing tracker modules: MOD, XM, S3M, IT and 17 more formats (see [Supported formats](formats.md)). You load or create a song, edit its patterns, notes, effects, samples and instruments in Python, and save it back, to a file or to memory. It has no dependencies outside the standard library; NumPy is optional.
 
 ```bash
 pip install nodmod
