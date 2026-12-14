@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Documentation (#281): the README counts the 320 OctaMED files checked against openmpt123 (80 each of `MMD0` to `MMD3`), names MED among the formats storing 16-bit sample data and `to_numpy(right=True)` for stereo MED samples; `docs/formats.md` names `PlaybackRowView.sequence_idx`. The typing smoke test covers `MEDSequence` and `MEDSong.copy()` in a subclass.
+
 ## [1.2.4] - 2026-12-14
 
 ### Fixed

@@ -188,6 +188,21 @@ class MyAMS(nodmod.AMSSong):
     pass
 
 
+class MyMED(nodmod.MEDSong):
+    pass
+
+
+def med_sequences() -> None:
+    seq = nodmod.MEDSequence(name="main", order_list_raw=[0, 0x8000, 1], pattern_seq=[0, 1])
+    assert_type(seq.name, str)
+    assert_type(seq.pattern_seq, "list[int]")
+    assert_type(seq.commands, "list[tuple[int, int, bytes]]")
+    song = MyMED()
+    song.version = 2
+    song.sequences.append(seq)
+    assert_type(song.copy(), MyMED)
+
+
 def subclass_copies(song: Song) -> None:
     assert_type(MyMOD().copy(), MyMOD)
     assert_type(MyS3M().copy(), MyS3M)
@@ -239,6 +254,7 @@ def main() -> None:
         samples(Path(folder))
     views(song)
     subclass_copies(song)
+    med_sequences()
     pcm()
     print("typing smoke: ok")
 
