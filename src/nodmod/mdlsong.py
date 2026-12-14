@@ -1286,10 +1286,10 @@ class MDLSong(InstrumentMemoryMixin, Song):
         the loop from playing, leaves the cell empty. So the cell starts playing
         one of these commands only through the effects the call writes.
 
-        The effects and the volume given are written as they are, whatever the
-        cell then plays: a cell with a volume plays only one of its two effects,
-        so a volume given here can stop a speed, tempo, jump, break, loop or row
-        delay the cell played (``volume=40`` on ``('E61', 'G08')`` stops the
+        Apart from these two rules, the effects and the volume given are written
+        as they are, whatever the cell then plays: a cell with a volume plays
+        only one of its two effects, so a volume given here can stop a speed,
+        tempo, jump, break, loop or row delay the cell played (``volume=40`` on ``('E61', 'G08')`` stops the
         loop). :meth:`set_volume` checks the volume it writes, and refuses one
         that would stop such a command.
         """
