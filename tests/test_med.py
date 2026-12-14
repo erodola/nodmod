@@ -1965,15 +1965,17 @@ def _mmdc_of_empty_blocks(n_blocks: int, tracks: int, rows: int, repeat: bool = 
     return bytes(out)
 
 
-@pytest.mark.parametrize('n_blocks, tracks, rows, repeat, loads', [
-    (140, 8, 64, False, True), (200, 64, 256, False, True), (4, 64, 256, True, False)])
-def test_mmdc_files_probe_as_they_load(n_blocks, tracks, rows, repeat, loads) -> None:
+@pytest.mark.parametrize('n_blocks, tracks, rows, repeat, refused', [
+    (140, 8, 64, False, None), (20, 64, 256, False, None), (4, 64, 256, True, 'unpack'),
+    # (#321: 200 such blocks, an 82 KB file, load into grids of 3.3 million cells, 300 MB once built)
+    (200, 64, 256, False, 'claim far more memory')])
+def test_mmdc_files_probe_as_they_load(n_blocks, tracks, rows, repeat, refused) -> None:
     data = _mmdc_of_empty_blocks(n_blocks, tracks, rows, repeat)
-    assert probe_bytes(data).supported is loads
-    if loads:
+    assert probe_bytes(data).supported is (refused is None)
+    if refused is None:
         assert len(load_song_from_bytes(data).patterns) == n_blocks
     else:
-        with pytest.raises(NotImplementedError, match='unpack'):
+        with pytest.raises(NotImplementedError, match=refused):
             _load(data)
 
 
