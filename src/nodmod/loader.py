@@ -5,31 +5,10 @@ from __future__ import annotations
 import io
 import os
 
-from . import _containers, _module_io
+from . import _containers, _formats, _module_io
 from .types import FileSource
 from .song import Song
-from .modsong import MODSong
 from .probe import _detect_format_from_data, _probe_data
-from .itsong import ITSong
-from .s3msong import S3MSong
-from .stmsong import STMSong
-from .stxsong import STXSong
-from .mtmsong import MTMSong
-from .composer669song import Composer669Song
-from .digisong import DIGISong
-from .oktsong import OKTSong
-from .sfxsong import SFXSong
-from .ptmsong import PTMSong
-from .farsong import FARSong
-from .stpsong import STPSong
-from .ultsong import ULTSong
-from .imfsong import IMFSong
-from .mptmsong import MPTMSong
-from .dbmsong import DBMSong
-from .mdlsong import MDLSong
-from .amssong import AMSSong
-from .medsong import MEDSong
-from .xmsong import XMSong
 
 __all__ = ["load_song", "load_song_from_bytes"]
 
@@ -82,7 +61,7 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
 
     song = _SONG_TYPES[detected]()
     # The Digitrakker and AMS probes load the module: into ``song``, which is not loaded again (#199).
-    loaded_by_probe = detected in ('mdl', 'ams')
+    loaded_by_probe = _formats.BY_NAME[detected].probe_kind == 'whole'
     probe = _probe_data(label, data, name, song=song if loaded_by_probe else None)
     if not probe.supported:
         fmt = detected.upper()
@@ -101,12 +80,8 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
     return song
 
 
-_SONG_TYPES: dict[str, type[Song]] = {
-    'mod': MODSong, 'xm': XMSong, 's3m': S3MSong, 'it': ITSong, 'stm': STMSong, 'stx': STXSong,
-    'mtm': MTMSong, '669': Composer669Song, 'digi': DIGISong, 'okt': OKTSong, 'sfx': SFXSong,
-    'ptm': PTMSong, 'far': FARSong, 'stp': STPSong, 'ult': ULTSong, 'imf': IMFSong, 'mptm': MPTMSong,
-    'dbm': DBMSong, 'mdl': MDLSong, 'ams': AMSSong, 'med': MEDSong,
-}
+# The Song class of each format, from the registry of formats.
+_SONG_TYPES: dict[str, type[Song]] = {spec.name: spec.load_class() for spec in _formats.FORMATS}
 
 
 def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", verbose: bool = False,
