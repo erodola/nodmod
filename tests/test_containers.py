@@ -7,6 +7,7 @@ import gzip
 import io
 import lzma
 import os
+import re
 import struct
 import tracemalloc
 import zipfile
@@ -16,7 +17,8 @@ import pytest
 
 from nodmod import (ProbeResult, detect_format, detect_format_from_bytes, load_song, load_song_from_bytes, probe_bytes,
                     probe_file)
-from nodmod._containers import inner_name
+from nodmod._containers import _COMPANION_EXTENSIONS, inner_name
+from nodmod._formats import EXTENSIONS
 
 MUSIC = os.path.join(os.path.dirname(__file__), '..', 'music')
 MOD = open(os.path.join(MUSIC, 'spice_it_up.mod'), 'rb').read()
@@ -223,14 +225,125 @@ def test_zip_with_several_modules_or_none_is_refused(tmp_path) -> None:
     none = _zip({'file_id.diz': b'x', 'readme.txt': b'x'}, dirs=('d/',))
     path = tmp_path / 'several.zip'
     path.write_bytes(several)
-    for call in (lambda: load_song_from_bytes(several), lambda: probe_bytes(several),
-                 lambda: detect_format_from_bytes(several), lambda: load_song(str(path)),
-                 lambda: probe_file(str(path)), lambda: detect_format(str(path))):
+    for call in (lambda: load_song_from_bytes(several), lambda: load_song(str(path))):
         with pytest.raises(ValueError, match=r"2 candidate modules \('a.mod', 'b.xm'\)"):
             call()
-    for call in (lambda: load_song_from_bytes(none), lambda: probe_bytes(none), lambda: detect_format_from_bytes(none)):
-        with pytest.raises(ValueError, match='no candidate module'):
+    with pytest.raises(ValueError, match='no candidate module'):
+        load_song_from_bytes(none)
+    # Detection and probes take such a zip for a file that is not a module.
+    for blob, why in ((several, r"2 candidate modules \('a.mod', 'b.xm'\)"), (none, 'no candidate module')):
+        assert detect_format_from_bytes(blob) is None
+        _assert_unsupported(probe_bytes(blob), 'zip', why)
+    assert detect_format(str(path)) is None
+    _assert_unsupported(probe_file(str(path)), 'zip', '2 candidate modules')
+
+
+def _assert_unsupported(result: ProbeResult, container: str | None, error: str) -> None:
+    assert not result.supported and result.detected_format is None and result.loader is None, result
+    assert result.container == container and len(result.errors) == 1, result
+    assert re.search(error, result.errors[0]), result.errors
+
+
+def _zip_without_a_module(what: str) -> bytes:
+    if what == 'docx':
+        return _zip({'[Content_Types].xml': b'<x/>', 'word/document.xml': b'<x/>', 'docProps/app.xml': b'<x/>'})
+    if what == 'jar':
+        return _zip({'META-INF/MANIFEST.MF': b'Manifest-Version: 1.0', 'a/B.class': b'\xca\xfe\xba\xbe'})
+    if what == 'empty':
+        return _zip({}, dirs=('pack/',))
+    if what == 'readme only':
+        return _zip({'README': b'hello'})
+    return _zip({'a.mod': MOD, 'b.xm': XM})          # several modules
+
+
+# Ordinary files that are not modules, from a container (#239 audit): detection gives None and probes an
+# unsupported result (as for any other file), loading raises ValueError.
+_NOT_MODULES = {
+    **{f'zip {what}': (lambda what=what: _zip_without_a_module(what), 'zip', what)
+       for what in ('docx', 'jar', 'empty', 'readme only', 'several modules')},
+    'zip without members': (lambda: _zip({}), None, 'Unsupported or unrecognized'),   # (no local header: no container)
+    'bad zip': (lambda: b'PK\x03\x04' + bytes(100), 'zip', 'not a zip file'),
+    'zip magic only': (lambda: b'PK\x03\x04', 'zip', 'not a zip file'),
+    'zip without its end': (lambda: WRAP['zip'](MOD)[:-30], 'zip', 'not a zip file'),
+    **{f'truncated {name}': (lambda name=name: WRAP[name](MOD)[:200], name, 'Cannot decompress')
+       for name in ('gzip', 'bzip2', 'xz')},
+    'truncated gzip header': (lambda: WRAP['gzip'](MOD)[:5], 'gzip', 'gzip'),
+    'damaged xz': (lambda: _XZ_HEAD + bytes(60), 'xz', 'xz'),
+}
+_XZ_HEAD = lzma.compress(b'')[:6]
+
+
+@pytest.mark.parametrize('case', list(_NOT_MODULES))
+def test_a_container_without_a_readable_module_is_no_module(case: str, tmp_path) -> None:
+    make, container, why = _NOT_MODULES[case]
+    blob = make()
+    why = {'docx': '3 candidate modules', 'jar': '2 candidate modules', 'empty': 'no candidate module',
+           'readme only': 'no candidate module', 'several modules': '2 candidate modules'}.get(why, why)
+    path = tmp_path / 'thing.docx'
+    path.write_bytes(blob)
+    assert detect_format_from_bytes(blob) is None
+    assert detect_format(str(path)) is None
+    assert detect_format(io.BytesIO(blob)) is None
+    probe_error = why if container else 'Unrecognized tracker module format'
+    _assert_unsupported(probe_bytes(blob), container, probe_error)
+    _assert_unsupported(probe_file(str(path)), container, probe_error)
+    assert probe_file(str(path)).path == str(path)
+    with pytest.raises(ValueError, match=why):
+        load_song_from_bytes(blob)
+    with pytest.raises(ValueError, match=why):
+        load_song(str(path))
+    # The bytes as they are: no format, as in 1.2.9.
+    assert detect_format_from_bytes(blob, decompress=False) is None
+    assert not probe_bytes(blob, decompress=False).supported
+
+
+def test_a_container_past_the_limit_still_raises_in_detection_and_probes() -> None:
+    blob = gzip.compress(XM)
+    for call in (lambda: detect_format_from_bytes(blob, max_uncompressed_size=100),
+                 lambda: probe_bytes(blob, max_uncompressed_size=100),
+                 lambda: probe_bytes(gzip.compress(S3M), max_uncompressed_size=len(S3M) - 1)):
+        with pytest.raises(ValueError, match='max_uncompressed_size') as info:
             call()
+        assert type(info.value) is ValueError
+    # Invalid limits raise even for files that are no module.
+    with pytest.raises(ValueError, match='max_uncompressed_size must'):
+        probe_bytes(_zip_without_a_module('docx'), max_uncompressed_size=0)
+
+
+def test_a_probe_reads_only_what_it_needs_so_a_load_may_still_fail() -> None:
+    # The module is larger than the limit, past the bytes the probe reads: supported, yet not loadable.
+    blob = gzip.compress(XM)
+    limit = (1 << 16) + 1
+    assert len(XM) > limit
+    assert probe_bytes(blob, max_uncompressed_size=limit).supported
+    with pytest.raises(ValueError, match='max_uncompressed_size'):
+        load_song_from_bytes(blob, max_uncompressed_size=limit)
+    # So may a container cut short past those bytes.
+    cut = gzip.compress(XM)[:-2000]
+    assert probe_bytes(cut).supported
+    with pytest.raises(ValueError, match='Cannot decompress'):
+        load_song_from_bytes(cut)
+    # Or a zip member whose checksum is wrong past them.
+    stored = bytearray(_zip({'song.xm': XM}, method=zipfile.ZIP_STORED))
+    stored[stored.index(b'song.xm') + len(b'song.xm') + len(XM) - 10] ^= 0xFF
+    assert probe_bytes(bytes(stored)).supported
+    with pytest.raises(ValueError, match='CRC'):
+        load_song_from_bytes(bytes(stored))
+
+
+def test_zip_companions_keep_modules_named_like_them() -> None:
+    # A module named readme... is a module; images, icons and programs are companions.
+    blob = _zip({'readme_theme.mod': MOD, 'README.txt': b'x', 'readme': b'x', 'cover.JPG': b'x', 'cover.jpeg': b'x',
+                 'shot.png': b'x', 'anim.gif': b'x', 'logo.bmp': b'x', 'folder.ico': b'x', 'site.url': b'x',
+                 'player.exe': b'MZ', 'info.htm': b'x', 'manual.pdf': b'x'})
+    assert detect_format_from_bytes(blob) == 'mod'
+    assert probe_bytes(blob).supported
+    assert load_song_from_bytes(blob).to_bytes() == load_song_from_bytes(MOD).to_bytes()
+    assert not _COMPANION_EXTENSIONS & EXTENSIONS
+    # A readme with a module's extension is a candidate too.
+    for name in ('readme.xm', 'README.MOD', 'readme.mptm'):
+        several = _zip({'song.mod': MOD, name: XM})
+        assert '2 candidate modules' in probe_bytes(several).errors[0], name
 
 
 # ---- one layer only ------------------------------------------------------------------------------------------------
@@ -363,9 +476,12 @@ def test_max_uncompressed_size_is_validated(value, error, tmp_path) -> None:
 def test_damaged_containers_raise_value_error(container: str) -> None:
     blob = WRAP[container](XM)
     cut = blob[:len(blob) // 2]
-    for call in (lambda: load_song_from_bytes(cut), lambda: probe_bytes(cut)):
-        with pytest.raises(ValueError, match=container):
-            call()
+    with pytest.raises(ValueError, match=container):
+        load_song_from_bytes(cut)
+    # Probes read the module's head, and say what they could not read when it is cut short there.
+    head_cut = blob[:200]
+    assert detect_format_from_bytes(head_cut) is None
+    _assert_unsupported(probe_bytes(head_cut), container, container)
 
 
 # ---- streams -------------------------------------------------------------------------------------------------------

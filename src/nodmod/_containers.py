@@ -6,6 +6,10 @@ container inside a container is not a module). Decompression is incremental and 
 ``limit`` bytes come out, and a container holding more raises ``ValueError`` once ``limit + 1`` bytes
 have come out, whatever its headers declare. Detection and probes get the first bytes only
 (:class:`InnerPeek`), and decompress further only when they ask for more.
+
+A container that cannot be read (a damaged or cut-short stream, a zip archive holding no module or
+several) raises :class:`ContainerError`, a ``ValueError``: loading lets it through, detection and probes
+take the file for an unsupported one. Going past ``limit`` raises a plain ``ValueError`` everywhere.
 """
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ import zipfile
 import zlib
 from typing import IO, TYPE_CHECKING, Iterator, Union, cast
 
-from . import _module_io
+from . import _formats, _module_io
 
 if TYPE_CHECKING:
     from .probe import ProbeResult
@@ -45,12 +49,15 @@ _INNER_EXTENSIONS = {
     '.mdz': '.mod', '.xmz': '.xm', '.s3z': '.s3m', '.itz': '.it',
 }
 
-# Zip members that are not the module: text, readme and checksum files, and the files operating
-# systems add (``__MACOSX/`` folders, ``._`` AppleDouble files, ``.DS_Store``, ``Thumbs.db``).
+# Zip members that are not the module: text, readme, checksum, image and program files, and the files
+# operating systems add (``__MACOSX/`` folders, ``._`` AppleDouble files, ``.DS_Store``, ``Thumbs.db``).
+# None is a module's extension (``_formats.EXTENSIONS``).
 _COMPANION_EXTENSIONS = frozenset({
     '.txt', '.nfo', '.diz', '.doc', '.docx', '.rtf', '.md', '.me', '.1st', '.htm', '.html', '.pdf',
-    '.url', '.sfv', '.md5', '.sha1', '.sha256', '.log', '.ini', '.readme',
-})
+    '.url', '.lnk', '.sfv', '.md5', '.sha1', '.sha256', '.sha512', '.crc', '.log', '.ini', '.readme',
+    '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.ico', '.tif', '.tiff', '.webp', '.svg', '.iff', '.ilbm',
+    '.exe', '.com', '.bat', '.cmd', '.m3u', '.pls',
+}) - _formats.EXTENSIONS
 _COMPANION_NAMES = frozenset({
     'file_id.diz', 'readme', 'read.me', 'license', 'copying', 'authors', '.ds_store', 'thumbs.db',
     'desktop.ini',
@@ -93,15 +100,28 @@ def inner_name(name: str) -> str:
     return stem + (inner.upper() if extension.isupper() else inner)
 
 
+class ContainerError(ValueError):
+    """A container that cannot be read, or a zip archive that does not hold one module (``container``:
+    its kind). Going past ``max_uncompressed_size`` is a plain ``ValueError``, not this."""
+
+    def __init__(self, message: str, container: str) -> None:
+        super().__init__(message)
+        self.container = container
+
+
 def is_companion(info: zipfile.ZipInfo) -> bool:
-    """Whether a zip member is not a module: a folder, or a text, readme or system file."""
+    """Whether a zip member is not a module: a folder, or a text, readme, image or system file. Only a
+    system file can have a module's extension (``readme_theme.mod`` is a module)."""
     if info.is_dir():
         return True
     parts = info.filename.replace('\\', '/').split('/')
     base = parts[-1].lower()
-    if '__MACOSX' in parts or base.startswith('._') or base in _COMPANION_NAMES or base.startswith('readme'):
+    if '__MACOSX' in parts or base.startswith('._') or base in _COMPANION_NAMES:
         return True
-    return os.path.splitext(base)[1] in _COMPANION_EXTENSIONS
+    extension = os.path.splitext(base)[1]
+    if extension in _formats.EXTENSIONS:
+        return False
+    return base.startswith('readme') or extension in _COMPANION_EXTENSIONS
 
 
 @dataclasses.dataclass
@@ -148,7 +168,8 @@ def unwrap(src: _module_io.Peek, name: str, limit: int, decompress: bool = True,
                 name = inner_name(name)
         except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError,
                 NotImplementedError) as exc:
-            raise ValueError(f"Cannot read the {container} container {name or '<data>'!r}: {exc}") from exc
+            raise ContainerError(f"Cannot read the {container} container {name or '<data>'!r}: {exc}",
+                                 container) from exc
         yield Unwrapped(InnerPeek(reader, head_size, limit, container), name, container)
 
 
@@ -158,9 +179,9 @@ def _member(archive: zipfile.ZipFile, name: str) -> zipfile.ZipInfo:
     if len(candidates) != 1:
         found = ', '.join(repr(info.filename) for info in candidates[:5]) + (', ...' if len(candidates) > 5 else '')
         what = f"{len(candidates)} candidate modules ({found})" if candidates else "no candidate module"
-        raise ValueError(f"Expected one module in the zip archive {name or '<data>'!r}, found {what}; "
-                         f"text, readme and system files are ignored. Open the member with zipfile "
-                         f"and pass it to the function instead.")
+        raise ContainerError(f"Expected one module in the zip archive {name or '<data>'!r}, found {what}; "
+                             f"text, readme, image and system files are ignored. Open the member with "
+                             f"zipfile and pass it to the function instead.", 'zip')
     return candidates[0]
 
 
@@ -190,9 +211,11 @@ class InnerPeek(_module_io.Peek):
             except gzip.BadGzipFile as exc:
                 if buffer and str(exc).startswith('Not a gzipped file'):
                     return False          # bytes after the last member (padding): ignored, as bzip2 and xz do
-                raise ValueError(f"Cannot decompress the {self._container} container: {exc}") from exc
+                raise ContainerError(f"Cannot decompress the {self._container} container: {exc}",
+                                     self._container) from exc
             except (zipfile.BadZipFile, OSError, EOFError, zlib.error, lzma.LZMAError, RuntimeError) as exc:
-                raise ValueError(f"Cannot decompress the {self._container} container: {exc}") from exc
+                raise ContainerError(f"Cannot decompress the {self._container} container: {exc}",
+                                     self._container) from exc
             if not part:
                 return False
             buffer += part
@@ -258,7 +281,7 @@ class _PeekReader(io.RawIOBase):
         elif whence != io.SEEK_SET:
             raise ValueError(f"Invalid whence {whence}.")
         if offset < 0:
-            raise ValueError(f"Negative seek position {offset}.")
+            raise OSError(f"Negative seek position {offset}.")     # (as a file's: zipfile takes it for 'not a zip file')
         self._pos = offset
         return offset
 

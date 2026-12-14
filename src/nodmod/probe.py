@@ -391,12 +391,18 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
     :param max_uncompressed_size: The most bytes a container may decompress to
         (default 64 MiB); past it, ``ValueError``. Detection decompresses only
         the module's first 64 KiB, unless a header check needs more.
-    :return: The format's name (``'mod'``, ``'xm'``...), or None.
+    :return: The format's name (``'mod'``, ``'xm'``...), or None. None too for
+        a container that cannot be read (damaged, or cut short where detection
+        reads) and for a zip archive that does not hold one module (a ``.docx``,
+        a ``.jar``...).
     """
     limit = _containers.check_limit(max_uncompressed_size)
-    with _module_io.Peek(path, _HEAD_SIZE) as src, \
-            _containers.unwrap(src, _detection_name(path, filename), limit, decompress) as inner:
-        return _detect(inner.name, inner.src)
+    try:
+        with _module_io.Peek(path, _HEAD_SIZE) as src, \
+                _containers.unwrap(src, _detection_name(path, filename), limit, decompress) as inner:
+            return _detect(inner.name, inner.src)
+    except _containers.ContainerError:
+        return None
 
 
 def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "",
@@ -406,8 +412,11 @@ def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: 
     ``max_uncompressed_size``: as there)."""
     limit = _containers.check_limit(max_uncompressed_size)
     src = _module_io.Peek.of(_module_io.as_payload(data))
-    with _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress) as inner:
-        return _detect(inner.name, inner.src)
+    try:
+        with _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress) as inner:
+            return _detect(inner.name, inner.src)
+    except _containers.ContainerError:
+        return None
 
 
 def _detection_name(source, filename: str | None) -> str:
@@ -1482,9 +1491,15 @@ def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool 
     :param decompress: True (the default) to probe the module inside a gzip,
         bzip2, xz or single-module zip container (see :func:`~nodmod.load_song`);
         the result's ``container`` names it. False to probe the bytes as they are.
+        A container that cannot be read (damaged, or cut short where the probe
+        reads), or a zip archive that does not hold one module (a ``.docx``, a
+        ``.jar``...), gives an unsupported result: its ``errors`` say why, and
+        its ``container`` names the container.
     :param max_uncompressed_size: The most bytes a container may decompress to
         (default 64 MiB); past it, ``ValueError``. Only as much is decompressed as
-        the probe reads.
+        the probe reads, so a container whose module is larger than this, or
+        whose checksum is wrong past what the probe reads, can probe as
+        supported and still fail to load.
     :return: A :class:`ProbeResult`. Its ``path`` is the path as given
         (``os.fspath``), or for a file object the name above ('' if none).
     """
@@ -1495,9 +1510,12 @@ def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool 
         source, resolved = path, _module_io.stream_name(path, filename)
     else:
         source = resolved = os.fspath(path)
-    with _module_io.Peek(source, _HEAD_SIZE) as src, \
-            _containers.unwrap(src, os.fsdecode(resolved), limit, decompress) as inner:
-        return inner.tag(_probe(resolved, inner.src, inner.name))
+    try:
+        with _module_io.Peek(source, _HEAD_SIZE) as src, \
+                _containers.unwrap(src, os.fsdecode(resolved), limit, decompress) as inner:
+            return inner.tag(_probe(resolved, inner.src, inner.name))
+    except _containers.ContainerError as exc:
+        return _container_problem(resolved, exc)
 
 
 def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", decompress: bool = True,
@@ -1507,8 +1525,16 @@ def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = 
     limit = _containers.check_limit(max_uncompressed_size)
     name = _module_io.name_hint(filename)
     src = _module_io.Peek.of(_module_io.as_payload(data))
-    with _containers.unwrap(src, name, limit, decompress) as inner:
-        return inner.tag(_probe(name, inner.src, inner.name))
+    try:
+        with _containers.unwrap(src, name, limit, decompress) as inner:
+            return inner.tag(_probe(name, inner.src, inner.name))
+    except _containers.ContainerError as exc:
+        return _container_problem(name, exc)
+
+
+def _container_problem(resolved, exc: _containers.ContainerError) -> ProbeResult:
+    """The result of probing a container that cannot be read, or a zip archive not holding one module."""
+    return ProbeResult(resolved, None, False, None, (), (str(exc),), {}, container=exc.container)
 
 
 def _probe_data(resolved, data: bytes, name: str | None = None, *, song: Song | None = None) -> ProbeResult:

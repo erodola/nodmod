@@ -23,10 +23,11 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
     archive holding one module. Containers are told by their first bytes, not
     their name; the module's name is the container's without its extension
     (``song.mod.gz``: ``song.mod``; ``song.mdz``: ``song.mod``), or the zip
-    member's. Zip members that are folders, text, readme or system files
-    (``.txt``, ``.nfo``, ``file_id.diz``, ``__MACOSX/``...) are ignored; an
-    archive with no other member, or several, raises ``ValueError``. One layer
-    is unwrapped: a container in a container is not a module.
+    member's. Zip members that are folders, text, readme, image or system
+    files (``.txt``, ``.nfo``, ``file_id.diz``, ``.jpg``, ``__MACOSX/``...)
+    are ignored, never one with a module's extension; an archive with no other
+    member, or several, raises ``ValueError``, as a damaged container does.
+    One layer is unwrapped: a container in a container is not a module.
 
     :param path: The module: a path, or a readable binary file object (an open
         file, ``io.BytesIO``, a ``zipfile`` member...), read from its current
