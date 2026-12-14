@@ -41,10 +41,47 @@ def test_flt8_order_byte_past_127_is_a_half_and_saves(tag: str) -> None:
 
 
 def test_flt8_odd_order_byte_past_127() -> None:
-    song = _load(_flt8_bytes(orders=(0, 131, 0)))
+    data = _flt8_bytes(orders=(0, 131, 0))
+    song = _load(data)
     assert song.pattern_seq == [0, 65, 0]
     assert song.get_song_duration() == pytest.approx(2 * 7.68)
-    assert list(song.to_bytes()[952:955]) == [0, 130, 0]  # as the halves below 128: the even byte
+    assert song.to_bytes() == data                        # the odd byte saves back as it is (#272)
+    song.pattern_seq[1] = 65                              # (the same orders)
+    assert song.to_bytes() == data
+    song.pattern_seq[0] = 65
+    assert list(song.to_bytes()[952:955]) == [130, 130, 0]  # orders changed: as the halves, the even bytes
+
+
+@pytest.mark.parametrize('orders', [(1, 0, 1), (0, 255, 0), (0, 129, 1), (1,) * 128])
+def test_flt8_odd_order_bytes_save_back_and_play_as_the_even_byte(orders) -> None:
+    # A 4-channel half 2n + 1 names pattern n, as 2n does; the bytes stay as they are in an untouched save (#272).
+    data = _flt8_bytes(orders=orders)
+    song = _load(data)
+    even = _load(_flt8_bytes(orders=tuple(x & ~1 for x in orders)))
+    assert song.pattern_seq == even.pattern_seq == [x // 2 for x in orders]
+    assert song.get_song_duration() == pytest.approx(even.get_song_duration())
+    assert song.to_bytes() == data
+    assert _load(song.copy().to_bytes()).to_bytes() == data
+
+
+def test_flt8_odd_order_bytes_past_the_song_length_save_back() -> None:
+    data = bytearray(_flt8_bytes(orders=(0,)))
+    data[953:956] = bytes([1, 129, 255])                  # hidden orders: never played
+    song = _load(bytes(data))
+    assert song.pattern_seq == [0]
+    assert song.to_bytes() == data
+
+
+def test_flt8_orders_edited_save_as_even_bytes() -> None:
+    song = _load(_flt8_bytes(orders=(1, 1)))
+    song.add_to_sequence(0)                               # the order table is the same: [0, 0, 0, ...]
+    assert list(song.to_bytes()[950:956]) == [3, 127, 1, 1, 0, 0]
+    song.duplicate_pattern(2)                             # a new order 3 plays a copy, pattern 1
+    assert list(song.to_bytes()[950:957]) == [4, 127, 0, 0, 0, 2, 0]
+    song = _load(_flt8_bytes(orders=(1, 1)))
+    song.set_n_channels(12)                               # saved as 12CH: orders name whole patterns
+    saved = song.to_bytes()
+    assert saved[1080:1084] == b'12CH' and list(saved[950:955]) == [2, 127, 0, 0, 0]
 
 
 def test_flt8_orders_past_the_song_length_give_no_warning() -> None:
