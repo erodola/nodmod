@@ -21,7 +21,6 @@ from .test_save_stability import _generated
 FORMATS = ["MODSong", "XMSong", "S3MSong", "ITSong", "MPTMSong", "STMSong", "STXSong", "MTMSong", "Composer669Song",
            "DIGISong", "OKTSong", "SFXSong", "PTMSong", "FARSong", "STPSong", "ULTSong", "IMFSong", "DBMSong",
            "MDLSong", "AMSSong", "MEDSong"]
-NO_VALIDATE_SAMPLES = {"XMSong", "ITSong", "MPTMSong"}         # their save() takes no validate_samples
 METADATA_FROM_FILENAME = {"MODSong": True, "MTMSong": True, "DIGISong": True,   # True: artist and title
                           "OKTSong": False, "SFXSong": False, "STPSong": False}  # False: the artist only
 
@@ -225,12 +224,8 @@ def test_save_to_a_file_object_and_a_zip_member(made, tmp_path) -> None:
 
 
 def test_to_bytes_forwards_validate_samples(made) -> None:
-    cls, song, data, _ = made
-    if cls.__name__ in NO_VALIDATE_SAMPLES:
-        with pytest.raises(TypeError, match="validate_samples"):
-            song.to_bytes(validate_samples=True)
-    else:
-        assert song.to_bytes(validate_samples=True) == data
+    _, song, data, _ = made
+    assert song.to_bytes(validate_samples=True) == data   # every format takes it (XM, IT and MPTM since #295)
 
 
 def test_a_raw_stream_that_takes_part_of_the_data_gets_all_of_it() -> None:

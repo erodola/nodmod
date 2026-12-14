@@ -18,6 +18,7 @@ import functools
 import inspect
 import io
 import os
+import sys
 import warnings
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ _EXTENSIONS = {
     '.xi': 'xi', '.iti': 'iti',
 }
 KNOWN_TYPES = ('wav', 'its', '8svx', 'xi', 'iti')
-_NAME_LENGTHS = (40, 32, 30, 28, 26, 25, 22, 20, 12, 8)
+_NAME_LENGTHS = (40, 32, 31, 30, 28, 26, 25, 22, 20, 12, 8)
 
 _F = TypeVar('_F', bound=Callable[..., Any])
 
@@ -69,9 +70,16 @@ def _loop_of(smp) -> tuple[int, int]:
         on = loop_type != 0 and length > 0
     elif hasattr(smp, 'c2spd'):            # S3M family: a loop is on when its length is above 0
         on = length > 0
+    elif _is_med_sample(smp):               # MED: a loop of 2 frames (1 word) or more is on
+        on = length > 1
     else:                                   # ProTracker family: 2 frames or fewer is no loop
         on = length > 2
     return (start, length) if on else (0, 0)
+
+
+def _is_med_sample(smp) -> bool:
+    med = sys.modules.get('nodmod.medsong')     # (not imported: no MED sample exists without it)
+    return med is not None and isinstance(smp, med.MEDSample)
 
 
 def write(target, audio: _wav.WavAudio, smp, kind: str, *, volume_max: int | None = 64,
@@ -93,7 +101,8 @@ def write(target, audio: _wav.WavAudio, smp, kind: str, *, volume_max: int | Non
         ratio = len(audio.samples) / frames
         start, length = round(start * ratio), round(length * ratio)
     n = len(audio.samples)
-    start, length = min(start, n), max(0, min(length, n - start))
+    start = max(0, min(start, n))           # (a negative loop start counts from the first frame)
+    length = max(0, min(length, n - start))
     volume = _iff8svx.FULL_VOLUME
     if volume_max and getattr(smp, 'use_volume', True):
         volume = round(min(volume_max, max(0, int(getattr(smp, 'volume', volume_max)))) * _iff8svx.FULL_VOLUME
@@ -173,13 +182,15 @@ def _head(source) -> tuple[bytes, Any]:
     """The first 4 bytes of a sample file, and the source to read it whole from afterwards
     (a stream that cannot seek back is read here, and given as a ``BytesIO`` with its name)."""
     if _module_io.is_reader(source):
-        if isinstance(source, io.IOBase) and _module_io.seekable(source):
+        if (isinstance(source, io.IOBase) and _module_io.seekable(source) and _module_io.seeks_back(source)
+                and _module_io.try_seek(source, 0)):
             _module_io.check_binary(source, 'rb')
-            _module_io.try_seek(source, 0)
             head = _module_io.as_read_bytes(source.read(4), source)
-            _module_io.try_seek(source, 0)
-            return head, source
-        data = _wav._read_bytes(source)
+            if _module_io.try_seek(source, 0):
+                return head, source
+            data = head + _module_io.as_read_bytes(source.read(), source)    # (it said it could go back)
+        else:                                 # a stream that cannot go back (a pipe, gzip over one): buffered
+            data = _wav._read_bytes(source)
         copy = io.BytesIO(data)
         name = getattr(source, 'name', None)
         if isinstance(name, (str, bytes, os.PathLike)):

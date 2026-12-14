@@ -16,18 +16,18 @@ import subprocess
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable, Iterator, TypeVar
 
 from .effects import EffectInfo, _unnamed_effect_command, decode_effect
 from . import effects as _effects
 from . import playback as _playback
-from .playback import TimingSetup, simulate
+from .playback import TimingRules, TimingSetup, simulate
 from .types import FileSource, FileTarget, Sample   # file types quoted below, so the docs show their names
 from .pcm import _integer_width, as_pcm, pcm_to_floats
 from . import scaling as _scaling
 from . import _diff
 from . import _module_io
-from ._effect_helpers import _EffectHelpersMixin
+from ._effect_helpers import _EffectHelpersMixin, _renamed_keywords
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
 # The module helpers, in _song_util: the format modules (and tests) import them from here.
 from ._song_util import (
@@ -88,6 +88,10 @@ class Song(_EffectHelpersMixin, ABC):
     _SAMPLE_FILE_VOLUME_MAX: int | None = 64   # a sample's full volume, for 8SVX files (#236); None: no volume
     _SAMPLE_FILE_LOOP_WORDS = False   # loops stored in words: an 8SVX file's loop is word-aligned on load
     _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
+    # What save(verbose=True) prints first: 'Saving to <file>... ' before the file is built, or as set
+    # here ('Saving <file>... ' in IT and MPTM; in DBM, MDL and AMS once the file is built).
+    _SAVE_MESSAGE = 'Saving to'
+    _SAVE_MESSAGE_AFTER_BUILD = False
 
     if TYPE_CHECKING:
         # For type checkers only: what every format provides, as an attribute, a property or a method.
@@ -111,6 +115,7 @@ class Song(_EffectHelpersMixin, ABC):
         def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                              resolved: bool = True) -> list[int]: ...
         def set_n_channels(self, n: int) -> None: ...
+        def validate_samples(self) -> None: ...
 
     def __init__(self):
         """Initialize shared song metadata, pattern storage, and sequence state."""
@@ -571,10 +576,8 @@ class Song(_EffectHelpersMixin, ABC):
     def to_bytes(self, **kwargs) -> bytes:
         """Return the module as :meth:`save` would write it, without a file.
 
-        Keyword arguments go to ``save()``: ``verbose``, ``validate_samples``
-        in every format whose ``save()`` takes it (all but XM, IT and MPTM:
-        there any ``validate_samples`` raises ``TypeError``), and
-        ``compress_samples`` in IT and MPTM (see ``ITSong.save()``). The
+        Keyword arguments go to ``save()``: ``verbose``, ``validate_samples``,
+        and ``compress_samples`` in IT and MPTM (see ``ITSong.save()``). The
         bytes are those a file save writes.
         """
         buffer = io.BytesIO()
@@ -639,16 +642,35 @@ class Song(_EffectHelpersMixin, ABC):
         """
         pass
 
-    @abstractmethod
-    def save(self, fname: 'FileTarget', verbose: bool = False):
+    def save(self, fname: 'FileTarget', verbose: bool = False, *, validate_samples: bool = False) -> None:
         """
         Saves the song to a file in its native format.
 
         :param fname: Complete file path, or a writable binary file object
             (written at its current position and left open; see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
+        :param validate_samples: When True, fail early (ValueError) if any sample loop
+            metadata is out of bounds (see the format's ``validate_samples()``).
         """
-        pass
+        self._save(fname, verbose, validate_samples)
+
+    def _save(self, fname: 'FileTarget', verbose: bool, validate_samples: bool, **build_options: Any) -> None:
+        """The steps of every format's :meth:`save`: check the samples when asked, build the file with
+        :meth:`_build_file` (``build_options`` go to it), write it, and print progress when ``verbose``."""
+        if verbose and not self._SAVE_MESSAGE_AFTER_BUILD:
+            print(f'{self._SAVE_MESSAGE} {self._module_label(fname)}... ', end='', flush=True)
+        if validate_samples:
+            self.validate_samples()
+        data = self._build_file(**build_options)
+        if verbose and self._SAVE_MESSAGE_AFTER_BUILD:
+            print(f'{self._SAVE_MESSAGE} {self._module_label(fname)}... ', end='', flush=True)
+        self._write_module(fname, data)
+        if verbose:
+            print('done.')
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes: every format encodes its file here."""
+        raise NotImplementedError(f"{type(self).__name__} cannot be saved.")
 
     def render(self, fname: str, verbose: bool = False, cleanup: bool = True, channels: int = 1):
         """
@@ -711,10 +733,23 @@ class Song(_EffectHelpersMixin, ABC):
         if verbose:
             print("done.")
 
-    # S3M/IT tempo slides (T0x/T1x) change the tempo tick by tick, as in
-    # playback (True). False times the whole row at the tempo reached at its
-    # end, a length estimate (see ``tempo_slide_per_tick`` in nodmod.playback).
+    # Tempo slides (T0x/T1x) change the tempo tick by tick, as in playback
+    # (True). False times the whole row at the tempo reached at its end, a
+    # length estimate (see ``TimingRules.tempo_slide_per_tick`` in nodmod.playback).
+    # Every format's timing follows it (see :meth:`_timing_rules`).
     _SLIDE_TEMPO_PER_TICK = True
+
+    # The format's playback rules (a ``nodmod.playback.RULES`` preset or a ``dataclasses.replace``
+    # of one). Every format states its own; :meth:`_timing_setup` passes them on through
+    # :meth:`_timing_rules`, so patching this attribute changes the format's timing.
+    _TIMING_RULES: ClassVar[TimingRules]
+
+    def _timing_rules(self) -> TimingRules:
+        """The format's :attr:`_TIMING_RULES`, with ``tempo_slide_per_tick`` from :attr:`_SLIDE_TEMPO_PER_TICK`."""
+        rules = self._TIMING_RULES
+        if rules.tempo_slide_per_tick != self._SLIDE_TEMPO_PER_TICK:
+            rules = dataclasses.replace(rules, tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK)
+        return rules
 
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (see :mod:`nodmod.playback`)."""
@@ -930,7 +965,7 @@ class Song(_EffectHelpersMixin, ABC):
         setup = dataclasses.replace(setup, orders=[0], patterns=[pat], restart=0)
         if not include_loops:
             commands = setup.commands
-            letter, sub = ('E', 0x6) if setup.family in ('mod', 'xm', 'mtm') else ('S', 0xB)
+            letter, sub = ('E', 0x6) if setup.rules.e_commands else ('S', 0xB)
             setup.commands = lambda p, row: [cmd for cmd in commands(p, row)
                                              if not (cmd[1] == letter and cmd[2] >> 4 == sub)]
         repeats: list[int] = []
@@ -1135,7 +1170,8 @@ class Song(_EffectHelpersMixin, ABC):
 
         return n
 
-    def copy_pattern_from(self, src_song: 'Song', src_pattern_idx: int) -> int:
+    @_renamed_keywords(src_song='src')    # called ``src_song`` before 1.3.0
+    def copy_pattern_from(self, src: 'Song', src_pattern_idx: int) -> int:
         """
         Copies a source pattern pool entry from another song and appends it to this song and sequence.
 
@@ -1144,18 +1180,19 @@ class Song(_EffectHelpersMixin, ABC):
         padded with empty channels; one with more channels is accepted only if
         the extra channels are empty.
 
-        :param src_song: The source song, of the same format.
+        :param src: The source song, of the same format (called ``src_song`` before 1.3.0: the old keyword
+            still works, with a ``DeprecationWarning``).
         :param src_pattern_idx: The source pattern pool index.
         :return: The destination pattern pool index.
         :raises TypeError: The source song is another format.
         :raises ValueError: The pattern has notes on channels this song does not have.
         """
-        self._check_same_format(src_song, 'copy_pattern_from')
-        if src_pattern_idx < 0 or src_pattern_idx >= len(src_song.patterns):
+        self._check_same_format(src, 'copy_pattern_from')
+        if src_pattern_idx < 0 or src_pattern_idx >= len(src.patterns):
             raise IndexError(f"Invalid source pattern index {src_pattern_idx} "
-                             f"({src_song._patterns_text('expected').replace('the song', 'the source song')}).")
+                             f"({src._patterns_text('expected').replace('the song', 'the source song')}).")
         self._check_new_pattern()
-        pat = copy.deepcopy(src_song.patterns[src_pattern_idx])
+        pat = copy.deepcopy(src.patterns[src_pattern_idx])
         self._check_copied_pattern(pat, src_pattern_idx)
         n_channels = self.n_channels
         if pat.n_channels > n_channels:

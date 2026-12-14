@@ -131,6 +131,74 @@ def _show_class_typevars(app, what, name, obj, options, signature, return_annota
     return shown(signature), shown(return_annotation)
 
 
+_SPLIT_MIXIN = re.compile(r'_[A-Z]\w*(Timing|Loader|Writer)Mixin')
+
+
+def _split_parts(cls) -> list:
+    """A class whose code is split into mixins (``class MEDSong(_MEDTimingMixin, _MEDLoaderMixin,
+    _MEDWriterMixin, ...)``): the class and those mixins, in the order their members are listed. Other
+    classes: the class alone."""
+    return [cls, *(base for base in cls.__bases__ if _SPLIT_MIXIN.fullmatch(base.__name__))]
+
+
+def _source_order(owner, name: str) -> int | None:
+    """Where ``owner`` defines ``name`` in its module's source (as autodoc's ``bysource`` order reads it), or
+    None."""
+    from sphinx.pycode import ModuleAnalyzer
+    try:
+        analyzer = ModuleAnalyzer.for_module(owner.__module__)
+        analyzer.analyze()
+    except Exception:
+        return None
+    return analyzer.tagorder.get(f'{owner.__qualname__}.{name}')
+
+
+def _sort_split_members(sort_members):
+    """``member-order: bysource`` for classes split into mixins: the class's own members in their source
+    order, then those of its mixins in theirs, then the inherited ones, as autodoc lists the members of a
+    class defined in one piece."""
+    def sort(documenters, order, **kwargs):
+        documenters = sort_members(documenters, order, **kwargs)
+        cls = getattr(kwargs.get('props'), '_obj', None)
+        parts = _split_parts(cls) if order == 'bysource' and isinstance(cls, type) else []
+        if len(parts) < 2:
+            return documenters
+
+        def key(entry):
+            name = entry[0].name
+            owner = next((c for c in cls.__mro__ if name in vars(c)), None)
+            at = _source_order(owner, name) if owner in parts else None
+            return (1, 0, 0) if at is None else (0, parts.index(owner), at)
+        return sorted(documenters, key=key)
+    return sort
+
+
+def _split_source(app, modname):
+    """viewcode's tags for a module holding a mixin of a split class: the mixin's members also tagged as the
+    class's (``MEDSong.save`` for ``_MEDWriterMixin.save``), so that the class's page
+    links them to their source."""
+    renames = {}
+    for name in nodmod.__all__:
+        cls = getattr(nodmod, name)
+        if isinstance(cls, type):
+            for part in _split_parts(cls)[1:]:
+                if part.__module__ == modname:
+                    renames[f'{part.__qualname__}.'] = f'{cls.__name__}.'
+    if not renames:
+        return None
+    from sphinx.pycode import ModuleAnalyzer
+    analyzer = ModuleAnalyzer.for_module(modname)
+    tags = dict(analyzer.find_tags())
+    for tag, value in list(tags.items()):
+        for old, new in renames.items():
+            if tag.startswith(old):
+                tags.setdefault(new + tag[len(old):], value)
+    return analyzer.code, tags
+
+
 def setup(app):
+    from sphinx.ext.autodoc._dynamic import _member_finder   # (sphinx 9: autodoc sorts members here)
+    _member_finder._sort_members = _sort_split_members(_member_finder._sort_members)
     app.connect('viewcode-follow-imported', _skip_protocol_source)
+    app.connect('viewcode-find-source', _split_source)
     app.connect('autodoc-process-signature', _show_class_typevars)

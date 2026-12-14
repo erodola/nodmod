@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import array
 import copy
+import dataclasses
 import struct
 from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from .song import _Padding, _PlaceholderPatterns, _cut_sample_text, _frames_to_load
-from .playback import TimingSetup, cell_columns, row_cells
+from .playback import RULES, TimingSetup, cell_columns, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['DIGISong']
@@ -118,6 +119,8 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
 
     # Timing --------------------------------------------------------------------
 
+    _TIMING_RULES = dataclasses.replace(RULES['mtm'], reset_loops_on_jump=True)
+
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
         """Describe the song for the playback simulation (DigiBooster rules).
 
@@ -142,9 +145,8 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
                     out.append((channel, *parsed))
             return out
 
-        return TimingSetup(family='mtm', orders=list(self.pattern_seq), patterns=patterns,
-                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0,
-                           reset_loops_on_jump=True)
+        return TimingSetup(rules=self._timing_rules(), orders=list(self.pattern_seq), patterns=patterns,
+                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 
     # Loading -------------------------------------------------------------------
 
@@ -334,10 +336,10 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         n_channels = self.n_channels
         if not 1 <= n_channels <= self.MAX_CHANNELS:
             raise ValueError(f"DigiBooster files have 1-{self.MAX_CHANNELS} channels ({n_channels}).")
@@ -377,6 +379,4 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
             out += self._encode_pattern(pat, p_idx)
         for smp in self.samples:
             out += bytes(array.array('b', smp.waveform))
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out

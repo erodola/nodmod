@@ -30,7 +30,7 @@ from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup, cell_columns, is_blank, row_cells
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, cell_columns, is_blank, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -54,8 +54,12 @@ _UNPLAYED = frozenset('0ADE')   # commands that play no effect (a break can go t
 _EMPTY_CELL = ('', 0, -1, '')
 
 
-def far_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a valid FAR module (None if it is)."""
+def far_header_problem(data: bytes, *, partial: bool = False) -> str | None:
+    """Why ``data`` is not a valid FAR module (None if it is).
+
+    ``partial``: ``data`` is the start of a longer file, so a header or order list running past its end
+    is not a problem (format detection checks the first 64 KiB of a file only).
+    """
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 98-byte header"
     if data[:4] != _MAGIC:
@@ -65,10 +69,10 @@ def far_header_problem(data: bytes) -> str | None:
     header_length = struct.unpack_from('<H', data, 47)[0]
     if header_length < _HEADER_SIZE:
         return f"the header length is {header_length} (at least 98)"
-    if len(data) < header_length:
+    if len(data) < header_length and not partial:
         return "the file ends inside the header"
     message_length = struct.unpack_from('<H', data, 96)[0]
-    if len(data) < _HEADER_SIZE + message_length + _ORDER_HEADER_SIZE:
+    if len(data) < _HEADER_SIZE + message_length + _ORDER_HEADER_SIZE and not partial:
         return "the file ends inside the order list"
     return None
 
@@ -419,7 +423,8 @@ class FARSong(_ScreamTrackerSong):
         return idx
 
     def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot, resampled to 8363 Hz (so ``C-4`` plays it at its pitch)."""
+        """Load a WAV or 8SVX file (told apart by their header bytes) into a sample slot, resampled to
+        8363 Hz (so ``C-4`` plays it at its pitch). An 8SVX file's name, volume and loop are kept."""
         idx = super().load_sample(fname, sample_idx, name)
         self._fix_sample(self.get_sample(idx))
         return idx
@@ -478,6 +483,8 @@ class FARSong(_ScreamTrackerSong):
                 row += 1
         return rows
 
+    _TIMING_RULES = RULES['s3m']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -502,7 +509,7 @@ class FARSong(_ScreamTrackerSong):
         orders = []
         for order in stored_orders[:n_orders]:     # 255 ends the song; a jump can still go past it
             orders.append(ORDER_END if order == _ORDER_END else ORDER_SKIP if order == _ORDER_SKIP else order)
-        return TimingSetup(family='s3m', orders=orders, patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.initial_speed,
                            tempo=_TEMPO, restart=self._played_restart())
 
@@ -767,10 +774,10 @@ class FARSong(_ScreamTrackerSong):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes:
+        """The bytes :meth:`save` writes."""
         self._refuse_stereo_samples()   # (#304)
         n_orders, orders = self._orders_for_save()
         if not 0 <= self._speed <= 255:
@@ -827,8 +834,5 @@ class FARSong(_ScreamTrackerSong):
             sample_map[idx >> 3] |= 1 << (idx & 7)
         samples = b''.join(self._sample_block(self.samples[idx], idx + 1) for idx in range(_MAX_SAMPLES)
                            if sample_map[idx >> 3] & (1 << (idx & 7)))
-
-        self._write_module(fname, bytes(header) + message + order_header + extra + b''.join(blocks)
-                           + bytes(sample_map) + samples + self._tail)
-        if verbose:
-            print('done.')
+        return (bytes(header) + message + order_header + extra + b''.join(blocks)
+                + bytes(sample_map) + samples + self._tail)

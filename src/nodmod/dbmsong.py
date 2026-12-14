@@ -80,6 +80,8 @@ unchanged file saves back byte for byte.
 
 from __future__ import annotations
 
+import dataclasses
+
 import array
 import copy
 import collections
@@ -88,20 +90,22 @@ import functools
 import struct
 import sys
 from dataclasses import dataclass, field
-from typing import Iterator, Mapping, NamedTuple, TypeVar, cast
+from typing import TYPE_CHECKING, Iterator, NamedTuple, TypeVar, cast
 
-from . import _samplefile, _wav
+from . import _envelope, _samplefile, _wav
 from . import scaling as _scaling
 from ._effect_helpers import _cell_place, _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup
-from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
-                   _rebuild_order_list)
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
+from .song import (Song, _PlaceholderPatterns)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
+
+# Imported here before the loader and writer moved into their mixin modules; still importable from here.
+from .song import _cut_sample_text, _encode_latin1, _frames_to_load, _Padding, _rebuild_order_list  # noqa: F401
 
 __all__ = ['DBMEnvelope', 'DBMInstrument', 'DBMNote', 'DBMSample', 'DBMSequence', 'DBMSong']
 
@@ -629,43 +633,58 @@ class _DBMVolumes(_scaling._Volumes):
     def key(self, instrument, period):
         return instrument if 1 <= instrument <= len(self.song.instruments) else None
 
-    def explicit(self, note):
-        out = []
-        for where in DBMSong._EFFECT_COLUMNS:
-            text = getattr(note, where)
-            info = _scaling._decode(text, self.fmt) if text else None
-            if info is not None and info.name == 'volume':
-                out.append((where, min(info.value, 64)))
-        return out
-
-    def write(self, note, where, value):
-        setattr(note, where, f"C{value:02X}")
-
-    def slides(self, note, factor):
-        out = []
-        for where in DBMSong._EFFECT_COLUMNS:
-            text = getattr(note, where)
-            info = _scaling._decode(text, self.fmt) if text else None
-            if info is None or info.name not in _scaling._VOLUME_SLIDES:
-                continue
-            arg = _scaling.scale_slide_arg(info.arg, factor, True, info.is_extended)
-            new = f"{info.raw[0]}{arg:02X}"
-            out.append((lambda note=note, where=where, new=new: setattr(note, where, new))
-                       if new != info.raw else (lambda: None))
-        return out
-
-    def free_place(self, note):
-        return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
+    def slide_flags(self, info):
+        return True, info.is_extended          # AxF / AFx are fine slides too
 
 
 _DBMSongT = TypeVar('_DBMSongT', bound='DBMSong')   # copy() returns the song's own class
 
 
-class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _cell_key(note: DBMNote) -> tuple[str, object, str, str]:
+    """What a cell holds, compared with what it held when loaded (an instrument that is not an int, such as
+    ``True``, matches none, so the cell is encoded and checked)."""
+    inst = note.instrument_idx
+    return (note.period, inst if type(inst) is int else (inst,), note.effect, note.effect2)
+
+
+def _f_kind(text: str) -> str | None:
+    """``'speed'`` for ``F00``-``F1F``, ``'tempo'`` for ``F20``-``FFF``, else None."""
+    if len(text) != 3 or text[0] != 'F' or any(c not in '0123456789ABCDEF' for c in text[1:]):
+        return None
+    return 'speed' if int(text[1:], 16) < 0x20 else 'tempo'
+
+
+if TYPE_CHECKING:
+    class _DBMSongBase(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
+        """What the mixins of :class:`DBMSong` see of it when type checked: its other bases, and the types of
+        the attributes ``__init__`` declares."""
+        instruments: list[DBMInstrument]
+        load_warnings: list[str]
+        _layout: list
+        _loaded_states: dict | None
+        _raw: dict
+        _bank: list[_BankEntry]
+        _bank_free: frozenset[int]
+        _dspe: list | None
+        _pnam_key: tuple | None
+else:
+    _DBMSongBase = object
+
+
+from ._dbm_load import _DBMLoaderMixin  # noqa: E402  (the mixins import the names above)
+from ._dbm_save import _DBMWriterMixin  # noqa: E402  (the mixins import the names above)
+
+
+class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """A DigiBooster Pro module (``.dbm``). See the module docstring for the format."""
 
     _NOTE_CLASS = DBMNote                  # (_InstrumentBankMixin)
     _INSTRUMENT_CLASS = DBMInstrument
+    _CHANNEL_COUNT_TEXT = 'DBM supports 1-{max}'
 
     ROWS = 64
     MIN_ROWS = 1
@@ -683,6 +702,7 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
     _ORDER_SKIP = _ORDER_SKIP
     _ORDER_END = _ORDER_END
     _FORMAT_NAME = 'DBM'
+    _SAVE_MESSAGE, _SAVE_MESSAGE_AFTER_BUILD = 'Saving', True   # (Song.save)
     _NOTE_OCTAVES = (1, 9)
     _NOTE_SPECIALS = ('off',)
     _EFFECT_LETTERS = _COMMANDS
@@ -860,15 +880,6 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def set_n_channels(self, n: int) -> None:
-        """Add or remove channels at the end so the song has ``n`` (1-128)."""
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
-            raise ValueError(f"Invalid channel count {n!r} (DBM supports 1-{self.MAX_CHANNELS}).")
-        if n > self.n_channels:
-            self.add_channel(n - self.n_channels)
-        while self.n_channels > n:
-            self.remove_channel(self.n_channels - 1)
-
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels to every pattern (up to 128)."""
         if isinstance(count, bool) or not isinstance(count, int):
@@ -884,19 +895,13 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         self._n_channels += count
         self._on_mutation()
 
-    def remove_channel(self, channel: int) -> None:
-        """Delete a channel from every pattern; later channels move one place left (with their echo setting)."""
-        self._check_channel(channel)
-        if self.n_channels <= 1:
-            raise ValueError("Cannot remove the last channel.")
-        for pat in self.patterns:
-            pat.data.pop(channel)
-            pat.n_channels -= 1
+    def _drop_channel_settings(self, channel: int) -> None:
         if self._dspe is not None and channel < len(self._dspe[0]):
-            del self._dspe[0][channel]
-        self._n_channels -= 1
-        self._channel_removed(channel)
-        self._on_mutation()
+            del self._dspe[0][channel]     # later channels move one place left with their echo setting
+
+    def _cut_channel_settings(self, old: int, n: int) -> None:
+        if self._dspe is not None:
+            del self._dspe[0][n:old]       # the dropped channels' echo settings go with them
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         if self._dspe is not None:
@@ -932,18 +937,6 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         self._sequence_changed()
         self._on_mutation()
         return len(self.patterns) - 1
-
-    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
-        """Change the row count (1-1024) of the pattern at a sequence position; rows are cut or added at the end."""
-        self._check_rows(n_rows)
-        pat = self._get_sequence_pattern(sequence_idx)
-        if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing)
-            for column in pat.data:
-                del column[n_rows:]
-                column.extend(DBMNote() for _ in range(n_rows - len(column)))
-            pat.n_rows = n_rows
-            self._own_pattern(pat)     # a resized placeholder is saved (and played), with its rows
-        self._on_mutation()
 
     @staticmethod
     def _is_placeholder(pat: Pattern) -> bool:
@@ -1319,30 +1312,17 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, sustain2, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
-        lo, hi = self._envelope_range(kind)
-        nodes: list[tuple[int, int]] = []
-        for point in points:
-            tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
-            self._check_range("envelope tick", tick, 0, 0xFFFF)
-            self._check_range(f"{kind} envelope value", value, lo, hi)
-            if nodes and tick <= nodes[-1][0]:
-                raise ValueError("Envelope ticks must increase from one point to the next.")
-            nodes.append((tick, value))
-        if not 1 <= len(nodes) <= _ENV_POINTS:
-            raise ValueError(f"A DBM envelope has 1-{_ENV_POINTS} points (got {len(nodes)}).")
+        nodes = _envelope.validate_nodes(points, fmt='DBM', kind=kind, values=self._envelope_range(kind),
+                                         min_points=1, max_points=_ENV_POINTS, max_tick=0xFFFF)
         env = DBMEnvelope()
         env.enabled, env.nodes = bool(enabled), nodes
-        last = len(nodes) - 1
+        n = len(nodes)
         if sustain is not None:
-            self._check_range("sustain point", sustain, 0, last)
-            env.sustain, env.sustain_point = True, sustain
+            env.sustain, env.sustain_point = True, _envelope.point_index(sustain, n, "sustain")
         if sustain2 is not None:
-            self._check_range("second sustain point", sustain2, 0, last)
-            env.sustain2, env.sustain2_point = True, sustain2
+            env.sustain2, env.sustain2_point = True, _envelope.point_index(sustain2, n, "second sustain")
         if loop is not None:
-            first, end = loop
-            self._check_range("loop start point", first, 0, last)
-            self._check_range("loop end point", end, first, last)
+            first, end = _envelope.point_range(loop, n, "loop")
             env.loop, env.loop_start, env.loop_end = True, first, end
         setattr(inst, f"{kind}_envelope", env)
         self._on_mutation()
@@ -1367,8 +1347,7 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
     def clear_envelope(self, instrument_idx: int, kind: str) -> None:
         """Remove an instrument's ``'volume'`` or ``'panning'`` envelope."""
-        if kind not in ('volume', 'panning'):
-            raise ValueError(f"Invalid envelope {kind!r} (expected 'volume' or 'panning').")
+        _envelope.check_kind(kind, ('volume', 'panning'))
         setattr(self.get_instrument(instrument_idx), f"{kind}_envelope", None)
         self._on_mutation()
 
@@ -1417,11 +1396,12 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
     @_samplefile.loads_sample_files(lambda result, args: (result,))
     def load_sample(self, fname: FileSource, name: str | None = None, *, instrument_idx: int | None = None) -> int:
-        """Load a WAV file as the sample of an instrument and return the instrument's number.
+        """Load a WAV or 8SVX file (told apart by their header bytes) as the sample of an instrument and
+        return the instrument's number. An 8SVX file's name, volume and loop are kept.
 
         The sample goes to ``instrument_idx`` (replacing its sample), or to a new
         instrument. Stereo audio is mixed to mono, and 24- or 32-bit audio is
-        reduced to 16 bits. The rate is set so that ``C-5`` plays the WAV at its
+        reduced to 16 bits. The rate is set so that ``C-5`` plays the file at its
         own rate. The instrument is named after the file (30 characters are
         kept) unless ``name`` is given (at most 30).
         """
@@ -1622,6 +1602,8 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         stored = self._stored_pattern(pat)
         return stored[6:] if stored is not None else self._encode_rows(pat, None)
 
+    _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True)
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the selected song for the playback simulation.
 
@@ -1644,718 +1626,5 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
         orders = [ORDER_SKIP if o == _ORDER_SKIP else ORDER_END if o == _ORDER_END else o
                   for o in self._sequence_orders(self._seq())]
-        return TimingSetup(family='it', orders=orders, patterns=patterns, commands=commands,
-                           tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0,
-                           loop_skips_delayed_row=True)
-
-    # Loading --------------------------------------------------------------------------
-
-    def load(self, fname: FileSource, verbose: bool = False, *, filename: str | None = ""):
-        """Load a DigiBooster Pro module.
-
-        ``fname`` is a path or a readable binary file object, read from its current position to
-        the end. ``filename`` names a file object in messages (default: its ``name``).
-        """
-        self._on_mutation()
-        if verbose:
-            print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
-        data = self._read_module(fname)
-        problem = dbm_header_problem(data)
-        if problem:
-            raise NotImplementedError(f"Not a DigiBooster Pro module: {problem}.")
-        self.load_warnings = []
-        self.version = data[4] << 8 | data[5]
-        self._reserved = bytes(data[6:8])
-        chunks, self._trailer = _read_chunks(data)
-        first: dict[bytes, bytes] = {}
-        self._layout = []
-        self._raw = {}
-        for tag, length, payload in chunks:
-            if tag in _MODELLED and tag not in first:
-                first[tag] = payload
-                self._layout.append(tag)
-                if len(payload) < length:
-                    self.load_warnings.append(f"The {tag.decode('latin-1')} chunk is cut short by the end of "
-                                              "the file.")
-            else:
-                self._layout.append((tag, len(payload), payload))   # a chunk cut short saves with what it holds
-        self._raw['complete'] = {tag for tag, length, payload in chunks if tag in first and len(payload) == length}
-        n_instruments, n_samples, n_songs, n_patterns, n_channels = struct.unpack_from('>5H', first[b'INFO'])
-        self._n_channels = max(1, n_channels)
-        self._bank_token = object()
-
-        name = first.get(b'NAME')
-        self.songname = _decode_text(name) if name is not None else ''
-        self.artist = ''
-        clean = {b'NAME'}                           # chunks whose stored bytes hold just what was read from them
-        if self._read_songs(first.get(b'SONG'), n_songs):
-            clean.add(b'SONG')
-        self._read_instruments(first.get(b'INST'), n_instruments)
-        for kind, tag in (('volume', b'VENV'), ('panning', b'PENV')):
-            if self._read_envelopes(first.get(tag), kind):
-                clean.add(tag)
-        self._read_patterns(first.get(b'PATT'), n_patterns)
-        self._read_bank(first.get(b'SMPL'), n_samples)
-        dspe = first.get(b'DSPE')
-        self._dspe = None
-        if dspe is not None and len(dspe) >= 2 and 2 + struct.unpack_from('>H', dspe)[0] <= len(dspe):
-            mask_len = struct.unpack_from('>H', dspe)[0]
-            self._dspe = [list(dspe[2:2 + mask_len]), dspe[2 + mask_len:]]
-        elif dspe is not None:
-            self._layout[self._layout.index(b'DSPE')] = (b'DSPE', len(dspe), dspe)   # kept as stored
-        pnam = first.get(b'PNAM')
-        if pnam is not None:
-            self._layout[self._layout.index(b'PNAM')] = (b'PNAM', len(pnam), pnam)
-            self._pnam_key = self._pattern_names_key()
-        else:
-            self._pnam_key = None
-        plan = self._bank_plan()
-        self._loaded_states = {tag: self._chunk_state(tag, plan) for tag in _MODELLED}
-        for tag, payload in first.items():
-            if tag in (b'NAME', b'SONG', b'VENV', b'PENV') and tag in self._raw['complete'] and tag in clean:
-                self._raw[tag] = (payload, self._loaded_states[tag])
-        if self._raw['no songs'] and b'SONG' in first:
-            # The SONG chunk holds no song read (INFO counts none, or it holds less than one): kept as stored
-            # while the made-up empty song is unchanged.
-            self._raw[b'SONG'] = (first[b'SONG'], self._loaded_states[b'SONG'])
-        if b'INFO' in self._raw['complete']:
-            self._raw[b'INFO'] = (first[b'INFO'], struct.unpack_from('>5H', first[b'INFO']))   # the stored counts
-        self._raw['signed panning'] = self._signed_panning()
-        if verbose:
-            print('done.')
-
-    def _read_songs(self, raw: bytes | None, n_songs: int) -> bool:
-        """Read the songs; return whether all ``n_songs`` (at least one) were read whole."""
-        sequences = []
-        whole = True
-        pos = 0
-        size = len(raw) if raw is not None else 0
-        for idx in range(n_songs):
-            if pos + 46 > size:
-                if raw is not None:
-                    self.load_warnings.append(f"The SONG chunk ends before song {idx}; songs {idx}-{n_songs - 1} "
-                                              "are not loaded.")
-                whole = False
-                break
-            assert raw is not None   # size is 0 without it
-            name_raw = raw[pos:pos + _SONG_NAME]
-            count = struct.unpack_from('>H', raw, pos + _SONG_NAME)[0]
-            pos += 46
-            seq = DBMSequence(name=_decode_text(name_raw))
-            seq._dbm_name = (name_raw, seq.name)
-            if pos + 2 * count <= size:
-                seq.order_list_raw = list(struct.unpack_from(f'>{count}H', raw, pos))
-                pos += 2 * count
-            else:
-                self.load_warnings.append(f"Song {idx}'s orders run past the end of the SONG chunk; it has none.")
-                whole = False
-            end = seq.order_list_raw.index(_ORDER_END) if _ORDER_END in seq.order_list_raw else None
-            seq.pattern_seq = [o for o in seq.order_list_raw[:end] if o != _ORDER_SKIP]
-            sequences.append(seq)
-        self._raw['no songs'] = not sequences       # the file stores none: an empty one is made up
-        self.__dict__['sequences'] = sequences or [DBMSequence()]
-        self.__dict__['_current_sequence'] = 0
-        return whole and bool(sequences)
-
-    def _read_instruments(self, raw: bytes | None, n_instruments: int) -> None:
-        self.instruments = []
-        if raw is None and n_instruments:
-            self.load_warnings.append(f"The file has no INST chunk: its {n_instruments} instruments are empty.")
-        for idx in range(n_instruments):
-            record = raw[idx * _INST_SIZE:(idx + 1) * _INST_SIZE] if raw is not None else b''
-            whole = len(record) == _INST_SIZE
-            if raw is not None and not whole:
-                self.load_warnings.append(f"Instrument {idx + 1} is cut short by the end of the INST chunk; "
-                                          "it is empty.")
-            inst = DBMInstrument()
-            ref = 0
-            if whole:
-                ref, volume, rate, loop_start, loop_len, panning, flags = struct.unpack_from('>HHIIIhH', record, 30)
-                inst.name = _decode_text(record[:_INST_NAME])
-                inst.panning = panning
-                smp = inst.sample
-                smp.volume, smp.rate = volume, rate
-                if loop_len and flags & (_LOOP_FORWARD | _LOOP_PINGPONG):
-                    smp.loop_type = Sample.LOOP_PINGPONG if flags & _LOOP_PINGPONG else Sample.LOOP_FORWARD
-                    smp.repeat_point, smp.repeat_len = loop_start, loop_len
-                inst._dbm_raw = (record, inst._record_fields())
-            inst.sample._dbm_ref = (self._bank_token, ref)
-            self.instruments.append(inst)
-        if raw is not None:
-            self._raw['INST tail'] = raw[n_instruments * _INST_SIZE:]
-
-    def _read_envelopes(self, raw: bytes | None, kind: str) -> bool:
-        """Read a VENV or PENV chunk; return whether each of its records set an envelope (none was dropped)."""
-        if raw is None:
-            return False
-        count = struct.unpack_from('>H', raw)[0] if len(raw) >= 2 else 0
-        signed = kind == 'panning' and self._signed_panning()
-        clean = len(raw) >= 2
-        numbers = set()
-        for idx in range(count):
-            record = raw[2 + idx * _ENV_SIZE:2 + (idx + 1) * _ENV_SIZE]
-            if len(record) < _ENV_SIZE:
-                self.load_warnings.append(f"{kind.capitalize()} envelope {idx} is cut short by the end of its "
-                                          "chunk; it is not loaded.")
-                return False
-            number, flags, segments, sustain, loop_start, loop_end, sustain2 = struct.unpack_from('>HBBBBBB', record)
-            if not 1 <= number <= len(self.instruments) or number in numbers:
-                clean = False                   # names no instrument, or one an earlier record set
-            numbers.add(number)
-            if not 1 <= number <= len(self.instruments):
-                continue
-            values = struct.unpack_from('>64h' if signed else '>64H', record, 8)
-            ticks = struct.unpack_from('>64H', record, 8)
-            env = DBMEnvelope()
-            env.enabled = bool(flags & _ENV_ON)
-            env.nodes = [(ticks[2 * i], values[2 * i + 1]) for i in range(min(segments, _ENV_POINTS - 1) + 1)]
-            env.sustain, env.sustain_point = bool(flags & _ENV_SUSTAIN), sustain
-            env.sustain2, env.sustain2_point = bool(flags & _ENV_SUSTAIN2), sustain2
-            env.loop, env.loop_start, env.loop_end = bool(flags & _ENV_LOOP), loop_start, loop_end
-            env._dbm_raw = (record, env._fields(), signed)
-            setattr(self.instruments[number - 1], f"{kind}_envelope", env)
-        return clean
-
-    def _read_patterns(self, raw: bytes | None, n_patterns: int) -> None:
-        self.patterns = []
-        if raw is None:
-            if n_patterns:
-                self.load_warnings.append(f"The file has no PATT chunk: its {n_patterns} patterns are not loaded.")
-            return
-        pos = 0
-        n_channels = self.n_channels
-        for p_idx in range(n_patterns):
-            header = raw[pos:pos + 6]
-            if len(header) < 6:
-                n_rows, size = 0, 0
-            else:
-                n_rows, size = struct.unpack('>HI', header)
-            end = min(pos + 6 + size, len(raw))
-            stored = raw[pos:end]
-            whole = len(header) == 6 and pos + 6 + size <= len(raw)
-            pos = end
-            if not 1 <= n_rows <= _MAX_LOADED_ROWS:
-                if len(header) < 6:
-                    self.load_warnings.append(f"Pattern {p_idx} is cut short by the end of the PATT chunk; "
-                                              "it is not played.")
-                    stored = struct.pack('>HI', 0, 0)            # saved as an empty pattern of 0 rows
-                else:
-                    self.load_warnings.append(f"Pattern {p_idx} has {n_rows} rows (1-4096 play); it is not played.")
-                    if not whole:
-                        self.load_warnings.append(f"Pattern {p_idx} is cut short by the end of the PATT chunk.")
-                        stored = struct.pack('>HI', n_rows, len(stored) - 6) + stored[6:]   # the size of what is left
-                pat = self._new_pattern()
-                pat._dbm_skipped = stored
-                pat._dbm_index = p_idx
-                self.patterns.append(pat)
-                continue
-            if not whole:
-                self.load_warnings.append(f"Pattern {p_idx} is cut short by the end of the PATT chunk.")
-            cells = _read_pattern_cells(stored[6:], n_rows, n_channels)
-            grid = {ch: {row: DBMNote(inst, period, effect, effect2)
-                         for row, (period, inst, effect, effect2) in sorted(rows.items())
-                         if (period, inst, effect, effect2) != _EMPTY_CELL}
-                    for ch, rows in cells.items()}
-            grid = {ch: rows for ch, rows in grid.items() if rows}
-            pat = Pattern._from_cells(n_rows, n_channels, DBMNote, grid)
-            if whole:
-                keys = {ch: {row: _cell_key(note) for row, note in rows.items()} for ch, rows in grid.items()}
-                pat._dbm_raw = (stored, n_rows, n_channels, keys)
-            pat._dbm_index = p_idx
-            self.patterns.append(pat)
-        self._raw['PATT tail'] = raw[pos:] if pos <= len(raw) else b''
-
-    def _read_bank(self, raw: bytes | None, n_samples: int) -> None:
-        self._bank = []
-        pos = 0
-        size = len(raw) if raw is not None else 0
-        padding = _Padding(size)
-        missing = None
-        for idx in range(n_samples):
-            if pos + 8 > size:
-                if missing is None:
-                    missing = idx
-                self._bank.append(_BankEntry(_EMPTY_BANK_ENTRY, 0, 0, b''))   # read as no data, saved as such
-                pos = size
-                continue
-            assert raw is not None   # size is 0 without it
-            flags, length = struct.unpack_from('>2I', raw, pos)
-            width = 0 if not flags & 7 else 4 if flags & 4 else 2 if flags & 2 else 1
-            start = pos + 8
-            frames = _frames_to_load(length, size - start, width, padding) if width else 0
-            data = raw[start:start + frames * width]
-            end = start + length * width
-            if width and end > size:
-                if frames < length:
-                    self.load_warnings.append(_cut_sample_text(f"Stored sample {idx + 1}", length, frames))
-                else:
-                    self.load_warnings.append(f"Stored sample {idx + 1} is cut short by the end of the file; "
-                                              "the rest is silent.")
-                pcm = _decode_bank_pcm(data, width, frames)[0]
-                entry_raw = _encode_bank_entry(pcm, width != 1)      # saved as read
-                self._bank.append(_BankEntry(entry_raw, 2 if width == 4 else width, frames, entry_raw[8:]))
-                pos = size
-                continue
-            self._bank.append(_BankEntry(raw[pos:end], width, length if width else 0, data))
-            pos = end
-        if raw is not None:
-            self._raw['SMPL tail'] = raw[pos:]
-        if missing is not None:
-            where = ("The file has no SMPL chunk" if raw is None
-                     else f"The SMPL chunk ends before stored sample {missing + 1}")
-            self.load_warnings.append(f"{where}: stored samples {missing + 1}-{n_samples} are empty.")
-        used = set()
-        for inst in self.instruments:
-            ref = inst.sample._dbm_ref[1]
-            used.add(ref)
-            if 1 <= ref <= len(self._bank):
-                entry = self._bank[ref - 1]
-                smp = inst.sample
-                smp.is_16bit = entry.width in (2, 4)
-                if entry.width:
-                    # Instruments naming one stored sample share its bytes; each decodes a waveform of its own,
-                    # which counts against the load's budget (see _Padding).
-                    padding.claim_stored(ref, entry.frames * (1 if entry.width == 1 else 2))
-                    smp._pending = (_decode_bank_pcm, (entry.data, entry.width, entry.frames), entry.frames)
-                else:
-                    smp.waveform = array.array('b')
-        self._bank_free = frozenset(idx for idx in range(len(self._bank)) if idx + 1 not in used)
-
-    # Saving ---------------------------------------------------------------------------
-
-    def _chunk_state(self, tag: bytes, plan: tuple[list[bytes], list[int]] | None = None):
-        """What a modelled chunk holds, compared with its state when loaded (to keep its stored bytes).
-
-        ``plan`` is :meth:`_bank_plan`'s (worked out here if not given).
-        """
-        if tag == b'NAME':
-            return self.songname
-        if tag == b'SONG':
-            return tuple((seq.name, tuple(self._sequence_orders(seq))) for seq in self.sequences)
-        if tag in (b'VENV', b'PENV'):
-            kind = 'volume_envelope' if tag == b'VENV' else 'panning_envelope'
-            return tuple((idx, env._fields()) for idx, inst in enumerate(self.instruments, start=1)
-                         if (env := getattr(inst, kind)) is not None)
-        if tag == b'PATT':
-            return len(self.patterns)
-        if tag not in (b'INFO', b'INST', b'SMPL'):
-            return None
-        entries, refs = plan if plan is not None else self._bank_plan()
-        if tag == b'INFO':
-            return (len(self.instruments), len(entries), len(self.sequences), len(self.patterns), self.n_channels)
-        if tag == b'INST':                      # each record names its stored sample
-            return tuple((inst._record_fields(), ref) for inst, ref in zip(self.instruments, refs))
-        return tuple(entries)                   # SMPL: each stored sample (data, or none), not just their count
-
-    def _stores_no_songs(self) -> bool:
-        """Whether the file read no song (an empty one was made up) and the songs are still just that one."""
-        return bool(self._raw.get('no songs') and self._loaded_states is not None
-                    and self._chunk_state(b'SONG') == self._loaded_states[b'SONG'])
-
-    def _sequence_orders(self, seq: DBMSequence) -> list[int]:
-        """The stored orders of ``seq`` for its ``pattern_seq``."""
-        k = next((k for k, s in enumerate(self.sequences) if s is seq), None)
-        self._check_saved_orders(_ORDER_SKIP - 1, orders=seq.pattern_seq, where='' if k is None else f"Song {k}: ")
-        return _rebuild_order_list(seq.order_list_raw, seq.pattern_seq, _ORDER_SKIP, _ORDER_END)
-
-    def _pattern_names_key(self) -> tuple:
-        """Which loaded patterns are where, and whether each is skipped (see :meth:`_pattern_names`)."""
-        return tuple((getattr(pat, '_dbm_index', None), self._skipped_bytes(pat) is not None)
-                     for pat in self.patterns)
-
-    def _pattern_names(self, payload: bytes) -> bytes | None:
-        """The ``PNAM`` chunk to save (``payload``: as loaded), or None to drop it.
-
-        ``PNAM`` holds an encoding byte, then one name (a length byte and its
-        characters) for each pattern that is played (1-4096 rows), in pattern
-        order: a pattern of 0 or more than 4096 rows takes none. The names are
-        kept while the loaded patterns are where they were. A skipped pattern
-        written into (so played) gets an empty name, so that the others keep
-        theirs; bytes after the names are kept. Once patterns are added, removed
-        or reordered, the names are dropped.
-        """
-        key, loaded = self._pattern_names_key(), self._pnam_key
-        if key == loaded:
-            return payload
-        if loaded is None or not payload or [idx for idx, _ in key] != [idx for idx, _ in loaded]:
-            return None
-        names, pos = [], 1
-        for _, skipped in loaded:
-            if skipped or pos == len(payload):
-                continue                        # no name; or none left (players read an empty one)
-            end = pos + 1 + payload[pos]
-            if end > len(payload):
-                return None                     # a name cut short
-            names.append(payload[pos:end])
-            pos = end
-        found = iter(names)
-        out = bytearray(payload[:1])
-        for (_, was), (_, now) in zip(loaded, key):
-            name = b'\x00' if was else next(found, b'')
-            if not now:                         # a skipped pattern takes no name
-                out += name
-        return bytes(out + payload[pos:])
-
-    def _bank_plan(self) -> tuple[list[bytes], list[int]]:
-        """The stored samples to save and each instrument's reference to them (1-based; 0: none).
-
-        An instrument whose data is unchanged keeps its reference; a changed one
-        rewrites its stored sample if no other instrument uses it, else adds one;
-        stored samples no instrument uses any more are dropped (those unused when
-        loaded are kept), and the references renumbered.
-        """
-        bank = self._bank
-        n = len(bank)
-        plan: list[tuple[str, int]] = []
-        for inst in self.instruments:
-            smp = inst.sample
-            token, ref = getattr(smp, '_dbm_ref', (None, 0))
-            if token is self._bank_token and self._pcm_unchanged(smp, ref):
-                plan.append(('kept', ref))
-            else:
-                plan.append(('changed', ref if token is self._bank_token else 0))
-        kept = {ref for kind, ref in plan if kind == 'kept' and 1 <= ref <= n}
-        rewritten: dict[int, bytes] = {}
-        added: list[bytes] = []
-        for idx, (kind, ref) in enumerate(plan):
-            if kind == 'kept':
-                continue
-            smp = self.instruments[idx].sample
-            if not len(smp.waveform):
-                plan[idx] = ('none', 0)
-                continue
-            entry = _encode_bank_entry(smp.waveform, smp.waveform.typecode == 'h')
-            if 1 <= ref <= n and ref not in kept and ref - 1 not in rewritten:
-                rewritten[ref - 1] = entry
-                plan[idx] = ('kept', ref)
-            else:
-                added.append(entry)
-                plan[idx] = ('added', len(added))
-        survivors = [j for j in range(n) if j in self._bank_free or j + 1 in kept or j in rewritten]
-        renumber = {j + 1: k + 1 for k, j in enumerate(survivors)}
-        entries = [rewritten.get(j, bank[j].raw) for j in survivors] + added
-        refs = []
-        for kind, ref in plan:
-            if kind == 'added':
-                refs.append(len(survivors) + ref)
-            elif kind == 'none':
-                refs.append(0)
-            elif 1 <= ref <= n:
-                refs.append(renumber[ref])
-            else:
-                refs.append(ref if ref > len(entries) else 0)   # no data: kept while it names nothing
-        return entries, refs
-
-    def _pcm_unchanged(self, smp: DBMSample, ref: int) -> bool:
-        """Whether ``smp`` still holds the data of stored sample ``ref`` (none if ``ref`` names none)."""
-        if not 1 <= ref <= len(self._bank):
-            return smp._frame_count() == 0
-        entry = self._bank[ref - 1]
-        pending = smp.__dict__.get('_pending')
-        if pending is not None:
-            return pending[1][0] is entry.data and pending[1][1:] == (entry.width, entry.frames)
-        wave = smp.waveform
-        if entry.width == 0:
-            return len(wave) == 0
-        wide = entry.width in (2, 4)
-        return (wave.typecode == ('h' if wide else 'b') and len(wave) == entry.frames
-                and wave == _decode_bank_pcm(entry.data, entry.width, entry.frames)[0])
-
-    def _stored_pattern(self, pat: Pattern) -> bytes | None:
-        """A pattern's stored bytes (rows, size and data) while its cells are unchanged, else None."""
-        stored = getattr(pat, '_dbm_raw', None)
-        if stored is None:
-            return None
-        raw, n_rows, n_channels, keys = stored
-        if not _is_int(pat.n_rows) or (pat.n_rows, pat.n_channels, self.n_channels) != (n_rows, n_channels, n_channels):
-            return None
-        cells = cast('Mapping[int, Mapping[int, DBMNote]] | None', pat._stored_cells())   # DBM cells
-        if cells is not None:
-            current = {ch: {row: _cell_key(note) for row, note in rows.items()} for ch, rows in cells.items()}
-        else:
-            current = {}
-            for ch, column in enumerate(cast('list[list[DBMNote]]', pat.data)):
-                rows = {row: key for row, note in enumerate(column) if (key := _cell_key(note)) != _EMPTY_CELL}
-                if rows:
-                    current[ch] = rows
-        return raw if current == keys else None
-
-    def _encode_rows(self, pat: Pattern, p_idx: int | None) -> bytes:
-        out = bytearray()
-        for row in range(pat.n_rows):
-            for ch in range(pat.n_channels):
-                cell = pat.data[ch][row]
-                inst = cell.instrument_idx
-                if inst or type(inst) is not int:
-                    self._check_cell_instrument(inst)    # an int: False or 0.0 is refused as True is, on an empty cell too
-                if cell.is_empty():
-                    continue
-                where = f"Pattern {p_idx}, row {row}, channel {ch}"
-                flags, body = 0, bytearray()
-                if cell.period:
-                    flags |= 0x01
-                    body.append(self._encode_note(cell.period, where))
-                if inst:
-                    flags |= 0x02
-                    body.append(inst)
-                for text, bits in ((cell.effect, (0x04, 0x08)), (cell.effect2, (0x10, 0x20))):
-                    command, param = self._encode_effect(text, where)
-                    if command:
-                        flags |= bits[0]
-                        body.append(command)
-                    if param:
-                        flags |= bits[1]
-                        body.append(param)
-                if flags:
-                    out += bytes([ch + 1, flags]) + body
-            out.append(0)
-        return bytes(out)
-
-    def _encode_note(self, period: str, where: str) -> int:
-        if period == 'off':
-            return _NOTE_OFF
-        try:
-            number = Song._note_number(self._canonical_note(period))
-        except ValueError:
-            raise ValueError(f"{where}: invalid DBM note {period!r} (expected C#1 to B-9 or 'off').") from None
-        octave, semitone = divmod(number, 12)
-        return (octave - 1) << 4 | semitone
-
-    def _encode_effect(self, text: str, where: str) -> tuple[int, int]:
-        if not text:
-            return 0, 0
-        try:
-            return _effect_bytes(self._canonical_effect(text))
-        except ValueError:
-            raise ValueError(f"{where}: invalid DBM effect {text!r}.") from None
-
-    def _encode_pattern(self, pat: Pattern, p_idx: int) -> bytes:
-        skipped = self._skipped_bytes(pat)
-        if skipped is not None:
-            return skipped
-        stored = self._stored_pattern(pat)
-        if stored is not None:
-            return stored
-        n_rows = pat.n_rows
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not self.MIN_ROWS <= n_rows <= _MAX_LOADED_ROWS:
-            # New patterns have up to 1024 rows; loaded ones of up to 4096 play, and are saved with their rows.
-            raise ValueError(f"Pattern {p_idx} has {n_rows!r} rows (DBM: {self.MIN_ROWS}-{_MAX_LOADED_ROWS}).")
-        rows = self._encode_rows(pat, p_idx)
-        return struct.pack('>HI', pat.n_rows, len(rows)) + rows
-
-    def _check_instruments(self) -> None:
-        """Raise ValueError for an instrument value or envelope point the file cannot store.
-
-        Checked before any stored bytes are reused, as those are kept while the
-        values compare equal, and ``True == 1``, ``1.0 == 1``.
-        """
-        for idx, inst in enumerate(self.instruments, start=1):
-            smp = inst.sample
-            for what, value, lo, hi in (("volume", smp.volume, 0, 0xFFFF), ("rate", smp.rate, 0, 0xFFFFFFFF),
-                                        ("panning", inst.panning, -0x8000, 0x7FFF),
-                                        ("loop start", smp.repeat_point, 0, 0xFFFFFFFF),
-                                        ("loop length", smp.repeat_len, 0, 0xFFFFFFFF)):
-                if not _is_int(value) or not lo <= value <= hi:
-                    raise ValueError(f"Instrument {idx}: invalid {what} {value!r}.")
-            for kind in ('volume', 'panning'):
-                env = getattr(inst, f"{kind}_envelope")
-                if env is None:
-                    continue
-                if not 1 <= len(env.nodes) <= _ENV_POINTS:
-                    raise ValueError(f"Instrument {idx}'s {kind} envelope has {len(env.nodes)} points (DBM: 1-32).")
-                signed = kind == 'panning' and self._signed_panning()
-                low, high = (-0x8000, 0x7FFF) if signed else (0, 0xFFFF)   # the stored range
-                for tick, value in env.nodes:
-                    if not _is_int(tick) or not _is_int(value) or not 0 <= tick <= 0xFFFF or not low <= value <= high:
-                        raise ValueError(f"Instrument {idx}'s {kind} envelope point ({tick!r}, {value!r}) is out "
-                                         "of range.")
-                for what, value in (("sustain point", env.sustain_point), ("second sustain point", env.sustain2_point),
-                                    ("loop start", env.loop_start), ("loop end", env.loop_end)):
-                    if not _is_int(value) or not 0 <= value <= 255:
-                        raise ValueError(f"Instrument {idx}'s {kind} envelope {what} {value!r} is out of range.")
-
-    def _encode_instrument(self, inst: DBMInstrument, ref: int, idx: int) -> bytes:
-        """An instrument's record (its values checked by :meth:`_check_instruments`)."""
-        stored = getattr(inst, '_dbm_raw', None)
-        if stored is not None and stored[1] == inst._record_fields():
-            return stored[0][:30] + struct.pack('>H', ref) + stored[0][32:]
-        smp = inst.sample
-        flags = 0
-        if smp.loop_type != Sample.LOOP_NONE and smp.repeat_len > 0:
-            flags = _LOOP_PINGPONG if smp.loop_type == Sample.LOOP_PINGPONG else _LOOP_FORWARD
-        loop = (smp.repeat_point, smp.repeat_len) if flags else (0, 0)
-        self._check_text(inst.name, _INST_NAME, f"Instrument {idx}: name")
-        name = _encode_latin1(inst.name, 'Instrument name').ljust(_INST_NAME, b'\x00')
-        return name + struct.pack('>HHIIIhH', ref, smp.volume, smp.rate, *loop, inst.panning, flags)
-
-    def _encode_envelopes(self, kind: str) -> bytes:
-        """The VENV or PENV chunk (its values checked by :meth:`_check_instruments`)."""
-        tag = b'VENV' if kind == 'volume' else b'PENV'
-        stored = self._raw.get(tag)
-        state = self._chunk_state(tag)
-        signed = kind == 'panning' and self._signed_panning()
-        if stored is not None and stored[1] == state and (kind == 'volume' or signed == self._raw['signed panning']):
-            return stored[0]                    # (panning values: while they read the same way as when loaded)
-        records = []
-        for idx, inst in enumerate(self.instruments, start=1):
-            env = getattr(inst, f"{kind}_envelope")
-            if env is None:
-                continue
-            raw = getattr(env, '_dbm_raw', None)
-            if raw is not None and raw[1:] == (env._fields(), signed):   # stored values read the same way
-                records.append(struct.pack('>H', idx) + raw[0][2:])
-                continue
-            flags = ((_ENV_ON if env.enabled else 0) | (_ENV_SUSTAIN if env.sustain else 0)
-                     | (_ENV_LOOP if env.loop else 0) | (_ENV_SUSTAIN2 if env.sustain2 else 0))
-            points = []
-            for tick, value in env.nodes:
-                points += [tick, value & 0xFFFF]
-            points += [0] * (2 * _ENV_POINTS - len(points))
-            records.append(struct.pack('>HBBBBBB64H', idx, flags, len(env.nodes) - 1, env.sustain_point,
-                                       env.loop_start, env.loop_end, env.sustain2_point, *points))
-        return struct.pack('>H', len(records)) + b''.join(records)
-
-    def _encode_songs(self) -> bytes:
-        stored = self._raw.get(b'SONG')
-        if stored is not None and stored[1] == self._chunk_state(b'SONG'):
-            return stored[0]
-        out = bytearray()
-        for idx, seq in enumerate(self.sequences):
-            orders = self._sequence_orders(seq)
-            if len(orders) > 0xFFFF:
-                raise ValueError(f"Song {idx} has {len(orders)} orders (DBM: at most 65535).")
-            name = getattr(seq, '_dbm_name', None)
-            if name is not None and name[1] == seq.name:
-                out += name[0]
-            else:
-                self._check_sequence_name(seq.name)
-                out += _encode_latin1(seq.name, 'Sequence name')[:_SONG_NAME].ljust(_SONG_NAME, b'\x00')
-            out += struct.pack(f'>H{len(orders)}H', len(orders), *orders)
-        return bytes(out)
-
-    def _encode_chunk(self, tag: bytes, plan: tuple[list[bytes], list[int]]) -> bytes | None:
-        """A modelled chunk's bytes, or None to leave it out."""
-        stored = self._raw.get(tag)
-        if tag == b'NAME':
-            if stored is not None and stored[1] == self.songname:
-                return stored[0]
-            self._check_text(self.songname, _SONG_NAME, 'Song name')
-            return _encode_latin1(self.songname, 'Song name')[:_SONG_NAME].ljust(_SONG_NAME, b'\x00')
-        if tag == b'INFO':
-            # A file that read no song stores none while the empty one made up for it is unchanged (its SONG
-            # chunk, if any, is kept as stored), and a file without a PATT chunk none while no pattern is added:
-            # a new INFO counts none, and the stored counts are kept, those that read as none included.
-            no_songs = self._stores_no_songs()
-            no_patterns = not self.patterns and b'PATT' not in self._layout
-            values = (len(self.instruments), len(plan[0]), 0 if no_songs else len(self.sequences),
-                      len(self.patterns), self.n_channels)
-            if stored is not None and all(old == new or (idx == 2 and no_songs) or (idx == 3 and no_patterns)
-                                          for idx, (old, new) in enumerate(zip(stored[1], values))):
-                return stored[0]
-            return struct.pack('>5H', *values)
-        if tag == b'SONG':
-            return self._encode_songs()
-        if tag == b'INST':
-            body = b''.join(self._encode_instrument(inst, ref, idx)
-                            for idx, (inst, ref) in enumerate(zip(self.instruments, plan[1]), start=1))
-            return body + self._raw.get('INST tail', b'')
-        if tag in (b'VENV', b'PENV'):
-            return self._encode_envelopes('volume' if tag == b'VENV' else 'panning')
-        if tag == b'PATT':
-            return (b''.join(self._encode_pattern(pat, idx) for idx, pat in enumerate(self.patterns))
-                    + self._raw.get('PATT tail', b''))
-        if tag == b'SMPL':
-            return b''.join(plan[0]) + self._raw.get('SMPL tail', b'')
-        if tag == b'DSPE':
-            if self._dspe is None:
-                return None
-            mask, rest = self._dspe
-            out = struct.pack('>H', len(mask)) + bytes(mask) + rest
-            return out
-        return None
-
-    def _wanted(self, tag: bytes, plan: tuple[list[bytes], list[int]]) -> bool:
-        """Whether a modelled chunk the layout lacks is added on save (``plan``: :meth:`_bank_plan`'s)."""
-        if tag in (b'PNAM', b'DSPE'):
-            return False
-        if self._loaded_states is None:     # a new song
-            if tag in (b'VENV', b'PENV'):
-                return bool(self._chunk_state(tag))
-            return True
-        return self._chunk_state(tag, plan) != self._loaded_states.get(tag)
-
-    def _build_file(self) -> bytes:
-        version = self.version
-        if isinstance(version, bool) or not isinstance(version, int) or not 0 <= version <= 0x3FF:
-            raise ValueError(f"Invalid DBM version {version!r} (expected 0x0000-0x03FF: DigiBooster Pro 0-3).")
-        if not 1 <= self.n_channels <= self.MAX_CHANNELS:
-            raise ValueError(f"Invalid channel count {self.n_channels} (DBM supports 1-{self.MAX_CHANNELS}).")
-        if len(self.instruments) > self.MAX_INSTRUMENTS:
-            raise ValueError(f"DBM files hold at most {self.MAX_INSTRUMENTS} instruments.")
-        if len(self.patterns) > 0xFFFF:
-            raise ValueError(f"DBM files hold at most 65535 patterns (got {len(self.patterns)}).")
-        plan = self._bank_plan()
-        if len(plan[0]) > 0xFFFF:
-            raise ValueError(f"DBM files hold at most 65535 stored samples (this song would store {len(plan[0])}).")
-        if len(self.sequences) > 0xFFFF:
-            raise ValueError(f"DBM files hold at most 65535 songs (got {len(self.sequences)}).")
-        self._check_instruments()
-        layout = list(self._layout)
-        present = {entry for entry in layout if isinstance(entry, bytes)}
-        for tag in _ORDER:
-            if tag in present or not self._wanted(tag, plan):
-                continue
-            later = [i for i, entry in enumerate(layout) if isinstance(entry, bytes)
-                     and _ORDER.index(entry) > _ORDER.index(tag)]
-            layout.insert(later[0] if later else len(layout), tag)
-        out = bytearray(_MAGIC + bytes([self.version >> 8 & 0xFF, self.version & 0xFF]) + self._reserved)
-        for entry in layout:
-            if isinstance(entry, tuple):
-                tag, length, payload = entry
-                if tag == b'PNAM':
-                    names = self._pattern_names(payload)
-                    if names is None:
-                        continue                # the names no longer match the patterns
-                    payload, length = names, len(names)
-                out += tag + struct.pack('>I', length) + payload
-                continue
-            payload = self._encode_chunk(entry, plan)
-            if payload is None:
-                continue
-            out += entry + struct.pack('>I', len(payload)) + payload
-        return bytes(out + self._trailer)
-
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
-        """Save the song as a DigiBooster Pro module.
-
-        :param validate_samples: Refuse (ValueError) a sample whose loop runs past its end.
-
-        ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
-        """
-        if validate_samples:
-            self.validate_samples()
-        data = self._build_file()
-        if verbose:
-            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
-        self._write_module(fname, data)
-        if verbose:
-            print('done.')
-
-
-def _is_int(value) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _cell_key(note: DBMNote) -> tuple[str, object, str, str]:
-    """What a cell holds, compared with what it held when loaded (an instrument that is not an int, such as
-    ``True``, matches none, so the cell is encoded and checked)."""
-    inst = note.instrument_idx
-    return (note.period, inst if type(inst) is int else (inst,), note.effect, note.effect2)
-
-
-def _f_kind(text: str) -> str | None:
-    """``'speed'`` for ``F00``-``F1F``, ``'tempo'`` for ``F20``-``FFF``, else None."""
-    if len(text) != 3 or text[0] != 'F' or any(c not in '0123456789ABCDEF' for c in text[1:]):
-        return None
-    return 'speed' if int(text[1:], 16) < 0x20 else 'tempo'
-
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
+                           tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)

@@ -69,6 +69,7 @@ def read(data: bytes, label: str = '') -> Svx:
         raise ValueError(f"{what} is not an IFF 8SVX file.")
     form_end = min(len(data), 8 + struct.unpack_from('>I', data, 4)[0])
     vhdr = name = chan = body = None
+    warnings: list[str] = []
     pos = 12
     while pos + 8 <= form_end:
         chunk_id = data[pos:pos + 4]
@@ -77,6 +78,9 @@ def read(data: bytes, label: str = '') -> Svx:
         if start + size > len(data):
             raise ValueError(f"{what} is truncated: its {chunk_id.decode('latin-1')!r} chunk "
                              f"claims {size} bytes, {len(data) - start} are left.")
+        if start + size > form_end:          # (a FORM size stored too small: the chunk is read, with a warning)
+            warnings.append(f"{what}'s {chunk_id.decode('latin-1')!r} chunk runs {start + size - form_end} "
+                            "bytes past the end of its FORM.")
         chunk = data[start:start + size]
         if chunk_id == b'VHDR' and vhdr is None:
             vhdr = chunk
@@ -97,7 +101,6 @@ def read(data: bytes, label: str = '') -> Svx:
     if compression not in (0, 1):
         raise NotImplementedError(f"{what} uses 8SVX compression {compression}; "
                                   "only uncompressed and Fibonacci-delta data can be loaded.")
-    warnings: list[str] = []
     n_channels = 2 if chan is not None and len(chan) >= 4 and struct.unpack_from('>I', chan)[0] == _CHAN_STEREO else 1
     half = len(body) // n_channels
     parts = [body[i * half:(i + 1) * half] for i in range(n_channels)]

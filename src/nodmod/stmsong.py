@@ -24,7 +24,7 @@ import copy
 import struct
 from typing import TypeVar, cast
 
-from .playback import ORDER_END, TimingSetup, cell_columns, row_cells, st2_tempo
+from .playback import ORDER_END, RULES, TimingSetup, cell_columns, row_cells, st2_tempo
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _cut_sample_text, _frames_to_load
@@ -225,6 +225,8 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
 
     # Timing --------------------------------------------------------------------
 
+    _TIMING_RULES = RULES['stm']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (Scream Tracker 2 rules).
 
@@ -287,7 +289,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
             return rows[row]
 
         return TimingSetup(
-            family='stm',
+            rules=self._timing_rules(),
             orders=orders,
             patterns=patterns,
             commands=commands,
@@ -543,10 +545,10 @@ class STMSong(_ScreamTracker2Song):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         self._refuse_stereo_samples()   # (#304)
         orders = self._orders_for_save()
         n_patterns = self._stored_pattern_count()
@@ -591,10 +593,7 @@ class STMSong(_ScreamTracker2Song):
                 out += data
             struct.pack_into('32s', out, sample_headers_at + (idx - 1) * _SAMPLE_HEADER_SIZE,
                              self._encode_sample_header(smp, offset >> 4))
-
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out
 
     def _encode_cell(self, cell: S3MNote, p_idx: int, row: int, ch: int) -> bytes:
         try:

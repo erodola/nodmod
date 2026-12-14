@@ -1,18 +1,22 @@
-"""The instrument bank of the formats whose notes name instruments (IMF, DBM, MDL and AMS).
+"""The instrument bank of the formats whose notes name instruments (IMF, DBM, MDL, AMS, XM and IT).
 
-:class:`_InstrumentBankMixin` holds what IMF, DBM, MDL and AMS share about their instruments and
-channels; :class:`_NestedSamplesMixin` what IMF, MDL and AMS share about the samples each of their
-instruments owns, addressed as ``(instrument, sample)``. A format keeps its own method where its
-rules differ (IMF: loops against the waveform's length and samples saved at ``c5speed``; DBM: one
-sample per instrument). Both are mixed in before the format's other bases.
+:class:`_InstrumentListMixin` holds what those formats share about their instrument list (IT uses
+only this part); :class:`_InstrumentBankMixin` adds what IMF, DBM, MDL, AMS and XM share about
+their channels, patterns and samples; :class:`_NestedSamplesMixin` what IMF, MDL and AMS share
+about the samples each of their instruments owns, addressed as ``(instrument, sample)``. A format
+keeps its own method where its rules differ (IMF: loops against the waveform's length and samples
+saved at ``c5speed``; DBM: one sample per instrument; XM and IT: their own index checks), and
+states its rules through the hooks below where only a check or a message differs. The mixins are
+mixed in before the format's other bases.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from . import _samplefile, _wav
 from ._song_util import _one_based_text
-from .types import FileTarget, Sample
+from .types import FileTarget, Pattern, Sample
+from .views import SampleView
 
 if TYPE_CHECKING:
     from .song import Song
@@ -23,14 +27,13 @@ else:
 __all__: list[str] = []
 
 
-class _InstrumentBankMixin(_Host):
-    """Instruments and channels of IMF, DBM, MDL and AMS.
+class _InstrumentListMixin(_Host):
+    """The instrument list of the formats whose notes name instruments (IMF, DBM, MDL, AMS, XM and IT).
 
-    A format sets ``_NOTE_CLASS`` and ``_INSTRUMENT_CLASS``, and keeps its narrow
-    return annotation with a one-line ``get_instrument`` override.
+    A format sets ``_INSTRUMENT_CLASS``, and keeps its narrow return annotation
+    with a one-line ``get_instrument`` override.
     """
 
-    _NOTE_CLASS: Callable[..., Any]         # an empty cell (the note class)
     _INSTRUMENT_CLASS: Callable[[], Any]    # an empty instrument
 
     if TYPE_CHECKING:
@@ -38,31 +41,6 @@ class _InstrumentBankMixin(_Host):
 
         def copy_instrument_from(self, src: Any, instrument_idx: int) -> int: ...
         def _memory_used_instruments(self, scope: str, resolved: bool) -> list[int]: ...   # InstrumentMemoryMixin
-
-    def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
-            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
-
-    def add_channel(self, count: int = 1) -> None:
-        """Append ``count`` empty channels."""
-        if isinstance(count, bool) or not isinstance(count, int):
-            raise TypeError(f"Invalid channel count {count!r} (expected an int).")
-        if count <= 0:
-            raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        self.set_n_channels(self.n_channels + count)
-
-    def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear every cell of the pattern at a sequence position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        pat.data = [[self._NOTE_CLASS() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
-        self._on_mutation()
-
-    def clear_channel(self, channel: int) -> None:
-        """Clear every cell of a channel in every pattern."""
-        self._check_channel(channel)
-        for pat in self.patterns:
-            pat.data[channel] = [self._NOTE_CLASS() for _ in range(pat.n_rows)]
-        self._on_mutation()
 
     def get_instrument(self, instrument_idx: int) -> Any:
         """Return the instrument at a 1-based index."""
@@ -73,7 +51,7 @@ class _InstrumentBankMixin(_Host):
         return self.instruments[instrument_idx - 1]
 
     def remove_instrument(self, instrument_idx: int) -> None:
-        """Empty an instrument (name and samples) without renumbering the others."""
+        """Empty an instrument slot without renumbering the others (notes still name the same slots)."""
         self.get_instrument(instrument_idx)
         self.instruments[instrument_idx - 1] = self._INSTRUMENT_CLASS()
         self._on_mutation()
@@ -82,7 +60,8 @@ class _InstrumentBankMixin(_Host):
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
 
         Notes are renumbered to match. An instrument counts as used when a note in
-        any stored pattern names it.
+        any stored pattern names it (call ``remove_unused_patterns()`` first to
+        count only the patterns the song plays).
         """
         used = self._note_numbers_used(len(self.instruments))
         self.instruments, mapping = self._compact_note_slots(self.instruments, used)
@@ -96,9 +75,182 @@ class _InstrumentBankMixin(_Host):
 
     def get_used_instruments(self, *, scope: str = 'sequence', order: str = 'sorted',
                              resolved: bool = True) -> list[int]:
-        """Return the instruments the song's notes use (see ``XMSong.get_used_instruments``)."""
+        """Return instrument indices used under sequence or reachable scope.
+
+        With ``resolved=True`` (default), note cells without an instrument count
+        the instrument recalled from channel memory (see
+        ``nodmod.instrument_memory``). ``resolved=False`` only counts instrument
+        numbers stored in cells.
+        """
         self._validate_used_resource_args(scope, order)
         return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
+
+
+class _InstrumentBankMixin(_InstrumentListMixin):
+    """Instruments, channels and patterns of IMF, DBM, MDL, AMS and XM.
+
+    A format sets ``_NOTE_CLASS`` and ``_INSTRUMENT_CLASS``. Its rules enter through hooks:
+    ``_check_rows`` (the row counts ``resize_pattern`` takes), ``_channel_settings_lists`` and
+    ``_CHANNEL_DEFAULTS`` (the per-channel settings, one slot per possible channel, and the value
+    of a free slot), ``_CHANNEL_COUNT_TEXT`` (the range in channel count errors),
+    ``_check_new_last_channel`` (a channel that cannot be last) and ``_sample_view_finetune``
+    (the finetune :meth:`iter_samples` reports). The samples are those of
+    ``instrument.samples``, addressed as ``(instrument, sample)``: DBM, with one sample per
+    instrument, keeps its own ``iter_samples`` and ``_volume_targets``.
+    """
+
+    _NOTE_CLASS: Callable[..., Any]         # an empty cell (the note class)
+    _CHANNEL_DEFAULTS: tuple[Any, ...] = ()   # the value of a free slot of each _channel_settings_lists() list
+    _CHANNEL_COUNT_TEXT = 'expected 1-{max}'  # the range named by channel count errors
+
+    if TYPE_CHECKING:
+        MAX_CHANNELS: int        # for type checkers only: set up by the format
+        _n_channels: int
+
+        def _check_rows(self, n_rows: int) -> None: ...
+
+    def _check_channel(self, channel: int) -> None:
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
+            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
+
+    def _channel_settings_lists(self) -> tuple[list[Any], ...]:
+        """The per-channel settings that move with their channel, one slot per possible channel."""
+        return ()
+
+    def _reset_channel(self, ch: int) -> None:
+        """Give a channel's settings the values of a free slot (``_CHANNEL_DEFAULTS``)."""
+        for settings, default in zip(self._channel_settings_lists(), self._CHANNEL_DEFAULTS):
+            settings[ch] = default
+
+    def _check_new_last_channel(self, channel: int) -> None:
+        """Refuse an edit that would leave ``channel`` last, if the format cannot store it there."""
+
+    def _drop_channel_settings(self, channel: int) -> None:
+        """Remove a channel's settings: later channels' move one place left, and the freed last slot is reset."""
+        lists = self._channel_settings_lists()
+        for settings in lists:
+            settings.append(settings.pop(channel))
+        if lists:
+            self._reset_channel(len(lists[0]) - 1)
+
+    def _cut_channel_settings(self, old: int, n: int) -> None:
+        """Reset the settings of the slots from ``min(old, n)`` on, after a change of channel count from ``old`` to ``n``."""
+        lists = self._channel_settings_lists()
+        for ch in range(min(old, n), len(lists[0]) if lists else 0):
+            self._reset_channel(ch)
+
+    def set_n_channels(self, n: int) -> None:
+        """Set the number of channels, adding empty channels or dropping the last ones (see ``MAX_CHANNELS``).
+
+        In-memory mutes of the dropped channels go with them.
+        """
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
+            raise ValueError(f"Invalid channel count {n!r} ({self._CHANNEL_COUNT_TEXT.format(max=self.MAX_CHANNELS)}).")
+        old = self._n_channels
+        if n < old:
+            self._check_new_last_channel(n - 1)
+        for pat in self.patterns:
+            if pat.n_channels < n:
+                pat.data.extend([self._NOTE_CLASS() for _ in range(pat.n_rows)] for _ in range(n - pat.n_channels))
+            else:
+                del pat.data[n:]
+            pat.n_channels = n
+        self._cut_channel_settings(old, n)
+        self._n_channels = n
+        if self._muted_channels:
+            self._muted_channels = frozenset(c for c in self._muted_channels if c < n)
+        self._on_mutation()
+
+    def add_channel(self, count: int = 1) -> None:
+        """Append ``count`` empty channels."""
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise TypeError(f"Invalid channel count {count!r} (expected an int).")
+        if count <= 0:
+            raise ValueError(f"Invalid channel count {count} (expected >=1).")
+        self.set_n_channels(self.n_channels + count)
+
+    def remove_channel(self, channel: int) -> None:
+        """Delete a channel from every pattern; later channels (and their settings) move one place left."""
+        self._check_channel(channel)
+        if self.n_channels <= 1:
+            raise ValueError("Cannot remove the last channel.")
+        if channel == self.n_channels - 1:
+            self._check_new_last_channel(channel - 1)
+        for pat in self.patterns:
+            pat.data.pop(channel)
+            pat.n_channels -= 1
+        self._drop_channel_settings(channel)
+        self._n_channels -= 1
+        self._channel_removed(channel)
+        self._on_mutation()
+
+    def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        for settings in self._channel_settings_lists():
+            settings[ch1], settings[ch2] = settings[ch2], settings[ch1]
+
+    def clear_pattern(self, sequence_idx: int) -> None:
+        """Clear every cell of the pattern at a sequence position."""
+        pat = self._get_sequence_pattern(sequence_idx)
+        pat.data = [[self._NOTE_CLASS() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
+        self._on_mutation()
+
+    def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
+        """Change the row count of the pattern at a sequence position; rows are cut or added at the end.
+
+        A resize to the rows the pattern has changes nothing: a loaded pattern
+        stays as stored. A placeholder resized to another row count is a pattern
+        of the song's own from then on, saved and played with its rows.
+        """
+        self._check_rows(n_rows)
+        pat = self._get_sequence_pattern(sequence_idx)
+        if n_rows == pat.n_rows:
+            return
+        for column in pat.data:
+            if n_rows < len(column):
+                del column[n_rows:]
+            else:
+                column.extend(self._NOTE_CLASS() for _ in range(n_rows - len(column)))
+        pat.n_rows = n_rows
+        own: Callable[[Pattern], None] | None = getattr(self, '_own_pattern', None)
+        if own is not None:
+            own(pat)
+        self._on_mutation()
+
+    def clear_channel(self, channel: int) -> None:
+        """Clear every cell of a channel in every pattern."""
+        self._check_channel(channel)
+        for pat in self.patterns:
+            pat.data[channel] = [self._NOTE_CLASS() for _ in range(pat.n_rows)]
+        self._on_mutation()
+
+    @staticmethod
+    def _sample_view_finetune(sample: Any) -> int:
+        """The finetune :meth:`iter_samples` reports for a sample (0 where the format stores none)."""
+        return 0
+
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
+        """Yield a snapshot of every sample, numbered across instruments (``instrument_idx`` and
+        ``instrument_sample_idx`` are the pair ``get_sample`` takes)."""
+        flat = 1
+        for inst_idx, inst in enumerate(self.instruments, start=1):
+            for local, smp in enumerate(inst.samples, start=1):
+                length = smp._frame_count()   # without decoding data still pending
+                if include_empty or length:
+                    yield SampleView(sample_idx=flat, name=smp.name, length=length,
+                                     finetune=self._sample_view_finetune(smp), volume=smp.volume,
+                                     loop_start=smp.repeat_point, loop_length=smp.repeat_len,
+                                     instrument_idx=inst_idx, instrument_sample_idx=local)
+                flat += 1
+
+    def _volume_targets(self, sample, instrument) -> set:
+        if instrument is not None:
+            inst = self.get_instrument(instrument)
+            return {(instrument, s + 1) for s in range(len(inst.samples))}
+        if not (isinstance(sample, tuple) and len(sample) == 2):
+            raise TypeError(f"{self._format_label()} samples are (instrument, sample) pairs: "
+                            "give sample=(instrument, sample).")
+        self.get_sample(*sample)  # checks the numbers
+        return {tuple(sample)}
 
     def _sample_changed(self, sample) -> None:
         if sample.loop_type == Sample.LOOP_NONE:

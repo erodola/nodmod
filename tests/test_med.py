@@ -1091,6 +1091,31 @@ def test_play_sequences_follow_the_sequences_api() -> None:
         old.to_bytes()
 
 
+def test_med_sequence_rules_go_through_the_mixin_hooks() -> None:
+    """#295 B12: MEDSong keeps the mixin's sequence methods and states its version rules in the hooks."""
+    from nodmod._sequences import _MultiSequenceMixin
+    for name in ('add_sequence', 'set_sequence_name', 'remove_sequence'):
+        assert getattr(MEDSong, name) is getattr(_MultiSequenceMixin, name)
+    old = MEDSong()                                               # MMD1
+    with pytest.raises(ValueError, match=r'^MMD1 songs have one play sequence; set version = 2 \(MMD2\) or 3 '
+                                         r'for more\.$'):
+        old.add_sequence('more', copy_of=7)                       # the version check comes first
+    with pytest.raises(ValueError, match=r'^MMD1 play sequences have no name; set version = 2 \(MMD2\) or 3 '
+                                         r'to name them\.$'):
+        old.set_sequence_name(5, 'x')                             # before the index check
+    old.set_sequence_name(0, '')
+    song = _load(_pair())
+    song.sequences[0].commands = [(0, 1, b'')]
+    copy = song.add_sequence('copy', copy_of=0)
+    song.sequences[copy].commands.append((1, 1, b''))
+    song.sequences[copy].order_list_raw.append(0)
+    assert song.sequences[0].commands == [(0, 1, b'')]          # nothing is shared with the source
+    assert song.sequences[0].order_list_raw != song.sequences[copy].order_list_raw
+    song.sections = [0, 2, 1, 2]
+    song.remove_sequence(1)
+    assert song.sections == [0, 1, 1]
+
+
 def test_unused_blocks_count_every_play_sequence() -> None:
     song = _load(_mmd23(2, [(4, 4, {}, [], None)] * 4, [(b'a', [0], []), (b'b', [2], [])], [0], [_sample(PCM)]))
     assert song.remove_unused_patterns() == {0: 0, 2: 1}
@@ -1859,7 +1884,9 @@ def test_track_settings_follow_channels_removed_and_added() -> None:
     (lambda s: setattr(s.sequences[0], 'commands', [5]), ValueError),
     (lambda s: setattr(s.sequences[0], 'pattern_seq', [False, 1]), TypeError),   # (order_list_raw: [0, 1])
     (lambda s: setattr(s.sequences[0], 'pattern_seq', [0.0, 1]), TypeError),
-    (lambda s: setattr(s.sequences[0], 'order_list_raw', ['bad']), ValueError),
+    (lambda s: setattr(s.sequences[0], 'order_list_raw', ['bad']), TypeError),        # (#321, as pattern_seq)
+    (lambda s: setattr(s.sequences[0], 'order_list_raw', [0, 1.0]), TypeError),
+    (lambda s: setattr(s.sequences[0], 'order_list_raw', [0, 0x10000]), ValueError),
     (lambda s: setattr(s, 'sections', [False, 1, 0]), ValueError),
     (lambda s: setattr(s.sequences[0], 'name', 'a\x00b'), ValueError),
     (lambda s: s._track_vols.__setitem__(0, True), ValueError),
@@ -1963,15 +1990,17 @@ def _mmdc_of_empty_blocks(n_blocks: int, tracks: int, rows: int, repeat: bool = 
     return bytes(out)
 
 
-@pytest.mark.parametrize('n_blocks, tracks, rows, repeat, loads', [
-    (140, 8, 64, False, True), (200, 64, 256, False, True), (4, 64, 256, True, False)])
-def test_mmdc_files_probe_as_they_load(n_blocks, tracks, rows, repeat, loads) -> None:
+@pytest.mark.parametrize('n_blocks, tracks, rows, repeat, refused', [
+    (140, 8, 64, False, None), (20, 64, 256, False, None), (4, 64, 256, True, 'unpack'),
+    # (#321: 200 such blocks, an 82 KB file, load into grids of 3.3 million cells, 300 MB once built)
+    (200, 64, 256, False, 'claim far more memory')])
+def test_mmdc_files_probe_as_they_load(n_blocks, tracks, rows, repeat, refused) -> None:
     data = _mmdc_of_empty_blocks(n_blocks, tracks, rows, repeat)
-    assert probe_bytes(data).supported is loads
-    if loads:
+    assert probe_bytes(data).supported is (refused is None)
+    if refused is None:
         assert len(load_song_from_bytes(data).patterns) == n_blocks
     else:
-        with pytest.raises(NotImplementedError, match='unpack'):
+        with pytest.raises(NotImplementedError, match=refused):
             _load(data)
 
 
@@ -2444,6 +2473,34 @@ def test_overlapping_instruments_count_against_the_shared_instrument_budget(ster
         _load(data)
     data = overlapping(5, 200_000)                  # (a few overlapping slots still load)
     assert probe_bytes(data).supported and len(_load(data).samples[4].waveform) > 0
+
+
+@pytest.mark.parametrize('kind', [0x20, 0x30])
+def test_overlapping_cut_short_stereo_instruments_count_the_bytes_they_keep(kind) -> None:
+    # #323: stereo slots 6 bytes apart, each one channel as long as the rest of the file (the right channel past
+    # its end): once the padding ran out, they decoded no frame and counted nothing, yet each kept the stored
+    # bytes it names (a 1 MB file took 67 MB). Each now counts those bytes, in load() and in the probe.
+    def overlapping(slots: int, payload: int) -> bytes:
+        raw = bytearray(MEDSong().to_bytes())
+        song_at = struct.unpack_from('>I', raw, 8)[0]
+        raw[song_at + 787] = slots
+        array_at = len(raw)
+        raw += bytes(4 * slots)
+        payload_at = len(raw)
+        raw += bytes(payload)
+        for k in range(slots):
+            at = payload_at + 6 * k
+            struct.pack_into('>I', raw, array_at + 4 * k, at)
+            struct.pack_into('>Ih', raw, at, len(raw) - at - 6, kind)
+        struct.pack_into('>I', raw, 24, array_at)
+        struct.pack_into('>I', raw, 4, len(raw))
+        return bytes(raw)
+    data = overlapping(63, 1_000_000)
+    assert not probe_bytes(data).supported
+    with pytest.raises(NotImplementedError, match='read the same stored data'):
+        _load(data)
+    data = overlapping(3, 1_000_000)                # (a few still load)
+    assert probe_bytes(data).supported and _load(data).samples[2].instrument_type == kind
 
 
 def _block_info(name_at: int = 0, name_len: int = 0, table: int = 0, ext: int = 0) -> bytes:

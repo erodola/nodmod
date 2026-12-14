@@ -10,7 +10,7 @@ import sys
 import warnings
 from typing import Any, Callable, Literal, TypeVar, cast
 
-from . import _module_io, _samplefile, _wav
+from . import _envelope, _module_io, _samplefile, _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
 from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
@@ -21,7 +21,8 @@ from .song import (ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cu
 from ._openmpt_ext import OpenMPTExtensions
 from ._song_util import _one_based_text
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
+from ._instrument_bank import _InstrumentListMixin
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
 from ._it_codec import (
     _WORD32 as _WORD32, _BIT_MASKS as _BIT_MASKS, _compressed_channel_end as _compressed_channel_end,
     _compressed_channel_scan as _compressed_channel_scan, _decompress_it_channel as _decompress_it_channel,
@@ -214,7 +215,7 @@ def _without_opl(smp: ITSample) -> ITSample:
 _ITSongT = TypeVar('_ITSongT', bound='ITSong')   # copy() returns the song's own class (MPTMSong)
 
 
-class ITSong(InstrumentMemoryMixin, Song):
+class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     """Impulse Tracker song.
 
     Notes reference instruments when :attr:`uses_instruments` is True
@@ -235,6 +236,8 @@ class ITSong(InstrumentMemoryMixin, Song):
     """
 
     _MAX_PATTERNS = 0xFE   # order values 254 and 255 are +++ and ---
+    _INSTRUMENT_CLASS = ITInstrument       # (_InstrumentListMixin)
+    _SAVE_MESSAGE = 'Saving'   # (Song.save)
     _MAX_SPEED = 255       # Axx
 
     # What a cell can hold (see Song._canonical_note / _canonical_effect).
@@ -940,13 +943,22 @@ class ITSong(InstrumentMemoryMixin, Song):
     def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 
-        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param source: A WAV, 8SVX or ``.its`` file (a path or a readable binary file object), or a sample
+            object of this format (e.g. from another song). An FM (OPL) instrument, from an ``.its`` file or
+            a sample object, gives its patch.
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (``c5speed``); ``False`` (default) tunes it to the
             WAV's rate, so the new audio plays at its own pitch.
         """
         target = self.get_sample(sample_idx)
+        loaded = None
+        if isinstance(source, (str, os.PathLike)) or _module_io.is_reader(source):
+            # Read once here: an .its file may hold an FM (OPL) instrument, which keeps its patch (#324).
+            scratch = ITSong()
+            loaded = scratch.get_sample(scratch.load_sample(source))
+            if _module_io.is_reader(source) or (loaded.opl_patch is not None and not len(loaded.waveform)):
+                source = loaded
         if isinstance(source, ITSample) and source.opl_patch is not None and not len(source.waveform):
             # An FM (OPL) instrument: it takes the patch instead of audio.
             if type(source) is not type(target):
@@ -970,6 +982,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             return
 
         def load(path: str) -> ITSample:
+            if loaded is not None:
+                return loaded
             scratch = ITSong()
             return scratch.get_sample(scratch.load_sample(path))
 
@@ -1105,12 +1119,6 @@ class ITSong(InstrumentMemoryMixin, Song):
             inst.keyboard = [(note, sample_idx) for note in range(120)]
         return self.add_instrument(inst)
 
-    def remove_instrument(self, instrument_idx: int) -> None:
-        """Empty an instrument slot. Indices are kept, so notes still refer to the same slots."""
-        self.get_instrument(instrument_idx)
-        self.instruments[instrument_idx - 1] = ITInstrument()
-        self._on_mutation()
-
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
 
@@ -1122,11 +1130,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         """
         if not self.uses_instruments:
             raise ValueError("This IT song is in sample mode: notes play samples, not instruments.")
-        used = self._note_numbers_used(len(self.instruments))
-        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
-        self._renumber_notes(mapping)
-        self._on_mutation()
-        return mapping
+        return super().remove_unused_instruments()
 
     def remove_unused_samples(self) -> dict[int, int]:
         """Remove the samples nothing plays and renumber the rest; return ``{old: new}``.
@@ -1179,10 +1183,15 @@ class ITSong(InstrumentMemoryMixin, Song):
         buf = bytearray(shift) + data
         first = _INSTRUMENT_SIZE if instrument else 0
         headers = [first + _SAMPLE_HEADER_SIZE * i for i in range(n_samples)]
-        for at in headers:
+        data_start = first + _SAMPLE_HEADER_SIZE * n_samples     # the sample data follows the headers
+        for number, at in enumerate(headers, start=1):
             if data[at:at + 4] != b'IMPS' or at + _SAMPLE_HEADER_SIZE > len(data):
-                raise ValueError(f"{label} is truncated or damaged: sample header {headers.index(at) + 1} is missing.")
+                raise ValueError(f"{label} is truncated or damaged: sample header {number} is missing.")
             ptr = struct.unpack_from('<I', data, at + 0x48)[0]
+            length = struct.unpack_from('<I', data, at + 0x30)[0]
+            if data[at + 0x12] & _SMP_DATA and length and ptr < data_start:
+                raise ValueError(f"{label} is damaged: sample {number}'s data offset ({ptr}) is inside the "
+                                 f"headers (its data starts at {data_start} or later).")
             struct.pack_into('<I', buf, shift + at + 0x48, min(0xFFFFFFFF, ptr + shift))
         blob = bytes(buf)
         saved = (self.__dict__.get('_blocks'), self.load_warnings, self.created_with)
@@ -1190,7 +1199,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         self.created_with = max(self.created_with, 0x214)     # (the stereo flag counts from IT 2.14)
         try:
             inst = self._load_instrument(blob, shift, False) if instrument else None
-            samples = [self._load_sample(blob, shift + at, i + 1, label) for i, at in enumerate(headers)]
+            # One padding for the file, as for a module: data offsets that repeat or overlap are charged (#323).
+            padding = _Padding(len(blob))
+            samples = [self._load_sample(blob, shift + at, i + 1, label, padding) for i, at in enumerate(headers)]
             problems = self.load_warnings
         finally:
             blocks, self.load_warnings, self.created_with = saved
@@ -1252,10 +1263,15 @@ class ITSong(InstrumentMemoryMixin, Song):
         and return its 1-based index.
 
         Its samples become new samples of the song, and its note map is changed to name them.
-        Instrument mode is turned on.
+        Instrument mode is turned on first (see :meth:`set_instrument_mode`), so a song in sample mode
+        gets one instrument per sample it had before. On an error the song is left unchanged.
 
         :param source: A path, an ``os.PathLike`` or a readable binary file object.
-        :raises ValueError: The file is not an ``.iti`` file, or is cut short.
+        :raises ValueError: The file is not an ``.iti`` file, is cut short or damaged (a sample's data
+            offset inside the headers, a truncated OPL patch), or its samples would take numbers past
+            255, which a note map cannot name.
+        :raises NotImplementedError: The samples read the same stored data again, past the budget
+            module loading allows (see :meth:`load`).
         """
         data = _module_io.read(source)
         file_name = _wav.source_name(source)
@@ -1266,9 +1282,21 @@ class ITSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"{label} is truncated: {len(data)} bytes, its header takes {_INSTRUMENT_SIZE}.")
         inst, samples = self._read_file_blocks(data, True, data[0x1E], label)
         assert inst is not None
-        new_index = {i: self.add_sample(smp) for i, smp in enumerate(samples, start=1)}
-        inst.keyboard = [(note, new_index.get(s, 0)) for note, s in inst.keyboard]
-        return self.add_instrument(inst)
+        if samples:                          # checked before the song changes
+            self._check_keyboard_sample(len(self.samples) + len(samples))
+        saved = (list(self.samples), list(self.instruments), self.flags)
+        try:
+            # Instrument mode first: a song in sample mode gets one instrument per sample it has already,
+            # none for the file's samples (#324).
+            if not self.uses_instruments:
+                self.set_instrument_mode(True)
+            new_index = {i: self.add_sample(smp) for i, smp in enumerate(samples, start=1)}
+            inst.keyboard = [(note, new_index.get(s, 0)) for note, s in inst.keyboard]
+            return self.add_instrument(inst)
+        except BaseException:                # (a limit of the format: the song is left as it was)
+            self.samples[:], self.instruments[:], self.flags = saved
+            self._on_mutation()
+            raise
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Rename an instrument (at most 25 characters)."""
@@ -1379,32 +1407,16 @@ class ITSong(InstrumentMemoryMixin, Song):
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool,
                       carry: bool, filter_mode: bool = False) -> None:
         """Validate and store one instrument envelope (see :meth:`set_volume_envelope`)."""
-        lo, hi = self._ENVELOPE_RANGES[kind]
-        nodes = [(int(tick), int(value)) for tick, value in points]
-        if not 1 <= len(nodes) <= ITEnvelope.MAX_NODES:
-            raise ValueError(f"An IT envelope needs 1-{ITEnvelope.MAX_NODES} points (got {len(nodes)}).")
-        if nodes[0][0] != 0:
-            raise ValueError(f"The first envelope point must be at tick 0 (got {nodes[0][0]}).")
-        for (prev_tick, _), (tick, _) in zip(nodes, nodes[1:]):
-            if tick <= prev_tick:
-                raise ValueError("Envelope point ticks must increase.")
-        for tick, value in nodes:
-            self._check_range("envelope tick", tick, 0, 0xFFFF)
-            self._check_range(f"{kind} envelope value", value, lo, hi)
-
-        def node_range(spec, what):
-            if spec is None:
-                return None
-            if isinstance(spec, bool):  # True would silently mean point 1
-                raise TypeError(f"{what} takes a point index or a (first, last) pair of point indices, not {spec!r}.")
-            first, last = (spec, spec) if isinstance(spec, int) else spec
-            if not 0 <= first <= last < len(nodes):
-                raise ValueError(f"Invalid {what} {spec!r} (expected point indices 0-{len(nodes) - 1}).")
-            return first, last
-
+        # Ticks and values are converted with int() before any check.
+        converted = [(int(tick), int(value)) for tick, value in points]
+        nodes = _envelope.validate_nodes(converted, fmt='IT', kind=kind, values=self._ENVELOPE_RANGES[kind],
+                                         min_points=1, max_points=ITEnvelope.MAX_NODES, first_tick=(0, 0),
+                                         max_tick=0xFFFF)
+        n = len(nodes)
         env = ITEnvelope()
         env.nodes, env.enabled, env.carry, env.filter = nodes, enabled, carry, filter_mode
-        sustain_range, loop_range = node_range(sustain, "sustain"), node_range(loop, "loop")
+        sustain_range = None if sustain is None else _envelope.point_range(sustain, n, "sustain", single=True)
+        loop_range = None if loop is None else _envelope.point_range(loop, n, "loop", single=True)
         if sustain_range:
             env.sustain_loop = True
             env.sustain_start, env.sustain_end = sustain_range
@@ -1447,17 +1459,19 @@ class ITSong(InstrumentMemoryMixin, Song):
 
     def clear_envelope(self, instrument_idx: int, kind: str) -> None:
         """Remove an instrument envelope: ``kind`` is ``'volume'``, ``'panning'`` or ``'pitch'``."""
-        if kind not in self._ENVELOPE_RANGES:
-            raise ValueError(f"Invalid envelope kind {kind!r} (expected one of {list(self._ENVELOPE_RANGES)}).")
+        _envelope.check_kind(kind, self._ENVELOPE_RANGES)
         setattr(self.get_instrument(instrument_idx), f"{kind}_envelope", ITEnvelope())
         self._on_mutation()
 
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: FileTarget, verbose: bool = False, *,
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False,
              compress_samples: bool | Literal['it214', 'it215', 'preserve'] = False) -> None:
         """Save the song as an IT file.
+
+        ``validate_samples=True`` refuses (ValueError) a sample whose loop or sustain loop is on and does
+        not fit inside it, before anything is written (see :meth:`validate_samples`).
 
         ``compress_samples`` chooses how sample data is stored:
 
@@ -1483,11 +1497,67 @@ class ITSong(InstrumentMemoryMixin, Song):
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
         compress = _compress_mode(compress_samples)
-        if verbose:
-            print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
-        self._write_module(fname, self._build_file(compress))
-        if verbose:
-            print('done.')
+        self._save(fname, verbose, validate_samples, compress=compress)
+
+    def validate_samples(self) -> None:
+        """Raise ValueError naming the first sample whose loop or sustain loop is on and empty, or does not
+        fit inside the sample (OPL instruments have no loops to check)."""
+        for idx, smp in enumerate(self.samples, start=1):
+            if self._stored_opl_patch(smp) is not None:
+                continue
+            frames = smp._frame_count()          # (data not decoded yet stays so)
+            for what, kind, start, length in (('Loop', smp.loop_type, smp.repeat_point, smp.repeat_len),
+                                              ('Sustain loop', smp.sustain_loop_type, smp.sustain_loop_start,
+                                               smp.sustain_loop_len)):
+                if kind == Sample.LOOP_NONE:
+                    continue
+                if length <= 0:
+                    raise ValueError(f"Sample {idx}: {what} length must be >0 when the loop is on.")
+                if start < 0 or start + length > frames:
+                    raise ValueError(f"Sample {idx}: {what} {start}+{length} does not fit the sample "
+                                     f"({frames} frames).")
+
+    _LOOP_FIELDS = (('repeat_point', 'repeat_len', 'loop_type'),
+                    ('sustain_loop_start', 'sustain_loop_len', 'sustain_loop_type'))
+
+    def sanitize_samples(self, *, mode: str = "coerce") -> None:
+        """Make every sample's loop and sustain loop ones :meth:`validate_samples` accepts, keeping how they
+        play.
+
+        Negative values become 0 and a loop running past the end is shortened to
+        end there; an empty loop, or one starting past the end, is turned off
+        (it would not play). Loops already off, and OPL instruments, are left as they are.
+        """
+        if mode != "coerce":
+            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
+        changed = False
+        for smp in self.samples:
+            if self._stored_opl_patch(smp) is not None:
+                continue
+            frames = smp._frame_count()          # (data not decoded yet stays so)
+            for start_field, len_field, type_field in self._LOOP_FIELDS:
+                kind = getattr(smp, type_field)
+                if kind == Sample.LOOP_NONE:
+                    continue
+                old = (getattr(smp, start_field), getattr(smp, len_field), kind)
+                start, length = max(0, old[0]), max(0, old[1])
+                length = min(length, frames - start) if start < frames else 0
+                if length <= 0:
+                    start, length, kind = 0, 0, Sample.LOOP_NONE
+                if (start, length, kind) != old:
+                    setattr(smp, start_field, start)
+                    setattr(smp, len_field, length)
+                    setattr(smp, type_field, kind)
+                    changed = True
+        if changed:
+            self._on_mutation()
+
+    def get_sample_loop_type(self, sample_idx: int) -> str:
+        """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays (its sustain loop aside)."""
+        smp = self.get_sample(sample_idx)
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+            return 'none'
+        return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
 
     def _build_order_list_for_save(self) -> list[int]:
         """Return the raw order list to write, ending with the 0xFF terminator."""
@@ -1877,6 +1947,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
         return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
 
+    _TIMING_RULES = RULES['it']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (Impulse Tracker rules).
 
@@ -1936,13 +2008,12 @@ class ITSong(InstrumentMemoryMixin, Song):
             return out
 
         return TimingSetup(
-            family='it',
+            rules=self._timing_rules(),
             orders=[{0xFE: ORDER_SKIP, 0xFF: ORDER_END}.get(order, order) for order in orders],
             patterns=self.patterns,
             commands=commands, tick_duration=self.get_tick_duration,
             speed=self.initial_speed,
             tempo=self.initial_tempo,
-            tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
         )
 
     def _cell_is_ignored(self, cell: ITNote, channel: int, last_note: list[int | None]) -> bool:
@@ -2265,7 +2336,11 @@ class ITSong(InstrumentMemoryMixin, Song):
             return smp
         if cvt == _CVT_OPL:
             # An OPL (FM synth) instrument, an OpenMPT extension: kept as stored, it has no PCM.
-            smp.opl_patch = bytes(data[data_ptr:data_ptr + _OPL_PATCH_SIZE]).ljust(_OPL_PATCH_SIZE, b'\x00')
+            patch = bytes(data[data_ptr:data_ptr + _OPL_PATCH_SIZE])
+            if len(patch) < _OPL_PATCH_SIZE:
+                self.load_warnings.append(f"Sample {sample_idx}'s OPL patch is truncated ({len(patch)} of "
+                                          f"{_OPL_PATCH_SIZE} bytes); the missing part is zeros.")
+            smp.opl_patch = patch.ljust(_OPL_PATCH_SIZE, b'\x00')
             self._blocks.append((data_ptr, min(len(data), data_ptr + _OPL_PATCH_SIZE)))
             return smp
 

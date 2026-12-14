@@ -51,17 +51,18 @@ Each format's details (limits, effects, timing rules, what is kept as stored) ar
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, and XM, IT, MPTM, IMF, DBM, MDL and AMS instruments and their envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
-- Import and export WAV samples at their original pitch (every format; IT and S3M keep stereo both ways, MED on export), and replace a sample's audio in place (`replace_sample`)
+- Import and export WAV and Amiga 8SVX samples at their original pitch (every format; IT and S3M keep stereo both ways, MED on export), Impulse Tracker `.its` samples, and instruments with their samples as FastTracker II `.xi` (XM) and Impulse Tracker `.iti` files (IT, MPTM); replace a sample's audio in place (`replace_sample`)
 - Read and write sample data as integers or normalized floats, the same way in every format, with NumPy arrays or without NumPy (`get_sample_pcm`, `set_sample_pcm`, `sample.to_numpy()`)
 - Remove unused patterns, instruments and samples, renumbering everything that refers to them
 - Compare two songs field by field and cell by cell (`diff`)
 - Make a sample, instrument or channel louder or quieter, or the whole song faster or slower (`scale_volume`, `scale_tempo`)
 - Mute a channel without deleting its notes, in every format (`set_channel_enabled`)
 - Load, probe and save modules in memory: from and to binary file objects (`io.BytesIO`, ZIP members, HTTP bodies) or bytes (`load_song_from_bytes`, `probe_bytes`, `song.to_bytes()`)
+- Load and probe compressed modules as they are: gzip (`.gz`, `.mdz`, `.xmz`, `.s3z`, `.itz`), bzip2, xz and single-module zip files, with a size limit against decompression bombs
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations, following each tracker's rules
 - Render modules to WAV through external tools when available
-- Validate/sanitize sample-loop metadata before strict saves (`validate_samples`, `sanitize_samples`, `save(..., validate_samples=True)`), in every format but XM, IT and MPTM (`Sample.validate_loop` / `sanitize_loop` work everywhere)
+- Validate/sanitize sample-loop metadata before strict saves (`validate_samples`, `sanitize_samples`, `save(..., validate_samples=True)`), in every format (`Sample.validate_loop` / `sanitize_loop` work everywhere)
 
 ## Installation
 
@@ -173,6 +174,15 @@ print(probe_bytes(data).detected_format)  # 'xm'
 
 A file object is read from its current position (`probe_file` and `detect_format` put a seekable one back), and `save()` writes at its current position and leaves it open. A `filename=` keyword names a file object or bytes when only the name tells the format (untagged 15-sample Soundtracker MODs) and for `metadata_from_filename`; by default a file object's `name` is used. A `bytes` argument to `load_song` or `probe_file` is still a path.
 
+## Compressed modules
+
+`load_song`, `load_song_from_bytes`, `probe_file`, `probe_bytes`, `detect_format` and `detect_format_from_bytes` unwrap a module stored in a gzip (`.gz`, and `.mdz`, `.xmz`, `.s3z`, `.itz`), bzip2 (`.bz2`), xz (`.xz`) or single-module zip container, told by its first bytes, so bytes and file objects work too. `ProbeResult.container` names the container. Decompression stops past `max_uncompressed_size` bytes (default 64 MiB) with `ValueError`; `decompress=False` reads the bytes as they are. See the [usage guide](docs/usage.md#compressed-modules) for the details.
+
+```python
+song = load_song("songs/tune.mdz")                       # a gzip-compressed .mod
+print(probe_file("songs/pack.zip").container)            # 'zip'
+```
+
 ## Indices and coordinates
 
 - **Sequence position vs pattern.** `song.pattern_seq` is the order list: position `i` plays stored pattern `pattern_seq[i]`. Cell functions (`set_note`, `set_effect`, `get_note`, the effect helpers) take a *sequence position* and edit the stored pattern behind it, so every position that plays the same pattern changes too. `add_pattern()` appends a new pattern *and* a new sequence position and returns the pattern's index in `song.patterns`; `insert_pattern()` and `duplicate_pattern()` copy an existing pattern.
@@ -257,7 +267,17 @@ song.set_sample_pcm(1, audio * fade)             # quantized back to the sample'
 raw = song.get_sample(1).to_numpy(normalized=False)   # int8
 ```
 
-WAV files load and save in every format (`load_sample`, `save_sample`, `replace_sample`; see the usage guide for each format's arguments). MOD also has raw signed 8-bit helpers:
+WAV and 8SVX files load and save in every format (`load_sample`, `save_sample`, `replace_sample`; see the usage guide for each format's arguments). `load_sample` tells them apart by their header bytes; `save_sample` picks the type from the keyword `file_format` (`'wav'`, `'8svx'`, `'its'` in IT and MPTM) or, with `file_format=None`, from the target's extension (WAV for any other). Instruments, with their samples, save and load as `.xi` files in XM and `.iti` files in IT and MPTM:
+
+```python
+song.save_sample(1, "kick.8svx")                      # 8SVX, from the extension (8-bit mono samples)
+song.save_sample(1, buffer, file_format="wav")        # a file object: the type is named
+idx = it_song.load_sample("snare.its")                # an Impulse Tracker sample, with its loops and vibrato
+it_song.save_instrument(1, "lead.iti")                # the instrument and the samples its note map names
+new = xm_song.load_instrument("pad.xi")               # a new instrument with its samples; returns its index
+```
+
+MOD also has raw signed 8-bit helpers:
 
 ```python
 pcm = song.get_sample_pcm_i8(1)
@@ -413,7 +433,7 @@ python3 benchmarks/micro.py --profile fx.s3m.iter_effects            # cProfile 
 
 ## Requirements
 
-- Python 3.10 or later (tested on 3.10 to 3.14); no other packages (WAV samples are read and written with the standard library)
+- Python 3.10 or later (tested on 3.10 to 3.14); no other packages (WAV, 8SVX and instrument files are read and written with the standard library)
 - Optional: NumPy, to pass sample data as NumPy arrays
 - Optional: `openmpt123` or `ffmpeg` for WAV rendering
 

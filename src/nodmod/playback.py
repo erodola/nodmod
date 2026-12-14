@@ -43,16 +43,96 @@ ORDER_END = -2
 _TICK_SECONDS_AT_TEMPO_1 = 2.5
 
 
-@dataclass
+@dataclass(frozen=True)
+class TimingRules:
+    """A tracker's playback rules, as :func:`simulate` reads them.
+
+    :data:`RULES` holds the presets (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'``
+    and ``'mtm'``); each format states its own as a ``_TIMING_RULES`` class attribute,
+    a preset or a ``dataclasses.replace`` of one.
+
+    :param e_commands: The ProTracker letters: ``Fxx`` speed (below 0x20) or tempo, ``Dxx``
+        break, ``E6x`` loop and ``EEx`` row delay (the rightmost wins); an ``S6x`` adds ``x`` ticks
+        to the row (STP's fractional speeds). False: ``Axx`` speed, ``Txx`` tempo, ``Cxx`` break,
+        ``SBx`` loop, ``S6x`` fine row delay and ``SEx`` row delay (the leftmost wins), ``S00``
+        repeating the channel's last ``Sxx``.
+    :param st2_speed: ``Axy`` sets the speed to ``x`` and the tempo from the whole byte
+        (Scream Tracker 2, see :func:`st2_tempo`).
+    :param decimal_break: A break's parameter is two decimal digits; False: the row itself.
+    :param break_limit_64: A break to row 64 or past it is ignored.
+    :param ignore_se0: ``SE0`` is not a row delay.
+    :param bxx_after_dxx_row0: A ``Bxx`` to the right of a break goes to row 0.
+    :param xm_pattern_start_row: The next pattern starts at the row of the last ``E6x``
+        loop target, unless a break or jump follows; an ``E6x`` loop jumping back replaces a
+        break to its left, and a break or jump is taken on a row whose loop jumps back.
+    :param mod_delayed_break: A break on a row with a row delay skips the row it breaks to.
+    :param shared_loop: One pattern loop for all channels; its start goes back to row 0 at
+        every pattern change.
+    :param min_tempo: The lowest tempo a ``Txx`` sets; lower parameters slide.
+    :param max_tempo: The highest tempo a ``Txx`` sets or slides to.
+    :param loop_target_reset: A finished pattern loop moves its start to the next row.
+    :param exclusive_loops: A pattern loop does not start while another channel's loop runs.
+    :param jump_during_loop: A ``Bxx`` jump is taken on a row whose loop jumps back.
+    :param loop_cancels_jump: A loop command cancels a ``Bxx`` to its left.
+    :param reset_loops_on_jump: A break or jump to another order ends every running pattern loop.
+    :param loop_skips_delayed_row: A pattern loop jumping back from a row with a row delay
+        continues one row after the loop start.
+    :param vblank: Every ``Fxx`` sets the speed (old Amiga timing).
+    :param tempo_slide_per_tick: ``T0x``/``T1x`` change the tempo tick by tick, as in
+        playback (True), or the whole row is timed at the tempo reached at its end, a length
+        estimate (False; see ``Song._SLIDE_TEMPO_PER_TICK``).
+    """
+
+    e_commands: bool = False
+    st2_speed: bool = False
+    decimal_break: bool = True
+    break_limit_64: bool = False
+    ignore_se0: bool = False
+    bxx_after_dxx_row0: bool = False
+    xm_pattern_start_row: bool = False
+    mod_delayed_break: bool = False
+    shared_loop: bool = False
+    min_tempo: float = 32
+    max_tempo: float = 255
+    loop_target_reset: bool = False
+    exclusive_loops: bool = False
+    jump_during_loop: bool = False
+    loop_cancels_jump: bool = False
+    reset_loops_on_jump: bool = False
+    loop_skips_delayed_row: bool = False
+    vblank: bool = False
+    tempo_slide_per_tick: bool = True
+
+
+RULES: dict[str, TimingRules] = {
+    # ProTracker
+    'mod': TimingRules(e_commands=True, min_tempo=1, bxx_after_dxx_row0=True, mod_delayed_break=True,
+                       loop_skips_delayed_row=True),
+    # FastTracker 2
+    'xm': TimingRules(e_commands=True, min_tempo=1, bxx_after_dxx_row0=True, xm_pattern_start_row=True,
+                      loop_skips_delayed_row=True),
+    # ProTracker's commands without its break-on-delayed-row and Bxx-after-Dxx rules
+    # (MTM, DigiBooster, OKT, SoundFX, PTM and STP)
+    'mtm': TimingRules(e_commands=True, min_tempo=1, exclusive_loops=True, loop_skips_delayed_row=True),
+    # Scream Tracker 3
+    's3m': TimingRules(break_limit_64=True, ignore_se0=True, shared_loop=True, loop_target_reset=True,
+                       reset_loops_on_jump=True),
+    # Impulse Tracker
+    'it': TimingRules(decimal_break=False, loop_target_reset=True, jump_during_loop=True, loop_cancels_jump=True),
+    # Scream Tracker 2: the commands are the file's, converted to how they play (see
+    # ``STMSong._timing_setup``): ``A`` (speed in the high nibble, tick length from the whole
+    # byte), ``B`` (position jump) and ``C`` (break, row in hex). Its tempos are not limited.
+    'stm': TimingRules(st2_speed=True, decimal_break=False, min_tempo=0, max_tempo=1 << 30),
+}
+
+
+@dataclass(kw_only=True)
 class TimingSetup:
     """What :func:`simulate` needs to know about a song.
 
-    :param family: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'`` or ``'mtm'``: whose rules apply
-        (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks, for MTM, DigiBooster, OKT, SoundFX, PTM and STP).
-        For ``'stm'`` the commands are the file's, converted to how they play
-        (see ``STMSong._timing_setup``): ``A`` (speed in the high nibble, tick
-        length from the whole byte), ``B`` (position jump) and ``C`` (break,
-        row in hex).
+    :param rules: The :class:`TimingRules` that apply.
+    :param family: A :data:`RULES` preset name, a shortcut for ``rules=RULES[family]`` when
+        ``rules`` is not given.
     :param orders: The order list. Entries are pattern indices,
         :data:`ORDER_SKIP` or :data:`ORDER_END`; an index without a stored
         pattern is skipped too. Playback reaching an :data:`ORDER_END` entry or
@@ -65,68 +145,45 @@ class TimingSetup:
     :param commands: ``commands(pattern, row)`` returns the row's effects as
         ``(channel, letter, param)`` in channel order, without the cells the
         tracker ignores. ``letter`` is the effect letter (uppercase) and
-        ``param`` its two hex digits as an int. MOD/XM row-delay and loop
-        effects are written ``'E'`` with the full ``Exy`` parameter, S3M/IT
-        ones ``'S'`` with ``xy``.
+        ``param`` its two hex digits as an int. With ``rules.e_commands`` the row-delay
+        and loop effects are written ``'E'`` with the full ``Exy`` parameter, else
+        ``'S'`` with ``xy``.
     :param speed: Ticks per row at the start of the song.
     :param tempo: Tempo (BPM) at the start of the song.
     :param restart: Order-list position playback continues at after the last order.
-    :param vblank: MOD only: every ``Fxx`` sets the speed (old Amiga timing).
     :param tick_duration: Seconds per tick at a given tempo (the song's ``get_tick_duration``).
-    :param tempo_slide_per_tick: S3M/IT ``T0x``/``T1x``: change the tempo tick by
-        tick, as in playback (True), or time the whole row at the tempo reached at
-        its end, a length estimate (False; see ``Song._SLIDE_TEMPO_PER_TICK``).
-    :param hex_break: ``'mod'``/``'xm'``/``'mtm'``: a ``D`` break's parameter is the
-        row itself, not two decimal digits (Soundtracker Pro II). In these families
-        an ``S6x`` adds ``x`` ticks to the row (STP's timing commands use it for its
-        fractional speeds).
-    :param reset_loops_on_jump: A break or jump to another order ends every running
-        pattern loop (always in ``'s3m'``). MTM, DIGI, STP and MED do this, and MPTM files
-        choose it; the other formats (OKT, SFX and PTM among the ``'mtm'`` ones) do not.
-    :param loop_skips_delayed_row: A pattern loop jumping back from a row with a row delay
-        continues one row after the loop start, as in FastTracker 2 and ProTracker (always
-        in ``'mod'``, ``'xm'`` and ``'mtm'``). IMF, DBM, MDL, AMS, MED and MPTM do this too;
-        IT, ULT, ``'s3m'`` and ``'stm'`` do not.
-    :param max_tempo: The highest tempo a ``T`` command sets or slides to (default 255;
-        MPTM's ``#`` parameter extension reaches 1000). The tempo can also be fractional.
-    :param loop_rules: Pattern-loop rules, for formats whose files choose them
-        (MPTM): ``(loop_target_reset, exclusive_loops, jump_during_loop, loop_cancels_jump)``.
-        ``loop_target_reset``: a finished loop moves its start to the next row;
-        ``exclusive_loops``: a loop does not start while another channel's loop runs;
-        ``jump_during_loop``: a ``Bxx`` jump is taken on a row whose loop jumps back;
-        ``loop_cancels_jump``: a loop command cancels a ``Bxx`` to its left. None: the family's rules.
     :param row_seconds: When given, ``row_seconds(pattern, row, speed, tick_tempos)``
         returns how long a played row lasts (``tick_tempos`` holds the tempo of each of its
         ticks), replacing ``tick_duration`` (MPTM's alternative and modern tempo modes).
         It is called once per played row, in playback order.
     :param tempo_command: When given, ``tempo_command(param)`` says how a ``T`` command plays:
         ``('set', bpm)``, or ``('slide', param)`` (``0x``/``1x``: down / up by ``x`` on every tick
-        but the first, keeping the tempo within the family's limits). It replaces the family's
-        rules (a parameter of 0 repeating the channel's last one; lower ones than the family's
-        lowest tempo sliding). Digitrakker's tempo command sets any tempo from 1, and has no memory.
+        but the first, keeping the tempo within the rules' limits). It replaces the rules'
+        (a parameter of 0 repeating the channel's last one; ones lower than ``min_tempo``
+        sliding). Digitrakker's tempo command sets any tempo from 1, and has no memory.
     :param sequence_positions: When given, the ``PlayedRow.sequence_idx`` of each entry of ``orders``
         (None: an entry of no position in the song's ``pattern_seq``). OctaMED plays several order
         lists in turn (sections of play sequences); its ``pattern_seq`` is one of them.
     """
 
-    family: str
     orders: Sequence[int]
     patterns: Sequence[Pattern | None]
     commands: Callable[[Pattern, int], list[tuple[int, str, int]]]
     speed: int
     tempo: float
+    rules: TimingRules = None  # type: ignore[assignment]   # set from ``family`` when not given
+    family: str | None = None
     restart: int = 0
-    vblank: bool = False
     tick_duration: Callable[[float], float] | None = None
-    tempo_slide_per_tick: bool = True
-    hex_break: bool = False
-    reset_loops_on_jump: bool = False
-    loop_skips_delayed_row: bool = False
-    max_tempo: int | None = None
-    loop_rules: tuple[bool, bool, bool, bool] | None = None
     row_seconds: Callable[[Pattern, int, int, list], float] | None = None
     tempo_command: Callable[[int], tuple[str, int]] | None = None
     sequence_positions: Sequence[int | None] | None = None
+
+    def __post_init__(self) -> None:
+        if self.rules is None:
+            if self.family is None:
+                raise TypeError("TimingSetup needs rules or family.")
+            self.rules = RULES[self.family]
 
 
 class PlayedRow(NamedTuple):
@@ -235,23 +292,27 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
     """
     if max_steps <= 0:
         raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
-    family = setup.family
-    mod_like = family in ('mod', 'xm', 'mtm')  # ProTracker-style E-commands
+    rules = setup.rules
+    mod_like = rules.e_commands            # ProTracker-style E-commands
+    st2_speed = rules.st2_speed
+    decimal_break = rules.decimal_break
+    break_limit_64 = rules.break_limit_64
+    ignore_se0 = rules.ignore_se0
+    bxx_after_dxx_row0 = rules.bxx_after_dxx_row0
+    xm_rules = rules.xm_pattern_start_row
+    mod_delayed_break = rules.mod_delayed_break
+    shared_loop = rules.shared_loop
+    vblank = rules.vblank
+    reset_loops_on_jump = rules.reset_loops_on_jump
+    loop_skips_delayed_row = rules.loop_skips_delayed_row
+    tempo_slide_per_tick = rules.tempo_slide_per_tick
+    loop_target_reset, exclusive_loops = rules.loop_target_reset, rules.exclusive_loops
+    jump_during_loop, loop_cancels_jump = rules.jump_during_loop, rules.loop_cancels_jump
+    min_tempo, max_tempo = rules.min_tempo, rules.max_tempo
     orders = list(setup.orders)
     while orders and orders[-1] == ORDER_END:
         orders.pop()                       # trailing end markers are dropped: the list ends there anyway
     patterns = setup.patterns
-    min_tempo, max_tempo = (1, 255) if mod_like else (32, 255)
-    if setup.max_tempo is not None:
-        max_tempo = setup.max_tempo
-    if setup.loop_rules is None:
-        loop_target_reset = family in ('it', 's3m')
-        exclusive_loops = family == 'mtm'
-        jump_during_loop = loop_cancels_jump = family == 'it'
-    else:
-        loop_target_reset, exclusive_loops, jump_during_loop, loop_cancels_jump = setup.loop_rules
-    if family == 'stm':
-        min_tempo, max_tempo = 0, 1 << 30   # Scream Tracker 2 tempos are not limited
 
     # The pattern count: placeholders past the last stored pattern (``None`` at the end) are past it,
     # like indices past the list; a ``None`` before a stored pattern is a pattern that failed to load.
@@ -339,7 +400,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         next_order, next_row = order_idx, row + 1
         if next_row >= n_rows:
             next_order, next_row = order_idx + 1, 0
-            if family == 'xm':
+            if xm_rules:
                 next_row, next_pattern_start_row = next_pattern_start_row, 0
 
         if ignore_row:
@@ -356,7 +417,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         for channel, letter, param in commands:
             if mod_like:
                 if letter == 'F':
-                    if param < 0x20 or setup.vblank:
+                    if param < 0x20 or vblank:
                         if param:
                             speed = param
                         continue
@@ -366,7 +427,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                     fine_delay += param & 0x0F        # STP fractional speed (written by STP's timing commands)
                     continue
             elif letter == 'A':
-                if family == 'stm':
+                if st2_speed:
                     if param:
                         speed = max(param >> 4, 1)
                         resolved.append((channel, 'T', st2_tempo(param)))
@@ -378,7 +439,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                 sub, x = param >> 4, param & 0x0F   # delays use the written value...
                 if sub == 0x6:
                     fine_delay += x
-                elif sub == 0xE and row_delay is None and (family != 's3m' or x):
+                elif sub == 0xE and row_delay is None and (not ignore_se0 or x):
                     row_delay = x                    # ...the leftmost SEx wins (ST3 ignores SE0)
                 if param:                            # ...other S commands recall S00
                     cmd_ex_memory[channel] = param
@@ -394,12 +455,12 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         for channel, letter, param in resolved:
             if letter == 'B':
                 next_pattern_start_row = 0
-                if family in ('mod', 'xm') and break_row is not None:
+                if bxx_after_dxx_row0 and break_row is not None:
                     break_row = 0                    # Bxx after Dxx: FT2/ProTracker go to row 0
                 jump_order = param
             elif letter == ('D' if mod_like else 'C'):
-                row_target = param if family in ('it', 'stm') or setup.hex_break else _decimal_row(param)
-                if family == 's3m' and row_target >= 64:
+                row_target = _decimal_row(param) if decimal_break else param
+                if break_limit_64 and row_target >= 64:
                     continue                         # ST3 ignores invalid breaks
                 next_pattern_start_row = 0
                 break_row = row_target
@@ -417,13 +478,13 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                     param = tempo_memory[channel]
                 tempo_cmds.append(('set', param) if param >= min_tempo else ('slide', param))
             elif (mod_like and letter == 'E' and param >> 4 == 0x6) or (not mod_like and letter == 'S' and param >> 4 == 0xB):
-                target = _pattern_loop(family, channel, row, param & 0x0F, loop_start, loop_count,
+                target = _pattern_loop(0 if shared_loop else channel, row, param & 0x0F, loop_start, loop_count,
                                        loop_target_reset, exclusive_loops)
                 loops_key = tuple(loop_count) if any(loop_count) else ()
                 if target is None:
                     continue
                 next_pattern_start_row = target      # FT2 E60 quirk
-                if family == 'xm' and break_row is not None:
+                if xm_rules and break_row is not None:
                     break_row = target               # FT2: E6x overrides a Dxx to its left
                 loop_target = target
                 if loop_cancels_jump:
@@ -434,7 +495,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         start = elapsed
         if setup.row_seconds is not None:
             tick_tempos = (_row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds, min_tempo, max_tempo,
-                                       setup.tempo_slide_per_tick) if tempo_cmds else [tempo] * n_ticks)
+                                       tempo_slide_per_tick) if tempo_cmds else [tempo] * n_ticks)
             row_tempo = tick_tempos[0] if tick_tempos else tempo
             if tick_tempos:
                 tempo = tick_tempos[-1]
@@ -449,7 +510,7 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                 elapsed += seconds
         else:
             tick_tempos = _row_tempos(tempo, n_ticks, ticks_per_repeat, tempo_cmds, min_tempo, max_tempo,
-                                      setup.tempo_slide_per_tick)
+                                      tempo_slide_per_tick)
             row_tempo = tick_tempos[0] if tick_tempos else tempo
             if tick_tempos:
                 tempo = tick_tempos[-1]
@@ -468,21 +529,21 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         # Decide where to go next: a jump, break or pattern loop target, or the next row.
         do_jump, do_break, do_loop = jump_order is not None, break_row is not None, loop_target is not None
         break_to_row = False
-        if (do_jump or do_break) and (not do_loop or family == 'xm' or (jump_during_loop and do_jump)):
+        if (do_jump or do_break) and (not do_loop or xm_rules or (jump_during_loop and do_jump)):
             if jump_order is None:               # not do_jump
                 jump_order = order_idx + 1
             if break_row is None:                # not do_break
                 break_row = 0
             if jump_order >= len(orders):
                 jump_order = restart
-            if (family == 's3m' or setup.reset_loops_on_jump) and jump_order != order_idx:
+            if reset_loops_on_jump and jump_order != order_idx:
                 loop_count[:] = [0] * n_ch       # leaving the pattern ends running loops
                 loops_key = ()
             next_order, next_row = jump_order, break_row
             break_to_row = True
         elif loop_target is not None:            # do_loop
             next_order, next_row = order_idx, loop_target
-            if row_delay is not None and (mod_like or setup.loop_skips_delayed_row):
+            if row_delay is not None and loop_skips_delayed_row:
                 next_row += 1                    # FT2/ProTracker skip the loop's first row after a row delay
             if loop_target >= n_rows:
                 next_order, next_row = order_idx + 1, 0
@@ -490,25 +551,23 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         if one_pattern and (break_to_row or next_order != order_idx):
             return
         # A MOD break on a row with EEx (x >= 1) skips the row it breaks to.
-        ignore_row = family == 'mod' and break_to_row and (row_delay or 0) >= 1
-        if family == 's3m' and (next_row == 0 or break_to_row):
+        ignore_row = mod_delayed_break and break_to_row and (row_delay or 0) >= 1
+        if shared_loop and (next_row == 0 or break_to_row):
             loop_start[:] = [0] * n_ch           # ST3 resets loop starts at every pattern change
         jumped = break_to_row or do_loop
         order_idx, row = next_order, next_row
 
 
-def _pattern_loop(family: str, channel: int, row: int, x: int,
+def _pattern_loop(slot: int, row: int, x: int,
                   loop_start: list[int], loop_count: list[int],
                   target_reset: bool, exclusive: bool) -> int | None:
     """Apply a pattern-loop command; return the row to loop back to, or None.
 
-    ST3 keeps one loop for all channels; the other trackers keep one per
-    channel. When a loop finishes, IT and ST3 start the next loop on the row
-    after it (unless a new loop start is set). In the ``'mtm'`` family (the rule of
-    formats other than MOD, S3M, XM and IT), a loop does not start while
-    another channel's loop is running.
+    ``slot`` is the loop's: the channel's, or 0 for all channels (``TimingRules.shared_loop``).
+    With ``target_reset`` a finished loop starts the next loop on the row after it (unless a
+    new loop start is set); with ``exclusive`` a loop does not start while another channel's
+    loop is running.
     """
-    slot = 0 if family == 's3m' else channel
     if x == 0:
         loop_start[slot] = row
         return None

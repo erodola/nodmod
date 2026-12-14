@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import array
 import copy
+import dataclasses
 import math
 import struct
 from typing import Callable, Iterable, TypeVar, cast
@@ -41,7 +42,7 @@ from typing import Callable, Iterable, TypeVar, cast
 from .modsong import _ProTrackerSong, _INV_PERIOD_TABLE, _PAL_CLOCK
 from ._effect_helpers import _effect_helper
 from .effects import decode_effect
-from .playback import TimingSetup, cell_columns, row_cells
+from .playback import RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from .song import Song, _InvalidNote, _PlaceholderPatterns, _cut_sample_text, _encode_latin1
 from .types import FileSource, FileTarget, Note, Pattern, Sample
@@ -124,7 +125,7 @@ def _command_plays(command: int, param: int) -> bool:
 
 
 def _timing_command(command: int, param: int) -> tuple[str, int] | None:
-    """The played command that matters for timing, as the 'mtm' family reads it, or None."""
+    """The played command that matters for timing, in the ProTracker letters the playback rules read, or None."""
     if command & 0xF0 == 0xF0:
         timer = (command & 0x0F) << 8 | param
         return ('F', min(255, math.floor(cia_tempo(timer) + 0.5))) if timer else None
@@ -692,6 +693,8 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
                 out[id(pat)] = rows
         return out
 
+    _TIMING_RULES = dataclasses.replace(RULES['mtm'], decimal_break=False, reset_loops_on_jump=True)
+
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -720,9 +723,9 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
             return out
 
         patterns = [pat if self._pattern_is_stored(pat) else None for pat in self.patterns]
-        return TimingSetup(family='mtm', orders=list(self.pattern_seq), patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=list(self.pattern_seq), patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.default_speed, tempo=self.default_tempo,
-                           restart=0, hex_break=True, reset_loops_on_jump=True)
+                           restart=0)
 
     # Loading -------------------------------------------------------------------------
 
@@ -1097,10 +1100,10 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         seq = list(self.pattern_seq)
         if len(seq) > 128:
             raise ValueError(f"Soundtracker Pro II order lists hold at most 128 orders ({len(seq)} given).")
@@ -1168,9 +1171,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         if self.version > 0:
             out += self._scripts_raw
         out += data + self._tail
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out
 
     def _is_last_data(self, idx: int) -> bool:
         """Whether no sample after ``idx`` stores data (the file's data are in sample order)."""

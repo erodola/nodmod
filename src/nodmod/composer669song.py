@@ -33,7 +33,7 @@ from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
-from .playback import ORDER_SKIP, TimingSetup, cell_columns, row_cells
+from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -488,7 +488,8 @@ class Composer669Song(_ScreamTrackerSong):
         return idx
 
     def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot, resampled to 8363 Hz and reduced to 8 bits."""
+        """Load a WAV or 8SVX file (told apart by their header bytes) into a sample slot, resampled to
+        8363 Hz and reduced to 8 bits. An 8SVX file's name and loop are kept (669 samples have no volume)."""
         idx = super().load_sample(fname, sample_idx, name)
         self._fix_sample(self.get_sample(idx))
         return idx
@@ -595,6 +596,8 @@ class Composer669Song(_ScreamTrackerSong):
         write(0, 'A', getattr(pat, '_c669_speed', _DEFAULT_SPEED))
         return rows
 
+    _TIMING_RULES = RULES['s3m']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -617,7 +620,7 @@ class Composer669Song(_ScreamTrackerSong):
                 break
             orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
         return TimingSetup(
-            family='s3m',
+            rules=self._timing_rules(),
             orders=orders,
             patterns=patterns,
             commands=commands,
@@ -811,10 +814,10 @@ class Composer669Song(_ScreamTrackerSong):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         self._refuse_stereo_samples()   # (#304)
         orders = self._orders_for_save()
         n_patterns = self._stored_pattern_count()
@@ -858,7 +861,4 @@ class Composer669Song(_ScreamTrackerSong):
             out += self._encode_pattern(self.patterns[p_idx], p_idx)
         for smp in self.samples[:n_samples]:
             out += bytes(b ^ 0x80 for b in bytes(array.array('b', smp.waveform)))
-
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out

@@ -29,7 +29,7 @@ from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from ._effect_helpers import _effect_helper
-from .playback import TimingSetup, cell_columns, pattern_notes, row_cells
+from .playback import RULES, TimingSetup, cell_columns, pattern_notes, row_cells
 from . import scaling as _scaling
 from .song import _Padding, _cut_sample_text, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
@@ -425,6 +425,8 @@ class SFXSong(_ProTrackerSong):
 
     # Timing --------------------------------------------------------------------------
 
+    _TIMING_RULES = RULES['mtm']
+
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -436,7 +438,7 @@ class SFXSong(_ProTrackerSong):
 
         n_stored = len(self._stored_patterns())
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
-        return TimingSetup(family='mtm', orders=list(self.pattern_seq), patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=list(self.pattern_seq), patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=_SPEED, tempo=self.default_tempo,
                            restart=self._played_restart())
 
@@ -658,10 +660,10 @@ class SFXSong(_ProTrackerSong):
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         seq = list(self.pattern_seq)
         if len(seq) > 128:
             raise ValueError(f"SoundFX order lists hold at most 128 entries ({len(seq)} given).")
@@ -699,6 +701,4 @@ class SFXSong(_ProTrackerSong):
         for field in fields:
             out += field[2]
         out += self._tail
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out

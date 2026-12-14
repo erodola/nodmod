@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import importlib
 import os
 import struct
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, cast
+from typing import TYPE_CHECKING, Callable
 
-from . import _module_io
+from . import _containers, _formats, _module_io
 from .types import FileSource
 from . import _ssb
 from . import soundtracker as _stk
@@ -49,6 +50,8 @@ class ProbeResult:
 
     ``path`` is the probed path, or for a file object or bytes the file name
     they go by (the ``filename`` hint, else a file object's ``name``; '' if none).
+    ``container`` is the compressed container the module was found in
+    (``'gzip'``, ``'bzip2'``, ``'xz'`` or ``'zip'``), or None.
     """
 
     path: str
@@ -58,6 +61,7 @@ class ProbeResult:
     warnings: tuple[str, ...]
     errors: tuple[str, ...]
     metadata: dict[str, object]
+    container: str | None = None
 
 
 def _looks_like_mod_tag(tag: bytes) -> bool:
@@ -97,6 +101,10 @@ _HEADER_CHECKS = {
     'dbm': ('dbmsong', 'dbm_header_problem'),
     'mdl': ('mdlsong', 'mdl_header_problem'),
     'ams': ('amssong', 'ams_header_problem'),
+    'digi': ('digisong', 'digi_header_problem'),
+    'okt': ('oktsong', 'okt_header_problem'),
+    'stp': ('stpsong', 'stp_header_problem'),
+    'ult': ('ultsong', 'ult_header_problem'),
 }
 
 
@@ -140,6 +148,28 @@ def _start_header_passes(name: str, src: _module_io.Peek) -> bool:
     return _passes(problem, src)
 
 
+def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
+    """Whether the header check of format ``name`` passes, for detection: run on the module's head only.
+
+    DigiBooster 1.x, Soundtracker Pro II and UltraTracker headers lie in the head (at most 610, 204 and
+    25,297 bytes long). The OctaMED check reads the first 52 bytes, and checks the pointers there against
+    the file's size. A FAR header runs to at most 66,404 bytes: in the head of a longer file, its order
+    list is not looked for past the head. An Oktalyzer module's channel setup (its ``CMOD`` chunk, the
+    first chunk in files Oktalyzer writes) is not looked for past the head either: such a file is taken
+    for Oktalyzer, and probe_file and load check the rest.
+    """
+    data = src.head
+    if name == 'med':
+        return _med_header_problem(data, src.size) is None
+    if name == 'far':
+        from .farsong import far_header_problem
+        return far_header_problem(data, partial=not src.complete) is None
+    problem = _header_problem(name, data)
+    if problem is not None and name == 'okt' and not src.complete:
+        return True                     # (the chunk walk left the head: what the rest holds is not read)
+    return problem is None
+
+
 def _dbm_info_in(data: bytes) -> bool:
     """Whether the counts ``dbm_header_problem`` checks are in ``data``, the head of a DigiBooster Pro
     module: the rest of the module does not change what it finds there (#254)."""
@@ -162,120 +192,170 @@ def _detect(path: str, src: _module_io.Peek) -> str | None:
         return _detect_from(path, src)
 
 
-# The extension fallback of detection, in the order it is tried (``str.endswith``: a bare ``.mod`` name
-# matches too).
-_EXTENSION_FORMATS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (('.mod',), 'mod'),
-    (('.xm',), 'xm'),
-    (('.s3m',), 's3m'),
-    (('.it',), 'it'),
-    (('.mptm',), 'mptm'),
-    (('.stm',), 'stm'),
-    (('.stx',), 'stx'),
-    (('.mtm',), 'mtm'),
-    (('.669',), '669'),
-    (('.digi',), 'digi'),
-    (('.okt', '.okta'), 'okt'),
-    (('.sfx', '.sfx2', '.mms'), 'sfx'),
-    (('.ptm',), 'ptm'),
-    (('.far',), 'far'),
-    (('.stp',), 'stp'),
-    (('.ult',), 'ult'),
-    (('.imf',), 'imf'),
-    (('.dbm',), 'dbm'),
-    (('.mdl',), 'mdl'),
-    (('.ams',), 'ams'),
-    (('.med', '.mmd0', '.mmd1', '.mmd2', '.mmd3', '.mmdc'), 'med'),
-)
+class _Clues:
+    """What detection reads of a module: its head (or all of it, ``data``) and the signatures found there,
+    each computed when a rule first asks for it."""
+
+    def __init__(self, path: str, src: _module_io.Peek) -> None:
+        self.path, self.src, self.data = path, src, src.head
+
+    @functools.cached_property
+    def s3m_signature(self) -> bool:
+        return len(self.data) >= 48 and self.data[44:48] == b'SCRM'
+
+    @functools.cached_property
+    def dbm_signature(self) -> bool:
+        return self.data[:4] == b'DBM0'
+
+    @functools.cached_property
+    def mdl_signature(self) -> bool:
+        return self.data[:4] == b'DMDL'
+
+    @functools.cached_property
+    def ams_signature(self) -> bool:
+        return self.data[:7] in (b'Extreme', b'AMShdr\x1a')
+
+    @functools.cached_property
+    def mtm_signature(self) -> bool:
+        return self.data[:3] == b'MTM' and len(self.data) >= 66
+
+    @functools.cached_property
+    def digi_signature(self) -> bool:
+        return self.data[:20] == b'DIGI Booster module\x00'
+
+    @functools.cached_property
+    def okt_signature(self) -> bool:
+        return self.data[:8] == b'OKTASONG'
+
+    @functools.cached_property
+    def far_signature(self) -> bool:
+        return self.data[:4] == b'FAR\xfe'
+
+    @functools.cached_property
+    def stp_signature(self) -> bool:
+        return self.data[:4] == b'STP3'
+
+    @functools.cached_property
+    def ult_signature(self) -> bool:
+        return self.data[:14] == b'MAS_UTrack_V00'
+
+    @functools.cached_property
+    def imf_signature(self) -> bool:
+        return len(self.data) >= 64 and self.data[60:64] == b'IM10'
+
+    @functools.cached_property
+    def med_signature(self) -> bool:
+        return self.data[:3] == b'MMD' and self.data[3:4] in (b'0', b'1', b'2', b'3', b'C')
+
+    @functools.cached_property
+    def ptm_signature(self) -> bool:
+        return len(self.data) >= 48 and self.data[44:48] == b'PTMF'
+
+    @functools.cached_property
+    def stx_signature(self) -> bool:
+        return len(self.data) >= 64 and self.data[60:64] == b'SCRM'
+
+    @functools.cached_property
+    def c669(self) -> bool:
+        """A Composer 669 signature (weak) with a whole header."""
+        return self.data[:2] in (b'if', b'JN') and _passes(_header_problem('669', self.data), self.src)
+
+    def signature_passes(self, name: str) -> bool:
+        """Whether the signature of start-header format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there
+        with a whole header."""
+        return bool(getattr(self, f'{name}_signature')) and _start_header_passes(name, self.src)
 
 
-def _detect_from(path: str, src: _module_io.Peek) -> str | None:
-    # The checks below read ``data``: the head of the module, or all of it. Checks that can look past
-    # the head go through _passes (most of them only for a file with their signature); the others
-    # read at most its first 22 KB (a PTM header and sample headers).
-    data = src.head
-    if data.startswith(b'Extended Module: '):
-        return 'xm'
-    if data.startswith(b'IMPM'):
-        return 'mptm' if _is_mptm(src) else 'it'
+def _s3m_rule(c: _Clues) -> bool:
     # SCRM at byte 44 with the S3M type byte (0x10) at 29, unless a whole DigiBooster Pro, Digitrakker or
     # AMS header claims the file: bytes 29 and 44 lie in their header fields (an AMS title is 0-30
     # characters long, so its speed or a count can land on byte 29), and an S3M whose title starts with
     # their signature fails their header checks. Without the type byte the file is still taken for a
     # damaged S3M, but only after the signatures at the start of the file.
-    s3m_signature = len(data) >= 48 and data[44:48] == b'SCRM'
-    dbm_signature = data[:4] == b'DBM0'
-    mdl_signature = data[:4] == b'DMDL'
-    ams_signature = data[:7] in (b'Extreme', b'AMShdr\x1a')
-    if s3m_signature and data[29] == 0x10 and not _start_header_claims(src, dbm_signature, mdl_signature,
-                                                                        ams_signature):
-        return 's3m'
-    # Signatures at the start of the file come before the MOD tag at byte 1080, which
-    # these formats can hold by chance (in a sample name, say).
-    mtm_signature = data[:3] == b'MTM' and len(data) >= 66
-    if mtm_signature and _passes(_header_problem('mtm', data), src):
-        return 'mtm'
-    if data[:20] == b'DIGI Booster module\x00':
-        return 'digi'
-    if data[:8] == b'OKTASONG':
-        return 'okt'
-    if data[:4] == b'FAR\xfe':
-        return 'far'
-    if data[:4] == b'STP3':
-        return 'stp'
-    if data[:14] == b'MAS_UTrack_V00':
-        return 'ult'
-    imf_signature = len(data) >= 64 and data[60:64] == b'IM10'
-    if imf_signature and _passes(_header_problem('imf', data), src):
-        return 'imf'
-    med_signature = data[:3] == b'MMD' and data[3:4] in (b'0', b'1', b'2', b'3', b'C')
-    if med_signature and _med_header_problem(data, src.size) is None:
-        return 'med'
-    for name, signature in (('dbm', dbm_signature), ('mdl', mdl_signature), ('ams', ams_signature)):
-        if signature and _start_header_passes(name, src):
+    return c.s3m_signature and c.data[29] == 0x10 and not _start_header_claims(
+        c.src, c.dbm_signature, c.mdl_signature, c.ams_signature)
+
+
+def _mod_tag_rule(c: _Clues) -> bool:
+    c669 = c.c669                       # (checked first: its header check may ask for the whole file)
+    data = c.data
+    return len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]) and not (c669 and _mod_probe_refuses(data))
+
+
+def _soundtracker_rule(c: _Clues) -> bool:
+    # An untagged 15-sample module named as one ("title", Amiga-style "mod.title", .mod, .stk, .m15).
+    name = os.path.basename(c.path.lower())
+    return (not os.path.splitext(name)[1] or name.startswith('mod.') or name.endswith(('.mod', '.stk', '.m15'))) \
+        and _stk.looks_like_soundtracker(c.data)
+
+
+# Detection: the first rule whose test passes names the format; failing them all, the extension fallback
+# (``_EXTENSION_FORMATS``). The checks read ``data``: the head of the module, or all of it. Checks that can
+# look past the head go through _passes (most of them only for a file with their signature); the others
+# read at most its first 22 KB (a PTM header and sample headers).
+#
+# 'signature': strong signatures, most with a whole header. Signatures at the start of the file come
+# before the MOD tag at byte 1080, which these formats can hold by chance (in a sample name, say).
+# 'weak': weak signatures (a damaged S3M once the start-of-file signatures are ruled out, PTM, SoundFX,
+# STX, Scream Tracker 2's header values, the MOD tag, Composer 669), each with its whole header first.
+# 'damaged': a signature whose header check failed, once no other format claims the file (probe_file
+# and load say what is wrong); an untagged Soundtracker module named as one comes first, as its title
+# can start with one of these signatures.
+_DETECTION_RULES: tuple[tuple[str, str, Callable[[_Clues], bool]], ...] = (
+    ('signature', 'xm', lambda c: c.data.startswith(b'Extended Module: ')),
+    ('signature', 'mptm', lambda c: c.data.startswith(b'IMPM') and _is_mptm(c.src)),
+    ('signature', 'it', lambda c: c.data.startswith(b'IMPM')),
+    ('signature', 's3m', _s3m_rule),
+    ('signature', 'mtm', lambda c: c.mtm_signature and _passes(_header_problem('mtm', c.data), c.src)),
+    ('signature', 'digi', lambda c: c.digi_signature and _head_header_passes('digi', c.src)),
+    ('signature', 'okt', lambda c: c.okt_signature and _head_header_passes('okt', c.src)),
+    ('signature', 'far', lambda c: c.far_signature and _head_header_passes('far', c.src)),
+    ('signature', 'stp', lambda c: c.stp_signature and _head_header_passes('stp', c.src)),
+    ('signature', 'ult', lambda c: c.ult_signature and _head_header_passes('ult', c.src)),
+    ('signature', 'imf', lambda c: c.imf_signature and _passes(_header_problem('imf', c.data), c.src)),
+    ('signature', 'med', lambda c: c.med_signature and _head_header_passes('med', c.src)),
+    ('signature', 'dbm', lambda c: c.signature_passes('dbm')),
+    ('signature', 'mdl', lambda c: c.signature_passes('mdl')),
+    ('signature', 'ams', lambda c: c.signature_passes('ams')),
+    ('weak', 's3m', lambda c: c.s3m_signature),          # a damaged one
+    # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it).
+    ('weak', 'ptm', lambda c: c.ptm_signature and _header_problem('ptm', c.data) is None),
+    # SoundFX: a signature at byte 60 or 124 (a valid Scream Tracker 2 header wins).
+    ('weak', 'sfx', lambda c: _sfx_signature(c.data) and _header_problem('stm', c.data) is not None),
+    # Scream Tracker Music Interface Kit (often named .stm).
+    ('weak', 'stx', lambda c: c.stx_signature and _passes(_header_problem('stx', c.data), c.src)),
+    # Scream Tracker 2: no magic, but a header with several fixed values (checked before the MOD tag).
+    ('weak', 'stm', lambda c: _header_problem('stm', c.data) is None),
+    ('weak', 'mod', _mod_tag_rule),
+    ('weak', 'stx', lambda c: c.stx_signature),          # a damaged one
+    ('weak', '669', lambda c: c.c669),                   # Composer 669: a weak signature, so a whole header
+    ('weak', 'ptm', lambda c: c.ptm_signature),          # a damaged one
+    ('damaged', 'mod', _soundtracker_rule),
+    ('damaged', 'mtm', lambda c: c.mtm_signature),
+    ('damaged', 'digi', lambda c: c.digi_signature),
+    ('damaged', 'okt', lambda c: c.okt_signature),
+    ('damaged', 'far', lambda c: c.far_signature),
+    ('damaged', 'stp', lambda c: c.stp_signature),
+    ('damaged', 'ult', lambda c: c.ult_signature),
+    ('damaged', 'imf', lambda c: c.imf_signature),
+    ('damaged', 'dbm', lambda c: c.dbm_signature),
+    ('damaged', 'mdl', lambda c: c.mdl_signature),
+    ('damaged', 'ams', lambda c: c.ams_signature),
+    ('damaged', 'med', lambda c: c.med_signature),
+)
+
+# The extension fallback of detection, in the order it is tried (``str.endswith``: a bare ``.mod`` name
+# matches too).
+_EXTENSION_FORMATS: tuple[tuple[tuple[str, ...], str], ...] = tuple(
+    (spec.extensions, spec.name) for spec in _formats.FORMATS)
+
+
+def _detect_from(path: str, src: _module_io.Peek) -> str | None:
+    clues = _Clues(path, src)
+    for _, name, test in _DETECTION_RULES:
+        if test(clues):
             return name
-    if s3m_signature:
-        return 's3m'  # a damaged one: probe_file and load say why
-    # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it):
-    # a whole header first; a damaged one only if no other format claims the file.
-    ptm_signature = len(data) >= 48 and data[44:48] == b'PTMF'
-    if ptm_signature and _header_problem('ptm', data) is None:
-        return 'ptm'
-    if _sfx_signature(data) and _header_problem('stm', data) is not None:
-        return 'sfx'  # SoundFX: a signature at byte 60 or 124 (a valid Scream Tracker 2 header wins)
-    stx_signature = len(data) >= 64 and data[60:64] == b'SCRM'
-    if stx_signature and _passes(_header_problem('stx', data), src):
-        return 'stx'  # Scream Tracker Music Interface Kit (often named .stm)
-    if _header_problem('stm', data) is None:
-        return 'stm'  # Scream Tracker 2: no magic, but a header with several fixed values (checked before the MOD tag)
-    c669 = data[:2] in (b'if', b'JN') and _passes(_header_problem('669', data), src)
-    if len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]) and not (c669 and _mod_probe_refuses(data)):
-        return 'mod'
-    if stx_signature:
-        return 'stx'  # a damaged one: probe_file and load say why
-    if c669:
-        return '669'  # Composer 669: a weak signature, so the whole header is checked
-    if ptm_signature:
-        return 'ptm'  # a damaged one: probe_file and load say why
-    # An untagged 15-sample module named as one ("title", Amiga-style "mod.title", .mod, .stk, .m15)
-    # comes before the damaged signatures below: its title can start with one.
     lower = path.lower()
-    name = os.path.basename(lower)
-    if (not os.path.splitext(name)[1] or name.startswith('mod.') or name.endswith(('.mod', '.stk', '.m15'))) \
-            and _stk.looks_like_soundtracker(data):
-        return 'mod'
-    if mtm_signature:
-        return 'mtm'  # a damaged one
-    if imf_signature:
-        return 'imf'  # a damaged one
-    if dbm_signature:
-        return 'dbm'  # a damaged one
-    if mdl_signature:
-        return 'mdl'  # a damaged one
-    if ams_signature:
-        return 'ams'  # a damaged one
-    if med_signature:
-        return 'med'  # a damaged one
     for suffixes, fmt in _EXTENSION_FORMATS:
         if lower.endswith(suffixes):
             return fmt
@@ -296,7 +376,8 @@ def _sfx_signature(data: bytes) -> bool:
     return (data[60:64] == b'SONG' or data[124:128] == b'SO31') and sfx_header_problem(data) is None
 
 
-def detect_format(path: FileSource, *, filename: str | None = "") -> str | None:
+def detect_format(path: FileSource, *, filename: str | None = "", decompress: bool = True,
+                  max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
     """Detect likely tracker format from lightweight file signatures.
 
     :param path: A path, or a readable binary file object (read from its current
@@ -304,15 +385,38 @@ def detect_format(path: FileSource, *, filename: str | None = "") -> str | None:
     :param filename: For a file object, the file name to go by (default: the
         object's ``name``, if it has one), for modules recognized by their
         extension only. Ignored for paths.
-    :return: The format's name (``'mod'``, ``'xm'``...), or None.
+    :param decompress: True (the default) to look inside a gzip, bzip2, xz or
+        single-module zip container, told by its first bytes (see
+        :func:`~nodmod.load_song`); False to detect the bytes as they are.
+    :param max_uncompressed_size: The most bytes a container may decompress to
+        (default 64 MiB); past it, ``ValueError``. Detection decompresses only
+        the module's first 64 KiB, unless a header check needs more.
+    :return: The format's name (``'mod'``, ``'xm'``...), or None. None too for
+        a container that cannot be read (damaged, or cut short where detection
+        reads) and for a zip archive that does not hold one module (a ``.docx``,
+        a ``.jar``...).
     """
-    with _module_io.Peek(path, _HEAD_SIZE) as src:
-        return _detect(_detection_name(path, filename), src)
+    limit = _containers.check_limit(max_uncompressed_size)
+    try:
+        with _module_io.Peek(path, _HEAD_SIZE) as src, \
+                _containers.unwrap(src, _detection_name(path, filename), limit, decompress) as inner:
+            return _detect(inner.name, inner.src)
+    except _containers.ContainerError:
+        return None
 
 
-def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> str | None:
-    """:func:`detect_format` for a module held in memory (``filename``: optional, as there)."""
-    return _detect_format_from_data(_module_io.name_hint(filename), _module_io.as_payload(data))
+def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "",
+                             decompress: bool = True,
+                             max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
+    """:func:`detect_format` for a module held in memory (``filename``, ``decompress`` and
+    ``max_uncompressed_size``: as there)."""
+    limit = _containers.check_limit(max_uncompressed_size)
+    src = _module_io.Peek.of(_module_io.as_payload(data))
+    try:
+        with _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress) as inner:
+            return _detect(inner.name, inner.src)
+    except _containers.ContainerError:
+        return None
 
 
 def _detection_name(source, filename: str | None) -> str:
@@ -1076,7 +1180,8 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
     from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CELL, _LOAD_CUT_ENTRIES, _LOAD_FACTOR, _LOAD_OBJECT,
                           _LOAD_STORED_SLACK, _PSEQ_HEAD, _entries_empty, _entries_held, _load_too_large,
-                          _instruments_problem)
+                          _instruments_problem, _grids_claim, _grids_too_large, _grids_too_large_text,
+                          _patterns_loaded)
     from . import _mmdc
     from ._song_util import _Padding
     head = src.head
@@ -1090,6 +1195,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     n_blocks, n_orders = struct.unpack_from('>HH', song, 504)
     n_slots = song[787]
     n_sections = n_orders
+    orders = list(song[508:508 + n_orders])     # MMD0/MMD1 (MMD2/MMD3: the play sequences', below)
     modern = variant in ('MMD2', 'MMD3')
     if n_slots > 63 or n_blocks > 0x7FFF or (not modern and n_orders > 256):
         return ProbeResult(path, 'med', False, None, (), (
@@ -1108,6 +1214,8 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                 n_orders = sum(1 for (order,) in struct.iter_unpack('>H', entries[:len(entries) // 2 * 2])
                                if order < max(n_blocks, 256))
         metadata['n_subsongs'] = max(1, n_seqs)
+    if modern and not (table and n_seqs):
+        orders = []
     ptrs = src.at(blocks_at, 4 * n_blocks) if blocks_at and n_blocks else b''
     old_style = variant in ('MMD0', 'MMDC')      # MMDC: an MMD0 module with packed blocks (headers as stored)
     head_size = 2 if old_style else 8
@@ -1134,7 +1242,8 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     if modern and table and n_seqs:
         held = max(0, min(4 * n_seqs, src.size - table))
         stored, cut = stored + held, cut + 4 * n_seqs - held
-        stored += _med_sequence_claims(src, seq_ptrs, _LOAD_FACTOR * src.size + _LOAD_STORED_SLACK - stored)
+        claimed, orders = _med_sequence_claims(src, seq_ptrs, _LOAD_FACTOR * src.size + _LOAD_STORED_SLACK - stored)
+        stored += claimed
         if _med_past_budget(stored, cut, src.size):
             return too_large
     if modern:
@@ -1147,6 +1256,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     unpacked = 0                           # MMDC: what the blocks unpack to (see _mmdc.check_size)
     packed: dict[int, int | None] = {}     # MMDC: the bytes each block takes, packed (by offset)
     repeats = _Padding(src.size)           # the stored bytes the blocks read (see MEDSong._claim_repeat)
+    blocks: list[tuple[int, int]] = []     # each block's tracks and rows (see MEDSong._claim_grids)
     for idx, at in enumerate(block_ptrs):    # (as MEDSong._load_blocks loads them)
         if variant == 'MMDC' and at:
             sizes = src.at(at, 2)
@@ -1161,6 +1271,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                 return too_large
             continue
         tracks.append(n)
+        blocks.append((n, lines + 1))
         memory = _LOAD_OBJECT + _LOAD_CELL * n * (lines + 1)    # (a block read again: see MEDSong._claim_repeat)
         if variant == 'MMDC':
             # Packed: what the block's packed bytes take (see MEDSong._unpack_block).
@@ -1188,6 +1299,8 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             stored, cut = stored + infos[key][0], cut + infos[key][1]
         if _med_past_budget(stored, cut, src.size):
             return too_large
+    if _grids_too_large(src.size, _grids_claim(blocks, _patterns_loaded(n_blocks, orders))):
+        return ProbeResult(path, 'med', False, None, (), (_grids_too_large_text(src.size),), metadata)
     if exp_at:
         # The MMDInfo chain (see MEDSong._load_exp): each entry's 12-byte header and data, cut at the end of
         # the file.
@@ -1296,15 +1409,17 @@ class _BlockReader:
         return joined[offset - first * self._BLOCK:end - first * self._BLOCK]
 
 
-def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit: int) -> int:
+def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit: int) -> tuple[int, list[int]]:
     """The bytes loading MMD2/MMD3 play sequences claims: each one's head and orders, and its command table,
     and the memory of those whose bytes overlap another's (see ``MEDSong._load_play_sequences`` and
-    ``medsong._LOAD_OBJECT``); counted until past ``limit``."""
-    from .medsong import _LOAD_COMMAND, _LOAD_OBJECT, _PSEQ_HEAD
+    ``medsong._LOAD_OBJECT``); counted until past ``limit``. And the highest block the sequences counted name
+    (entries from 0x8000 left out), as a list (empty if none)."""
+    from .medsong import _LOAD_COMMAND, _LOAD_OBJECT, _PSEQ_HEAD, _SEQ_SKIP
     from ._song_util import _Padding
     size = src.size
     reader = _BlockReader(src)
     heads: dict[int, tuple[int, int]] = {}            # (by offset: each one's bytes, and its command table's offset)
+    top: list[int] = []
     spans: dict[int, tuple[int, int]] = {}            # the command tables' bytes and commands (by offset)
     seqs, tables = _Padding(size), _Padding(size)     # the stored bytes read so far (see MEDSong._claim_repeat)
     total = 0
@@ -1315,6 +1430,9 @@ def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit:
             head = reader.at(at, _PSEQ_HEAD)
             commands_at, length = struct.unpack_from('>I', head, 32)[0], struct.unpack_from('>H', head, 40)[0]
             heads[at] = min(_PSEQ_HEAD + 2 * length, size - at), commands_at
+            entries = reader.at(at + _PSEQ_HEAD, (heads[at][0] - _PSEQ_HEAD) // 2 * 2)
+            named = [order for (order,) in struct.iter_unpack('>H', entries) if order < _SEQ_SKIP]
+            top = [max(top + named)] if top or named else top
         held, commands_at = heads[at]
         total += held
         total += _LOAD_OBJECT if seqs.claim(at, at + held, 0) else 0
@@ -1325,7 +1443,7 @@ def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit:
             total += span + (_LOAD_COMMAND * count if tables.claim(commands_at, commands_at + span, 0) else 0)
         if total > limit:
             break
-    return total
+    return total, top
 
 
 def _med_command_span(reader: _BlockReader, at: int) -> tuple[int, int]:
@@ -1357,7 +1475,8 @@ def _probe_mtm(path: str, data: bytes) -> ProbeResult:
     return ProbeResult(path, 'mtm', True, 'MTMSong', (), (), metadata)
 
 
-def probe_file(path: FileSource, *, filename: str | None = "") -> ProbeResult:
+def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool = True,
+               max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> ProbeResult:
     """Probe module format, support, and lightweight metadata without full song loading.
 
     Only headers are read: the start of the file and, for some formats, the headers it points
@@ -1369,22 +1488,53 @@ def probe_file(path: FileSource, *, filename: str | None = "") -> ProbeResult:
     :param filename: For a file object, the file name to go by (default: the
         object's ``name``, if it has one), for modules recognized by their
         extension only; it is also the result's ``path``. Ignored for paths.
+    :param decompress: True (the default) to probe the module inside a gzip,
+        bzip2, xz or single-module zip container (see :func:`~nodmod.load_song`);
+        the result's ``container`` names it. False to probe the bytes as they are.
+        A container that cannot be read (damaged, or cut short where the probe
+        reads), or a zip archive that does not hold one module (a ``.docx``, a
+        ``.jar``...), gives an unsupported result: its ``errors`` say why, and
+        its ``container`` names the container.
+    :param max_uncompressed_size: The most bytes a container may decompress to
+        (default 64 MiB); past it, ``ValueError``. Only as much is decompressed as
+        the probe reads, so a container whose module is larger than this, or
+        whose checksum is wrong past what the probe reads, can probe as
+        supported and still fail to load.
     :return: A :class:`ProbeResult`. Its ``path`` is the path as given
         (``os.fspath``), or for a file object the name above ('' if none).
     """
+    limit = _containers.check_limit(max_uncompressed_size)
+    source: FileSource
+    resolved: str | bytes
     if _module_io.is_reader(path):
-        with _module_io.Peek(path, _HEAD_SIZE) as src:
-            name = _module_io.stream_name(path, filename)
-            return _probe(name, src, name)
-    resolved = os.fspath(path)
-    with _module_io.Peek(resolved, _HEAD_SIZE) as src:
-        return _probe(resolved, src, os.fsdecode(resolved))
+        source, resolved = path, _module_io.stream_name(path, filename)
+    else:
+        source = resolved = os.fspath(path)
+    try:
+        with _module_io.Peek(source, _HEAD_SIZE) as src, \
+                _containers.unwrap(src, os.fsdecode(resolved), limit, decompress) as inner:
+            return inner.tag(_probe(resolved, inner.src, inner.name))
+    except _containers.ContainerError as exc:
+        return _container_problem(resolved, exc)
 
 
-def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "") -> ProbeResult:
-    """:func:`probe_file` for a module held in memory (``filename``: optional, as there; ``path`` is it, or '')."""
+def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", decompress: bool = True,
+                max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> ProbeResult:
+    """:func:`probe_file` for a module held in memory (``filename``, ``decompress`` and
+    ``max_uncompressed_size``: as there; ``path`` is ``filename``, or '')."""
+    limit = _containers.check_limit(max_uncompressed_size)
     name = _module_io.name_hint(filename)
-    return _probe_data(name, _module_io.as_payload(data), name)
+    src = _module_io.Peek.of(_module_io.as_payload(data))
+    try:
+        with _containers.unwrap(src, name, limit, decompress) as inner:
+            return inner.tag(_probe(name, inner.src, inner.name))
+    except _containers.ContainerError as exc:
+        return _container_problem(name, exc)
+
+
+def _container_problem(resolved, exc: _containers.ContainerError) -> ProbeResult:
+    """The result of probing a container that cannot be read, or a zip archive not holding one module."""
+    return ProbeResult(resolved, None, False, None, (), (str(exc),), {}, container=exc.container)
 
 
 def _probe_data(resolved, data: bytes, name: str | None = None, *, song: Song | None = None) -> ProbeResult:
@@ -1411,10 +1561,8 @@ def _probe(resolved, src: _module_io.Peek, name: str | None = None, song: Song |
         return result
     if detected in _SEEKING_PROBES:
         return _SEEKING_PROBES[detected](resolved, src)
-    if detected == 'mdl':
-        return _probe_mdl(resolved, src.whole(), cast('MDLSong | None', song))
-    if detected == 'ams':
-        return _probe_ams(resolved, src.whole(), cast('AMSSong | None', song))
+    if detected in _WHOLE_PROBES:
+        return _WHOLE_PROBES[detected](resolved, src.whole(), song)
     return ProbeResult(
         path=resolved,
         detected_format=None,
@@ -1429,14 +1577,13 @@ def _probe(resolved, src: _module_io.Peek, name: str | None = None, song: Song |
 # Probes given the head of the module (``data``): what they read lies in the header their format's
 # header check reads, which fails on the head when it runs past it (they then get the whole file).
 _HEAD_PROBES: dict[str | None, Callable[[str, bytes], ProbeResult]] = {
-    'mod': _probe_mod, 'xm': _probe_xm, 'stm': _probe_stm, 'stx': _probe_stx, 'mtm': _probe_mtm,
-    '669': _probe_669, 'digi': _probe_digi, 'okt': _probe_okt, 'sfx': _probe_sfx, 'ptm': _probe_ptm,
-    'far': _probe_far, 'stp': _probe_stp, 'ult': _probe_ult, 'imf': _probe_imf,
-}
+    spec.name: globals()[spec.probe] for spec in _formats.FORMATS if spec.probe_kind == 'head'}
 # Probes that read the headers they need where the module's tables point.
 _SEEKING_PROBES: dict[str | None, Callable[[str, _module_io.Peek], ProbeResult]] = {
-    's3m': _probe_s3m, 'it': _probe_it, 'mptm': _probe_mptm, 'dbm': _probe_dbm, 'med': _probe_med,
-}
+    spec.name: globals()[spec.probe] for spec in _formats.FORMATS if spec.probe_kind == 'seeking'}
+# Probes given the whole module, which they load (into ``song`` when one is given).
+_WHOLE_PROBES: dict[str | None, Callable[[str, bytes, Song | None], ProbeResult]] = {
+    spec.name: globals()[spec.probe] for spec in _formats.FORMATS if spec.probe_kind == 'whole'}
 # Head probes of formats whose sample headers point at their data: a load refuses samples reading the same
 # data again past its budget (see song._Padding), checked here once the header is.
 _SAMPLE_REPEATS: dict[str | None, Callable[[_module_io.Peek], str | None]] = {

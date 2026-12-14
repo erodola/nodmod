@@ -42,7 +42,7 @@ from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong, _first_played_pattern
-from .playback import ORDER_SKIP, TimingSetup, cell_columns
+from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns
 from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -386,33 +386,6 @@ class _ULTVolumes(_scaling._Volumes):
 
     MAX = 255
     DEFAULT_MAX = 255
-
-    def explicit(self, note):
-        out = []
-        for where in ('effect', 'effect2'):
-            info = _scaling._decode(getattr(note, where), self.fmt) if getattr(note, where) else None
-            if info is not None and info.name == 'volume':
-                out.append((where, info.value))
-        return out
-
-    def write(self, note, where, value):
-        setattr(note, where, f"C{value:02X}")
-
-    def slides(self, note, factor):
-        out = []
-        for where in ('effect', 'effect2'):
-            text = getattr(note, where)
-            info = _scaling._decode(text, self.fmt) if text else None
-            if info is None or info.name not in _scaling._VOLUME_SLIDES:
-                continue
-            arg = _scaling.scale_slide_arg(info.arg, factor, False, info.is_extended)
-            new = f"{info.raw[0]}{arg:02X}"
-            out.append((lambda note=note, where=where, new=new: setattr(note, where, new))
-                       if new != info.raw else (lambda: None))
-        return out
-
-    def free_place(self, note):
-        return 'effect' if not note.effect else 'effect2' if not note.effect2 else None
 
 
 _ULTSongT = TypeVar('_ULTSongT', bound='ULTSong')   # copy() returns the song's own class
@@ -831,7 +804,8 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     @_samplefile.loads_sample_files(lambda result, args: (result,))
     def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot (see :meth:`S3MSong.load_sample`); it plays at full volume (255).
+        """Load a WAV or 8SVX file into a sample slot (see :meth:`S3MSong.load_sample`); it plays at full
+        volume (255), or an 8SVX file's volume.
 
         In version 1-3 files, which play every sample at 8363 Hz, the audio is resampled to 8363 Hz.
         """
@@ -919,6 +893,8 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     # Timing --------------------------------------------------------------------------
 
+    _TIMING_RULES = RULES['it']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -950,7 +926,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
             if order == _ORDER_END:
                 break
             orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
-        return TimingSetup(family='it', orders=orders, patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 
     def _track_layout(self, pat: Pattern) -> tuple[list[list[tuple[str, str]]], list[frozenset[int]]]:
@@ -1226,10 +1202,10 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
             metadata is out of bounds (see :meth:`validate_samples`).
         :return: None.
         """
-        if verbose:
-            print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
-        if validate_samples:
-            self.validate_samples()
+        super().save(fname, verbose, validate_samples=validate_samples)
+
+    def _build_file(self) -> bytes | bytearray:
+        """The bytes :meth:`save` writes."""
         self._refuse_stereo_samples()   # (#304)
         if isinstance(self.version, bool) or not isinstance(self.version, int):
             raise TypeError(f"Invalid ULT version {self.version!r} (expected an int, 1-4).")
@@ -1292,6 +1268,4 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
                 out += self._encode_track(self.patterns[p_idx], p_idx, ch)
         out += b''.join(bodies)
         out += self._trailer
-        self._write_module(fname, out)
-        if verbose:
-            print('done.')
+        return out
