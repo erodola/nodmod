@@ -600,10 +600,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         Raw sample values are the exact cell number (ProTracker stores `00..31`).
         Use this accessor when byte-level fidelity is required.
         """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        pat = self.patterns[self.pattern_seq[sequence_idx]]
+        pat = self._get_sequence_pattern(sequence_idx)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
 

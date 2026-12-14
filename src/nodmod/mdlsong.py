@@ -1185,6 +1185,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """Change the row count (1-256) of the pattern at a sequence position; rows are cut or added at the end."""
         self._check_rows(n_rows)
         pat = self._get_sequence_pattern(sequence_idx)
+        if n_rows == pat.n_rows:
+            return                      # the rows it has: nothing changes, and a loaded pattern stays as stored
         for column in pat.data:
             del column[n_rows:]
             column.extend(MDLNote() for _ in range(n_rows - len(column)))

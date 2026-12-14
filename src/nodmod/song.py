@@ -1197,8 +1197,9 @@ class Song(_EffectHelpersMixin, ABC):
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+        pat = self._get_sequence_pattern(sequence_idx)
         self._check_new_pattern()
-        self.patterns.append(copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]]))
+        self.patterns.append(copy.deepcopy(pat))
         new_idx = len(self.patterns) - 1
         seq_pos = sequence_idx + 1 if after else sequence_idx
         self.pattern_seq = self.pattern_seq[:seq_pos] + [new_idx] + self.pattern_seq[seq_pos:]
@@ -1215,8 +1216,9 @@ class Song(_EffectHelpersMixin, ABC):
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+        pat = self._get_sequence_pattern(sequence_idx)
         self._check_new_pattern()
-        self.patterns.append(copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]]))
+        self.patterns.append(copy.deepcopy(pat))
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
         self._sequence_changed()

@@ -1328,10 +1328,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         if effect is not None:
             effect = self._canonical_effect(effect)
 
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        pat = self.patterns[self.pattern_seq[sequence_idx]]
+        pat = self._get_sequence_pattern(sequence_idx)
 
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
@@ -1453,10 +1450,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         :param channel: The channel index to read from, 0-based.
         :return: The ``XMNote`` object stored at that location.
         """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        pat = self.patterns[self.pattern_seq[sequence_idx]]
+        pat = self._get_sequence_pattern(sequence_idx)
 
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
@@ -2185,12 +2179,9 @@ class XMSong(InstrumentMemoryMixin, Song):
         Resizes a sequence pattern to the given number of rows (1-256).
         Truncates or extends with empty notes as needed.
         """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows} (expected 1-256).")
-        p = self.pattern_seq[sequence_idx]
-        pat = self.patterns[p]
+        pat = self._get_sequence_pattern(sequence_idx)
         if n_rows == pat.n_rows:
             return
         if n_rows < pat.n_rows:
@@ -2211,11 +2202,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         :param sequence_idx: The 0-based sequence index to clear.
         :return: None.
         """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        p = self.pattern_seq[sequence_idx]
-        pat = self.patterns[p]
+        pat = self._get_sequence_pattern(sequence_idx)
         for r in range(pat.n_rows):
             for c in range(pat.n_channels):
                 pat.data[c][r] = XMNote()

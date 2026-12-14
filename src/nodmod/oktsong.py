@@ -256,10 +256,8 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """Resize a sequence pattern to 1-128 rows (Oktalyzer's limit), truncating or extending with empty cells."""
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq) - 1}).")
         self._check_range("row count", n_rows, 1, 128)
-        pat = self.patterns[self.pattern_seq[sequence_idx]]
+        pat = self._get_sequence_pattern(sequence_idx)
         if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing: the grid is not built)
             for c in range(pat.n_channels):
                 if n_rows < pat.n_rows:

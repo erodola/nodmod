@@ -606,6 +606,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         if n_rows < self.MIN_ROWS or n_rows > self.MAX_ROWS:
             raise ValueError(f"Invalid {self.file_extension.upper()} pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
         pat = self._get_sequence_pattern(sequence_idx)
+        if n_rows == pat.n_rows:
+            return                      # the rows it has: nothing changes, and a loaded pattern stays as stored
         for column in pat.data:
             del column[n_rows:]
             column.extend(ITNote() for _ in range(n_rows - len(column)))
