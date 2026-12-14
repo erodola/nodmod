@@ -1333,3 +1333,42 @@ def test_a_fast_tempo_that_loses_its_cell_still_sends_its_low_byte(main, page, c
     song.set_effect(1, 1, 15, main)
     song.set_effect(1, 1, 15, page, column=column)
     assert _reload(song).get_song_duration() == pytest.approx(last, abs=0.0015)
+
+
+def _fast(version: int = 1) -> MEDSong:
+    song = MEDSong()
+    song.version = version
+    song.resize_pattern(0, 16)
+    return song
+
+
+def test_helpers_keep_tempos_past_255_bpm_playing() -> None:
+    song = _fast()
+    song.set_tempo(0, 0, 0, 700)                                   # 0FB9: 701 BPM, with the next row's place
+    before = song.get_song_duration()
+    for write in (lambda: song.set_speed(0, 0, 1, 4), lambda: song.set_arpeggio(0, 0, 1, 3, 7)):
+        with pytest.raises(ValueError, match='would change what row 0 plays'):
+            write()
+    assert _at(song, 0, 0, 1).effect == '' and song.get_song_duration() == before
+    assert song.set_speed(0, 0, 1, 4, if_occupied='free_channel') == 1     # another track's row below is free
+    song.set_volume(0, 0, 1, 20)                                   # a volume plays from the volume column
+    assert _reload(song).get_song_duration() == pytest.approx((6 + 15 * 4) * 2.5 / 701)   # openmpt123: 0.235
+    for row, below in ((15, None), (4, '0B01')):
+        song = _fast()
+        if below:
+            song.set_effect(0, 0, row + 1, below)
+        with pytest.raises(ValueError, match='would not play its tempo 701 BPM'):
+            song.set_tempo(0, 0, row, 700)                        # it would play at 255 BPM
+        assert _at(song, 0, 0, row).effect == ''
+
+
+def test_helpers_do_not_write_where_a_page_tempo_takes_the_row() -> None:
+    song = _fast(2)
+    song.set_effect(0, 0, 0, '0FC1', column='effect2')             # 731 BPM, on a command page
+    with pytest.raises(ValueError, match='would not play its speed 4'):
+        song.set_speed(0, 0, 1, 4)                                 # the tempo's low byte would overwrite it
+    for ch in (1, 2, 3):
+        song.set_effect(0, ch, 1, '0C10')
+    with pytest.raises(ValueError, match='no channel with a free effect column where 0904 plays'):
+        song.set_speed(0, 1, 1, 4, if_occupied='free_channel')
+    assert all(_at(song, 0, ch, 1).effect != '0904' for ch in range(4))

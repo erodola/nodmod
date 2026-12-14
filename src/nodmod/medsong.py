@@ -67,6 +67,8 @@ file anew, without what nodmod cannot place again (with a warning).
 from __future__ import annotations
 
 import array
+import collections
+import contextvars
 import copy
 import dataclasses
 import itertools
@@ -78,7 +80,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, TypeVar, cast
 
 from .modsong import _ProTrackerSong, _PAL_CLOCK
-from ._effect_helpers import _effect_helper
+from ._effect_helpers import _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, cell_columns
 from . import scaling as _scaling
@@ -621,6 +623,25 @@ class _MEDVolumes(_scaling._Volumes):
         return out
 
 
+_TEMPO_RULE = ("A tempo past 255 BPM takes the next row of its track for its low byte: it plays at 255 BPM on a "
+               "block's last row or when that row's command takes the place (one that cannot play from a volume "
+               "column), and a command it overwrites there does not play.")
+
+# The song and (sequence position, row) an effect helper is writing into, while it runs (see
+# MEDSong._column_conflict).
+_HELPER_ROW: contextvars.ContextVar[tuple[object, int, int] | None] = contextvars.ContextVar('_MED_HELPER_ROW',
+                                                                                             default=None)
+
+
+def _timing_words(command: tuple[str, int]) -> str:
+    """A timing command ``(letter, parameter)`` of :meth:`MEDSong._played_rows`, in words."""
+    letter, param = command
+    if letter == 'S':
+        return f"loop 16{param & 0x0F:02X}" if param >> 4 == 0xB else f"row repeat 1E{param & 0x0F:02X}"
+    return {'A': f"speed {param}", 'T': f"tempo {param} BPM", 'B': f"jump to position {param}",
+            'C': f"break to row {param}"}.get(letter, f"{letter}{param:02X}")
+
+
 def _set_tempo(bpm: int) -> tuple[str, int]:
     """MED's tempo commands set the tempo they name (see :meth:`MEDSong._played_rows`)."""
     return 'set', bpm
@@ -779,7 +800,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     @_effect_helper
     def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
         """Set the tempo: ``0Fxx`` with the tempo value (3-240) that plays nearest to ``bpm`` in the song's
-        tempo mode (see :meth:`tempo_to_bpm`; the command plays it rounded to the whole BPM)."""
+        tempo mode (see :meth:`tempo_to_bpm`; the command plays it rounded to the whole BPM).
+
+        A tempo past 255 BPM takes the next row of its track for its low byte (see :meth:`_played_rows`):
+        the effect helpers raise ``ValueError`` rather than write one where it would play at 255 BPM (on a
+        block's last row, or above a command that takes that place), or write a command that would make one
+        play at 255 BPM or that it would keep from playing."""
         self._check_range("tempo", bpm, 1, self.MAX_TEMPO)
         value = self._tempo_value(bpm, 3)
         return self._write_named_effect(sequence_idx, channel, row, 'tempo', value, if_occupied=if_occupied)
@@ -1219,7 +1245,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         command pages (``effect2``-``effect4``, MMD1 and later). An effect not given stays; ``''``
         clears it unless it is a speed, tempo, jump, break, loop or row delay. Such a command that did
         not play (a command of another column kept it from playing) is cleared when the call would
-        make it start playing."""
+        make it start playing. The effects given are written as they are: one below a tempo past 255 BPM
+        can make that tempo play at 255 BPM (see :meth:`_played_rows`; the effect helpers refuse such a
+        write)."""
         given = {'effect': effect, 'effect2': effect2, 'effect3': effect3, 'effect4': effect4}
         values = {column: None if value is None else self._canonical_effect(value) for column, value in given.items()}
         if self.version == 0 and any(values[column] for column in _PAGE_COLUMNS):
@@ -1543,6 +1571,117 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             if not progress:
                 return
             rows = changed()
+
+    # Where the effect helpers write: a tempo past 255 BPM takes the row below it (see _TEMPO_RULE)
+
+    def _write_named_effect(self, sequence_idx: int, channel: int, row: int, name: str, value: int,
+                            if_occupied: str = 'replace') -> int | None:
+        """Write the named effect as the base method does, also checking the rows next to the cell: see
+        :meth:`_track_conflict`."""
+        token = _HELPER_ROW.set((self, sequence_idx, row))
+        try:
+            return super()._write_named_effect(sequence_idx, channel, row, name, value, if_occupied=if_occupied)
+        finally:
+            _HELPER_ROW.reset(token)
+
+    def _helper_row(self, note, channel: int) -> tuple[int, int] | None:
+        """``(sequence position, row)`` of ``note`` when it is the cell an effect helper writes into, else None."""
+        writing = _HELPER_ROW.get()
+        if writing is None or writing[0] is not self:
+            return None
+        _, sequence_idx, row = writing
+        data = self._get_sequence_pattern(sequence_idx).data
+        return (sequence_idx, row) if channel < len(data) and row < len(data[channel]) \
+            and data[channel][row] is note else None
+
+    def _column_conflict(self, note, channel: int, column: str, new: str) -> str | None:
+        """See the base method; in the cell an effect helper writes into, the rows next to it count too (see
+        :meth:`_track_conflict`)."""
+        problem = super()._column_conflict(note, channel, column, new)
+        where = self._helper_row(note, channel) if problem is None else None
+        if where is not None:
+            problem = self._track_conflict(where[0], channel, where[1], column, new)
+        return problem
+
+    def _column_plays(self, note, channel: int, column: str) -> bool:
+        """See the base method; in the cell an effect helper writes into, also with the rows next to it."""
+        plays = super()._column_plays(note, channel, column)
+        where = self._helper_row(note, channel) if plays else None
+        if where is not None:
+            return self._track_conflict(where[0], channel, where[1], column, getattr(note, column)) is None
+        return plays
+
+    def _free_effect_channel(self, sequence_idx: int, channel: int, row: int, new: str) -> int:
+        """The nearest channel (right first) whose effect columns are free on this row, for a global effect, where
+        ``new`` plays and the rows next to it keep playing what they play (see :meth:`_track_conflict`)."""
+        super()._free_effect_channel(sequence_idx, channel, row, new)   # checks new, and that a channel is free
+        problems = []
+        for other in list(range(channel + 1, self.n_channels)) + list(range(channel - 1, -1, -1)):
+            note = self.get_note_raw(sequence_idx, row, other)
+            if any(getattr(note, column) for column in self._EFFECT_COLUMNS):
+                continue
+            problem = self._track_conflict(sequence_idx, other, row, 'effect', new)
+            if problem is None:
+                return other
+            problems.append(f"channel {other}: {problem}")
+        raise ValueError(f"Sequence position {sequence_idx}, row {row} has no channel with a free effect column "
+                         f"where {new} plays ({'; '.join(problems)})")
+
+    def _cell_timing(self, note, channel: int) -> collections.Counter:
+        """See the base method: the cell alone on the first row of an empty block, in this song's tempo mode."""
+        scratch = type(self)()
+        scratch.version, scratch.flags, scratch.flags2 = self.version, self.flags, self.flags2
+        pat = Pattern._from_cells(self.ROWS, channel + 1, MEDNote, {channel: {0: note}})
+        return collections.Counter((letter, param) for _, letter, param in scratch._played_rows(pat)[0])
+
+    def _fast_tempo_near(self, pat: Pattern, channel: int, row: int, new: str) -> bool:
+        """Whether ``new`` or a cell of the track on this row or the one above holds a tempo past 255 BPM (on any
+        command page), so that a write there can change what the rows next to it play."""
+        if (self.get_bpm(new) or 0) > 255 or self._more_pages(pat, self._stored_tracks(pat)):
+            return True
+        column = pat.data[channel]
+        return any((self.get_bpm(getattr(column[near], name)) or 0) > 255 for near in (row - 1, row)
+                   if 0 <= near < len(column) for name in self._EFFECT_COLUMNS)
+
+    def _track_conflict(self, sequence_idx: int, channel: int, row: int, column: str, new: str) -> str | None:
+        """Why ``new`` written into a cell's ``column`` would not play as it does alone, would stop a command of
+        its row (other than one setting what ``new`` sets) or would change what another row plays; or None.
+
+        A tempo past 255 BPM takes the next row of its track for its low byte (see ``_TEMPO_RULE``), and only the
+        rightmost row repeat of a row plays.
+        """
+        pat = self._get_sequence_pattern(sequence_idx)
+        fast = self._fast_tempo_near(pat, channel, row, new)
+        if not (fast or self._global_effect_kind(new)):
+            return None
+        rule = f" {_TEMPO_RULE}" if fast else " Of a row's row repeats, the rightmost plays."
+        cell = pat.data[channel][row]
+        before = self._played_rows(pat)
+        held = getattr(cell, column)
+        setattr(cell, column, new)
+        try:
+            after = self._played_rows(pat)
+        finally:
+            setattr(cell, column, held)
+        alone = copy.copy(cell)
+        for other in self._EFFECT_COLUMNS:
+            setattr(alone, other, new if other == column else '')
+        plays = self._cell_timing(alone, channel)
+        here = collections.Counter((letter, param) for _, letter, param in after[row])
+        missing = plays - here
+        if missing:
+            return f"{new} would not play its {', '.join(map(_timing_words, sorted(missing)))}.{rule}"
+        sets = {_timing_kind(command) for command in plays}
+        was = collections.Counter((letter, param) for _, letter, param in before[row])
+        stopped = [command for command in sorted((was - here).elements()) if _timing_kind(command) not in sets]
+        if stopped:
+            return f"{new} would stop the row's {', '.join(map(_timing_words, stopped))}.{rule}"
+        for other in range(len(before)):
+            if other != row and sorted(before[other]) != sorted(after[other]):
+                old = ', '.join(_timing_words(command[1:]) for command in sorted(before[other])) or 'nothing'
+                now = ', '.join(_timing_words(command[1:]) for command in sorted(after[other])) or 'nothing'
+                return f"{new} would change what row {other} plays ({old}; it would play {now}).{rule}"
+        return None
 
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (see :meth:`_played_rows` for the commands).
