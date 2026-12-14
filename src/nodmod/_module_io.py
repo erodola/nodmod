@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING
 from .types import BinaryReader, BinaryWriter, FileSource, FileTarget
 
 if TYPE_CHECKING:
+    import mmap
+
     from typing_extensions import TypeIs
 
 __all__: list[str] = []
@@ -32,10 +34,20 @@ def is_writer(target: object) -> TypeIs[BinaryWriter]:
 
 
 def seekable(stream) -> bool:
-    """Whether ``stream`` can seek: ``seekable()`` says so (a ZIP member has ``seek`` but cannot)."""
+    """Whether ``stream`` can seek: ``seekable()`` says so (a ZIP member has ``seek`` but cannot).
+
+    One with no ``seekable()`` can if it has ``seek`` and its ``tell()`` gives a position: on Python
+    3.10, a ``tempfile.SpooledTemporaryFile`` or an ``mmap.mmap`` (#274).
+    """
     method = getattr(stream, 'seekable', None)
     if method is None:
-        return False
+        told = getattr(stream, 'tell', None)
+        if told is None or not callable(getattr(stream, 'seek', None)):
+            return False
+        try:
+            return isinstance(told(), int)
+        except (OSError, ValueError, AttributeError):
+            return False
     try:
         return bool(method())
     except (OSError, ValueError, AttributeError):  # a streaming tar member's seekable() asks its stream, which has none
@@ -73,17 +85,27 @@ def try_seek(stream, position: int) -> bool:
 
 def seeks_back(stream) -> bool:
     """Whether a ``stream`` that says it can seek can also go back: not a ``gzip.GzipFile`` reading
-    one that cannot seek (a pipe, an HTTP body), which says it can (#254).
+    one that cannot seek (a pipe, an HTTP body), which says it can (#254), nor a buffered stream
+    (``io.BufferedReader``) over such a file (#280).
 
     Such a file seeks forward by reading, and a seek back fails, on Python 3.10 losing bytes it had
     read ahead. Other compressed files (``bz2``, ``lzma``) say they cannot seek in that case.
     """
     gzip = sys.modules.get('gzip')                 # not imported: ``stream`` is not a gzip file
-    while gzip is not None and isinstance(stream, gzip.GzipFile):
-        stream = stream.fileobj
+    while True:
+        if gzip is not None and isinstance(stream, gzip.GzipFile):
+            stream = stream.fileobj
+        elif isinstance(stream, io.BufferedIOBase):
+            try:
+                stream = getattr(stream, 'raw', None)  # (a BytesIO has none; a detached buffer raises)
+            except ValueError:
+                return True
+            if stream is None:
+                return True
+        else:
+            return True
         if not seekable(stream):
             return False
-    return True
 
 
 def check_binary(stream, mode: str) -> None:
@@ -149,7 +171,8 @@ class Peek:
     seeking where the source can. A file object is read from its current position.
 
     Seeking needs an :class:`io.IOBase` stream (an open file, ``io.BytesIO``, a ``zipfile`` or
-    ``gzip`` file, a ``tempfile.NamedTemporaryFile``...) that can seek, from its end too. Any other
+    ``gzip`` file, a ``tempfile.NamedTemporaryFile`` or ``SpooledTemporaryFile``, an ``mmap.mmap``...)
+    that can seek, from its end too. Any other
     is read to its end at once: a stream that cannot seek (a pipe, a member of a ``zipfile`` that
     cannot), or a reader of one's own (its ``read()`` is called with no size, see
     :class:`~nodmod.types.BinaryReader`). One that can only seek forward (a ``gzip.GzipFile``
@@ -164,7 +187,7 @@ class Peek:
     _file: io.BufferedReader | None       # a path's file, opened here
     _source: BinaryReader | None          # the file object to put back at ``_origin`` (if not None)
     _origin: int | None
-    _stream: io.IOBase | None             # where the bytes past ``head`` are read from (None: all are read)
+    _stream: io.IOBase | mmap.mmap | None  # where the bytes past ``head`` are read from (None: all are read)
     _size: int | None
 
     def __init__(self, source: FileSource, head_size: int) -> None:
@@ -247,13 +270,15 @@ class Peek:
         self._stream = None
         return self.head
 
-    def _seek_end(self, stream: io.IOBase) -> int | None:
+    def _seek_end(self, stream: io.IOBase | mmap.mmap) -> int | None:
         """The size, found by seeking to the end and back; None if the stream cannot seek from its end."""
         assert self._origin is not None
         if not seeks_back(stream):                       # it would read to its end, and not come back
             return None
         try:
             end = stream.seek(0, io.SEEK_END)
+            if end is None:                              # an mmap before Python 3.13 says nothing
+                end = stream.tell()
         except (OSError, ValueError):
             return None
         if not isinstance(end, int) or not try_seek(stream, self._origin + len(self.head)):
@@ -261,17 +286,23 @@ class Peek:
         return max(end - self._origin, len(self.head))
 
 
-def _sized_reader(reader: BinaryReader) -> io.IOBase | None:
-    """The stream to read ``reader`` from by sizes, seeking: ``reader`` if it is an :class:`io.IOBase`,
-    the file a ``tempfile.NamedTemporaryFile`` wraps (its ``file``), else None (#254)."""
+def _sized_reader(reader: BinaryReader) -> io.IOBase | mmap.mmap | None:
+    """The stream to read ``reader`` from by sizes, seeking: ``reader`` if it is an :class:`io.IOBase`
+    or an ``mmap.mmap``, the file a ``tempfile.NamedTemporaryFile`` wraps (its ``file``, #254) or a
+    ``tempfile.SpooledTemporaryFile`` holds (its ``_file``: on Python 3.10 it is no
+    :class:`io.IOBase`, #274), else None."""
     if isinstance(reader, io.IOBase):
         return reader
+    mmap_module = sys.modules.get('mmap')          # not imported: ``reader`` is not an mmap
+    if mmap_module is not None and isinstance(reader, mmap_module.mmap):
+        return reader
     tempfile = sys.modules.get('tempfile')         # not imported: ``reader`` is not a temporary file
-    wrapper = getattr(tempfile, '_TemporaryFileWrapper', None)
-    if wrapper is not None and isinstance(reader, wrapper):
-        file = getattr(reader, 'file', None)
-        if isinstance(file, io.IOBase):
-            return file
+    for wrapper, attribute in ((getattr(tempfile, '_TemporaryFileWrapper', None), 'file'),
+                               (getattr(tempfile, 'SpooledTemporaryFile', None), '_file')):
+        if wrapper is not None and isinstance(reader, wrapper):
+            file = getattr(reader, attribute, None)
+            if isinstance(file, io.IOBase):
+                return file
     return None
 
 
