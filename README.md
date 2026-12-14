@@ -58,6 +58,7 @@ Each format's details (limits, effects, timing rules, what is kept as stored) ar
 - Make a sample, instrument or channel louder or quieter, or the whole song faster or slower (`scale_volume`, `scale_tempo`)
 - Mute a channel without deleting its notes, in every format (`set_channel_enabled`)
 - Load, probe and save modules in memory: from and to binary file objects (`io.BytesIO`, ZIP members, HTTP bodies) or bytes (`load_song_from_bytes`, `probe_bytes`, `song.to_bytes()`)
+- Load and probe compressed modules as they are: gzip (`.gz`, `.mdz`, `.xmz`, `.s3z`, `.itz`), bzip2, xz and single-module zip files, with a size limit against decompression bombs
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations, following each tracker's rules
 - Render modules to WAV through external tools when available
@@ -172,6 +173,15 @@ print(probe_bytes(data).detected_format)  # 'xm'
 ```
 
 A file object is read from its current position (`probe_file` and `detect_format` put a seekable one back), and `save()` writes at its current position and leaves it open. A `filename=` keyword names a file object or bytes when only the name tells the format (untagged 15-sample Soundtracker MODs) and for `metadata_from_filename`; by default a file object's `name` is used. A `bytes` argument to `load_song` or `probe_file` is still a path.
+
+## Compressed modules
+
+`load_song`, `load_song_from_bytes`, `probe_file`, `probe_bytes`, `detect_format` and `detect_format_from_bytes` unwrap a module stored in a gzip (`.gz`, and `.mdz`, `.xmz`, `.s3z`, `.itz`), bzip2 (`.bz2`), xz (`.xz`) or single-module zip container, told by its first bytes, so bytes and file objects work too. `ProbeResult.container` names the container. Decompression stops past `max_uncompressed_size` bytes (default 64 MiB) with `ValueError`; `decompress=False` reads the bytes as they are. See the [usage guide](docs/usage.md#compressed-modules) for the details.
+
+```python
+song = load_song("songs/tune.mdz")                       # a gzip-compressed .mod
+print(probe_file("songs/pack.zip").container)            # 'zip'
+```
 
 ## Indices and coordinates
 

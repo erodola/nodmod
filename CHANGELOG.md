@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Compressed modules load and probe as they are (#239). `load_song`, `load_song_from_bytes`, `probe_file`, `probe_bytes`, `detect_format` and `detect_format_from_bytes` unwrap a gzip (`.gz`, `.mdz`, `.xmz`, `.s3z`, `.itz`), bzip2, xz or single-module zip container, told by its first bytes, for paths, bytes and file objects alike (seekable or not; a seekable one is put back where it was), with the standard library only. The module goes by the container's name without its extension (`song.mod.gz` and `song.mdz` hold `song.mod`; `.xmz`, `.s3z` and `.itz` hold `.xm`, `.s3m` and `.it`), or by its zip member's name, so untagged 15-sample Soundtracker MODs are still recognized. Zip folders, text, readme and system files (`.txt`, `.nfo`, `file_id.diz`, `__MACOSX/`...) are ignored, and an archive with no other member or several raises `ValueError` naming them. One layer is unwrapped: a container in a container is not a module. New keyword-only arguments: `decompress=True` (False reads the bytes as they are, as before) and `max_uncompressed_size=64 MiB` (a positive int; bool, zero and negative values are refused): decompression is incremental and raises `ValueError` one byte past the limit, whatever the container's headers declare, so a 1 MB gzip file inflating to 1 GB is refused within the limit's memory, and with a 1 MiB limit at under 8 MiB. Detection and probes decompress only what they read (the first 64 KiB, more where a check needs it). New `ProbeResult.container` (`'gzip'`, `'bzip2'`, `'xz'`, `'zip'` or None; existing fields unchanged). 118 corpus modules of all 21 formats, each wrapped in every container, detect, probe and load exactly as unwrapped; raw files are unchanged.
+
 ## [1.2.9] - 2026-12-14
 
 ### Fixed
