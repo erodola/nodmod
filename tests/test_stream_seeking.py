@@ -1,6 +1,7 @@
 """Probing file objects that seek without saying so (#274), and buffered gzip files over pipes (#280)."""
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import io
 import mmap
@@ -93,7 +94,9 @@ def test_spooled_temporary_files_are_read_as_far_as_needed_and_put_back(cls_name
         f.write(b"\x00" * 3 + data)
         f.seek(3)
         assert detect_format(f) == detect_format_from_bytes(data) and f.tell() == 3
-        assert probe_file(f) == probe_bytes(data) and f.tell() == 3
+        # On Windows a file rolled over to disk has a path, which the probe reports; the rest must match.
+        assert dataclasses.replace(probe_file(f), path="") == probe_bytes(data)
+        assert f.tell() == 3
         assert type(load_song(f)) is cls
     with tempfile.SpooledTemporaryFile(max_size=10**8) as f:
         f._file = counting = _CountingFile(data)                    # what it reads from
