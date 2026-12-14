@@ -16,7 +16,7 @@ from __future__ import annotations
 import dataclasses
 import struct
 import warnings
-from typing import Any
+from typing import Any, Literal
 from dataclasses import dataclass, field
 
 from . import _ssb
@@ -848,12 +848,17 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: FileTarget, verbose: bool = False):
-        """Save the song as an MPTM file (samples uncompressed; see the class for what is kept).
+    def save(self, fname: FileTarget, verbose: bool = False, *,
+             compress_samples: bool | Literal['it214', 'it215', 'preserve'] = False) -> None:
+        """Save the song as an MPTM file (see the class for what is kept).
+
+        ``compress_samples`` chooses how sample data is stored, as in :meth:`ITSong.save`: ``False`` (the
+        default) uncompressed, ``True`` / ``'it215'`` or ``'it214'`` compressed as IT 2.15 or IT 2.14,
+        ``'preserve'`` as loaded.
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
-        super().save(fname, verbose)
+        super().save(fname, verbose, compress_samples=compress_samples)
 
     def _sequence_orders(self, seq: MPTMSequence) -> list[int]:
         """The stored orders of ``seq`` for its ``pattern_seq``, without trailing ``---``."""
@@ -956,13 +961,13 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                           stacklevel=_user_stacklevel())
         return bytes(out)
 
-    def _build_file(self) -> bytes:
+    def _build_file(self, compress: str | None = None) -> bytes:
         self._check_saveable()
         # A file whose MPTM block starts before offset 0x100 is read as IT (by OpenMPT too): a small song is
         # padded with zero bytes after the header, where readers take nonzero bytes as mix-plugin data.
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
-            data = super()._build_file()
+            data = super()._build_file(compress)
         ssb_at = struct.unpack_from('<I', data, len(data) - 4)[0]
         if ssb_at >= 0x100:
             for warning in caught:
@@ -970,7 +975,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
             return data
         self._save_padding = 0x100 - ssb_at
         try:
-            return super()._build_file()
+            return super()._build_file(compress)
         finally:
             del self._save_padding
 

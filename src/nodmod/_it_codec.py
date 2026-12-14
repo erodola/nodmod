@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import array
 import sys
-from typing import Callable
+from itertools import groupby
+from operator import add, and_, itemgetter
+from typing import Callable, Sequence
 
 __all__: list[str] = []
 
@@ -184,3 +186,130 @@ def _decompress_it_channel(
         # Missing blocks are silent; fill in bulk (a damaged header can claim a huge length).
         out.frombytes(bytes((length - written) * out.itemsize))
     return out, pos
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Encoding
+
+# Per bit depth: (bits, default width, escape bits of widths 1-6, lowest escape offset of widths 7..default-1).
+_CODEC_8 = (8, 9, 3, -4)
+_CODEC_16 = (16, 17, 4, -8)
+_WIDTH_TABLES: dict[int, bytes] = {}
+
+
+def _width_table(bits: int) -> bytes:
+    """The fewest bits each ``bits``-bit value (indexed by its two's complement form) is coded in.
+
+    Width 1 codes only 0; widths 2-6 code ``-(2**(w-1) - 1)`` to ``2**(w-1) - 1`` (``-2**(w-1)`` announces a
+    width change); widths 7 to ``bits`` lose ``-2**(w-1)`` to ``-2**(w-1) + k - 1`` and ``2**(w-1) - k`` to
+    ``2**(w-1) - 1`` (``k`` = 4 for 8-bit data, 8 for 16-bit) to the width changes; width ``bits + 1`` codes any.
+    """
+    table = _WIDTH_TABLES.get(bits)
+    if table is None:
+        size, k = 1 << bits, 4 if bits == 8 else 8
+        out = bytearray([bits + 1]) * size
+        for width in range(bits, 0, -1):        # the ranges nest: each narrower one overwrites
+            top = 1 << (width - 1)
+            hi = 0 if width == 1 else top - 1 if width <= 6 else top - k - 1
+            out[0:hi + 1] = bytes([width]) * (hi + 1)
+            neg = hi if width <= 6 else hi + 1
+            if neg:
+                out[size - neg:size] = bytes([width]) * neg
+        table = _WIDTH_TABLES[bits] = bytes(out)
+    return table
+
+
+def _compress_it_block(values: list[int], is_16bit: bool, it215: bool) -> bytes:
+    """Encode one block (at most 0x8000 bytes of decoded audio) of an IT 2.14 / 2.15 compressed channel,
+    prefixed by its 16-bit size, as :func:`_decompress_it_channel` decodes it.
+
+    Each value is the difference from the previous one (IT 2.15: the difference of those differences), from 0
+    at the block's start. The widths are chosen per run of values needing the same width, the fewest bits in
+    all: a dynamic program over the widths, a width change costing what its code takes at the old width.
+    The work per value is done by C loops (``map``, ``bytes.translate``, ``str.join``); Python code runs
+    once per run of values of one width.
+    """
+    bits, def_width, fetch_a, lower_b = _CODEC_16 if is_16bit else _CODEC_8
+    mask = (1 << bits) - 1
+    deltas = [(b - a) & mask for a, b in zip([0] + values, values)]
+    if it215:
+        deltas = [(b - a) & mask for a, b in zip([0] + deltas, deltas)]
+    table = _width_table(bits)
+    needed = bytes(map(table.__getitem__, deltas)) if is_16bit else bytes(deltas).translate(table)
+    needs = [width for width, _ in groupby(needed)]
+    counts = list(map(len, map(list, map(itemgetter(1), groupby(needed)))))
+
+    # costs[w]: the fewest bits that code the values so far, ending at width w (index 0 unused).
+    inf = 1 << 62
+    switch = [inf] + [w + fetch_a if w <= 6 else w for w in range(1, def_width + 1)]
+    widths = range(def_width + 1)
+    costs = [inf] * def_width + [0]
+    history: list[tuple[list[int], int]] = [([], 0)] * len(needs)
+    for j, (need, count) in enumerate(zip(needs, counts)):
+        best = min(map(add, costs, switch))       # the cheapest way to change width before this run
+        history[j] = (costs, best)
+        costs = [inf] * need + [count * w + (c if c <= best else best) for w, c in zip(widths[need:], costs[need:])]
+    chosen = [0] * len(needs)
+    width = costs.index(min(costs))
+    for j in range(len(needs) - 1, -1, -1):
+        chosen[j] = width
+        before, best = history[j]
+        if before[width] > best:
+            width = [c + s for c, s in zip(before, switch)].index(best)
+
+    # The codes in order: (value, mask, format), the width changes included.
+    codes: list[int] = []
+    masks: list[int] = []
+    formats: list[str] = []
+    width, pos = def_width, 0
+    spec = f'0{width}b'
+    for count, new in zip(counts, chosen):
+        if new != width:
+            top = 1 << (width - 1)
+            code = new - 1 if new < width else new - 2
+            if width <= 6:
+                codes += (top, code)
+                masks += (-1, -1)
+                formats += (spec, f'0{fetch_a}b')
+            else:
+                codes += (top + lower_b + code if width < def_width else top | (new - 1),)
+                masks += (-1,)
+                formats += (spec,)
+            width = new
+            spec = f'0{width}b'
+        codes += deltas[pos:pos + count]
+        masks += [_BIT_MASKS[width] if width < def_width else -1] * count
+        formats += [spec] * count
+        pos += count
+    # The bit stream as text, its first code last: each code's bits most significant first.
+    stream = ''.join(map(format, map(and_, reversed(codes), reversed(masks)), reversed(formats)))
+    size = (len(stream) + 7) >> 3
+    return size.to_bytes(2, 'little') + (int(stream, 2).to_bytes(size, 'little') if stream else b'')
+
+
+def _compress_it_channel(values: Sequence[int], is_16bit: bool, it215: bool) -> bytes:
+    """Encode one channel of signed sample values as IT 2.14 (or, with ``it215``, IT 2.15) compressed blocks:
+    0x8000 bytes of decoded audio each (32,768 8-bit or 16,384 16-bit frames)."""
+    per_block = 0x4000 if is_16bit else 0x8000
+    return b''.join(_compress_it_block(list(values[i:i + per_block]), is_16bit, it215)
+                    for i in range(0, len(values), per_block))
+
+
+def _compressed_extent(data: bytes, pos: int, length: int, is_16bit: bool, n_channels: int) -> int | None:
+    """Where the blocks of a compressed sample of ``length`` frames a channel, its channels stored one after
+    the other from ``pos``, end: when the file holds every block whole, none empty, and each holding at least
+    one bit per frame (so its bytes, copied, decode to the same frames, none silent); else None."""
+    block_samples = 0x4000 if is_16bit else 0x8000
+    size = len(data)
+    for _ in range(n_channels):
+        written = 0
+        while written < length:
+            if pos + 2 > size:
+                return None
+            block_size = data[pos] | (data[pos + 1] << 8)
+            target = min(length - written, block_samples)
+            pos += 2 + block_size
+            if pos > size or 8 * block_size < target:
+                return None
+            written += target
+    return pos
