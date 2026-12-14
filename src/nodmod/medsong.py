@@ -2824,8 +2824,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             right = smp.waveform_right if '_pending' not in smp.__dict__ else None
             if not frames and right is not None and len(right):
                 raise ValueError(f"{where}a right channel without a left one (set waveform first).")
-            if frames and kind >= 0 and (smp.is_16bit is not bool(kind & TYPE_16BIT)
-                                         or smp.is_stereo is not bool(kind & TYPE_STEREO)):
+            if frames and kind >= 0 and (bool(smp.is_16bit) != bool(kind & TYPE_16BIT)
+                                         or bool(smp.is_stereo) != bool(kind & TYPE_STEREO)):
                 raise ValueError(f"{where}is_16bit ({smp.is_16bit!r}) and is_stereo ({smp.is_stereo!r}) must match "
                                  f"instrument type {kind:#x} (flag 0x10 16-bit, 0x20 stereo).")
             if smp.is_opaque and kind != getattr(smp, '_med_kind', kind):
@@ -2877,7 +2877,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 if not isinstance(values, list) or any(isinstance(v, bool) or not isinstance(v, int)
                                                        or not 0 <= v <= top for v in values):
                     raise ValueError(f"Play sequence {k}: {what} is a list of ints from 0 to {top}.")
-            if not isinstance(seq.commands, list):
+            if not isinstance(seq.commands, (list, tuple)):
                 raise ValueError(f"Play sequence {k}: commands is a list of (position, command, extra bytes).")
             for entry in seq.commands:
                 if not isinstance(entry, (tuple, list)) or len(entry) != 3 or not all(
@@ -2973,7 +2973,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             if self._is_vol7bit(pat):
                 dropped.setdefault("the command data (with it, hexadecimal volumes of 0-127 become volumes of "
                                    "0-64)" if self.flags & FLAG_VOLHEX else "the command data", []).append(str(idx))
-            if getattr(pat, '_med_name', None) or any(getattr(pat, '_med_hlmask', None) or b''):
+            if any(getattr(pat, '_med_name', None) or b'') or any(getattr(pat, '_med_hlmask', None) or b''):
                 dropped.setdefault("the names and highlighted rows", []).append(str(idx))
         if dropped:
             what = '; '.join(f"{name} of block(s) {', '.join(blocks)}" for name, blocks in dropped.items())
