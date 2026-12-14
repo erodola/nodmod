@@ -25,6 +25,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - Documentation: the format notes in `docs/formats.md`, the README and the source comments state each format's rules directly, naming no player; what was checked against other decoders (MMDC unpacking, multi-song OctaMED files compared on their first song) moved to the README's "Timing & verification" note (#192).
+- Internal refactor, no behaviour change (#193): dead private code removed; shared helpers for little-endian PCM and padded text fields; one table-driven header check and an ordered extension table in detection; corrected timing docstrings. `MEDSong.iter_effects` shows `Song.iter_effects`' keyword-only signature (it took `*args, **kwargs`, and accepted the same calls), and `iter_samples` of AMS, DBM, IMF, MDL, MED and XM is annotated to return `Iterator[SampleView]`.
 
 ## [1.2.5] - 2026-12-14
 
