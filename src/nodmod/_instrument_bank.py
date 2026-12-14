@@ -206,8 +206,10 @@ class _InstrumentBankMixin(_InstrumentListMixin):
         if n_rows == pat.n_rows:
             return
         for column in pat.data:
-            del column[n_rows:]
-            column.extend(self._NOTE_CLASS() for _ in range(n_rows - len(column)))
+            if n_rows < len(column):
+                del column[n_rows:]
+            else:
+                column.extend(self._NOTE_CLASS() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
         own: Callable[[Pattern], None] | None = getattr(self, '_own_pattern', None)
         if own is not None:
