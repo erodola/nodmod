@@ -1785,11 +1785,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         stopped = [command for command in sorted((was - here).elements()) if _timing_kind(command) not in sets]
         if stopped:
             return f"{new} would stop the row's {', '.join(map(_timing_words, stopped))}.{rule}"
-        for other in range(len(before)):
-            if other != row and sorted(before[other]) != sorted(after[other]):
-                old = ', '.join(_timing_words(command[1:]) for command in sorted(before[other])) or 'nothing'
-                now = ', '.join(_timing_words(command[1:]) for command in sorted(after[other])) or 'nothing'
-                return f"{new} would change what row {other} plays ({old}; it would play {now}).{rule}"
+        for at in range(len(before)):
+            if at != row and sorted(before[at]) != sorted(after[at]):
+                old = ', '.join(_timing_words(command[1:]) for command in sorted(before[at])) or 'nothing'
+                now = ', '.join(_timing_words(command[1:]) for command in sorted(after[at])) or 'nothing'
+                return f"{new} would change what row {at} plays ({old}; it would play {now}).{rule}"
         return None
 
     def _timing_setup(self) -> TimingSetup:
@@ -1833,11 +1833,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 if base is not None and id(base) in jumps and jumps[id(base)][0] is None:
                     continue                     # a jump's own row before it: that jump plays
                 source: Pattern | None
-                place: tuple[int, int] | None = (0, 0)
+                place = (0, 0)
                 if base is not None:
-                    place = self._jump_place(base)
-                    if place is None:
+                    found = self._jump_place(base)
+                    if found is None:
                         continue                 # the row has a jump of its own: that one plays
+                    place = found
                     source = base
                     stand_in = Pattern._from_cells(base.n_rows, 1, MEDNote, {})
                     orders[at - 1] = len(patterns)
@@ -2712,12 +2713,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         absent = [('pseq', k) not in regions and not seq.name and not seq.pattern_seq and not seq.order_list_raw
                   and not seq.commands and bool(as_loaded) and len(sequences) == as_loaded[1] for k, seq in
                   enumerate(sequences)]
-        table = regions.get(('pseqarr',))
+        table_region = regions.get(('pseqarr',))
         size = 4 * len(sequences)
-        if table is None:
+        if table_region is None:
             table_kept = _NEW_FILE_ONLY if all(absent) and self._image else None
         else:
-            table_kept = table[1] if table[1] < size and all(absent[table[1] // 4:]) else None
+            table_kept = table_region[1] if table_region[1] < size and all(absent[table_region[1] // 4:]) else None
         add(('pseqarr',), size, lambda place, inplace: b''.join(
             struct.pack('>I', self._pointer(place, inplace, ('pseq', k), self._loaded_pointer('_pseq_ptrs', k)))
             for k in range(len(sequences)))[:table_kept if inplace and table_kept is not None else None], table_kept)
