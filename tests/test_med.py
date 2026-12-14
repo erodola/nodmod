@@ -1488,3 +1488,23 @@ def test_saving_as_mmd0_or_mmd1_refuses_play_sequence_commands_and_warns_of_what
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         again.to_bytes()
+
+
+def test_scale_volume_adds_volumes_on_free_command_pages() -> None:
+    song = MEDSong()
+    song.load_sample_from_raw([0.5] * 100, 1)
+    song.set_sample_volume(1, 40)
+    song.set_note(0, 0, 0, 1, 'C-5', '0A12')                      # one command: a volume plays next to it
+    song.set_note(0, 0, 1, 1, 'C-5', '0D0F', effect2='2E0F')      # a slide and a panning: no room left
+    song.set_note(0, 0, 2, 1, 'C-5', '0B00', effect2='0904')      # a jump outweighs a speed: a volume plays
+    song.set_note(0, 1, 0, 1, 'C-5')                              # (the sample plays on another channel too)
+    notes = song.scale_volume(0.5, channel=0)
+    assert (_at(song, 0, 0, 0).effect, _at(song, 0, 0, 0).effect2) == ('0A11', '0C20')
+    assert (_at(song, 0, 0, 1).effect2, _at(song, 0, 0, 1).effect3) == ('2E0F', '')
+    assert _at(song, 0, 0, 2).effect3 == '0C20' and any('1 note' in note and 'row 1 ' in note for note in notes)
+    old = MEDSong()
+    old.version = 0
+    old.load_sample_from_raw([0.5] * 100, 1)
+    old.set_note(0, 0, 0, 1, 'C-5', '0A12')
+    old.set_note(0, 1, 0, 1, 'C-5')
+    assert any('no free column' in note for note in old.scale_volume(0.5, channel=0))   # MMD0: no pages

@@ -388,24 +388,31 @@ def _fits_volume_column(kind: int, param: int, force: bool) -> bool:
     return False
 
 
-def _two_commands(new: tuple[int, int], old: tuple[int, int]) -> tuple[int, int, bool]:
-    """``(kind, parameter, volume column used)`` of a cell given ``new`` over ``old`` (see above)."""
+def _two_commands(new: tuple[int, int], old: tuple[int, int]) -> tuple[int, int, tuple[int, int] | None]:
+    """``(kind, parameter, volume column)`` of a cell given ``new`` over ``old`` (see above): the volume
+    column holds ``(kind, parameter)`` of the other command, or None."""
     first, second = new, old
     for attempt in range(4):              # the new one, the old one; then each losing precision
         if first[0] == _K_NONE or _fits_volume_column(first[0], first[1], attempt > 1):
-            return second[0], second[1], first[0] != _K_NONE
+            return second[0], second[1], (first[0], first[1]) if first[0] != _K_NONE else None
         first, second = second, first
     if first[0] > second[0]:
         first, second = second, first
     if second[0] == _K_OFFSET:
-        return first[0], first[1], True
-    return second[0], second[1], False
+        return first[0], first[1], (second[0], second[1])
+    return second[0], second[1], None
 
 
 def _paged_track(pages: list[dict[int, tuple[int, int, int]]], notes: set[int], n_rows: int, volhex: bool,
                  flags: int, flags2: int) -> dict[int, tuple[int, int]]:
     """What each row of a track plays, ``row -> (kind, parameter)``, from its pages' ``row -> (command,
     parameter, extra byte)``, the main page first."""
+    return {row: (cell[0], cell[1]) for row, cell in _paged_cells(pages, notes, n_rows, volhex, flags, flags2).items()}
+
+
+def _paged_cells(pages: list[dict[int, tuple[int, int, int]]], notes: set[int], n_rows: int, volhex: bool,
+                 flags: int, flags2: int) -> dict[int, list]:
+    """:func:`_paged_track`, each row as ``[kind, parameter, volume column]`` (see ``_two_commands``)."""
     state: dict[int, list] = {}
     for page in pages:
         for row in sorted(page):
@@ -416,7 +423,7 @@ def _paged_track(pages: list[dict[int, tuple[int, int, int]]], notes: set[int], 
             if played is None:
                 continue
             kind, value, low = played
-            old = state.get(row) or [_K_NONE, 0, False]
+            old = state.get(row) or [_K_NONE, 0, None]
             cell = [kind, value, old[2]]
             if old[0] != _K_NONE and kind != old[0]:
                 combined = False
@@ -435,10 +442,10 @@ def _paged_track(pages: list[dict[int, tuple[int, int, int]]], notes: set[int], 
             if low is not None:
                 if row < n_rows - 1:
                     below = state.get(row + 1)
-                    state[row + 1] = [_K_XPARAM, low, below[2] if below else False]
+                    state[row + 1] = [_K_XPARAM, low, below[2] if below else None]
                 else:
                     cell[1] = 255                     # no row for the low byte
-    return {row: (cell[0], cell[1]) for row, cell in state.items()}
+    return state
 
 
 class MEDNote(Note):
@@ -606,6 +613,23 @@ class _MEDVolumes(_scaling._Volumes):
 
     def write(self, note, where: str, value: int) -> None:
         setattr(note, where, cast(MEDSong, self.song)._volume_effect(value, id(note) in self.wide))
+
+    def free_place(self, note) -> str | None:
+        """The cell's first free column (a command page past the main one: MMD1 and later) where a volume plays
+        and the cell keeps playing what it plays, or None."""
+        song = cast(MEDSong, self.song)
+        columns = song._EFFECT_COLUMNS
+        free = [column for column in columns if not getattr(note, column)]
+        if len(columns) - len(free) < 2:
+            return free[0] if free else None     # a volume plays next to any one command (in the volume column)
+        before = song._cell_plays(note)
+        for column in free:
+            trial = copy.copy(note)
+            setattr(trial, column, song._volume_effect(64, id(note) in self.wide))
+            after = song._cell_plays(trial)
+            if _K_VOLUME in {kind for kind, _ in after} and before <= after:
+                return column
+        return None
 
     def slides(self, note, factor):
         out = []
@@ -1571,6 +1595,19 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             pages.append(page)
         notes = {row for row, note in column.items() if note.period}
         return _paged_track(pages, notes, n_rows, bool(self.flags & FLAG_VOLHEX), self.flags, self.flags2)
+
+    def _cell_plays(self, note) -> set[tuple[int, int]]:
+        """The commands ``(kind, parameter)`` a cell plays on its own, in its command slot and its volume
+        column (see ``_paged_track``)."""
+        pages = []
+        for column in self._EFFECT_COLUMNS:
+            effect = getattr(note, column)
+            pages.append({0: (*_effect_bytes(effect), 0)} if len(effect) == 4 and _is_hex(effect) else {})
+        cell = _paged_cells(pages, {0} if note.period else set(), 2, bool(self.flags & FLAG_VOLHEX), self.flags,
+                            self.flags2).get(0)
+        if cell is None:
+            return set()
+        return {(cell[0], cell[1])} | ({cell[2]} if cell[2] else set())
 
     @staticmethod
     def _has_pages(cells) -> bool:
