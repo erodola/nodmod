@@ -123,7 +123,7 @@ def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, 
     ones fit, and past that the frames every channel holds.
 
     :return: ``(frames kept, where the stored bytes the sample spans end (past the end of the file when it
-        is cut short), whether some frames kept are silent)``.
+        is cut short), whether some frames kept are silent or the end of the file cuts a block short)``.
     """
     if not compressed:
         kept = _planar_frames_to_load(length, size - data_ptr, width, n_channels, padding)
@@ -143,7 +143,7 @@ def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, 
     stored, length = length, min(length, max(size - data_ptr, 0) * (8 // n_channels))
     end, prefixes, silent = scan(length)
     if not silent or padding.take(silent * width):
-        return length, end, silent > 0
+        return length, end, silent > 0 or end > size     # (a last block the end of the file cuts short)
     kept = prefixes[0]
     silent = scan(kept)[2] if n_channels > 1 else 0
     if silent and not padding.take(silent * width):
@@ -890,7 +890,14 @@ class ITSong(InstrumentMemoryMixin, Song):
         if not len(smp.waveform):
             raise ValueError(f"Sample {sample_idx} has no waveform data"
                              + (" (it is an FM instrument)." if smp.opl_patch is not None else "."))
-        channels = [smp.waveform] + ([smp.waveform_right] if smp.is_stereo and smp.waveform_right is not None else [])
+        channels = [smp.waveform]
+        if smp.is_stereo:       # its channels as save() checks them
+            right = smp.waveform_right
+            if right is None or len(right) != len(smp.waveform):
+                found = 'none' if right is None else f"{len(right)} frames"
+                raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
+                                 f"waveform ({len(smp.waveform)} frames; found {found}).")
+            channels.append(right)
         pcm = array.array(smp.waveform.typecode, [0] * (len(smp.waveform) * len(channels)))
         for offset, channel in enumerate(channels):
             pcm[offset::len(channels)] = channel
@@ -943,8 +950,13 @@ class ITSong(InstrumentMemoryMixin, Song):
             # An FM (OPL) instrument: it takes the patch instead of audio.
             if type(source) is not type(target):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
-            target.waveform = array.array(target.waveform.typecode if len(target.waveform) else 'b')
-            target.waveform_right, target.is_stereo = None, False
+            target.__dict__.pop('_pending', None)     # (its old data is not decoded)
+            target.waveform = array.array('b')
+            target.waveform_right, target.is_stereo, target.is_16bit = None, False, source.is_16bit
+            # The data flags its header stores are the OPL sample's own, none of the old data's (#318).
+            target.was_compressed = False
+            data_flags = _SMP_16BIT | _SMP_STEREO | _SMP_COMPRESSED
+            target._flags = target._flags & ~data_flags | source._flags & data_flags
             target.opl_patch = source.opl_patch
             if not keep_tuning:
                 for field in self._SAMPLE_TUNING_FIELDS:
@@ -1676,7 +1688,10 @@ class ITSong(InstrumentMemoryMixin, Song):
             # Loaded compressed and not read since: its stored blocks are copied when they decode to it whole.
             data, data_ptr, length, is_16bit, it215, n_channels, stored = pending[1]
             loaded = 'it215' if it215 else 'it214'
-            if (compress in ('preserve', loaded) and length == stored and is_16bit == smp.is_16bit
+            # 'preserve' follows was_compressed and the delta bit of _cvt as they are now (#318).
+            preserved = (compress == 'preserve' and smp.was_compressed
+                         and bool(smp._cvt & _CVT_DELTA) == it215)
+            if ((compress == loaded or preserved) and length == stored and is_16bit == smp.is_16bit
                     and n_channels == (2 if smp.is_stereo else 1)):
                 end = _compressed_extent(data, data_ptr, length, is_16bit, n_channels)
                 if end is not None:
@@ -1694,7 +1709,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         """The channels of a sample's PCM (left then right for stereo), checked for saving."""
         expected = 'h' if smp.is_16bit else 'b'
         channels = [smp.waveform]
-        if smp.is_stereo and len(smp.waveform):
+        if smp.is_stereo and (len(smp.waveform) or (smp.waveform_right is not None and len(smp.waveform_right))):
+            # (an empty stereo sample stores no data; a right channel without a left one is refused)
             if smp.waveform_right is None or len(smp.waveform_right) != len(smp.waveform):
                 raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
             channels.append(smp.waveform_right)
@@ -2239,6 +2255,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         smp.is_stereo = bool(flags & _SMP_STEREO) and self.created_with >= 0x214
         typecode = 'h' if smp.is_16bit else 'b'
         smp.waveform = array.array(typecode)
+        if smp.is_stereo:       # (an empty stereo sample too: an empty right channel, as load_sample gives)
+            smp.waveform_right = array.array(typecode)
         if not (flags & _SMP_DATA) or length == 0:
             return smp
         if cvt == _CVT_OPL:
@@ -2256,6 +2274,10 @@ class ITSong(InstrumentMemoryMixin, Song):
             padding = _Padding(len(data))
         kept, end, silent = _sample_frames(lambda at, n: data[at:at + n], len(data), data_ptr, length, width,
                                            n_channels, compressed, padding)
+        if compressed and min(end, len(data)) > data_ptr:
+            # The stored bytes the blocks span count when they repeat, even where they decode to fewer frames
+            # or to none (a run of empty blocks is read through too).
+            padding.claim(data_ptr, end, max(n_channels * kept * width, min(end, len(data)) - data_ptr))
         if kept < length:
             self.load_warnings.append(_cut_sample_text(f"Sample {sample_idx}", length, kept))
             length = kept
@@ -2267,8 +2289,6 @@ class ITSong(InstrumentMemoryMixin, Song):
             # Decoded when the sample data is first read (see ITSample.waveform).
             smp.was_compressed = True
             self._blocks.append((data_ptr, end))
-            # The stored bytes the blocks span count when they repeat, even where they decode to fewer.
-            padding.claim(data_ptr, end, max(n_channels * length * width, min(end, len(data)) - data_ptr))
             smp._pending = (_decompress_it_sample, (data, data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA),
                                                     n_channels, stored), length)
             return smp
