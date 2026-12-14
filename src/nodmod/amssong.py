@@ -89,7 +89,7 @@ import sys
 import warnings
 from typing import Any, Mapping, NamedTuple, TypeVar, cast
 
-from . import _samplefile, _wav
+from . import _envelope, _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -1437,24 +1437,10 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
                       break_loop: bool, curves) -> None:
         inst = self.get_instrument(instrument_idx)
         self._refuse_v1("envelopes")
-        top = _ENV_TOP[kind]
-        nodes: list[tuple[int, int]] = []
-        for point in points:
-            tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
-            self._check_range(f"{kind} envelope value", value, 0, top)
-            if isinstance(tick, bool) or not isinstance(tick, int):
-                raise ValueError(f"Invalid envelope tick {tick!r} (expected an int).")
-            if nodes:
-                self._check_range("envelope tick step", tick - nodes[-1][0], 1, 511)
-            else:
-                self._check_range("first envelope tick", tick, 0, 511)
-            nodes.append((tick, value))
-        if len(nodes) > self.MAX_ENVELOPE_POINTS:
-            raise ValueError(f"An AMS envelope has at most {self.MAX_ENVELOPE_POINTS} points (got {len(nodes)}).")
-        if enabled and len(nodes) < 2:
-            raise ValueError("An enabled envelope needs at least 2 points.")
-        if not nodes and (sustain is not None or loop is not None):
-            raise ValueError("An envelope without points has no sustain or loop point.")
+        nodes = _envelope.validate_nodes(points, fmt='AMS', kind=kind, values=(0, _ENV_TOP[kind]),
+                                         max_points=self.MAX_ENVELOPE_POINTS, min_enabled=2, enabled=enabled,
+                                         first_tick=(0, 511), max_step=511)
+        _envelope.refuse_marks_without_points(nodes, sustain, loop)
         if curves is None:
             curves = [0] * len(nodes)
         curves = list(curves)
@@ -1465,12 +1451,9 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         env = AMSEnvelope()
         env.nodes, env.curves, env.enabled = nodes, curves, bool(enabled)
         if sustain is not None:
-            self._check_range("sustain point", sustain, 0, len(nodes) - 1)
-            env.sustain, env.sustain_point = True, sustain
+            env.sustain, env.sustain_point = True, _envelope.point_index(sustain, len(nodes), "sustain")
         if loop is not None:
-            first, last = loop
-            self._check_range("loop start point", first, 0, len(nodes) - 1)
-            self._check_range("loop end point", last, first, len(nodes) - 1)
+            first, last = _envelope.point_range(loop, len(nodes), "loop")
             env.loop, env.loop_start, env.loop_end = True, first, last
         env.break_loop = bool(break_loop)
         old = getattr(inst, f"{kind}_envelope")
@@ -1505,8 +1488,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def clear_envelope(self, instrument_idx: int, kind: str) -> None:
         """Remove an instrument's ``'volume'``, ``'panning'`` or ``'vibrato'`` envelope."""
-        if kind not in _ENV_KINDS:
-            raise ValueError(f"Invalid envelope {kind!r} (expected 'volume', 'panning' or 'vibrato').")
+        _envelope.check_kind(kind, _ENV_KINDS)
         setattr(self.get_instrument(instrument_idx), f"{kind}_envelope", AMSEnvelope())
         self._on_mutation()
 

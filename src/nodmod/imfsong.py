@@ -36,7 +36,7 @@ import numbers
 import struct
 from typing import Any, Iterable, TypeVar, cast
 
-from . import _samplefile, _wav
+from . import _envelope, _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -889,30 +889,15 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
-        top = self._ENVELOPE_TOP[kind]
-        nodes: list[tuple[int, int]] = []
-        for point in points:
-            tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
-            self._check_range("envelope tick", tick, 0, 0xFFFF)
-            self._check_range(f"{kind} envelope value", value, 0, top)
-            if nodes and tick <= nodes[-1][0]:
-                raise ValueError("Envelope ticks must increase from one point to the next.")
-            nodes.append((tick, value))
-        if len(nodes) > 16:
-            raise ValueError(f"An IMF envelope has at most 16 points (got {len(nodes)}).")
-        if enabled and len(nodes) < 2:
-            raise ValueError("An enabled envelope needs at least 2 points.")
-        if not nodes and (sustain is not None or loop is not None):
-            raise ValueError("An envelope without points has no sustain or loop point.")
+        nodes = _envelope.validate_nodes(points, fmt='IMF', kind=kind, values=(0, self._ENVELOPE_TOP[kind]),
+                                         max_points=16, min_enabled=2, enabled=enabled, max_tick=0xFFFF)
+        _envelope.refuse_marks_without_points(nodes, sustain, loop)
         env = IMFEnvelope()
         env.enabled, env.nodes = bool(enabled), nodes
         if sustain is not None:
-            self._check_range("sustain point", sustain, 0, len(nodes) - 1)
-            env.sustain, env.sustain_point = True, sustain
+            env.sustain, env.sustain_point = True, _envelope.point_index(sustain, len(nodes), "sustain")
         if loop is not None:
-            first, last = loop
-            self._check_range("loop start point", first, 0, len(nodes) - 1)
-            self._check_range("loop end point", last, first, len(nodes) - 1)
+            first, last = _envelope.point_range(loop, len(nodes), "loop")
             env.loop, env.loop_start, env.loop_end = True, first, last
         setattr(inst, f"{kind}_envelope", env)
         self._on_mutation()
@@ -938,8 +923,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def clear_envelope(self, instrument_idx: int, kind: str) -> None:
         """Remove an instrument's ``'volume'``, ``'panning'`` or ``'filter'`` envelope."""
-        if kind not in _ENV_KINDS:
-            raise ValueError(f"Invalid envelope {kind!r} (expected 'volume', 'panning' or 'filter').")
+        _envelope.check_kind(kind, _ENV_KINDS)
         setattr(self.get_instrument(instrument_idx), f"{kind}_envelope", IMFEnvelope())
         self._on_mutation()
 

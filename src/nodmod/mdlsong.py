@@ -92,7 +92,7 @@ import sys
 import warnings
 from typing import Any, Mapping, NamedTuple, TypeVar, cast
 
-from . import _samplefile, _wav
+from . import _envelope, _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -1552,8 +1552,7 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     # Envelopes ------------------------------------------------------------------------
 
     def _envelope_table(self, kind: str) -> dict[int, MDLEnvelope]:
-        if kind not in _ENV_KINDS:
-            raise ValueError(f"Invalid envelope {kind!r} (expected 'volume', 'panning' or 'pitch').")
+        _envelope.check_kind(kind, _ENV_KINDS)
         return getattr(self, f"{kind}_envelopes")
 
     def _adopt_envelopes(self, src: 'MDLSong', samples: list[MDLSample]) -> None:
@@ -1606,29 +1605,15 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
                       sample_idx: int | None, number: int | None) -> int:
         inst = self.get_instrument(instrument_idx)
         targets = inst.samples if sample_idx is None else [inst.samples[self._local_sample(inst, sample_idx)]]
-        nodes: list[tuple[int, int]] = []
-        for point in points:
-            tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
-            self._check_range(f"{kind} envelope value", value, 0, 63)
-            if isinstance(tick, bool) or not isinstance(tick, int):
-                raise ValueError(f"Invalid {kind} envelope tick {tick!r} (expected an int).")
-            if not nodes:
-                if tick != 0:
-                    raise ValueError("An MDL envelope starts at tick 0.")
-            else:
-                self._check_range("envelope tick step", tick - nodes[-1][0], 1, 255)
-            nodes.append((tick, value))
-        if len(nodes) > _ENV_POINTS:
-            raise ValueError(f"An MDL envelope has at most {_ENV_POINTS} points (got {len(nodes)}).")
+        nodes = _envelope.validate_nodes(points, fmt='MDL', kind=kind, values=(0, 63), max_points=_ENV_POINTS,
+                                         first_tick=(0, 0), max_step=255)
         env = MDLEnvelope()
         env.nodes = nodes
+        n = max(1, len(nodes))  # an envelope without points may still name point 0
         if sustain is not None:
-            self._check_range("sustain point", sustain, 0, max(0, len(nodes) - 1))
-            env.sustain, env.sustain_point = True, sustain
+            env.sustain, env.sustain_point = True, _envelope.point_index(sustain, n, "sustain")
         if loop is not None:
-            first, last = loop
-            self._check_range("loop start point", first, 0, max(0, len(nodes) - 1))
-            self._check_range("loop end point", last, first, max(0, len(nodes) - 1))
+            first, last = _envelope.point_range(loop, n, "loop")
             env.loop, env.loop_start, env.loop_end = True, first, last
         stored = self._store_envelope(kind, env, number)
         for smp in targets:

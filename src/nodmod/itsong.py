@@ -10,7 +10,7 @@ import sys
 import warnings
 from typing import Any, Callable, Literal, TypeVar, cast
 
-from . import _module_io, _samplefile, _wav
+from . import _envelope, _module_io, _samplefile, _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
 from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
@@ -1407,32 +1407,16 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool,
                       carry: bool, filter_mode: bool = False) -> None:
         """Validate and store one instrument envelope (see :meth:`set_volume_envelope`)."""
-        lo, hi = self._ENVELOPE_RANGES[kind]
-        nodes = [(int(tick), int(value)) for tick, value in points]
-        if not 1 <= len(nodes) <= ITEnvelope.MAX_NODES:
-            raise ValueError(f"An IT envelope needs 1-{ITEnvelope.MAX_NODES} points (got {len(nodes)}).")
-        if nodes[0][0] != 0:
-            raise ValueError(f"The first envelope point must be at tick 0 (got {nodes[0][0]}).")
-        for (prev_tick, _), (tick, _) in zip(nodes, nodes[1:]):
-            if tick <= prev_tick:
-                raise ValueError("Envelope point ticks must increase.")
-        for tick, value in nodes:
-            self._check_range("envelope tick", tick, 0, 0xFFFF)
-            self._check_range(f"{kind} envelope value", value, lo, hi)
-
-        def node_range(spec, what):
-            if spec is None:
-                return None
-            if isinstance(spec, bool):  # True would silently mean point 1
-                raise TypeError(f"{what} takes a point index or a (first, last) pair of point indices, not {spec!r}.")
-            first, last = (spec, spec) if isinstance(spec, int) else spec
-            if not 0 <= first <= last < len(nodes):
-                raise ValueError(f"Invalid {what} {spec!r} (expected point indices 0-{len(nodes) - 1}).")
-            return first, last
-
+        # Ticks and values are converted with int() before any check.
+        converted = [(int(tick), int(value)) for tick, value in points]
+        nodes = _envelope.validate_nodes(converted, fmt='IT', kind=kind, values=self._ENVELOPE_RANGES[kind],
+                                         min_points=1, max_points=ITEnvelope.MAX_NODES, first_tick=(0, 0),
+                                         max_tick=0xFFFF)
+        n = len(nodes)
         env = ITEnvelope()
         env.nodes, env.enabled, env.carry, env.filter = nodes, enabled, carry, filter_mode
-        sustain_range, loop_range = node_range(sustain, "sustain"), node_range(loop, "loop")
+        sustain_range = None if sustain is None else _envelope.point_range(sustain, n, "sustain", single=True)
+        loop_range = None if loop is None else _envelope.point_range(loop, n, "loop", single=True)
         if sustain_range:
             env.sustain_loop = True
             env.sustain_start, env.sustain_end = sustain_range
@@ -1475,8 +1459,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def clear_envelope(self, instrument_idx: int, kind: str) -> None:
         """Remove an instrument envelope: ``kind`` is ``'volume'``, ``'panning'`` or ``'pitch'``."""
-        if kind not in self._ENVELOPE_RANGES:
-            raise ValueError(f"Invalid envelope kind {kind!r} (expected one of {list(self._ENVELOPE_RANGES)}).")
+        _envelope.check_kind(kind, self._ENVELOPE_RANGES)
         setattr(self.get_instrument(instrument_idx), f"{kind}_envelope", ITEnvelope())
         self._on_mutation()
 

@@ -92,7 +92,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Iterator, Mapping, NamedTuple, TypeVar, cast
 
-from . import _samplefile, _wav
+from . import _envelope, _samplefile, _wav
 from . import scaling as _scaling
 from ._effect_helpers import _cell_place, _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
@@ -1271,30 +1271,17 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, sustain2, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
-        lo, hi = self._envelope_range(kind)
-        nodes: list[tuple[int, int]] = []
-        for point in points:
-            tick, value = (point.frame, point.value) if hasattr(point, 'frame') else point
-            self._check_range("envelope tick", tick, 0, 0xFFFF)
-            self._check_range(f"{kind} envelope value", value, lo, hi)
-            if nodes and tick <= nodes[-1][0]:
-                raise ValueError("Envelope ticks must increase from one point to the next.")
-            nodes.append((tick, value))
-        if not 1 <= len(nodes) <= _ENV_POINTS:
-            raise ValueError(f"A DBM envelope has 1-{_ENV_POINTS} points (got {len(nodes)}).")
+        nodes = _envelope.validate_nodes(points, fmt='DBM', kind=kind, values=self._envelope_range(kind),
+                                         min_points=1, max_points=_ENV_POINTS, max_tick=0xFFFF)
         env = DBMEnvelope()
         env.enabled, env.nodes = bool(enabled), nodes
-        last = len(nodes) - 1
+        n = len(nodes)
         if sustain is not None:
-            self._check_range("sustain point", sustain, 0, last)
-            env.sustain, env.sustain_point = True, sustain
+            env.sustain, env.sustain_point = True, _envelope.point_index(sustain, n, "sustain")
         if sustain2 is not None:
-            self._check_range("second sustain point", sustain2, 0, last)
-            env.sustain2, env.sustain2_point = True, sustain2
+            env.sustain2, env.sustain2_point = True, _envelope.point_index(sustain2, n, "second sustain")
         if loop is not None:
-            first, end = loop
-            self._check_range("loop start point", first, 0, last)
-            self._check_range("loop end point", end, first, last)
+            first, end = _envelope.point_range(loop, n, "loop")
             env.loop, env.loop_start, env.loop_end = True, first, end
         setattr(inst, f"{kind}_envelope", env)
         self._on_mutation()
@@ -1319,8 +1306,7 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
     def clear_envelope(self, instrument_idx: int, kind: str) -> None:
         """Remove an instrument's ``'volume'`` or ``'panning'`` envelope."""
-        if kind not in ('volume', 'panning'):
-            raise ValueError(f"Invalid envelope {kind!r} (expected 'volume' or 'panning').")
+        _envelope.check_kind(kind, ('volume', 'panning'))
         setattr(self.get_instrument(instrument_idx), f"{kind}_envelope", None)
         self._on_mutation()
 
