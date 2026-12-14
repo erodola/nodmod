@@ -11,7 +11,8 @@ import collections
 import copy
 import functools
 import warnings
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from .effects import _DECIMAL_PATTERN_BREAK, _FINE_SLIDES_IN_COMMAND, EFFECT_CODES, format_named_effect
 
@@ -20,6 +21,9 @@ if TYPE_CHECKING:
     from .types import Note, Pattern
 
 __all__: list[str] = []
+
+_P = ParamSpec('_P')
+_R = TypeVar('_R')
 
 
 _EFFECT_HELPER_ARGS = """
@@ -98,6 +102,27 @@ def _old_pattern_keyword(method):
         _sequence_idx_keyword(method.__name__, kwargs)
         return method(self, *args, **kwargs)
     return wrapper
+
+
+def _renamed_keywords(**renames: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Accept a method's old keyword names (``old='new'``): an old name keeps working with a
+    ``DeprecationWarning`` naming the new one, and giving both raises ``TypeError``. Positional calls are
+    unaffected."""
+    def decorate(method: Callable[_P, _R]) -> Callable[_P, _R]:
+        @functools.wraps(method)
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            if kwargs:
+                for old, new in renames.items():
+                    if old in kwargs:
+                        name = f"{type(args[0]).__name__}.{method.__name__}" if args else method.__name__
+                        if new in kwargs:
+                            raise TypeError(f"{name}() got both {old!r} and {new!r}.")
+                        warnings.warn(f"{name}({old}=...) is deprecated; use {new}=... instead.",
+                                      DeprecationWarning, stacklevel=2)
+                        kwargs[new] = kwargs.pop(old)
+            return method(*args, **kwargs)
+        return wrapper
+    return decorate
 
 
 def _effect_helper(method):
