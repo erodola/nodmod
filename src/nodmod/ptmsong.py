@@ -429,7 +429,8 @@ class PTMSong(_ScreamTrackerSong):
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
-        The generic playback rules (as for MTM and DigiBooster): ``Bxx``, ``Dxx``
+        The generic playback rules (``'mtm'``, as for OKT and SoundFX: unlike MTM and DigiBooster, a
+        jump or break does not end running pattern loops): ``Bxx``, ``Dxx``
         (a decimal row), ``E6x`` loops, ``EEx`` delays, and ``Fxx`` speed / tempo.
         The song ends at the order list's first 255 (a jump can go past it); 254
         entries and orders naming a pattern the file does not store are skipped.

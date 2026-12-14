@@ -81,12 +81,12 @@ class TimingSetup:
         an ``S6x`` adds ``x`` ticks to the row (STP's timing commands use it for its
         fractional speeds).
     :param reset_loops_on_jump: A break or jump to another order ends every running
-        pattern loop (always in ``'s3m'``). Formats that play with MOD or S3M rules
-        but are not MOD (MTM, DIGI, STP) do this; those that play with IT's (PTM) do not.
+        pattern loop (always in ``'s3m'``). MTM, DIGI, STP and MED do this, and MPTM files
+        choose it; the other formats (OKT, SFX and PTM among the ``'mtm'`` ones) do not.
     :param loop_skips_delayed_row: A pattern loop jumping back from a row with a row delay
         continues one row after the loop start, as in FastTracker 2 and ProTracker (always
-        in ``'mod'``, ``'xm'`` and ``'mtm'``). Every format but IT and S3M does this,
-        so IMF does too, although it otherwise plays with IT's rules.
+        in ``'mod'``, ``'xm'`` and ``'mtm'``). IMF, DBM, MDL, AMS, MED and MPTM do this too,
+        although they otherwise play with IT's rules; IT, ULT, ``'s3m'`` and ``'stm'`` do not.
     :param max_tempo: The highest tempo a ``T`` command sets or slides to (default 255;
         MPTM's ``#`` parameter extension reaches 1000). The tempo can also be fractional.
     :param loop_rules: Pattern-loop rules, for formats whose files choose them
