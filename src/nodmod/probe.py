@@ -374,6 +374,19 @@ def _probe_mod(path: str, data: bytes) -> ProbeResult:
     )
 
 
+def _stk_pattern_problem(src: _module_io.Peek) -> str | None:
+    """The error ``MODSong``'s load raises for a 15-sample Soundtracker module too short for the patterns and
+    samples its header describes (see ``soundtracker.pattern_count``); None if it does not."""
+    data = src.head
+    if len(data) >= 1084 and mod_tag_channels(data[1080:1084].decode('latin-1')) is not None:
+        return None                                          # (a tagged MOD)
+    total = sum(2 * _stk.sample_header(data, i)[1] for i in range(15))
+    start = src.at(0, min(src.size, _stk.HEADER_SIZE + 129 * _stk.PATTERN_SIZE))   # (a hidden pattern included)
+    if _stk.pattern_count(start, total, size=src.size) is None:
+        return "Not a supported MOD file: too short for the Soundtracker module its header describes."
+    return None
+
+
 def _probe_xm(path: str, data: bytes) -> ProbeResult:
     warnings: list[str] = []
     errors: list[str] = []
@@ -675,7 +688,8 @@ def _probe_it(path: str, src: _module_io.Peek) -> ProbeResult:
                                               bool(smp_flags & 0x08), padding)
                 try:
                     if kept:
-                        padding.claim(data_ptr, end, n_channels * kept * width)
+                        padding.claim(data_ptr, end, n_channels * kept * width if not smp_flags & 0x08
+                                      else max(n_channels * kept * width, min(end, src.size) - data_ptr))
                 except NotImplementedError as exc:
                     errors.append(str(exc))
             header = src.at(ptr, 0x30) if ptr + 80 <= src.size else b''
@@ -692,6 +706,15 @@ def _probe_it(path: str, src: _module_io.Peek) -> ProbeResult:
             elif smp_flags & 0x02 and cvt & 0x08:
                 errors.append(f"PTM 8-to-16-bit IT samples are unsupported (sample {smp_idx}).")
         metadata['compressed_samples'] = compressed
+        from .itsong import _pattern_spans
+        from .song import _check_pattern_repeats
+        pattern_ptrs = list(struct.unpack(f'<{pattern_count}I', src.at(table_offset + 4 * (instrument_count
+                                                                                          + sample_count),
+                                                                         4 * pattern_count)))
+        try:
+            _check_pattern_repeats(_pattern_spans(src.at, src.size, pattern_ptrs), src.size)
+        except NotImplementedError as exc:
+            errors.append(str(exc))
 
     supported = len(errors) == 0
     return ProbeResult(
@@ -1348,4 +1371,5 @@ _SEEKING_PROBES: dict[str | None, Callable[[str, _module_io.Peek], ProbeResult]]
 # data again past its budget (see song._Padding), checked here once the header is.
 _SAMPLE_REPEATS: dict[str | None, Callable[[_module_io.Peek], str | None]] = {
     'stm': _stm_sample_repeats, 'stx': _stx_sample_repeats, 'ptm': _ptm_sample_repeats,
+    'mod': _stk_pattern_problem,     # (not sample repeats: a Soundtracker module's length, checked as it loads)
 }

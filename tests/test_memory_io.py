@@ -401,7 +401,8 @@ def test_probe_and_detect_put_temporary_files_and_own_readers_back(cls_name: str
     with tempfile.NamedTemporaryFile(suffix=".bin") as f:
         f.file = counting = _CountingFile(data)                      # what the wrapper reads from
         assert probe_file(f) == probe_bytes(data, filename=f.name) and f.tell() == 0
-        assert counting.bytes_read == (len(data) if cls_name == "MDLSong" else 65_536)
+        # (IT: and the 4 header bytes of its pattern, stored past the samples: see _check_pattern_repeats)
+        assert counting.bytes_read == {"MDLSong": len(data), "ITSong": 65_536 + 4}.get(cls_name, 65_536)
     reader = _OwnSeekableReader(b"\x00" * 3 + data)
     reader.seek(3)
     assert probe_file(reader) == probe_bytes(data) and reader.tell() == 3

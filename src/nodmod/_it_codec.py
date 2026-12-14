@@ -16,6 +16,21 @@ _WORD32 = 'I' if array.array('I').itemsize == 4 else 'L'
 _BIT_MASKS = [(1 << n) - 1 for n in range(18)]
 
 
+def _past_empty_blocks(read: Callable[[int, int], bytes], size: int, pos: int) -> int:
+    """Where the run of empty blocks (block size 0, nothing else stored) starting at ``pos`` ends, in a file
+    ``size`` bytes long (``read(at, n)``: its bytes): at the first block size that is not 0, or where fewer
+    than 2 bytes are left. Each empty block only moves on by its 2 size bytes, so a run is skipped at once."""
+    while pos + 2 <= size:
+        chunk = read(pos, min(size - pos, 0x1000))
+        if not chunk:
+            break
+        zeros = len(chunk) - len(chunk.lstrip(b'\x00'))
+        pos += zeros & ~1
+        if zeros < len(chunk):
+            break
+    return pos
+
+
 def _compressed_channel_end(data: bytes, pos: int, length: int, is_16bit: bool) -> int:
     """Where one compressed channel's blocks end, found from the block sizes alone (no decoding).
 
@@ -25,10 +40,10 @@ def _compressed_channel_end(data: bytes, pos: int, length: int, is_16bit: bool) 
     written, end = 0, len(data)
     while written < length and pos + 2 <= end:
         block_size = data[pos] | (data[pos + 1] << 8)
-        pos += 2
         if block_size == 0:
+            pos = _past_empty_blocks(lambda at, n: data[at:at + n], end, pos)
             continue
-        pos += block_size
+        pos += 2 + block_size
         written += min(length - written, block_samples)
     return pos
 
@@ -49,9 +64,10 @@ def _compressed_channel_scan(read: Callable[[int, int], bytes], size: int, pos: 
     prefix = -1
     while written < length and pos + 2 <= size:
         block_size = int.from_bytes(read(pos, 2), 'little')
-        pos += 2
         if block_size == 0:
+            pos = _past_empty_blocks(read, size, pos)
             continue
+        pos += 2
         target = min(length - written, block_samples)
         held = min(target, 8 * max(0, min(block_size, size - pos)))
         if held < target:
@@ -88,9 +104,10 @@ def _decompress_it_channel(
 
     while written < length and pos + 2 <= end:
         block_size = data[pos] | (data[pos + 1] << 8)
-        pos += 2
         if block_size == 0:
+            pos = _past_empty_blocks(lambda at, n: data[at:at + n], end, pos)
             continue
+        pos += 2
         block = data[pos:pos + block_size]
         pos += block_size
 

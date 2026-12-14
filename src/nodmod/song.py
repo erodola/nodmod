@@ -33,6 +33,7 @@ from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, S
 from ._song_util import (
     ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
     _MAX_TRUNCATED_SAMPLE_FRAMES as _MAX_TRUNCATED_SAMPLE_FRAMES, _PADDING_SLACK as _PADDING_SLACK,
+    _PATTERN_REPEAT_SLACK as _PATTERN_REPEAT_SLACK, _check_pattern_repeats as _check_pattern_repeats,
     _Padding as _Padding, _REPEAT_FACTOR as _REPEAT_FACTOR, _REPEAT_SLACK as _REPEAT_SLACK,
     _cut_sample_text as _cut_sample_text, _decode_padded as _decode_padded, _encode_latin1 as _encode_latin1,
     _encode_name as _encode_name, _frames_to_load as _frames_to_load, _parse_effect as _parse_effect,
