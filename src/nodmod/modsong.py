@@ -12,7 +12,7 @@ import copy
 import struct
 import warnings
 from typing import Any, TypeVar
-from . import _wav
+from . import _samplefile, _wav
 from .playback import ORDER_END, TimingSetup, pattern_notes, row_cells, simulate
 from .probe import mod_tag_channels
 from . import soundtracker as _stk
@@ -220,9 +220,11 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     -------------------------------------
     '''
 
+    @_samplefile.loads_sample_files(lambda result, args: (result[0],))
     def load_sample(self, fname: FileSource, sample_idx: int | None = None) -> tuple[int, Sample]:
         """
-        Loads a sample from a WAV file, and stores it at the given sample index.
+        Loads a sample from a WAV or 8SVX file (told apart by their header bytes), and stores it at the
+        given sample index. An 8SVX file's name, volume and loop are kept.
 
         Stereo audio is mixed to mono and reduced to 8 bits, and the audio is
         resampled to the rate ``C-5`` plays samples at (8287 Hz in MOD, DIGI
@@ -458,9 +460,9 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return duration
 
     def save_sample(self, sample_idx: int, fname: FileTarget, period: str | None = "C-5",
-                    force_sample_rate: int | None = None):
+                    force_sample_rate: int | None = None, *, file_format: str | None = None):
         """
-        Save one MOD sample as a WAV file.
+        Save one MOD sample as a WAV file (or an 8SVX file).
 
         By default the exported WAV uses the effective playback sample rate implied
         by the MOD finetune and the chosen reference pitch. ``force_sample_rate``
@@ -470,8 +472,12 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :param fname: The WAV file to write: a path or a writable binary file object.
         :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :param force_sample_rate: Optional output WAV rate to resample to.
+        :param file_format: ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
+            ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, or a file
+            object without a name, WAV).
         :return: None.
         """
+        kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
         if sample_idx <= 0 or sample_idx > self.SAMPLES:
             raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
 
@@ -484,7 +490,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         audio = _wav.WavAudio(list(smp.waveform), smp.waveform.itemsize, 1, effective_sample_rate)
         if force_sample_rate is not None:
             audio = _wav.resample(audio, force_sample_rate)
-        _wav.write_wav(fname, audio)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
 
     '''
     -------------------------------------

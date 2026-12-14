@@ -90,7 +90,7 @@ import sys
 import warnings
 from typing import Any, Iterator, Mapping, NamedTuple, TypeVar, cast
 
-from . import _wav
+from . import _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -754,6 +754,7 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     """A Digitrakker module (``.mdl``). See the module docstring for the format."""
 
     _NOTE_CLASS = MDLNote                  # (_InstrumentBankMixin)
+    _SAMPLE_FILE_VOLUME_MAX = 255
     _INSTRUMENT_CLASS = MDLInstrument
 
     ROWS = 64
@@ -1783,6 +1784,7 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         """Append copies of several of another MDL song's samples to an instrument here; return their numbers."""
         return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
+    @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))
     def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
         """Load a WAV file as a new sample of an instrument and return its number within it.
 
