@@ -28,7 +28,7 @@ nodmod loads, edits, saves and times 21 tracker formats. `load_song` recognizes 
 
 - **Channels**: how many channels a song can have; a single number is fixed by the format (OKT's 4 hardware channels can each be split in two; STP keeps the channels the file stores). XM files can hold up to 127 channels, of which FastTracker 2 plays 32.
 - **Volume column**: "full" is XM's and IT's column of a volume or a command (`set_volume_column`); the others hold only a volume. MOD-style cells and ULT, IMF and DBM cells have none.
-- **Effect columns**: per cell. A second column is `effect2`, the third and fourth (AMS) `effect3` and `effect4`.
+- **Effect columns**: per cell. A second column is `effect2`, the third and fourth (AMS, MED) `effect3` and `effect4`.
 - **Sample loops**: "sustain" is IT's second loop, played while the note is held (`set_sample_sustain_loop`).
 - **Mutes stored in file**: `set_channel_enabled(ch, False)` is saved with the file. In the other formats the mute is kept in memory only: `render()` honours it, `save()` writes every note.
 - **Multiple sequences**: several order lists in one file (`sequences`, `select_sequence`, `add_sequence`, ...).

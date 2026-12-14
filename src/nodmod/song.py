@@ -177,7 +177,7 @@ class Song(_EffectHelpersMixin, ABC):
     # are command letters or two-character prefixes (``E6`` = ``E6x``).
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E0', 'E6', 'EE'})  # MOD
     # The cell attributes holding effects: ULT, IMF, DBM and MDL cells have a second effect column, ``effect2``;
-    # AMS cells four (``effect`` to ``effect4``).
+    # AMS and MED cells four (``effect`` to ``effect4``).
     _EFFECT_COLUMNS: tuple[str, ...] = ('effect',)
     _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
 
@@ -445,7 +445,7 @@ class Song(_EffectHelpersMixin, ABC):
         commands (``Exy``, XM ``Xxy``, S3M/IT ``Sxy``), ``extended_cmd``, and what
         it does: ``name`` (as in ``EFFECT_CODES``, e.g. ``'vibrato'``) and ``value``.
         Effects the format cannot store have ``None`` fields. In formats with
-        several effect columns (ULT, IMF, DBM, MDL; AMS has four), a cell gives one
+        several effect columns (ULT, IMF, DBM, MDL; AMS and MED have four), a cell gives one
         snapshot per column, with ``column`` naming it (``'effect2'``...).
         """
         # Read from the cells directly: effects do not depend on instrument memory. Without
@@ -1848,7 +1848,7 @@ class Song(_EffectHelpersMixin, ABC):
 
     def set_effect2(self, sequence_idx: int, channel: int, row: int, effect: str = '') -> None:
         """Write the cell's second effect column (``''`` clears it), in formats whose cells have one (ULT, IMF, DBM,
-        MDL, AMS).
+        MDL, AMS, MED).
         Does not touch anything else.
 
         :raises NotImplementedError: The format's cells have one effect column.
@@ -1956,7 +1956,7 @@ class Song(_EffectHelpersMixin, ABC):
         :param effect: The desired effect, e.g. "ED1".
         :param column: The effect column to write (keyword only): ``'effect'`` (default), or
             ``'effect2'`` in formats whose cells have a second one (ULT, IMF, DBM, MDL; the same as
-            ``set_effect2``), ``'effect3'`` / ``'effect4'`` in AMS.
+            ``set_effect2``), ``'effect3'`` / ``'effect4'`` in AMS and MED.
         :return: None.
         :raises ValueError: The format cannot store ``effect``, or has no such column.
         """

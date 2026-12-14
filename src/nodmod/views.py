@@ -75,8 +75,8 @@ class CellView:
     vol_cmd: str | None = None
     vol_val: int | None = None
     volume: int | None = None
-    effect2: str | None = None   # the second effect column (ULT, IMF, DBM, MDL, AMS); None in formats without one
-    effect3: str | None = None   # the third and fourth effect columns (AMS); None in other formats
+    effect2: str | None = None   # the second effect column (ULT, IMF, DBM, MDL, AMS, MED); None in formats without one
+    effect3: str | None = None   # the third and fourth effect columns (AMS, MED); None in other formats
     effect4: str | None = None
 
 

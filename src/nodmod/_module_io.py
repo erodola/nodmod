@@ -38,7 +38,7 @@ def seekable(stream) -> bool:
         return False
     try:
         return bool(method())
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):  # a streaming tar member's seekable() asks its stream, which has none
         return False
 
 
@@ -207,7 +207,9 @@ class Peek:
         """Close a path's file, or put a seekable file object back where it was."""
         if self._file is not None:
             self._file.close()
-        elif self._origin is not None and seeks_back(self._source):
+        elif self._origin is not None and (seeks_back(self._source) or sys.version_info >= (3, 12)):
+            # A gzip file over a stream that cannot seek goes back within what it has buffered (Python
+            # 3.14 buffers 128 KiB); from 3.12 on, a seek back that fails leaves it where it was.
             try_seek(self._source, self._origin)
 
     @property

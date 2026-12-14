@@ -5,6 +5,8 @@ import dataclasses
 import gzip
 import io
 import os
+import sys
+import tarfile
 import typing
 import zipfile
 
@@ -622,3 +624,33 @@ def test_verbose_load_song_prints_as_load_does(cls_name: str, tmp_path, capsys) 
     via_load_song = capsys.readouterr().out
     getattr(nodmod, cls_name)().load(str(path), verbose=True)
     assert via_load_song == capsys.readouterr().out == f"Loading {path}... done.\n"
+
+
+def _large_mod() -> bytes:
+    song = nodmod.MODSong()
+    song.set_sample_pcm(1, bytes(range(0, 256, 2)) * 600)       # past the 64 KiB a probe reads
+    return song.to_bytes()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="gzip buffers 128 KiB, so it can go back, from Python 3.14")
+def test_a_gzip_file_over_a_pipe_is_put_back_where_it_can_go_back() -> None:
+    data = _large_mod()
+    stream = gzip.GzipFile(fileobj=_UnseekableRaw(gzip.compress(data)), mode="rb")
+    assert detect_format(stream) == 'mod'
+    assert stream.tell() == 0
+    assert load_song(stream).to_bytes() == data
+
+
+def test_detect_and_probe_a_streaming_tar_member() -> None:
+    """A member of a tar read as a stream says it can seek by asking its stream, which cannot answer."""
+    data = _large_mod()
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode='w') as tar:
+        info = tarfile.TarInfo('x.mod')
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    for call in (detect_format, probe_file):
+        with tarfile.open(fileobj=io.BytesIO(packed.getvalue()), mode='r|') as tar:
+            member = tar.extractfile(tar.next())
+            result = call(member)
+            assert (result if call is detect_format else result.detected_format) == 'mod'

@@ -48,8 +48,8 @@ _EFFECT_HELPER_ARGS = """
           the right (then to the left) whose effect column is free. Only for
           global effects, which work from any channel; others raise ``ValueError``.
         - ``'second_column'``: write it into the cell's next free effect column
-          (``effect2``, in ULT, IMF, DBM, MDL and AMS; then ``effect3`` and
-          ``effect4`` in AMS), else ``ValueError``.
+          (``effect2``, in ULT, IMF, DBM, MDL, AMS and MED; then ``effect3`` and
+          ``effect4`` in AMS and MED), else ``ValueError``.
 
         In cells with several effect columns, a cell does not always play every
         column (an AMS cell plays one command; ULT, IMF and MDL cells play a
