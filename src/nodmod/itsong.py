@@ -123,7 +123,7 @@ def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, 
     ones fit, and past that the frames every channel holds.
 
     :return: ``(frames kept, where the stored bytes the sample spans end (past the end of the file when it
-        is cut short), whether some frames kept are silent)``.
+        is cut short), whether some frames kept are silent or the end of the file cuts a block short)``.
     """
     if not compressed:
         kept = _planar_frames_to_load(length, size - data_ptr, width, n_channels, padding)
@@ -143,7 +143,7 @@ def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, 
     stored, length = length, min(length, max(size - data_ptr, 0) * (8 // n_channels))
     end, prefixes, silent = scan(length)
     if not silent or padding.take(silent * width):
-        return length, end, silent > 0
+        return length, end, silent > 0 or end > size     # (a last block the end of the file cuts short)
     kept = prefixes[0]
     silent = scan(kept)[2] if n_channels > 1 else 0
     if silent and not padding.take(silent * width):
