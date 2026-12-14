@@ -3284,7 +3284,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             return bytes(out)
         add(('header',), _HEADER_SIZE, header)
         add(('song',), _SONG_SIZE, lambda place, inplace: self._song_bytes(changes, n_blocks, slots, ext_size,
-                                                                           place, inplace))
+                                                                           ext_count, place, inplace))
         if version >= 2:
             self._plan_play_sequences(add)
         if need_exp:
@@ -3813,13 +3813,15 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return {name: value for idx, (name, value) in enumerate(zip(self._FIELD_NAMES, now))
                 if loaded is None or loaded[idx] != value}
 
-    @staticmethod
-    def _needed_ext_size(smp: MEDSample) -> int:
-        """The instrument extension entry size a sample's fields need (0: none). A loop of odd bytes,
-        of 2 bytes (a loop of one word plays as none) or past 131070 bytes needs loops in bytes (a loaded
-        one, cut to its sample, does not)."""
+    def _needed_ext_size(self, smp: MEDSample, slot: int) -> int:
+        """The instrument extension entry size a sample's fields need in ``slot`` (0: none). A loop of odd
+        bytes, of 2 bytes (a loop of one word plays as none) or past 131070 bytes needs loops in bytes, but
+        for the loop a sample was loaded with (cut to its sample) in its own slot (see :meth:`_owns`), or
+        from loops in words (an odd length ending at the sample's end) in any slot or song."""
         loop = (smp.repeat_point, smp.repeat_len)
-        if smp.repeat_len > 1 and loop != getattr(smp, '_med_loop', None) and (
+        as_loaded = loop == getattr(smp, '_med_loop', None) and (
+            self._owns(smp, slot) or len(getattr(smp, '_med_ext', b'')) < 18 and smp.repeat_len != 2)
+        if smp.repeat_len > 1 and not as_loaded and (
                 smp.repeat_point % 2 or smp.repeat_len % 2 or smp.repeat_len == 2 or max(loop) > 0x1FFFE):
             return 18
         for size, value in ((5, smp.default_pitch), (4, smp.finetune), (2, smp.decay), (1, smp.hold)):
@@ -3843,7 +3845,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 if len(smp.name) > min(info_size, 40):
                     info_size = max(info_size, _NEW_INFO_SIZE)      # a longer name than the entries hold
                     info_count = max(info_count, slots)
-            size = self._needed_ext_size(smp)
+            size = self._needed_ext_size(smp, slot)
             if size:
                 need_ext, needed = slot + 1, max(needed, size)
         if needed > ext_size:
@@ -3915,8 +3917,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             struct.pack_into('>I', out, 48, len(names))
         return bytes(out)
 
-    def _song_bytes(self, changes: list, n_blocks: int, slots: int, ext_size: int, place: dict | None = None,
-                    inplace: bool = False) -> bytes:
+    def _song_bytes(self, changes: list, n_blocks: int, slots: int, ext_size: int, ext_count: int,
+                    place: dict | None = None, inplace: bool = False) -> bytes:
         out = bytearray(self._song_raw or bytes(_SONG_SIZE))
         loaded = getattr(self, "_loaded_version", self.version if self._song_raw else None)
         if loaded is not None and (loaded >= 2) != (self.version >= 2):
@@ -3935,7 +3937,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 end_words = (smp.repeat_point + smp.repeat_len + 1) // 2 * 2 \
                     if smp.repeat_point + smp.repeat_len == frames else smp.repeat_point + smp.repeat_len
                 words = (smp.repeat_point // 2, (end_words - smp.repeat_point) // 2) if looping else (0, 0)
-                if max(words) > 0xFFFF and ext_size < 18:
+                if max(words) > 0xFFFF and (ext_size < 18 or slot >= ext_count):   # (no entry holds it in bytes)
                     raise ValueError(f"Sample {slot + 1}: loop ({smp.repeat_point}, {smp.repeat_len}) is too long "
                                      "for this file (loops in words, at most 131070 bytes).")
                 struct.pack_into('>HH', out, at, min(words[0], 0xFFFF), min(words[1], 0xFFFF))

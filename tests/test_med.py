@@ -2189,6 +2189,31 @@ def test_a_sample_of_another_song_put_in_a_slot_of_the_same_number_keeps_its_set
     assert a.to_bytes() == data                # still its own in A
 
 
+@pytest.mark.parametrize('put', [_put_set_sample, _put_item, None])
+@pytest.mark.parametrize('ext', [None, _ext()[:6]], ids=['no_iext', 'iext6'])
+@pytest.mark.parametrize('loop', [(17, 33), (0, 2), (0, 140000)])
+def test_a_sample_from_a_file_of_loops_in_bytes_keeps_its_loop_in_one_of_loops_in_words(loop, ext, put) -> None:
+    # #301: the loop the sample was loaded with needs loops in bytes in the other file too.
+    pcm = bytes(range(256)) * 600
+    src = _load(_mmd(1, [(4, 4, {})], [0], [_sample(pcm)], exp={'iext': [_ext(flags=0x01, loop=loop)]}))
+    dst = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp=None if ext is None else {'iext': [ext]}))
+    if put is None:
+        dst.copy_sample_from(src, 1, 1)
+    else:
+        put(dst, 0, src.samples[0])
+    back = _load(dst.to_bytes())
+    assert (back.samples[0].repeat_point, back.samples[0].repeat_len) == loop and back._ext_size == 18
+
+
+def test_a_loop_of_odd_length_to_the_end_loaded_from_loops_in_words_stays_in_words_in_any_slot() -> None:
+    src = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM + b'\x01')], entries=[(32, 33, 64, 0)]))
+    assert (src.samples[0].repeat_point, src.samples[0].repeat_len) == (64, 65)    # (cut to the sample)
+    dst = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp={'iext': [_ext()[:6]]}))
+    dst.copy_sample_from(src, 1, 2)
+    back = _load(dst.to_bytes())
+    assert (back.samples[1].repeat_point, back.samples[1].repeat_len) == (64, 65) and back._ext_size == 6
+
+
 def test_one_sample_in_two_slots_is_stored_whole_in_each() -> None:
     a, b = _two_songs()
     b.samples[0] = b.samples[1] = a.samples[0]
