@@ -64,7 +64,7 @@ def tell(stream) -> int | None:
         return None
     try:
         position = method()
-    except (OSError, ValueError):                  # io.UnsupportedOperation is both
+    except (OSError, ValueError, AttributeError):  # (io.UnsupportedOperation is both; see try_seek)
         return None
     return position if isinstance(position, int) else None
 
@@ -73,14 +73,16 @@ def try_seek(stream, position: int) -> bool:
     """Move a seekable ``stream`` to ``position``; False if it cannot seek, or says it can but fails.
 
     Some streams say they can seek and cannot: a ``gzip.GzipFile`` reading a pipe or an HTTP body
-    can only seek forward, and fails going back. Such a stream is left wherever the failure left it.
+    can only seek forward, and fails going back; one reading a file object with no ``seek`` at all
+    (a reader of one's own, :class:`~nodmod.types.BinaryReader`) raises ``AttributeError`` going
+    back (#289). Such a stream is left wherever the failure left it.
     """
     method = getattr(stream, 'seek', None)
     if method is None or not seekable(stream):
         return False
     try:
         method(position)
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         return False
     return True
 
@@ -281,7 +283,7 @@ class Peek:
             end = stream.seek(0, io.SEEK_END)
             if end is None:                              # an mmap before Python 3.13 says nothing
                 end = stream.tell()
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):    # (see try_seek)
             return None
         if not isinstance(end, int) or not try_seek(stream, self._origin + len(self.head)):
             raise OSError(f"{type(stream).__name__} could seek to its end, but not back.")
@@ -292,19 +294,29 @@ def _sized_reader(reader: BinaryReader) -> io.IOBase | mmap.mmap | None:
     """The stream to read ``reader`` from by sizes, seeking: ``reader`` if it is an :class:`io.IOBase`
     or an ``mmap.mmap``, the file a ``tempfile.NamedTemporaryFile`` wraps (its ``file``, #254) or a
     ``tempfile.SpooledTemporaryFile`` holds (its ``_file``: on Python 3.10 it is no
-    :class:`io.IOBase`, #274), else None."""
+    :class:`io.IOBase`, #274), else None.
+
+    A spooled file rolled over to disk on Python 3.10 under Windows or Cygwin holds a
+    ``tempfile.NamedTemporaryFile`` (their ``tempfile.TemporaryFile``), whose ``file`` is the stream
+    (#289).
+    """
     if isinstance(reader, io.IOBase):
         return reader
     mmap_module = sys.modules.get('mmap')          # not imported: ``reader`` is not an mmap
     if mmap_module is not None and isinstance(reader, mmap_module.mmap):
         return reader
     tempfile = sys.modules.get('tempfile')         # not imported: ``reader`` is not a temporary file
-    for wrapper, attribute in ((getattr(tempfile, '_TemporaryFileWrapper', None), 'file'),
-                               (getattr(tempfile, 'SpooledTemporaryFile', None), '_file')):
-        if wrapper is not None and isinstance(reader, wrapper):
-            file = getattr(reader, attribute, None)
-            if isinstance(file, io.IOBase):
-                return file
+    held: object = reader
+    spooled = getattr(tempfile, 'SpooledTemporaryFile', None)
+    if spooled is not None and isinstance(held, spooled):
+        held = getattr(held, '_file', None)
+        if isinstance(held, io.IOBase):
+            return held
+    named = getattr(tempfile, '_TemporaryFileWrapper', None)
+    if named is not None and isinstance(held, named):
+        file = getattr(held, 'file', None)
+        if isinstance(file, io.IOBase):
+            return file
     return None
 
 

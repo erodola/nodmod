@@ -1,10 +1,12 @@
-"""Probing file objects that seek without saying so (#274), and buffered gzip files over pipes (#280)."""
+"""Probing file objects that seek without saying so (#274), buffered gzip files over pipes (#280), gzip files over
+readers without ``seek`` and spooled files holding a named temporary file (#289)."""
 from __future__ import annotations
 
 import dataclasses
 import gzip
 import io
 import mmap
+import sys
 import tempfile
 
 import pytest
@@ -153,3 +155,53 @@ def test_probe_and_detect_on_a_buffered_gzip_file_over_a_pipe(cls_name: str) -> 
     assert detect_format(stream()) == detect_format_from_bytes(data)
     assert probe_file(stream()) == probe_bytes(data)
     assert type(load_song(stream())) is getattr(nodmod, cls_name)
+
+
+class _MinimalReader:
+    """A reader of one's own with ``read`` only: no ``seek``, ``tell`` or ``seekable``."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def read(self, size: int = -1) -> bytes:
+        return self._data.read(size)
+
+
+@pytest.mark.parametrize("buffered", [False, True], ids=["gzip", "buffered_gzip"])
+@pytest.mark.parametrize("cls_name", ["MODSong", *_PAST_THE_HEAD])
+def test_probe_and_detect_on_a_gzip_file_over_a_reader_without_seek(cls_name: str, buffered: bool) -> None:
+    """Such a gzip file says it can seek, and going back asks its reader to seek: ``AttributeError``, a seek that
+    fails (#289; from Python 3.12 on, ``detect_format`` and ``probe_file`` raised it putting the file back)."""
+    data = _with_large_samples(getattr(nodmod, cls_name)).to_bytes()
+    packed = gzip.compress(data)
+
+    def stream():
+        gz = gzip.GzipFile(fileobj=_MinimalReader(packed), mode="rb")
+        return io.BufferedReader(gz) if buffered else gz  # type: ignore[arg-type]
+
+    assert detect_format(stream()) == detect_format_from_bytes(data)
+    assert probe_file(stream()) == probe_bytes(data)
+    assert type(load_song(stream())) is getattr(nodmod, cls_name)
+    read = gzip.GzipFile(fileobj=_MinimalReader(packed), mode="rb")
+    assert read.read() == data
+    assert not _module_io.try_seek(read, 0)
+
+
+@pytest.mark.parametrize("cls_name", FORMATS)
+def test_a_spooled_file_holding_a_named_temporary_file(cls_name: str) -> None:
+    """On Windows, a ``SpooledTemporaryFile`` rolled over to disk holds a ``NamedTemporaryFile`` (there, the
+    ``TemporaryFile``): it is read only as far as needed and put back too (#289; Python 3.10 read it whole)."""
+    data = _with_large_samples(getattr(nodmod, cls_name)).to_bytes()
+    counting = _CountingFile(data)
+    with tempfile.SpooledTemporaryFile(max_size=10) as f:
+        f._file = tempfile._TemporaryFileWrapper(counting, "spooled", False)  # type: ignore[attr-defined]
+        f._rolled = True  # type: ignore[attr-defined]
+        if sys.version_info < (3, 11):                              # (from 3.11 on, the spooled file is the stream)
+            assert _module_io._sized_reader(f) is counting
+        assert detect_format(f) == detect_format_from_bytes(data) and f.tell() == 0
+        assert counting.bytes_read <= 65_536 + 16
+        counting.bytes_read = 0
+        assert dataclasses.replace(probe_file(f), path="") == probe_bytes(data) and f.tell() == 0  # path: its name
+        whole = cls_name in ("AMSSong", "MDLSong")                  # their probes read every pattern
+        assert counting.bytes_read == len(data) if whole else counting.bytes_read <= 65_536 + 256
+        assert type(load_song(f)) is getattr(nodmod, cls_name)
