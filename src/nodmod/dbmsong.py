@@ -90,7 +90,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Iterator, Mapping, NamedTuple, TypeVar, cast
 
-from . import _wav
+from . import _samplefile, _wav
 from . import scaling as _scaling
 from ._effect_helpers import _cell_place, _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
@@ -1415,6 +1415,7 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         self._on_mutation()
         return idx
 
+    @_samplefile.loads_sample_files(lambda result, args: (result,))
     def load_sample(self, fname: FileSource, name: str | None = None, *, instrument_idx: int | None = None) -> int:
         """Load a WAV file as the sample of an instrument and return the instrument's number.
 
@@ -1457,8 +1458,14 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         return self._store_sample(smp, instrument_idx, name if instrument_idx is None or name else None)
 
     def save_sample(self, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
-                    force_sample_rate: int | None = None) -> None:
-        """Save a sample as a WAV file (at the rate ``C-5`` plays it unless ``sample_rate`` is given)."""
+                    force_sample_rate: int | None = None, *, file_format: str | None = None) -> None:
+        """Save a sample as a WAV file (at the rate ``C-5`` plays it unless ``sample_rate`` is given).
+
+        ``file_format`` (keyword): ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
+        ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, or a file object
+        without a name, WAV).
+        """
+        kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
         smp = self.get_sample(sample_idx)
         if not len(smp.waveform):
             raise ValueError(f"Sample {sample_idx} has no waveform data")
@@ -1466,7 +1473,8 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, rate)
         if force_sample_rate is not None:
             audio = _wav.resample(audio, force_sample_rate)
-        _wav.write_wav(fname, audio)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX,
+                          name=self.get_instrument(sample_idx).name)
 
     def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False):
         """Return a copy of a sample's data (``array('b')`` / ``array('h')``, or floats with ``normalized``)."""

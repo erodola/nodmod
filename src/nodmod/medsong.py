@@ -105,7 +105,7 @@ from .modsong import _ProTrackerSong, _PAL_CLOCK
 from ._effect_helpers import _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, cell_columns, simulate as _playback_simulate
-from . import _wav
+from . import _samplefile, _wav
 from . import scaling as _scaling
 from . import _mmdc, medsynth as _medsynth
 from .medsynth import MEDSynth
@@ -1830,15 +1830,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return idx
 
     def save_sample(self, sample_idx: int, fname: FileTarget, period: str | None = "C-5",
-                    force_sample_rate: int | None = None):
+                    force_sample_rate: int | None = None, *, file_format: str | None = None):
         """See :meth:`MODSong.save_sample`: a stereo sample is saved as a two-channel WAV (8-bit or 16-bit, as
-        the sample is)."""
+        the sample is). 8SVX files (``file_format``) hold 8-bit mono samples only."""
         if sample_idx <= 0 or sample_idx > self.SAMPLES:
             raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
         smp = self.samples[sample_idx - 1]
         right = smp.waveform_right
         if right is None or not len(right) or not len(smp.waveform):
-            return super().save_sample(sample_idx, fname, period, force_sample_rate)
+            return super().save_sample(sample_idx, fname, period, force_sample_rate, file_format=file_format)
+        _samplefile.resolve(fname, file_format, ('wav',), 'save_sample (a stereo MED sample)')
         left = smp.waveform
         if len(right) != len(left) or getattr(right, 'typecode', 'b') != getattr(left, 'typecode', 'b'):
             raise ValueError(f"Sample {sample_idx}: the right channel must have the left one's length and width.")

@@ -85,6 +85,7 @@ class Song(_EffectHelpersMixin, ABC):
     # The cell attributes holding effects: ULT, IMF, DBM and MDL cells have a second effect column, ``effect2``;
     # AMS and MED cells four (``effect`` to ``effect4``).
     _EFFECT_COLUMNS: tuple[str, ...] = ('effect',)
+    _SAMPLE_FILE_VOLUME_MAX: int | None = 64   # a sample's full volume, for 8SVX files (#236); None: no volume
     _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
 
     if TYPE_CHECKING:

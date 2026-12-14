@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import _wav
+from . import _samplefile, _wav
 from ._song_util import _one_based_text
 from .types import FileTarget, Sample
 
@@ -124,15 +124,21 @@ class _NestedSamplesMixin(_Host):
         return [smp for inst in self.instruments for smp in inst.samples]
 
     def save_sample(self, instrument_idx: int, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
-                    force_sample_rate: int | None = None) -> None:
-        """Save a sample as a WAV file (at its rate unless ``sample_rate`` is given)."""
+                    force_sample_rate: int | None = None, *, file_format: str | None = None) -> None:
+        """Save a sample as a WAV file (at its rate unless ``sample_rate`` is given).
+
+        ``file_format`` (keyword): ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
+        ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, or a file object
+        without a name, WAV).
+        """
+        kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
         smp = self.get_sample(instrument_idx, sample_idx)
         if not len(smp.waveform):
             raise ValueError(f"Instrument {instrument_idx} sample {sample_idx} has no waveform data")
         audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, sample_rate or smp.rate or 8363)
         if force_sample_rate is not None:
             audio = _wav.resample(audio, force_sample_rate)
-        _wav.write_wav(fname, audio)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
 
     def get_sample_pcm(self, instrument_idx: int, sample_idx: int, *, normalized: bool = False):
         """Return a copy of a sample's data (``array('b')`` / ``array('h')``, or floats with ``normalized``)."""

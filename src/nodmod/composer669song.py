@@ -138,6 +138,7 @@ class Composer669Song(_ScreamTrackerSong):
     """A Composer 669 or UNIS 669 module (``.669``). See the module docstring for how it differs from S3M."""
 
     _FORMAT_NAME = '669'   # in error messages
+    _SAMPLE_FILE_VOLUME_MAX = None   # (every note sets the volume)
 
     ROWS = 64
     MAX_CHANNELS = 8

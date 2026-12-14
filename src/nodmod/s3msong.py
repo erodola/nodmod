@@ -9,7 +9,7 @@ import struct
 import sys
 from typing import TYPE_CHECKING, Any, Callable, Iterator, TypeVar
 
-from . import _wav
+from . import _samplefile, _wav
 from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
@@ -287,8 +287,10 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         self._on_mutation()
         return idx
 
+    @_samplefile.loads_sample_files(lambda result, args: (result,), stereo=lambda song: song._STEREO_SAMPLES)
     def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot and return its 1-based index.
+        """Load a WAV or 8SVX file (told apart by their header bytes) into a sample slot and return its
+        1-based index. An 8SVX file's name, volume and loop are kept.
 
         ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
         8/16/24/32-bit PCM or 32/64-bit floating-point audio. The WAV's sample rate
@@ -371,12 +373,16 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         sample.waveform = pcm
         return self._store_sample(sample, sample_idx)
 
-    def save_sample(self, sample_idx: int, fname: FileTarget) -> None:
+    def save_sample(self, sample_idx: int, fname: FileTarget, *, file_format: str | None = None) -> None:
         """Write a sample to a WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz).
 
         A stereo S3M sample gives a stereo WAV, the others a mono one.
         ``fname`` is a path, an ``os.PathLike`` or a binary file object.
+        ``file_format`` (keyword): ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
+        ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, or a file object
+        without a name, WAV).
         """
+        kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
         smp = self.get_sample(sample_idx)
         if len(smp.waveform) == 0:
             raise ValueError(f"Sample {sample_idx} has no waveform data.")
@@ -396,7 +402,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             pcm[0::2], pcm[1::2] = frames, right
             channels = 2
         rate = smp.c2spd if smp.c2spd > 0 else 8363   # a rate of 0 plays at 8363 Hz
-        _wav.write_wav(fname, _wav.WavAudio(list(pcm), width, channels, rate))
+        audio = _wav.WavAudio(list(pcm), width, channels, rate)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
 
     _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ('c2spd',)
 

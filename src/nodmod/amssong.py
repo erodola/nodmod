@@ -87,7 +87,7 @@ import sys
 import warnings
 from typing import Any, Iterator, Mapping, NamedTuple, TypeVar, cast
 
-from . import _wav
+from . import _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -705,6 +705,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     """A Velvet Studio (2.x) or Extreme's Tracker (1.x) module (``.ams``). See the module docstring."""
 
     _NOTE_CLASS = AMSNote                  # (_InstrumentBankMixin)
+    _SAMPLE_FILE_VOLUME_MAX = 127
     _INSTRUMENT_CLASS = AMSInstrument
 
     ROWS = 64
@@ -1622,6 +1623,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             raise ValueError(f"{what} has settings Extreme's Tracker 1.x files cannot store (a relative note, a "
                              "ping-pong loop or reversed playback).")
 
+    @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))
     def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
         """Load a WAV file as a new sample of an instrument and return its number within it.
 

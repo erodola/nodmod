@@ -37,7 +37,7 @@ import numbers
 import struct
 from typing import TypeVar, cast
 
-from . import _wav
+from . import _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -422,6 +422,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
     """An UltraTracker module (``.ult``). See the module docstring for how it differs from S3M."""
 
     _FORMAT_NAME = 'ULT'   # in error messages
+    _SAMPLE_FILE_VOLUME_MAX = 255
 
     ROWS = 64
     MAX_CHANNELS = 32
@@ -828,6 +829,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         self._as_ult_sample(self.get_sample(idx))
         return idx
 
+    @_samplefile.loads_sample_files(lambda result, args: (result,))
     def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
         """Load a WAV file into a sample slot (see :meth:`S3MSong.load_sample`); it plays at full volume (255).
 

@@ -8,7 +8,7 @@ import math
 import operator
 import sys
 import warnings
-from typing import TYPE_CHECKING, Iterator, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Iterator, TypeVar, cast
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
@@ -18,7 +18,7 @@ from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
-from . import _wav
+from . import _module_io, _samplefile, _wav
 from . import scaling as _scaling
 from .playback import TimingSetup, cell_columns
 from .views import SampleView
@@ -509,97 +509,11 @@ class XMSong(InstrumentMemoryMixin, Song):
                 sample_header_size = 40
                 data += sample_header_size.to_bytes(4, byteorder='little')
                 
-                # Internal 0-based sample_map as stored in XM instrument headers (96 bytes)
-                sample_map = bytearray(96)
-                for i, s in enumerate(inst.sample_map[:96]):
-                    sample_map[i] = s
-                data += sample_map
-                
-                # Volume envelope (48 bytes = 12 points * 4 bytes each)
-                vol_env_data = bytearray(48)
-                for i, point in enumerate(inst.volume_envelope[:12]):
-                    vol_env_data[i * 4:i * 4 + 2] = point.frame.to_bytes(2, byteorder='little')
-                    vol_env_data[i * 4 + 2:i * 4 + 4] = point.value.to_bytes(2, byteorder='little')
-                data += vol_env_data
-                
-                # Panning envelope (48 bytes)
-                pan_env_data = bytearray(48)
-                for i, point in enumerate(inst.panning_envelope[:12]):
-                    pan_env_data[i * 4:i * 4 + 2] = point.frame.to_bytes(2, byteorder='little')
-                    pan_env_data[i * 4 + 2:i * 4 + 4] = point.value.to_bytes(2, byteorder='little')
-                data += pan_env_data
-                
-                # Envelope point counts
-                data += bytes([len(inst.volume_envelope)])
-                data += bytes([len(inst.panning_envelope)])
-                
-                # Envelope control points
-                data += bytes([inst.volume_sustain_point])
-                data += bytes([inst.volume_loop_start])
-                data += bytes([inst.volume_loop_end])
-                data += bytes([inst.panning_sustain_point])
-                data += bytes([inst.panning_loop_start])
-                data += bytes([inst.panning_loop_end])
-                
-                # Envelope types
-                data += bytes([inst.volume_type])
-                data += bytes([inst.panning_type])
-                
-                # Vibrato settings
-                data += bytes([inst.vibrato_type])
-                data += bytes([inst.vibrato_sweep])
-                data += bytes([inst.vibrato_depth])
-                data += bytes([inst.vibrato_rate])
-                
-                # Volume fadeout
-                data += inst.volume_fadeout.to_bytes(2, byteorder='little')
-                
-                # Reserved (22 bytes)
-                data += bytes(22)
+                data += self._encode_instrument_body(inst)
                 
                 # --- Sample headers (40 bytes each) ---
                 for sample in inst.samples:
-                    # Calculate sample length in bytes (data not decoded yet stays so)
-                    sample_len_bytes = sample.length * (2 if sample.is_16bit else 1)
-                    
-                    # Loop values in bytes
-                    if sample.is_16bit:
-                        loop_start_bytes = sample.repeat_point * 2
-                        loop_len_bytes = sample.repeat_len * 2
-                    else:
-                        loop_start_bytes = sample.repeat_point
-                        loop_len_bytes = sample.repeat_len
-                    
-                    data += sample_len_bytes.to_bytes(4, byteorder='little')
-                    data += loop_start_bytes.to_bytes(4, byteorder='little')
-                    data += loop_len_bytes.to_bytes(4, byteorder='little')
-                    data += bytes([sample.volume])
-                    
-                    # Finetune (signed byte)
-                    finetune = sample.finetune
-                    if finetune < 0:
-                        finetune += 256
-                    data += bytes([finetune])
-                    
-                    # Sample type byte
-                    sample_type = sample.loop_type & 0x03
-                    if sample.is_16bit:
-                        sample_type |= 0x10
-                    data += bytes([sample_type])
-                    
-                    data += bytes([sample.panning])
-                    
-                    # Relative note (signed byte)
-                    rel_note = sample.relative_note
-                    if rel_note < 0:
-                        rel_note += 256
-                    data += bytes([rel_note])
-                    
-                    # Reserved byte (internal, for round-trip)
-                    data += bytes([sample._reserved])
-                    
-                    # Sample name
-                    data += str_to_bytes_padded(sample.name, 22)
+                    data += self._encode_sample_header(sample)
                 
                 # --- Sample data (delta-encoded) ---
                 for sample in inst.samples:
@@ -643,6 +557,172 @@ class XMSong(InstrumentMemoryMixin, Song):
     def _range_text(kind: str, first: int, last: int) -> str:
         """Return e.g. ``'pattern 3 is'`` or ``'patterns 3-7 are'`` for load warnings."""
         return f"{kind} {first} is" if first == last else f"{kind}s {first}-{last} are"
+
+    @staticmethod
+    def _encode_instrument_body(inst: Instrument) -> bytes:
+        """The 230 bytes of an instrument header from its sample map to its reserved bytes
+        (in XM files after the sample header size; in .xi files after the version)."""
+        data = bytearray()
+        # Internal 0-based sample_map as stored in XM instrument headers (96 bytes)
+        sample_map = bytearray(96)
+        for i, s in enumerate(inst.sample_map[:96]):
+            sample_map[i] = s
+        data += sample_map
+
+        # Volume envelope (48 bytes = 12 points * 4 bytes each)
+        vol_env_data = bytearray(48)
+        for i, point in enumerate(inst.volume_envelope[:12]):
+            vol_env_data[i * 4:i * 4 + 2] = point.frame.to_bytes(2, byteorder='little')
+            vol_env_data[i * 4 + 2:i * 4 + 4] = point.value.to_bytes(2, byteorder='little')
+        data += vol_env_data
+
+        # Panning envelope (48 bytes)
+        pan_env_data = bytearray(48)
+        for i, point in enumerate(inst.panning_envelope[:12]):
+            pan_env_data[i * 4:i * 4 + 2] = point.frame.to_bytes(2, byteorder='little')
+            pan_env_data[i * 4 + 2:i * 4 + 4] = point.value.to_bytes(2, byteorder='little')
+        data += pan_env_data
+
+        # Envelope point counts
+        data += bytes([len(inst.volume_envelope)])
+        data += bytes([len(inst.panning_envelope)])
+
+        # Envelope control points
+        data += bytes([inst.volume_sustain_point])
+        data += bytes([inst.volume_loop_start])
+        data += bytes([inst.volume_loop_end])
+        data += bytes([inst.panning_sustain_point])
+        data += bytes([inst.panning_loop_start])
+        data += bytes([inst.panning_loop_end])
+
+        # Envelope types
+        data += bytes([inst.volume_type])
+        data += bytes([inst.panning_type])
+
+        # Vibrato settings
+        data += bytes([inst.vibrato_type])
+        data += bytes([inst.vibrato_sweep])
+        data += bytes([inst.vibrato_depth])
+        data += bytes([inst.vibrato_rate])
+
+        # Volume fadeout
+        data += inst.volume_fadeout.to_bytes(2, byteorder='little')
+
+        # Reserved (22 bytes)
+        data += bytes(22)
+        return bytes(data)
+
+    @staticmethod
+    def _encode_sample_header(sample: Any) -> bytes:
+        """A sample's 40-byte header."""
+        data = bytearray()
+        # Calculate sample length in bytes (data not decoded yet stays so)
+        sample_len_bytes = sample.length * (2 if sample.is_16bit else 1)
+
+        # Loop values in bytes
+        if sample.is_16bit:
+            loop_start_bytes = sample.repeat_point * 2
+            loop_len_bytes = sample.repeat_len * 2
+        else:
+            loop_start_bytes = sample.repeat_point
+            loop_len_bytes = sample.repeat_len
+
+        data += sample_len_bytes.to_bytes(4, byteorder='little')
+        data += loop_start_bytes.to_bytes(4, byteorder='little')
+        data += loop_len_bytes.to_bytes(4, byteorder='little')
+        data += bytes([sample.volume])
+
+        # Finetune (signed byte)
+        finetune = sample.finetune
+        if finetune < 0:
+            finetune += 256
+        data += bytes([finetune])
+
+        # Sample type byte
+        sample_type = sample.loop_type & 0x03
+        if sample.is_16bit:
+            sample_type |= 0x10
+        data += bytes([sample_type])
+
+        data += bytes([sample.panning])
+
+        # Relative note (signed byte)
+        rel_note = sample.relative_note
+        if rel_note < 0:
+            rel_note += 256
+        data += bytes([rel_note])
+
+        # Reserved byte (internal, for round-trip)
+        data += bytes([sample._reserved])
+
+        # Sample name
+        data += _encode_name(sample.name, 22)
+        return bytes(data)
+
+    @staticmethod
+    def _decode_instrument_body(inst: Instrument, body: bytes | bytearray) -> None:
+        """Read the 230 bytes :meth:`_encode_instrument_body` writes into ``inst``
+        (IndexError when they are cut short before the fadeout)."""
+        # Internal 0-based sample_map for note indices 0-95
+        inst.sample_map = list(body[0:96])
+        # Envelope points: 12 a envelope, each 2 words (4 bytes): frame (X), value (Y)
+        vol_env_bytes, pan_env_bytes = body[96:144], body[144:192]
+        n_vol_points, n_pan_points = body[192], body[193]
+        for p in range(n_vol_points):
+            frame = int.from_bytes(vol_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
+            value = int.from_bytes(vol_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
+            inst.volume_envelope.append(EnvelopePoint(frame, value))
+        for p in range(n_pan_points):
+            frame = int.from_bytes(pan_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
+            value = int.from_bytes(pan_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
+            inst.panning_envelope.append(EnvelopePoint(frame, value))
+        (inst.volume_sustain_point, inst.volume_loop_start, inst.volume_loop_end,
+         inst.panning_sustain_point, inst.panning_loop_start, inst.panning_loop_end) = (
+            body[194], body[195], body[196], body[197], body[198], body[199])
+        # Envelope types (bit 0: on, bit 1: sustain, bit 2: loop)
+        inst.volume_type, inst.panning_type = body[200], body[201]
+        inst.vibrato_type, inst.vibrato_sweep, inst.vibrato_depth, inst.vibrato_rate = (
+            body[202], body[203], body[204], body[205])
+        inst.volume_fadeout = int.from_bytes(body[206:208], byteorder='little', signed=False)
+
+    @staticmethod
+    def _decode_sample_header(hdr: bytes | bytearray) -> tuple[XMSample, int, bool]:
+        """A sample from its 40-byte header, its data's length in bytes and whether it is 16-bit
+        (IndexError when the header is cut short before its name)."""
+        sample_length = int.from_bytes(hdr[0:4], byteorder='little', signed=False)
+        loop_start = int.from_bytes(hdr[4:8], byteorder='little', signed=False)       # in bytes
+        loop_length = int.from_bytes(hdr[8:12], byteorder='little', signed=False)     # in bytes
+        volume = hdr[12]
+        finetune = hdr[13]
+        if finetune > 127:
+            finetune -= 256  # signed, -128 to +127
+        # Bits 0-1: loop type (0=none, 1=forward, 2=ping-pong); bit 4: 16-bit sample
+        sample_type = hdr[14]
+        loop_type = sample_type & 0x03
+        is_16bit = bool(sample_type & 0x10)
+        panning = hdr[15]
+        relative_note = hdr[16]
+        if relative_note > 127:
+            relative_note -= 256  # signed, -96 to +95
+        # Reserved byte (ModPlug's ADPCM indicator), kept for byte-perfect round trips
+        reserved = hdr[17]
+        sample = XMSample()
+        sample.name = hdr[18:40].decode('latin-1').rstrip('\x00')
+        sample.volume = volume
+        sample.finetune = finetune
+        sample.panning = panning
+        sample.relative_note = relative_note
+        sample._reserved = reserved
+        sample.loop_type = loop_type
+        sample.is_16bit = is_16bit
+        # Loop values from bytes to samples
+        if is_16bit:
+            sample.repeat_point = loop_start // 2
+            sample.repeat_len = loop_length // 2
+        else:
+            sample.repeat_point = loop_start
+            sample.repeat_len = loop_length
+        return sample, sample_length, is_16bit
 
     @staticmethod
     def _sample_data_bytes(sample: Sample) -> bytes:
@@ -1092,59 +1172,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                             byteorder='little', signed=False
                         )
                     
-                        # Internal 0-based sample_map for note indices 0-95 (96 bytes at offset +33)
-                        sample_map_bytes = instrument_data[ext_offset + 4:ext_offset + 100]
-                        self.instruments[i].sample_map = list(sample_map_bytes)
-                    
-                        # Volume envelope points (48 bytes at offset +129)
-                        # Each point is 2 words (4 bytes): frame (X), value (Y)
-                        vol_env_bytes = instrument_data[ext_offset + 100:ext_offset + 148]
-                    
-                        # Panning envelope points (48 bytes at offset +177)
-                        pan_env_bytes = instrument_data[ext_offset + 148:ext_offset + 196]
-                    
-                        # Number of volume points (1 byte at offset +225)
-                        n_vol_points = instrument_data[ext_offset + 196]
-                    
-                        # Number of panning points (1 byte at offset +226)
-                        n_pan_points = instrument_data[ext_offset + 197]
-                    
-                        # Parse volume envelope points
-                        for p in range(n_vol_points):
-                            frame = int.from_bytes(vol_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
-                            value = int.from_bytes(vol_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
-                            self.instruments[i].volume_envelope.append(EnvelopePoint(frame, value))
-                    
-                        # Parse panning envelope points
-                        for p in range(n_pan_points):
-                            frame = int.from_bytes(pan_env_bytes[p * 4:p * 4 + 2], byteorder='little', signed=False)
-                            value = int.from_bytes(pan_env_bytes[p * 4 + 2:p * 4 + 4], byteorder='little', signed=False)
-                            self.instruments[i].panning_envelope.append(EnvelopePoint(frame, value))
-                    
-                        # Envelope control points (offsets +227 to +232)
-                        self.instruments[i].volume_sustain_point = instrument_data[ext_offset + 198]
-                        self.instruments[i].volume_loop_start = instrument_data[ext_offset + 199]
-                        self.instruments[i].volume_loop_end = instrument_data[ext_offset + 200]
-                        self.instruments[i].panning_sustain_point = instrument_data[ext_offset + 201]
-                        self.instruments[i].panning_loop_start = instrument_data[ext_offset + 202]
-                        self.instruments[i].panning_loop_end = instrument_data[ext_offset + 203]
-                    
-                        # Envelope types (offset +233, +234)
-                        # bit 0: On, bit 1: Sustain, bit 2: Loop
-                        self.instruments[i].volume_type = instrument_data[ext_offset + 204]
-                        self.instruments[i].panning_type = instrument_data[ext_offset + 205]
-                    
-                        # Vibrato settings (offsets +235 to +238)
-                        self.instruments[i].vibrato_type = instrument_data[ext_offset + 206]
-                        self.instruments[i].vibrato_sweep = instrument_data[ext_offset + 207]
-                        self.instruments[i].vibrato_depth = instrument_data[ext_offset + 208]
-                        self.instruments[i].vibrato_rate = instrument_data[ext_offset + 209]
-                    
-                        # Volume fadeout (2 bytes at offset +239)
-                        self.instruments[i].volume_fadeout = int.from_bytes(
-                            instrument_data[ext_offset + 210:ext_offset + 212], 
-                            byteorder='little', signed=False
-                        )
+                        self._decode_instrument_body(self.instruments[i], instrument_data[ext_offset + 4:ext_offset + 234])
 
                         # ----------------------------
                         # Load sample data
@@ -1166,73 +1194,10 @@ class XMSong(InstrumentMemoryMixin, Song):
                         for s in range(n_samples):
                             sample_hdr_offset = sample_headers_start + s * sample_header_size
                         
-                            # Sample length in bytes (4 bytes at offset 0)
-                            sample_length = int.from_bytes(
-                                instrument_data[sample_hdr_offset:sample_hdr_offset + 4],
-                                byteorder='little', signed=False
-                            )
-                        
-                            # Loop start in bytes (4 bytes at offset 4)
-                            loop_start = int.from_bytes(
-                                instrument_data[sample_hdr_offset + 4:sample_hdr_offset + 8],
-                                byteorder='little', signed=False
-                            )
-                        
-                            # Loop length in bytes (4 bytes at offset 8)
-                            loop_length = int.from_bytes(
-                                instrument_data[sample_hdr_offset + 8:sample_hdr_offset + 12],
-                                byteorder='little', signed=False
-                            )
-                        
-                            # Volume (1 byte at offset 12)
-                            volume = instrument_data[sample_hdr_offset + 12]
-                        
-                            # Finetune (1 signed byte at offset 13, -128 to +127)
-                            finetune = instrument_data[sample_hdr_offset + 13]
-                            if finetune > 127:
-                                finetune -= 256  # Convert to signed
-                        
-                            # Sample type (1 byte at offset 14)
-                            # Bits 0-1: loop type (0=none, 1=forward, 2=ping-pong)
-                            # Bit 4: 16-bit sample
-                            sample_type = instrument_data[sample_hdr_offset + 14]
-                            loop_type = sample_type & 0x03
-                            is_16bit = bool(sample_type & 0x10)
-                        
-                            # Panning (1 byte at offset 15, 0-255)
-                            panning = instrument_data[sample_hdr_offset + 15]
-                        
-                            # Relative note (1 signed byte at offset 16, -96 to +95)
-                            relative_note = instrument_data[sample_hdr_offset + 16]
-                            if relative_note > 127:
-                                relative_note -= 256  # Convert to signed
-                        
-                            # Reserved byte at offset 17 (used by ModPlug for ADPCM indicator)
-                            # Store for byte-perfect round-trip
-                            reserved = instrument_data[sample_hdr_offset + 17]
-                        
-                            # Sample name (22 bytes at offset 18)
-                            sample_name = instrument_data[sample_hdr_offset + 18:sample_hdr_offset + 40]
-                        
-                            # Store sample metadata
-                            sample = self.instruments[i].samples[s]
-                            sample.name = sample_name.decode('latin-1').rstrip('\x00')
-                            sample.volume = volume
-                            sample.finetune = finetune
-                            sample.panning = panning
-                            sample.relative_note = relative_note
-                            sample._reserved = reserved
-                            sample.loop_type = loop_type
-                            sample.is_16bit = is_16bit
-                        
-                            # Convert loop values from bytes to samples
-                            if is_16bit:
-                                sample.repeat_point = loop_start // 2
-                                sample.repeat_len = loop_length // 2
-                            else:
-                                sample.repeat_point = loop_start
-                                sample.repeat_len = loop_length
-                        
+                            header_sample, sample_length, is_16bit = self._decode_sample_header(
+                                instrument_data[sample_hdr_offset:sample_hdr_offset + 40])
+                            self.instruments[i].samples[s] = header_sample
+
                             sample_lengths.append(sample_length)
                             sample_is_16bit.append(is_16bit)
                             total_sample_data_size += sample_length
@@ -1926,9 +1891,11 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
 
+    @_samplefile.loads_sample_files(lambda result, args: (args['inst_idx'], result))
     def load_sample(self, inst_idx: int, fname: 'FileSource') -> int:
         """
-        Load a WAV file as a new sample of an instrument and return its 1-based index.
+        Load a WAV or 8SVX file (told apart by their header bytes) as a new sample of an instrument and
+        return its 1-based index. An 8SVX file gives an 8-bit sample with its name, volume and loop.
 
         Stereo audio is mixed to mono, and 24- or 32-bit audio is reduced to 16 bits.
         The sample's relative note and finetune are set from the WAV's sample rate,
@@ -2147,6 +2114,80 @@ class XMSong(InstrumentMemoryMixin, Song):
             mapping[idx] = self.copy_instrument_from(src, idx)
         return mapping
 
+    # ---- .xi instrument files (#236) ----------------------------------------------------------------
+
+    _XI_MAGIC = b'Extended Instrument: '
+    _XI_HEADER = 298          # magic, name, 0x1A, tracker name, version, instrument body, sample count
+    _XI_MAX_SAMPLES = 16
+
+    def save_instrument(self, inst_idx: int, target: 'FileTarget', *, file_format: str | None = None) -> None:
+        """Save an instrument, with its envelopes, sample map, vibrato and samples, as a FastTracker II
+        ``.xi`` file (samples delta-coded, as in XM files).
+
+        :param inst_idx: The instrument, 1-based.
+        :param target: A path, an ``os.PathLike`` or a writable binary file object.
+        :param file_format: ``'xi'`` (the only type, and what ``None`` gives).
+        """
+        _samplefile.resolve(target, file_format, ('xi',), 'save_instrument')
+        inst = self.get_instrument(inst_idx)
+        if len(inst.samples) > self._XI_MAX_SAMPLES:
+            raise ValueError(f"Instrument {inst_idx} has {len(inst.samples)} samples; "
+                             f".xi files hold at most {self._XI_MAX_SAMPLES}.")
+        data = bytearray(self._XI_MAGIC)
+        data += _encode_name(inst.name, 22)
+        data += b'\x1a' + _encode_name('FastTracker v2.00', 20, 0x20) + (0x0102).to_bytes(2, 'little')
+        data += self._encode_instrument_body(inst)
+        data += len(inst.samples).to_bytes(2, 'little')
+        for sample in inst.samples:
+            data += self._encode_sample_header(sample)
+        for sample in inst.samples:
+            if sample.length:
+                data += self._sample_data_bytes(sample)
+        _module_io.write(target, data)
+
+    def load_instrument(self, source: 'FileSource') -> int:
+        """Load a FastTracker II ``.xi`` instrument file (known by its header bytes) as a new
+        instrument, with its samples, and return its 1-based index.
+
+        :param source: A path, an ``os.PathLike`` or a readable binary file object.
+        :raises ValueError: The file is not an ``.xi`` file, or is cut short.
+        :raises NotImplementedError: An ``.xi`` version other than 1.02.
+        """
+        data = _module_io.read(source)
+        label = repr(_wav.source_name(source) or 'The .xi data')
+        if data[:len(self._XI_MAGIC)] != self._XI_MAGIC:
+            raise ValueError(f"{label} is not an .xi instrument file.")
+        if len(data) < self._XI_HEADER:
+            raise ValueError(f"{label} is truncated: {len(data)} bytes, its header takes {self._XI_HEADER}.")
+        version = int.from_bytes(data[64:66], 'little')
+        if version != 0x0102:
+            raise NotImplementedError(f"{label} is an .xi file of version {version >> 8}.{version & 0xFF:02d}; "
+                                      "only version 1.02 can be loaded.")
+        if len(self.instruments) >= 128:
+            raise ValueError("XM songs hold at most 128 instruments.")
+        inst = Instrument()
+        inst.name = data[21:43].decode('latin-1').rstrip('\x00')
+        self._decode_instrument_body(inst, data[66:296])
+        n_samples = int.from_bytes(data[296:298], 'little')
+        if n_samples > self._XI_MAX_SAMPLES:
+            raise ValueError(f"{label} claims {n_samples} samples; .xi files hold at most {self._XI_MAX_SAMPLES}.")
+        pos = self._XI_HEADER + 40 * n_samples
+        if len(data) < pos:
+            raise ValueError(f"{label} is truncated inside its sample headers.")
+        for s in range(n_samples):
+            at = self._XI_HEADER + 40 * s
+            sample, length, is_16bit = self._decode_sample_header(data[at:at + 40])
+            if pos + length > len(data):
+                raise ValueError(f"{label} is truncated: sample {s + 1} needs {length} bytes, "
+                                 f"{max(0, len(data) - pos)} are left.")
+            if length:
+                sample.waveform = self._decode_delta_samples(data[pos:pos + length], length, is_16bit)
+            pos += length
+            inst.samples.append(sample)
+        self.instruments.append(inst)
+        self.n_instruments = len(self.instruments)
+        return self.n_instruments
+
     def save_sample(
         self,
         inst_idx: int,
@@ -2154,14 +2195,20 @@ class XMSong(InstrumentMemoryMixin, Song):
         fname: 'FileTarget',
         sample_rate: int | None = None,
         force_sample_rate: int | None = None,
+        *,
+        file_format: str | None = None,
     ):
         """
-        Save a sample as a WAV file.
+        Save a sample as a WAV file (or an 8SVX file).
 
         :param sample_rate: Rate written in the WAV header. Default: the rate at which
             the note ``C-5`` plays the sample (from its relative note and finetune).
         :param force_sample_rate: Optional rate to resample the audio to.
+        :param file_format: ``'wav'`` or ``'8svx'`` (8-bit samples); ``None`` picks it from
+            ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, or a file
+            object without a name, WAV). Instruments go to ``.xi`` files with :meth:`save_instrument`.
         """
+        kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
         smp = self.get_sample(inst_idx, sample_idx)
         if sample_rate is None:
             sample_rate = self._rate_for_tuning(smp.relative_note, smp.finetune)
@@ -2172,7 +2219,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, sample_rate)
         if force_sample_rate is not None:
             audio = _wav.resample(audio, force_sample_rate)
-        _wav.write_wav(fname, audio)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
 
     '''
     -------------------------------------
