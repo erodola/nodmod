@@ -1470,3 +1470,21 @@ def test_command_data_arrays_lie_one_after_the_other() -> None:
     song.resize_pattern(0, 7)                                     # 5 tracks x 7 rows: arrays of 35 bytes
     pat = _reload(song).patterns[0]
     assert pat._med_cx_ptrs[1] == pat._med_cx_ptrs[0] + 35       # players read them from the first pointer
+
+
+def test_saving_as_mmd0_or_mmd1_refuses_play_sequence_commands_and_warns_of_what_it_drops() -> None:
+    song = _load(_mmd23(2, [(20, 4, {}, [], None)], [(b'main', [0, 0, 0], [(1, 1, b'')])], [0], [_sample(PCM)],
+                        track_pans=[3] + [0] * 19))
+    song.version = 1
+    with pytest.raises(ValueError, match='store no play sequence commands'):
+        song.to_bytes()                                           # the stop command changes how the song plays
+    song.sequences[0].commands = []
+    with pytest.warns(UserWarning, match="do not store the play sequence's name or the tracks' panning"):
+        again = _load(song.to_bytes())
+    assert again.sequences[0].name == '' and again._track_pans == []
+    with pytest.raises(ValueError, match='play sequences have no name'):
+        again.set_sequence_name(0, 'main')
+    again.set_sequence_name(0, '')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        again.to_bytes()

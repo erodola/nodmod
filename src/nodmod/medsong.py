@@ -1054,6 +1054,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self.sequences[idx].commands = list(self.sequences[idx].commands)
         return idx
 
+    def set_sequence_name(self, index: int, name: str) -> None:
+        """Name a play sequence (MMD2 and MMD3; at most 32 Latin-1 characters).
+
+        :raises ValueError: A name other than ``''`` in an MMD0 or MMD1 song (their play sequence has no name).
+        """
+        if self.version < 2 and name:
+            raise ValueError(f"MMD{self.version} play sequences have no name; set version = 2 (MMD2) or 3 to "
+                             "name them.")
+        super().set_sequence_name(index, name)
+
     def remove_sequence(self, index: int) -> None:
         """Delete a play sequence (not the last one); later ones move down by one, and so do the sections
         naming them. Sections naming it are removed."""
@@ -2292,13 +2302,20 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     # Saving --------------------------------------------------------------------------
 
     def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
-        """Save the song as an OctaMED module (MMD0 or MMD1, as ``version`` says).
+        """Save the song as an OctaMED module (MMD0 to MMD3, as ``version`` says).
 
         Unchanged parts keep their stored bytes. While every structure keeps its
         size, the edits are written in place and the rest of the file is kept as
         it is; otherwise the file is stored anew, without the parts nodmod cannot
         place again (other songs of a multi-song file, MIDI dumps, ARexx and
-        MIDI command settings, command pages), with a warning for each.
+        MIDI command settings, track names, effect groups, the command pages past
+        the third of a resized block), with a warning for each.
+
+        MMD0 and MMD1 files hold one play sequence, without a name or commands:
+        a song with more play sequences, or with play sequence commands (which
+        change how it plays), raises ``ValueError``; its play sequence's name,
+        the tracks' panning and the volumes of tracks past 16 are dropped with a
+        warning.
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
@@ -2405,6 +2422,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 raise ValueError(f"OctaMED order lists hold at most {_MAX_ORDERS} orders ({len(seq)} given).")
             if any(isinstance(p, bool) or not isinstance(p, int) or not 0 <= p <= 255 for p in seq):
                 raise ValueError("OctaMED orders name blocks 0-255.")
+            if self.sequences[0].commands:
+                raise ValueError(f"MMD{version} files store no play sequence commands (stop, jump), which change how "
+                                 "the song plays; clear them (sequences[0].commands = []) or save as MMD2 or MMD3 "
+                                 "(version = 2).")
             return
         sections = self.sections
         if not isinstance(sections, list) or len(sections) > _SECTIONS_MAX or any(
@@ -2434,6 +2455,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         """The module's bytes: the loaded file with the changed structures written in place when they all
         keep their size, else a new file."""
         self._check_save()
+        if self.version < 2:
+            dropped = ["the play sequence's name"] if self.sequences[0].name else []
+            if any(self._track_pans):
+                dropped.append("the tracks' panning")
+            if any(volume != 64 for volume in self._track_vols[16:]):
+                dropped.append("the volumes of tracks past 16")
+            if dropped:
+                warnings.warn(f"MMD{self.version} files do not store {' or '.join(dropped)}: saving drops "
+                              f"{'it' if len(dropped) == 1 else 'them'} (MMD2 and MMD3 files store "
+                              f"{'it' if len(dropped) == 1 else 'them'}).", UserWarning, stacklevel=_user_stacklevel())
         plan = self._plan()
         regions = self._regions
         if self._image and set(plan) == set(regions) and all(plan[key][2] == regions[key][1] for key in plan):
