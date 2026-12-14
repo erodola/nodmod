@@ -1734,7 +1734,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 return other
             problems.append(f"channel {other}: {problem}")
         raise ValueError(f"Sequence position {sequence_idx}, row {row} has no channel with a free effect column "
-                         f"where {new} plays ({'; '.join(problems)})")
+                         f"where {new} plays ({'; '.join(problems)}).")
 
     def _cell_timing(self, note, channel: int) -> collections.Counter:
         """See the base method: the cell alone on the first row of an empty block, in this song's tempo mode."""
@@ -1763,7 +1763,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         fast = self._fast_tempo_near(pat, channel, row, new)
         if not (fast or self._global_effect_kind(new)):
             return None
-        rule = f" {_TEMPO_RULE}" if fast else " Of a row's row repeats, the rightmost plays."
+        # (no final period: the helpers' messages go on)
+        rule = f" {_TEMPO_RULE[:-1]}" if fast else " Of a row's row repeats, the rightmost plays"
         cell = pat.data[channel][row]
         before = self._played_rows(pat)
         held = getattr(cell, column)
