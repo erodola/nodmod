@@ -35,6 +35,27 @@ def check_size(data: bytes, pointers: list[int]) -> None:
                                   "times the file's size.")
 
 
+def packed_size(packed: bytes, size: int) -> int | None:
+    """How many bytes from the start of ``packed`` pack ``size`` bytes of a block's cells (as
+    :func:`unpack_block` reads them), or None when ``packed`` ends first. At most ``size`` plus one byte for
+    every 128 of it."""
+    at, filled, end = 0, 0, len(packed)
+    while filled < size:
+        if at >= end:
+            return None
+        run = packed[at]
+        at += 1
+        if run & 0x80:
+            filled += 256 - run
+            continue
+        count = min(run + 1, size - filled)
+        if at + count > end:
+            return None
+        at += count
+        filled += count
+    return at
+
+
 def unpack_block(data: bytes, at: int, size: int, idx: int) -> tuple[bytes, int]:
     """Unpack ``size`` bytes of block ``idx``'s cells, packed from ``data[at]`` on.
 

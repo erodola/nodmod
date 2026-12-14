@@ -82,14 +82,13 @@ from __future__ import annotations
 
 import array
 import copy
-import dataclasses
 import collections
 import contextvars
 import functools
 import struct
 import sys
 from dataclasses import dataclass, field
-from typing import Mapping, NamedTuple, TypeVar, cast
+from typing import Iterator, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
@@ -98,7 +97,8 @@ from ._sequences import _MultiSequenceMixin
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
-from .song import Song, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
+from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
+                   _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -1411,7 +1411,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         """Return every instrument's sample, in instrument order."""
         return self.samples
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """Yield a snapshot of every instrument's sample (``sample_idx`` is the instrument's number)."""
         for idx, inst in enumerate(self.instruments, start=1):
             smp = inst.sample
@@ -1645,9 +1645,6 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         """Return the samples the song's notes play: those of the instruments they use that exist."""
         used = self.get_used_instruments(scope=scope, order=order, resolved=resolved)
         return [idx for idx in used if 1 <= idx <= len(self.instruments)]
-
-    def _sequence_fields(self, seq: DBMSequence) -> dict:
-        return dataclasses.asdict(seq) | {'order_list_raw': self._sequence_orders(seq)}
 
     # Timing ---------------------------------------------------------------------------
 
@@ -1903,6 +1900,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         self._bank = []
         pos = 0
         size = len(raw) if raw is not None else 0
+        padding = _Padding(size)
         missing = None
         for idx in range(n_samples):
             if pos + 8 > size:
@@ -1915,7 +1913,7 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
             flags, length = struct.unpack_from('>2I', raw, pos)
             width = 0 if not flags & 7 else 4 if flags & 4 else 2 if flags & 2 else 1
             start = pos + 8
-            frames = _frames_to_load(length, size - start, width) if width else 0
+            frames = _frames_to_load(length, size - start, width, padding) if width else 0
             data = raw[start:start + frames * width]
             end = start + length * width
             if width and end > size:

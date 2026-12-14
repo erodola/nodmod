@@ -8,7 +8,7 @@ array of instruments and an optional expansion structure (instrument names and
 extra settings, the song name, an annotation). ``MMDC`` files are ``MMD0``
 modules whose blocks are packed (cells stored as runs of zeros and runs of bytes
 as they are): they load as the ``MMD0`` module they pack
-(:attr:`MEDSong.was_packed`) and save unpacked, as ``MMD0``. ``MEDSong`` shares
+(:attr:`~nodmod.MEDSong.was_packed`) and save unpacked, as ``MMD0``. ``MEDSong`` shares
 MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
 
 - Blocks have their own row count (``MMD0``: 1-256; later: 1-3200) and track
@@ -55,22 +55,28 @@ MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
   (``flags2 & 0x20``) a value plays at ``value * rows_per_beat / 4`` BPM (values
   below 7: 111.5); in 8-channel mode (``flags & 0x40``) 1-10 pick a tempo from
   179 down to 99 BPM. A ``0Fxx`` command plays its tempo rounded to the whole
-  BPM (``0F01`` and ``0F02`` play at 112). See :meth:`MEDSong.tempo_to_bpm`.
+  BPM (``0F01`` and ``0F02`` play at 112). See :meth:`~nodmod.MEDSong.tempo_to_bpm`.
 - Up to 63 instruments (``MEDSample``): 8-bit or 16-bit samples, mono or
   stereo (``waveform_right``), with a volume (0-64), a transpose, a finetune,
   loops in words (or in bytes, when the file's instrument extension holds
   them). Delta-coded samples are decoded, and saved delta-coded while their
   type keeps the flag (new data drops it). Multi-octave IFF instruments keep
   all their octaves in ``waveform``. Synthetic and hybrid instruments have
-  their sound in :attr:`MEDSample.synth` (:class:`~nodmod.MEDSynth`: a volume
+  their sound in :attr:`~nodmod.MEDSample.synth` (:class:`~nodmod.MEDSynth`: a volume
   and a waveform program, short waveforms, and a hybrid's sample); their
-  ``waveform`` is empty and :attr:`MEDSample.is_opaque` is True. Packed
-  samples (and synthetic instruments that do not read as such) are kept as
-  stored. MIDI instruments are slots with a ``midi_channel``.
+  ``waveform`` is empty and :attr:`~nodmod.MEDSample.is_opaque` is True. Packed
+  samples (and synthetic instruments that do not read as such, among them
+  those whose waveforms repeat, taking more bytes than the instrument stores)
+  are kept as stored. MIDI instruments are slots with a ``midi_channel``.
 
-A file whose blocks, command pages and play sequences claim more than 4 times
-its size (pointers that repeat), or past that and 256 KiB more for what its end
-cuts off, is refused with ``NotImplementedError``.
+A file whose blocks (an MMDC file's: their packed bytes), command pages, play
+sequences and MMDInfo entries claim more than 4 times its size and 64 KiB
+(pointers that repeat), or past that and 256 KiB more for what its end cuts
+off, is refused with ``NotImplementedError``. Slots that name one instrument
+share its stored bytes as loaded (each decodes its own waveform when first
+read). Instruments cut short by the end of the file are padded with zeros, at
+most the file's size and 1 MiB in all; past that they keep only what the file
+holds.
 
 Unchanged files save back byte for byte (MMDC files: as the ``MMD0`` module
 they pack, stored anew). Edits that keep the size of every stored structure
@@ -93,7 +99,7 @@ import struct
 import sys
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, TypeVar, cast
+from typing import Any, Callable, Iterable, Iterator, TypeVar, cast
 
 from .modsong import _ProTrackerSong, _PAL_CLOCK
 from ._effect_helpers import _effect_helper, _timing_kind
@@ -104,9 +110,10 @@ from . import scaling as _scaling
 from . import _mmdc, medsynth as _medsynth
 from .medsynth import MEDSynth
 from .effects import EffectInfo, decode_effect
-from .song import Song, _InvalidNote, _PlaceholderPatterns, _encode_latin1, _frames_to_load, _cut_sample_text, _user_stacklevel
+from .song import (Song, _InvalidNote, _Padding, _PlaceholderPatterns, _encode_latin1, _frames_to_load, _cut_sample_text,
+                   _planar_frames_to_load, _user_stacklevel)
 from .types import FileSource, FileTarget, Note, Pattern, Sample
-from .views import CellView
+from .views import CellView, EffectView, SampleView
 
 __all__ = ['MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'MEDSynth', 'med_header_problem']
 
@@ -141,14 +148,16 @@ _NEW_EXT_SIZE = 18                  # instrument extension entries new files sto
 _NEW_INFO_SIZE = 42                 # instrument info entries: a 40-character name (and 2 bytes)
 _MAX_ENTRY_SIZE = 64                # extension and info entry bytes a new file keeps
 _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
-# Loading: the blocks, their command pages and data, and the play sequences may claim at most 4 times the
-# file's bytes (pointers that repeat claim the same bytes again), and 4 times plus 256 KiB of zeros for what
-# the end of the file cuts off.
+# Loading: the blocks (an MMDC file's: their packed bytes), their command pages and data, the play sequences
+# and the MMDInfo entries may claim at most 4 times the file's bytes and 64 KiB (pointers that repeat claim the
+# same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off. The
+# instruments count apart: slots that name one instrument share its bytes, and the zeros of instruments cut
+# short have their own budget (see song._Padding).
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
 _CLAIMED = frozenset({'blockarr', 'block', 'binfo', 'hlmask', 'bname', 'ptable', 'page', 'cxtable', 'cx', 'pseqarr',
-                      'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans'})
+                      'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans', 'mmdinfo'})
 
 # Song flags (``flags``) and ``flags2``.
 FLAG_VOLHEX = 0x10
@@ -179,8 +188,8 @@ _EXP_DROPPED = {'nextmod': "the file's other songs", 'dumps': "MIDI dumps", 'rex
 
 
 def _load_too_large(size: int) -> str:
-    return (f"Not a valid OctaMED module: its blocks, command pages and play sequences claim far more than the "
-            f"file's {size} bytes (pointers that repeat, or sizes past the end of the file).")
+    return (f"Not a valid OctaMED module: its blocks, command pages, play sequences and MMDInfo entries claim far "
+            f"more than the file's {size} bytes (pointers that repeat, or sizes past the end of the file).")
 
 
 def _note_name(value: int, base: int = _NOTE_BASE) -> str:
@@ -614,10 +623,10 @@ class MEDSample(Sample):
     @property
     def synth(self) -> 'MEDSynth | None':
         """A synthetic or hybrid instrument's sound, or ``None``: see the class docstring."""
+        if self._frame_count():
+            return None                      # sample data (also given in place): a sample, as is_opaque says
         if '_synth' in self.__dict__:
             return self.__dict__['_synth']
-        if self._frame_count():
-            return None
         synth = _medsynth.loaded_synth(self)              # read when first asked for
         if synth is not None:
             self.__dict__['_synth'] = synth
@@ -638,6 +647,9 @@ class MEDSample(Sample):
             self.instrument_type = TYPE_HYBRID if value.sample is not None else TYPE_SYNTH
             if value.sample is None:
                 self.repeat_point = self.repeat_len = 0
+            if value is not self.__dict__.get('_synth'):
+                # Another sound: its copy of the loop (see medsynth) is written from the instrument's loop.
+                self.__dict__.pop('_med_loop', None)
         self.__dict__.pop('_pending', None)
         self.__dict__.pop('_med_kind', None)
         self._waveform = array.array('b')
@@ -654,6 +666,7 @@ class MEDSample(Sample):
         synth = self.synth if self.instrument_type == TYPE_HYBRID and not self._frame_count() else None
         if synth is None or synth.sample is None:
             return None
+        _medsynth.check_sequence(synth.sample, "hybrid sample")
         stand_in = Sample()
         stand_in.waveform = synth.sample
         stand_in.repeat_point, stand_in.repeat_len = self.repeat_point, self.repeat_len
@@ -678,8 +691,9 @@ class MEDSample(Sample):
         Sample.waveform.fset(self, value)
         if len(value):
             self._data_given()
-        elif self.__dict__.get('_med_opaque') is None:
-            # No data: no right channel, and a type without the stereo and delta flags.
+        elif self.__dict__.get('_med_opaque') is None and self.__dict__.get('_synth') is None:
+            # No data: no right channel, and a type without the stereo and delta flags. (An instrument kept as
+            # stored, or with a synthetic or hybrid sound, has no waveform: it keeps its type.)
             self._waveform_right = None
             self.is_stereo = False
             self.is_16bit = getattr(value, 'typecode', 'b') == 'h'
@@ -995,7 +1009,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         """Set the tempo: ``0Fxx`` with the tempo value (3-240) that plays nearest to ``bpm`` in the song's
         tempo mode (see :meth:`tempo_to_bpm`; the command plays it rounded to the whole BPM).
 
-        A tempo past 255 BPM takes the next row of its track for its low byte (see :meth:`_played_rows`):
+        A tempo past 255 BPM takes the next row of its track for its low byte (see ``_played_rows``):
         the effect helpers raise ``ValueError`` rather than write one where it would play at 255 BPM (on a
         block's last row, or above a command that takes that place), or write a command that would make one
         play at 255 BPM or that it would keep from playing."""
@@ -1063,9 +1077,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             return dataclasses.replace(info, name='hex_volume', value=info.arg)
         return info
 
-    def iter_effects(self, *args, **kwargs):
+    def iter_effects(self, *, sequence_only: bool = True, include_empty: bool = False,
+                     decoded: bool = True) -> Iterator[EffectView]:
         """See :meth:`Song.iter_effects`; ``0Cxx`` decodes as :meth:`decode_effect` does."""
-        for view in super().iter_effects(*args, **kwargs):
+        for view in super().iter_effects(sequence_only=sequence_only, include_empty=include_empty, decoded=decoded):
             yield self._hex_volume(view) if view.command == '0C' else view
 
     def _volume_effect(self, volume: int, wide: bool = False) -> str:
@@ -1076,10 +1091,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def scale_tempo(self, factor: float) -> list[str]:
         """Play the whole song ``factor`` times as fast: the header's tempo value and every ``0Fxx`` tempo
         become the values that play nearest to their tempo times ``factor`` (see :meth:`tempo_to_bpm`).
-        Speeds are not changed. Tempos on command pages are scaled too.
+        Speeds are not changed. Tempos on the first three command pages (``effect2``-``effect4``) are scaled too;
+        those on the pages past the third are kept as stored (a note says so).
 
         A tempo is scaled from the tempo it plays at (a ``0Fxx`` past 255 BPM that plays at 255, see
-        :meth:`_played_rows`, from 255). A tempo that does not play (another command of its cell takes its
+        ``_played_rows``, from 255). A tempo that does not play (another command of its cell takes its
         place, such as a break on a command page or a later tempo of the cell) is left as it is. ``factor`` 1
         changes nothing.
 
@@ -1095,6 +1111,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         before = self.get_song_duration()
         errors: list[str] = []
         edits: list[tuple[Pattern, int, int, str, str]] = []
+        kept = 0                    # tempos that play from command pages past the third (not scaled)
         commands = [min(_command_bpm(value, self.flags, self.flags2), self.MAX_TEMPO) for value in range(3, 241)]
         low, high = min(commands), max(commands)
         for p_idx, pat in enumerate(self.patterns):
@@ -1104,11 +1121,22 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             n_ch = self._stored_tracks(pat)
             more = self._more_pages(pat, n_ch)
             extra = self._extra_now(pat, n_ch)
-            for ch, column in columns.items():
+            for ch in sorted(set(columns) | set(range(n_ch) if more else ())):
+                column = columns.get(ch, {})
+                # Rows with a tempo on a page past the third: that one plays (two of a kind: the later page's),
+                # kept as stored; the tempos of the cell's own columns do not play.
+                later = {row for row in range(pat.n_rows) for _, data in more if ch < n_ch
+                         and data[2 * (row * n_ch + ch)] == 0x0F and 0 < data[2 * (row * n_ch + ch) + 1] <= 0xF0}
+                if not column and not later:
+                    continue
                 paged = self._paged_timing(pat, column, ch, n_ch, more, extra) \
                     if more or self._has_pages(column.values()) else None
+                kept += sum(1 for row in later if paged is not None and any(letter == 'T' for letter, _ in
+                                                                            paged.get(row, [])))
                 for row, note in column.items():
                     names = [name for name in self._EFFECT_COLUMNS if self.get_bpm(getattr(note, name))]
+                    if row in later:
+                        continue
                     for name in names:
                         effect = getattr(note, name)
                         if paged is None:
@@ -1181,6 +1209,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._on_mutation()
         after = self.get_song_duration()
         notes = []
+        if kept:
+            notes.append(f"{kept} tempo(s) on command pages past the third are kept as stored (not scaled)")
         if before and after and abs(before / after / factor - 1) > 0.01:
             notes.append(f"the song now lasts {after:.1f} s (it lasted {before:.1f} s): {before / after:.3g} times "
                          f"as fast, not {factor:g}; MED tempo values are steps")
@@ -1391,7 +1421,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def clear_channel_notes(self, channel: int) -> None:
         """See :meth:`Song.clear_channel_notes`. A cell's command that takes the low byte's place of a
-        tempo past 255 BPM on the row above stays too (see :meth:`_played_rows`): without it, that tempo
+        tempo past 255 BPM on the row above stays too (see ``_played_rows``): without it, that tempo
         would play whole."""
         self._check_channel(channel)
         volhex = bool(self.flags & FLAG_VOLHEX)
@@ -1550,7 +1580,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         clears it unless it is a speed, tempo, jump, break, loop or row delay. Such a command that did
         not play (a command of another column kept it from playing) is cleared when the call would
         make it start playing. The effects given are written as they are: one below a tempo past 255 BPM
-        can make that tempo play at 255 BPM (see :meth:`_played_rows`; the effect helpers refuse such a
+        can make that tempo play at 255 BPM (see ``_played_rows``; the effect helpers refuse such a
         write)."""
         given = {'effect': effect, 'effect2': effect2, 'effect3': effect3, 'effect4': effect4}
         values = {column: None if value is None else self._canonical_effect(value) for column, value in given.items()}
@@ -1627,7 +1657,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._check_range("finetune", finetune, 0, 15)
         self.get_sample(sample_idx).finetune = finetune
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """See :meth:`Song.iter_samples`; an instrument kept as stored (``is_opaque``) is not empty."""
         for view in super().iter_samples(include_empty=True):
             if include_empty or view.length or self.samples[view.sample_idx - 1].is_opaque:
@@ -1651,7 +1681,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
         fields['opaque_instruments'] = [stored(smp) if smp.is_opaque and synth is None else None
                                         for smp, synth in zip(self.samples, synths)]
-        fields['synths'] = synths
+        fields['synths'] = [synth._diff_view() if isinstance(synth, MEDSynth) else synth for synth in synths]
 
         def tracks(values: list[int], default: int) -> list[int]:     # (the song's channels)
             return (list(values) + [default] * self.n_channels)[:self.n_channels]
@@ -1693,9 +1723,6 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         src._check_sample_idx(src_sample_idx, 'source ')
         idx = super().copy_sample_from(src, src_sample_idx, self._free_slot() if dst_sample_idx is None
                                        else dst_sample_idx)
-        if src is not self:              # what the other file stores says nothing of this one's slot
-            for name in ('_med_fields', '_med_slot'):
-                self.samples[idx - 1].__dict__.pop(name, None)
         return idx
 
     def save_sample(self, sample_idx: int, fname: FileTarget, period: str | None = "C-5",
@@ -1836,7 +1863,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def _played_paged_rows(self, pat: Pattern, columns: dict[int, dict[int, Note]], more: list[tuple[int, bytes]],
                            n_ch: int) -> list[list[tuple[int, str, Any]]]:
-        """:meth:`_played_rows` for a block with command pages (see ``_paged_track``)."""
+        """``_played_rows`` for a block with command pages (see ``_paged_track``)."""
         out: list[list[tuple[int, str, Any]]] = [[] for _ in range(pat.n_rows)]
         delays: dict[int, int] = {}
         extra = self._extra_now(pat, n_ch)
@@ -1903,8 +1930,72 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return None
 
     def _extra_now(self, pat: Pattern, n_ch: int) -> list[bytes | None] | None:
-        """A block's command data as it is saved (see :meth:`_current_cmdext`), or None for a block without."""
-        return self._current_cmdext(pat, n_ch) if getattr(pat, '_med_cmdext', None) is not None else None
+        """A block's command data as it plays, page by page: the block's array first, then the array of each
+        command page (None: none), or None for a block without command data.
+
+        Players read the arrays one after the other from the first (see :meth:`_current_cmdext`, which gives
+        them as saved), one for each page the block stores: a page the block does not store (its pointer is 0)
+        takes none. A block without the first array has no command data."""
+        if getattr(pat, '_med_cmdext', None) is None:
+            return None
+        stream = self._current_cmdext(pat, n_ch)
+        if not stream or stream[0] is None:
+            return None
+        missing = self._missing_pages(pat, n_ch)
+        if not missing:
+            return stream
+        out: list[bytes | None] = [stream[0]]
+        at = 1
+        for k in range(len(stream) - 1):
+            if k in missing:
+                out.append(None)
+            else:
+                out.append(stream[at] if at < len(stream) else None)
+                at += 1
+        return out
+
+    def _same_pages(self, pat: Pattern, tracks: int) -> bool:
+        """Whether a block keeps its command pages and command data as loaded (its rows and tracks as loaded;
+        MMD1 to MMD3 store the same bytes)."""
+        stored = getattr(pat, '_med_raw', None)
+        return stored is not None and stored[0] == pat.n_rows and stored[1] == tracks \
+            and getattr(pat, '_med_width', (0,))[0] == self._layout()[0]
+
+    def _missing_pages(self, pat: Pattern, tracks: int) -> set[int]:
+        """The command pages a block loaded without (pointers of 0) that it still lacks when saved: those past
+        the third, and the first three while no cell of theirs holds a command (see :meth:`_encode_pages`)."""
+        pages = getattr(pat, '_med_pages', None)
+        if not pages or all(page is not None for page in pages) or not self._same_pages(pat, tracks):
+            return set()
+        missing = {k for k, page in enumerate(pages) if page is None}
+        columns = None
+        for k in sorted(missing):
+            if k >= len(_PAGE_COLUMNS):
+                break
+            columns = self._block_columns(pat, tracks) if columns is None else columns
+            if any(self._stores_command(getattr(cell, _PAGE_COLUMNS[k])) for column in columns
+                   for cell in column.values()):
+                missing.discard(k)
+        return missing
+
+    def _stores_command(self, effect: str) -> bool:
+        """Whether a command page stores something for a cell's effect (``0000`` and none store zeros)."""
+        if not effect:
+            return False
+        try:
+            return _effect_bytes(self._canonical_effect(effect)) != (0, 0)
+        except ValueError:
+            return True                      # (refused when saved)
+
+    def _cx_owners(self, pat: Pattern) -> list[int | None]:
+        """For each command data array a block loaded with, the page that read it (-1: the block's own cells),
+        or None: they are read one after the other, one for each page the file stores (see :meth:`_extra_now`)."""
+        loaded: list = getattr(pat, '_med_cmdext', None) or []
+        if not loaded or loaded[0] is None:
+            return [None] * len(loaded)
+        owners: list[int | None] = [-1]
+        owners += [k for k, page in enumerate(getattr(pat, '_med_pages', None) or ()) if page is not None]
+        return (owners + [None] * len(loaded))[:len(loaded)]
 
     def _track_played(self, pat: Pattern, column: dict[int, Note], ch: int, n_ch: int, more: list[tuple[int, bytes]],
                       extra: list[bytes | None] | None) -> dict[int, tuple[int, int]]:
@@ -2213,7 +2304,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def timestamp(self) -> list[list[tuple[float, int, int]]]:
         """See :meth:`Song.timestamp`. A row of a play sequence's jump that no block holds (left out of
-        :meth:`iter_playback_rows`) is a stretch of its own here, so that the last row ends with the song
+        :meth:`~nodmod.Song.iter_playback_rows`) is a stretch of its own here, so that the last row ends with the song
         (:meth:`get_song_duration`, ``get_song_info()['duration_seconds']``)."""
         timestamps: list[list[tuple[float, int, int]]] = []
         last_order = None
@@ -2226,7 +2317,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return timestamps
 
     def _timing(self) -> tuple[TimingSetup, dict[int, int | None]]:
-        """Describe the song for the playback simulation (see :meth:`_played_rows` for the commands).
+        """Describe the song for the playback simulation (see ``_played_rows`` for the commands).
 
         Loops are per channel; a loop does not start while another channel's loop runs; a jump
         or break is not taken on a row whose loop jumps back; jumping to another order ends the
@@ -2339,9 +2430,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         (default: its ``name``; with neither, the metadata stays as loaded). An MMDC file's
         blocks are unpacked (see :attr:`was_packed`).
 
-        :raises NotImplementedError: Not an OctaMED module, or one too damaged to read (for an
-            MMDC file also: packed blocks cut short by the end of the file, or blocks that would
-            unpack to more than 128 times the file's size).
+        :raises NotImplementedError: Not an OctaMED module, or one too damaged to read: blocks,
+            command pages, play sequences and MMDInfo entries claiming more than 4 times the file's
+            size (pointers that repeat; see the module docstring), and for an MMDC file also
+            packed blocks cut short by the end of the file, or blocks that would unpack to more
+            than 128 times the file's size.
         """
         if verbose:
             print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
@@ -2644,9 +2737,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             self.patterns.append(pat)
 
     def _unpack_block(self, data: bytes, idx: int, at: int, size: int) -> bytes:
-        """MMDC: a block's cells, unpacked (see ``_mmdc.check_size`` for how much a file's blocks may unpack to)."""
+        """MMDC: a block's cells, unpacked (see ``_mmdc.check_size`` for how much a file's blocks may unpack to).
+        Its packed bytes count as claimed (see ``_claim``): each cell stored takes at least one, so blocks that
+        repeat cannot make loading take much more memory than the file's size."""
         body, end = _mmdc.unpack_block(data, at + 2, size, idx)
         self._regions[('block', idx)] = (at, end - at)
+        self._claim(end - at, 0)
         return body
 
     def _read_pointers(self, key: tuple, at: int, count: int) -> list[int]:
@@ -2704,6 +2800,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         song = self._song_raw
         ptrs = self._read_pointers(('smplarr',), array_at, self._n_slots)
         self._sample_ptrs = ptrs
+        padding = _Padding(len(data))
+        shared: dict = {}                  # what the instruments read so far keep (see _load_instrument)
         self.samples = [MEDSample() for _ in range(self.SAMPLES)]
         for slot in range(self.SAMPLES):
             smp = self.samples[slot]
@@ -2725,55 +2823,56 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             at = ptrs[slot] if slot < len(ptrs) else 0
             length = 0
             if at:
-                length = self._load_instrument(smp, slot, at)
+                length = self._load_instrument(smp, slot, at, padding, shared)
             loop = self._stored_loop(entry, ext, length or smp._loop_frames())
             smp.repeat_point, smp.repeat_len = loop
             smp._med_loop = loop
             smp._med_fields = self._sample_fields(smp)
-            smp._med_slot = slot
+            smp._med_slot, smp._med_image = slot, self._image
 
-    def _load_instrument(self, smp: MEDSample, slot: int, at: int) -> int:
-        """Read one instrument into ``smp``; return its sample length (0 for one kept as stored)."""
+    def _load_instrument(self, smp: MEDSample, slot: int, at: int, padding: _Padding,
+                         shared: dict | None = None) -> int:
+        """Read one instrument into ``smp``; return its sample length (0 for one kept as stored). ``padding``:
+        the zeros the load may still add for the parts of instruments the end of the file cuts off. ``shared``:
+        what the instruments read so far keep: slots that name one instrument share its stored bytes (immutable;
+        each decodes its own waveform when first read), so they take no more memory to load."""
         data = self._image
         if not self._pointer_ok(at, _INSTR_HEADER_SIZE):
             self.load_warnings.append(f"Instrument {slot + 1} is not in the file (at {at}); it is empty.")
             return 0
         length, kind = struct.unpack_from('>Ih', data, at)
         smp.instrument_type = smp._med_kind = kind
-        if kind in _PLAIN_TYPES:
-            frames = _frames_to_load(length, len(data) - at - _INSTR_HEADER_SIZE, 1)
-            raw = self._region(('instr', slot), at, _INSTR_HEADER_SIZE + length)
-            body = raw[_INSTR_HEADER_SIZE:_INSTR_HEADER_SIZE + frames]
-            if frames < length:
-                self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", length, frames))
-            elif len(body) < length:
-                self.load_warnings.append(f"Instrument {slot + 1} is cut short by the end of the file; the missing "
-                                          "part is silent.")
-            body = body.ljust(frames, b'\x00')
-            # Decoded when first read (see Sample.waveform): scans and saves do not read it.
-            smp._pending = (_decode_pcm, (body,), len(body))
-            smp._med_body = body
-            smp._med_instr = raw
-            return len(body)
-        if kind > 0 and not kind & TYPE_PACKED and kind & 0x0F in _PLAIN_TYPES:
-            # A 16-bit, stereo or delta-coded sample: the length is one channel's bytes; a stereo sample
-            # stores its left channel, then its right one.
+        shared = {} if shared is None else shared
+        if kind in _PLAIN_TYPES or (kind > 0 and not kind & TYPE_PACKED and kind & 0x0F in _PLAIN_TYPES):
+            # 8-bit mono (a plain type), or 16-bit, stereo or delta-coded: the length is one channel's bytes;
+            # a stereo sample stores its left channel, then its right one.
             width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
-            total = length * channels
-            kept = _frames_to_load(total // width, len(data) - at - _INSTR_HEADER_SIZE, width) * width
-            raw = self._region(('instr', slot), at, _INSTR_HEADER_SIZE + total)
-            body = raw[_INSTR_HEADER_SIZE:_INSTR_HEADER_SIZE + kept]
-            if kept < total:
-                self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", total // width, kept // width))
-            elif len(body) < total:
+            if at not in shared:
+                shared[at] = (self._region(('instr', slot), at, _INSTR_HEADER_SIZE + length * channels),
+                              self._regions[('instr', slot)])
+            raw, self._regions[('instr', slot)] = shared[at]
+            stored = length // width
+            cut = len(raw) < _INSTR_HEADER_SIZE + length * channels
+            # (each slot's zeros count against the padding, so a slot past it keeps what the file holds)
+            frames = _planar_frames_to_load(stored, len(data) - at - _INSTR_HEADER_SIZE, width, channels, padding)
+            if (at, frames) not in shared:
+                size = frames * width          # (of each channel, read where the file stores it)
+                shared[at, frames] = b''.join(raw[_INSTR_HEADER_SIZE + ch * length:
+                                                  _INSTR_HEADER_SIZE + ch * length + size].ljust(size, b'\x00')
+                                              for ch in range(channels))
+            body = shared[at, frames]
+            if frames < stored:
+                self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", stored, frames))
+            elif cut:
                 self.load_warnings.append(f"Instrument {slot + 1} is cut short by the end of the file; the missing "
                                           "part is silent.")
-            frames = kept // width // channels
-            body = body.ljust(frames * width * channels, b'\x00')[:frames * width * channels]
-            smp._pending = (_decode_pcm, (body, kind & (TYPE_16BIT | TYPE_STEREO | TYPE_DELTA)), frames)
+            # Decoded when first read (see Sample.waveform): scans and saves do not read it.
+            smp._pending = (_decode_pcm, (body,) if kind in _PLAIN_TYPES else
+                            (body, kind & (TYPE_16BIT | TYPE_STEREO | TYPE_DELTA)), frames)
             smp._med_body = body
             smp._med_instr = raw
-            smp.is_16bit, smp.is_stereo = width == 2, channels == 2
+            if kind not in _PLAIN_TYPES:
+                smp.is_16bit, smp.is_stereo = width == 2, channels == 2
             return frames
         # The part the end of the file cuts off is kept as zeros; but a damaged length cannot claim
         # gigabytes: past 256 KiB, only what the file holds is kept, and the instrument is kept only
@@ -2781,13 +2880,15 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         # instrument with a waveform past the end of the file: stored anew elsewhere, its offset would
         # name other bytes.
         full, outside = self._instrument_extent(at, length, kind)
-        extent = _frames_to_load(full, len(data) - at, 1)
-        smp._med_opaque = self._region(('instr', slot), at, extent)
+        extent = _frames_to_load(full, len(data) - at, 1, padding)
+        if at not in shared:                 # (the bytes the file holds: those of every slot naming it)
+            shared[at] = (self._region(('instr', slot), at, extent), self._regions[('instr', slot)])
+        smp._med_opaque, self._regions[('instr', slot)] = shared[at]
         smp._med_extent = extent
         smp._med_capped = extent < full or outside
         smp._med_instr = smp._med_opaque
         if kind in (TYPE_SYNTH, TYPE_HYBRID) and _medsynth.readable(smp):
-            if len(smp._med_opaque) < extent:
+            if len(smp._med_opaque) < smp._med_extent:
                 self.load_warnings.append(f"Instrument {slot + 1} is cut short by the end of the file; the missing "
                                           "part is silent.")
             return 0                         # its sound: smp.synth, read when first asked for
@@ -2798,17 +2899,19 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def _instrument_extent(self, at: int, length: int, kind: int) -> tuple[int, bool]:
         """How many bytes an instrument nodmod keeps as stored takes (its header, tables and waveforms), and
-        whether a synthetic or hybrid one names a waveform past the end of the file."""
+        whether a synthetic or hybrid one names data past the end of the file: its waveform offsets, cut short
+        (stored anew, the zeros standing for them would be read as offsets), or a waveform."""
         data = self._image
         if kind >= 0:
             return _INSTR_HEADER_SIZE + length * (2 if kind & 0x20 else 1), False
         if not self._pointer_ok(at, _SYNTH_HEADER_SIZE):
-            return _SYNTH_HEADER_SIZE, False
+            count_bytes = data[at + 20:at + 22]
+            return _SYNTH_HEADER_SIZE, len(count_bytes) < 2 or 0 < struct.unpack('>H', count_bytes)[0] <= 64
         count = struct.unpack_from('>H', data, at + 20)[0]
         count = count if count <= 64 else 0
         end = _SYNTH_HEADER_SIZE + 4 * count
         if not self._pointer_ok(at, end):
-            return end, False
+            return end, True
         outside = False
         for k, offset in enumerate(struct.unpack_from(f'>{count}I', data, at + _SYNTH_HEADER_SIZE)):
             where = at + offset
@@ -2869,7 +2972,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         the tracks' panning and the volumes of tracks past 16 are dropped with a
         warning.
 
-        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`~nodmod.Song.to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).
@@ -2934,10 +3037,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                          or bool(smp.is_stereo) != bool(kind & TYPE_STEREO)):
                 raise ValueError(f"{where}is_16bit ({smp.is_16bit!r}) and is_stereo ({smp.is_stereo!r}) must match "
                                  f"instrument type {kind:#x} (flag 0x10 16-bit, 0x20 stereo).")
+            synth = smp.__dict__.get('_synth') if not frames else None
+            if synth is not None:            # (a sound set or read; stored as checked here, see medsynth)
+                if not isinstance(synth, MEDSynth):
+                    raise TypeError(f"{where}synth is a MEDSynth or None, not {type(synth).__name__}.")
+                synth._check(where)
             if not frames and kind in (TYPE_SYNTH, TYPE_HYBRID) and (smp.is_16bit or smp.is_stereo):
                 raise ValueError(f"{where}a synthetic or hybrid instrument is 8-bit and mono (its sample too): "
                                  f"is_16bit ({smp.is_16bit!r}) and is_stereo ({smp.is_stereo!r}) must be False.")
-            if smp.is_opaque and kind != getattr(smp, '_med_kind', kind):
+            if smp.is_opaque and smp.__dict__.get('_synth') is None and kind != getattr(smp, '_med_kind', kind):
+                # (a synthetic or hybrid sound read or set is checked against its type when stored: see medsynth)
                 raise ValueError(f"{where}the type of an instrument kept as stored cannot change (it is "
                                  f"{smp._med_kind}); give it a waveform to make it a sample.")
             if getattr(smp, '_med_instr', None) is not None and self._data_unchanged(smp):
@@ -3358,9 +3467,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         mask = getattr(pat, '_med_hlmask', None)
         name = getattr(pat, '_med_name', None)
         # Command pages and command data store the same bytes in MMD1 to MMD3: kept across those versions.
-        same_pages = stored is not None and stored[0] == pat.n_rows and stored[1] == tracks \
-            and getattr(pat, '_med_width', (0,))[0] == self._layout()[0]
-        pages, cmdext = self._encode_pages(pat, idx, tracks, same_pages)
+        pages, cmdext = self._encode_pages(pat, idx, tracks, self._same_pages(pat, tracks))
         if info_raw is None and not pages and cmdext is None:
             return
         page_ptrs = list(getattr(pat, '_med_page_ptrs', ()) or ())
@@ -3476,7 +3583,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                             raise ValueError(f"Pattern {idx}, row {row}, channel {ch}: {exc}") from None
                         out[2 * (row * tracks + ch):2 * (row * tracks + ch) + 2] = bytes([command, param])
             blob = bytes(out)
-            pages.append(None if stored is None and not any(blob) and k >= used else blob)
+            # A page loaded without (a pointer of 0) stays so while empty: players read the command data of the
+            # pages after it from the next array (see _extra_now).
+            pages.append(None if stored is None and not any(blob) and (k >= used or k < len(loaded_pages)) else blob)
         while pages and pages[-1] is None and len(pages) > len(getattr(pat, '_med_page_ptrs', ()) or ()):
             pages.pop()
         if getattr(pat, '_med_cmdext', None) is None:
@@ -3484,13 +3593,17 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 return pages, [bytes(size) for _ in range(1 + len(pages))]     # (a new block of such a song)
             return pages, None
         current = self._current_cmdext(pat, tracks)
-        return pages, [current[k] if k < len(current) else bytes(size) for k in range(1 + len(pages))]
+        fill = bytes(size) if current and current[0] is not None else None     # (none for a block without data)
+        return pages, [current[k] if k < len(current) else fill for k in range(1 + len(pages))]
 
     def _current_cmdext(self, pat: Pattern, tracks: int) -> list[bytes | None]:
-        """A block's command data (see ``_load_block_info``; None: an array the file lacks) for its cells as they
-        are now: a cell keeps its extra byte while it keeps its command on that page, also once moved to
+        """A block's command data as saved (see ``_load_block_info``; None: an array the file lacks), for its
+        cells as they are now: the arrays one after the other, as players read them (see :meth:`_extra_now`). A
+        cell keeps its extra byte while it keeps its command on the page that reads it, also once moved to
         another channel (``swap_channels``, ``remove_channel``) or its block resized; other cells' bytes are 0.
-        The data of pages past the third stays as stored while the block keeps its size, as those pages do."""
+        The data of pages past the third stays as stored while the block keeps its size, as those pages do. A
+        block loaded without its first array has no command data (the others stay as stored, while it keeps its
+        size)."""
         loaded: list[bytes | None] = list(getattr(pat, '_med_cmdext', None) or ())
         raw = getattr(pat, '_med_raw', None)
         chmap = getattr(pat, '_med_chmap', None)
@@ -3499,6 +3612,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         same_size = raw is not None and (rows, tracks) == raw[:2]
         if same_size and chmap is None and rowmap is None and pat._stored_cells() is not None:
             return loaded                       # nothing changed
+        if loaded and loaded[0] is None:
+            return loaded if same_size else [None] * len(loaded)
         size = rows * tracks
         old_rows, old_tracks = raw[:2] if raw is not None else (0, 0)
         if chmap is None:
@@ -3507,16 +3622,18 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             rowmap = list(range(min(rows, old_rows)))
         columns = self._block_columns(pat, tracks)
         pages: list = list(getattr(pat, '_med_pages', ()) or ())
+        owners = self._cx_owners(pat)
         out: list[bytes | None] = []
         for k, data in enumerate(loaded):
+            owner = owners[k]
             if data is None:
                 out.append(None if same_size else bytes(size))
                 continue
-            if k > len(_PAGE_COLUMNS):
+            if owner is None or owner >= len(_PAGE_COLUMNS):     # (read by no page, or by one past the third)
                 out.append(self._moved(pat, data, 1) if same_size else bytes(size))
                 continue
-            page = pages[k - 1] if k and k - 1 < len(pages) else None
-            name = _ALL_COLUMNS[k]
+            page = pages[owner] if owner >= 0 else None
+            name = _ALL_COLUMNS[owner + 1]
             new = bytearray(size)
             for ch in range(tracks):
                 origin = chmap[ch] if ch < len(chmap) else None
@@ -3529,7 +3646,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                     at = source * old_tracks + origin
                     if not data[at]:
                         continue
-                    if k == 0:
+                    if owner < 0:
                         was = _cell_model(*_decode_cell(raw[2], at * 4, 1))[2] if raw is not None else ''
                     else:
                         was = f"{page[2 * at]:02X}{page[2 * at + 1]:02X}" if page else ''
@@ -3538,7 +3655,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                     if (getattr(cell, name, '') if cell is not None else '').upper() == was:
                         new[row * tracks + ch] = data[at]
             out.append(bytes(new))
-        return out
+        # Saved, each page the block stores reads the next array: a page loaded without one that now holds
+        # commands (or every page, once the block is resized) moves the arrays of the pages after it along.
+        missing = self._missing_pages(pat, tracks)
+        reads: list[int | None] = [-1]
+        reads += [k for k in range(len(loaded) - 1) if k not in missing]
+        reads = (reads + [None] * len(out))[:len(out)]
+        if reads == owners:
+            return out
+        by_page = {owner: data for owner, data in zip(owners, out) if owner is not None}
+        return [by_page.get(page, bytes(size)) if page is not None else None for page in reads]
 
     def _encode_block(self, pat: Pattern, p_idx: int, tracks: int) -> bytes:
         """A block's cells, as stored: unchanged cells keep their bytes."""
@@ -3594,10 +3720,18 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 return slot + 1
         return count
 
+    def _owns(self, smp: MEDSample, slot: int) -> bool:
+        """Whether ``smp`` is the sample this song's file stores in ``slot``: loaded there from the bytes the song
+        holds (by this song or a copy of it). Its stored bytes and fields then are the slot's; any other sample
+        (moved to another slot, put there with ``set_sample`` or ``samples[i] = ...``, or loaded by another
+        song) is written whole."""
+        stored = smp.__dict__
+        return stored.get('_med_slot') == slot and stored.get('_med_image', self._image) is self._image
+
     def _fields_set(self, smp: MEDSample, slot: int) -> bool:
         """Whether a sample without data has settings of its own to store (MIDI, hold, decay, ...): edited
         since loaded, or set in a new one."""
-        if getattr(smp, '_med_slot', None) == slot:
+        if self._owns(smp, slot):
             return self._sample_changes(slot) != {}
         return any((smp.midi_channel, smp.midi_preset, smp.hold, smp.decay, smp.finetune, smp.default_pitch,
                     smp.transpose))
@@ -3622,9 +3756,13 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             else:
                 full = struct.pack('>Ih', len(smp._med_body) // (2 if smp.instrument_type & TYPE_STEREO else 1),
                                    smp.instrument_type) + smp._med_body
-            if loaded is None:               # copied or moved to a slot the file did not store: a new file
-                if full:
-                    add(('instr', slot), len(full), lambda place, inplace: full)
+            # In place, the bytes as loaded go where the slot's were: its own, or the bytes of another whole
+            # instrument, or cut short by the end of the file there too (else what follows would be read as
+            # theirs). Copied or moved to a slot the file did not store: a new file (an instrument capped at
+            # load is dropped from it, with a warning: see _rebuild).
+            if loaded is None or not (self._owns(smp, slot) or loaded[0] + loaded[1] == len(self._image)
+                                      or raw == full):
+                add(('instr', slot), len(full), lambda place, inplace: full)
                 return
             add(('instr', slot), len(full), lambda place, inplace: raw if inplace else full, len(raw))
             return
@@ -3662,8 +3800,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def _sample_changes(self, slot: int) -> dict[str, Any]:
         """The fields of a slot that differ from what the file stores (all of them for a new sample)."""
         smp = self.samples[slot]
-        # (a sample moved to another slot, e.g. by remove_unused_samples, is written whole)
-        loaded = getattr(smp, '_med_fields', None) if getattr(smp, '_med_slot', None) == slot else None
+        # (a sample moved to another slot, e.g. by remove_unused_samples, or from another song, is written whole)
+        loaded = getattr(smp, '_med_fields', None) if self._owns(smp, slot) else None
         now = self._sample_fields(smp)
         if loaded == now:
             return {}

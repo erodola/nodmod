@@ -8,11 +8,11 @@ import math
 import operator
 import sys
 import warnings
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, Iterator, TypeVar, cast
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import Song, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
+from .song import Song, _Padding, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
@@ -1038,6 +1038,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             # an extended header with sample mapping and envelopes follows.
             
             instrument_data = pattern_data[cur_pat_idx:]
+            padding = _Padding(len(instrument_data))
             cur_inst_idx = 0
             instruments_complete = True
 
@@ -1247,7 +1248,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                             sample_data_offset += sample_length
                             width = 2 if is_16bit else 1
                             frames = sample_length // width
-                            kept = _frames_to_load(frames, len(instrument_data) - data_start, width)
+                            kept = _frames_to_load(frames, len(instrument_data) - data_start, width, padding)
                             if kept < frames:
                                 self.load_warnings.append(
                                     _cut_sample_text(f"Sample {s + 1} of instrument {i + 1}", frames, kept))
@@ -1273,7 +1274,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                     break
 
             # What follows the last sample is kept as stored and written back after the saved
-            # file's samples: OpenMPT reads its song text, MIDI configuration, pattern and channel
+            # file's samples: OpenMPT stores its song text, MIDI configuration, pattern and channel
             # names, plugins and extension blocks there (see _openmpt_ext).
             tail = bytes(instrument_data[cur_inst_idx:]) if instruments_complete else b''
             self._openmpt_ext = OpenMPTExtensions(tail, self.n_instruments, self.n_channels) if tail else None
@@ -1328,10 +1329,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         if effect is not None:
             effect = self._canonical_effect(effect)
 
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        pat = self.patterns[self.pattern_seq[sequence_idx]]
+        pat = self._get_sequence_pattern(sequence_idx)
 
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
@@ -1453,10 +1451,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         :param channel: The channel index to read from, 0-based.
         :return: The ``XMNote`` object stored at that location.
         """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        pat = self.patterns[self.pattern_seq[sequence_idx]]
+        pat = self._get_sequence_pattern(sequence_idx)
 
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
@@ -1466,7 +1461,7 @@ class XMSong(InstrumentMemoryMixin, Song):
 
         return cast(XMNote, pat.data[channel][row])   # an XM cell
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """Yield immutable snapshots for XM samples flattened across instruments.
 
         ``sample_idx`` is the flattened 1-based index. ``instrument_idx`` and
@@ -2185,12 +2180,9 @@ class XMSong(InstrumentMemoryMixin, Song):
         Resizes a sequence pattern to the given number of rows (1-256).
         Truncates or extends with empty notes as needed.
         """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows} (expected 1-256).")
-        p = self.pattern_seq[sequence_idx]
-        pat = self.patterns[p]
+        pat = self._get_sequence_pattern(sequence_idx)
         if n_rows == pat.n_rows:
             return
         if n_rows < pat.n_rows:
@@ -2211,11 +2203,7 @@ class XMSong(InstrumentMemoryMixin, Song):
         :param sequence_idx: The 0-based sequence index to clear.
         :return: None.
         """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        p = self.pattern_seq[sequence_idx]
-        pat = self.patterns[p]
+        pat = self._get_sequence_pattern(sequence_idx)
         for r in range(pat.n_rows):
             for c in range(pat.n_channels):
                 pat.data[c][r] = XMNote()

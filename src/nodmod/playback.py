@@ -48,7 +48,7 @@ class TimingSetup:
     """What :func:`simulate` needs to know about a song.
 
     :param family: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'`` or ``'mtm'``: whose rules apply
-        (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks, for MTM and DigiBooster).
+        (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks, for MTM, DigiBooster, OKT, SoundFX, PTM and STP).
         For ``'stm'`` the commands are the file's, converted to how they play
         (see ``STMSong._timing_setup``): ``A`` (speed in the high nibble, tick
         length from the whole byte), ``B`` (position jump) and ``C`` (break,
@@ -75,18 +75,18 @@ class TimingSetup:
     :param tick_duration: Seconds per tick at a given tempo (the song's ``get_tick_duration``).
     :param tempo_slide_per_tick: S3M/IT ``T0x``/``T1x``: change the tempo tick by
         tick, as in playback (True), or time the whole row at the tempo reached at
-        its end, like the song length ``openmpt123 --info`` reports (False).
+        its end, a length estimate (False; see ``Song._SLIDE_TEMPO_PER_TICK``).
     :param hex_break: ``'mod'``/``'xm'``/``'mtm'``: a ``D`` break's parameter is the
         row itself, not two decimal digits (Soundtracker Pro II). In these families
         an ``S6x`` adds ``x`` ticks to the row (STP's timing commands use it for its
         fractional speeds).
     :param reset_loops_on_jump: A break or jump to another order ends every running
-        pattern loop (always in ``'s3m'``). Formats that play with MOD or S3M rules
-        but are not MOD (MTM, DIGI, STP) do this; those that play with IT's (PTM) do not.
+        pattern loop (always in ``'s3m'``). MTM, DIGI, STP and MED do this, and MPTM files
+        choose it; the other formats (OKT, SFX and PTM among the ``'mtm'`` ones) do not.
     :param loop_skips_delayed_row: A pattern loop jumping back from a row with a row delay
         continues one row after the loop start, as in FastTracker 2 and ProTracker (always
-        in ``'mod'``, ``'xm'`` and ``'mtm'``). Every format but IT and S3M does this,
-        so IMF does too, although it otherwise plays with IT's rules.
+        in ``'mod'``, ``'xm'`` and ``'mtm'``). IMF, DBM, MDL, AMS, MED and MPTM do this too;
+        IT, ULT, ``'s3m'`` and ``'stm'`` do not.
     :param max_tempo: The highest tempo a ``T`` command sets or slides to (default 255;
         MPTM's ``#`` parameter extension reaches 1000). The tempo can also be fractional.
     :param loop_rules: Pattern-loop rules, for formats whose files choose them
@@ -539,7 +539,7 @@ def _row_tempos(tempo: float, n_ticks: int, ticks_per_repeat: int, tempo_cmds: l
         return min(max_tempo, max(min_tempo, t))
 
     if not per_tick:
-        # The length estimate of ``openmpt123 --info``: commands in channel order, each slide applied
+        # The whole-row length estimate: commands in channel order, each slide applied
         # once per non-first tick, and the whole row timed at the final tempo.
         slide_ticks = n_ticks - n_ticks // ticks_per_repeat
         for kind, value in tempo_cmds:

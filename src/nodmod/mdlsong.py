@@ -88,15 +88,17 @@ import functools
 import struct
 import sys
 import warnings
-from typing import Any, Mapping, NamedTuple, TypeVar, cast
+from typing import Any, Iterator, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
+from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .effects import format_named_effect
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
-from .song import Song, _frames_to_load, _user_stacklevel
+from .song import Song, _Padding, _frames_to_load, _user_stacklevel
+from .song import _decode_padded as _decode_text   # a space-padded text field
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -160,11 +162,6 @@ def mdl_header_problem(data: bytes) -> str | None:
     if len(info) < _INFO_SIZE:
         return "the IN chunk is cut short"
     return None
-
-
-def _decode_text(raw: bytes) -> str:
-    """A space-padded text field (it ends at a 0 byte, trailing spaces dropped)."""
-    return raw.split(b'\x00', 1)[0].decode('latin-1').rstrip(' ')
 
 
 def _padded(raw: bytes, size: int) -> bytes:
@@ -296,18 +293,6 @@ def _decode_bank_data(data: bytes, frames: int, wide: bool, packed: bool) -> lis
     out = array.array('b', data[:frames])
     out.extend(bytes(frames - len(out)))
     return [out]
-
-
-def _encode_pcm(waveform: array.array) -> bytes:
-    if waveform.typecode == 'h':
-        if sys.byteorder == 'little':
-            return waveform.tobytes()     # already in the stored byte order
-        pcm = array.array('h', waveform)
-        pcm.byteswap()
-        return pcm.tobytes()
-    if waveform.typecode == 'b':
-        return waveform.tobytes()
-    return array.array('b', waveform).tobytes()
 
 
 class _BankEntry(NamedTuple):
@@ -1185,6 +1170,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
         """Change the row count (1-256) of the pattern at a sequence position; rows are cut or added at the end."""
         self._check_rows(n_rows)
         pat = self._get_sequence_pattern(sequence_idx)
+        if n_rows == pat.n_rows:
+            return                      # the rows it has: nothing changes, and a loaded pattern stays as stored
         for column in pat.data:
             del column[n_rows:]
             column.extend(MDLNote() for _ in range(n_rows - len(column)))
@@ -1886,7 +1873,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         inst = self.get_instrument(instrument_idx)
         return inst.samples[self._local_sample(inst, sample_idx)]
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """Yield a snapshot of every sample, numbered across instruments (``instrument_idx`` and
         ``instrument_sample_idx`` are the pair ``get_sample`` takes)."""
         flat = 1
@@ -2438,6 +2425,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         width = 57 if self._v0 else 59
         pos = 1
         sa = data or b''
+        padding = _Padding(len(info or b'') + len(sa))     # (silent frames, cut short or not stored, count too)
         cursor = 0
         if info is not None and len(info) >= 1:
             for idx in range(info[0]):
@@ -2464,7 +2452,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                 if data is None:
                     if frames:
                         self.load_warnings.append(f"{what} has no data (the file has no SA chunk); it is silent.")
-                        frames = _frames_to_load(frames, 0, 2 if wide else 1)
+                        frames = _frames_to_load(frames, 0, 2 if wide else 1, padding)
                 elif packed:
                     frames = min(frames, left * 8)
                     if frames and left >= 8:
@@ -2476,7 +2464,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
                                                           "is silent.")
                             # A frame takes at least 5 bits (16-bit data: 13); a longer sample than its data
                             # can hold keeps only those frames.
-                            kept = _frames_to_load(frames, (len(taken) - 4) * 8, 13 if wide else 5)
+                            held = -(-(len(taken) - 4) * 8 // (13 if wide else 5))
+                            kept = _frames_to_load(frames, held * (2 if wide else 1), 2 if wide else 1, padding)
                             if kept < frames:
                                 self.load_warnings.append(f"{what} claims {frames} frames, more than its packed "
                                                           f"data can hold; {kept} are loaded.")
@@ -2487,12 +2476,12 @@ class MDLSong(InstrumentMemoryMixin, Song):
                             self.load_warnings.append(f"{what}'s packed data claims {size} bytes (less than 4); "
                                                       "it is silent, and the next sample's data starts at its "
                                                       "size field.")
-                            frames = _frames_to_load(frames, 0, 1)
+                            frames = _frames_to_load(frames, 0, 1, padding)
                     elif frames:
                         self.load_warnings.append(f"{what} has no packed data; it is silent.")
                 elif frames:
                     step = 2 if wide else 1
-                    kept = _frames_to_load(frames, left, step)
+                    kept = _frames_to_load(frames, left, step, padding)
                     if kept < frames:
                         self.load_warnings.append(f"{what} claims {frames} frames, but the file ends after {kept}; "
                                                   "only those are loaded.")
@@ -2956,7 +2945,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         if len(wave) and smp.is_16bit != (wave.typecode == 'h'):
             raise ValueError(f"{where}: is_16bit does not match its waveform's sample width.")
         width = 2 if smp.is_16bit else 1
-        data = _encode_pcm(wave) if len(wave) else b''
+        data = le_pcm_bytes(wave) if len(wave) else b''
         name, filename, rate, wide, loop_type, start, length = smp._bank_fields()
         if self._v0:
             self._check_range(f"{where} rate", rate, 0, 0xFFFF)

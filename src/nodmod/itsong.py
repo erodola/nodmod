@@ -16,8 +16,8 @@ from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load,
-                   _rebuild_order_list, _user_stacklevel)
+from .song import (ORDER_END_MARKER, Song, _Padding, _cut_sample_text, _decode_padded, _encode_latin1, _encode_name,
+                   _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
@@ -112,12 +112,14 @@ def _compressed_channel_end(data: bytes, pos: int, length: int, is_16bit: bool) 
 
 
 def _decompress_it_sample(data: bytes, pos: int, length: int, is_16bit: bool, it215: bool,
-                          n_channels: int) -> list[array.array]:
-    """Decode the channels of a compressed IT sample (stored one after the other)."""
+                          n_channels: int, stored: int | None = None) -> list[array.array]:
+    """Decode ``length`` frames of each channel of a compressed IT sample, the channels stored one after the
+    other, each ``stored`` frames long (by default ``length``; a sample cut short loads fewer)."""
     channels = []
     for _ in range(n_channels):
-        values, pos = _decompress_it_channel(data, pos, length, is_16bit, it215)
+        values, end = _decompress_it_channel(data, pos, length, is_16bit, it215)
         channels.append(values)
+        pos = end if stored is None or stored == length else _compressed_channel_end(data, pos, stored, is_16bit)
     return channels
 
 
@@ -606,6 +608,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         if n_rows < self.MIN_ROWS or n_rows > self.MAX_ROWS:
             raise ValueError(f"Invalid {self.file_extension.upper()} pattern row count {n_rows} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
         pat = self._get_sequence_pattern(sequence_idx)
+        if n_rows == pat.n_rows:
+            return                      # the rows it has: nothing changes, and a loaded pattern stays as stored
         for column in pat.data:
             del column[n_rows:]
             column.extend(ITNote() for _ in range(n_rows - len(column)))
@@ -1907,7 +1911,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         old_instruments = self.compatible_with < 0x200
         self.instruments = [self._load_instrument(data, ptr, old_instruments) for ptr in instrument_offsets]
         first_data_block = len(self._blocks)
-        self.samples = [self._load_sample(data, ptr, idx, name) for idx, ptr in enumerate(sample_offsets, start=1)]
+        padding = _Padding(len(data))
+        self.samples = [self._load_sample(data, ptr, idx, name, padding)
+                        for idx, ptr in enumerate(sample_offsets, start=1)]
 
         # Order entries may refer to patterns that are not stored. They stay in pattern_seq
         # and are skipped during traversal, as they are when playing.
@@ -1967,10 +1973,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             raise ValueError(f"Invalid IT note {note!r} (expected C-0 to B-9, e.g. 'C-5' or 'F#3').")
         return Song.PERIOD_SEQ.index(text[:2]) + 12 * int(text[2])
 
-    @staticmethod
-    def _decode_text(raw: bytes) -> str:
-        """Decode a fixed-width IT text field."""
-        return raw.split(b'\x00', 1)[0].decode('latin-1', errors='replace').rstrip(' ')
+    _decode_text = staticmethod(_decode_padded)     # a fixed-width IT text field
 
     @staticmethod
     def _decode_note(value: int) -> str:
@@ -2060,7 +2063,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         inst._padding = raw[0x226:_INSTRUMENT_SIZE]
         return inst
 
-    def _load_sample(self, data: bytes, ptr: int, sample_idx: int, name: str) -> ITSample:
+    def _load_sample(self, data: bytes, ptr: int, sample_idx: int, name: str,
+                     padding: _Padding | None = None) -> ITSample:
         """Load one sample header and its PCM data."""
         smp = ITSample()
         if ptr == 0 or ptr + 4 > len(data) or data[ptr:ptr + 4] != b'IMPS':
@@ -2106,12 +2110,14 @@ class ITSong(InstrumentMemoryMixin, Song):
             self._blocks.append((data_ptr, min(len(data), data_ptr + _OPL_PATCH_SIZE)))
             return smp
 
+        # A stereo sample stores its left channel, then its right one (each ``stored`` frames).
         n_channels = 2 if smp.is_stereo else 1
+        stored = length
         if flags & _SMP_COMPRESSED:
             # A compressed frame takes at least one bit per channel, which bounds the frames the file can hold.
             kept = min(length, max(len(data) - data_ptr, 0) * (8 // n_channels))
         else:
-            kept = _frames_to_load(length, len(data) - data_ptr, n_channels * (2 if smp.is_16bit else 1))
+            kept = _planar_frames_to_load(length, len(data) - data_ptr, 2 if smp.is_16bit else 1, n_channels, padding)
         if kept < length:
             self.load_warnings.append(_cut_sample_text(f"Sample {sample_idx}", length, kept))
             length = kept
@@ -2122,10 +2128,10 @@ class ITSong(InstrumentMemoryMixin, Song):
             smp.was_compressed = True
             pos = data_ptr
             for _ in range(n_channels):
-                pos = _compressed_channel_end(data, pos, length, smp.is_16bit)
+                pos = _compressed_channel_end(data, pos, stored, smp.is_16bit)
             self._blocks.append((data_ptr, pos))
-            smp._pending = (_decompress_it_sample,
-                            (bytes(data), data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA), n_channels), length)
+            smp._pending = (_decompress_it_sample, (bytes(data), data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA),
+                                                    n_channels, stored), length)
             return smp
         else:
             if not smp.is_16bit and cvt == _CVT_ADPCM:
@@ -2136,13 +2142,13 @@ class ITSong(InstrumentMemoryMixin, Song):
             channel_bytes = length * width
             channels = []
             for ch in range(n_channels):
-                start = data_ptr + ch * channel_bytes
+                start = data_ptr + ch * stored * width
                 chunk = bytes(data[start:start + channel_bytes])
                 if len(chunk) < channel_bytes:
                     self.load_warnings.append(f"Sample {sample_idx} data is truncated; the missing part is silent.")
                     chunk = chunk.ljust(channel_bytes, b'\x00')
                 channels.append(self._decode_pcm(chunk, smp.is_16bit, cvt))
-            self._blocks.append((data_ptr, data_ptr + n_channels * channel_bytes))
+            self._blocks.append((data_ptr, data_ptr + (n_channels - 1) * stored * width + channel_bytes))
 
         smp.waveform = channels[0]
         if smp.is_stereo:

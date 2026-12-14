@@ -271,9 +271,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _clear_sequence(self, seq: MPTMSequence) -> None:
         seq.order_list_raw, seq.pattern_seq, seq.restart_position = [], [], 0
 
-    def _sequence_fields(self, seq: MPTMSequence) -> dict:
-        return dataclasses.asdict(seq) | {'order_list_raw': self._sequence_orders(seq)}
-
     initial_speed = sequence_attribute('initial_speed', "Ticks per row at the start of the selected sequence.")
     initial_tempo = sequence_attribute('initial_tempo', "Tempo (BPM, 32-1000, may be fractional) at the start "
                                                         "of the selected sequence.")

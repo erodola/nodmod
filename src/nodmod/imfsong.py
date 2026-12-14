@@ -28,20 +28,20 @@ What differs:
 
 from __future__ import annotations
 
-import array
 import copy
 import functools
 import struct
-import sys
-from typing import Any, Iterable, TypeVar, cast
+from typing import Any, Iterable, Iterator, TypeVar, cast
 
 from . import _wav
+from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup, is_blank
-from .song import Song, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
+from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
+                   _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -180,24 +180,9 @@ def _read_pattern(data: bytes, pos: int, n_channels: int):
     return bytes(data[pos:end]), n_rows, {ch: rows for ch, rows in keys.items() if rows}, min(end, len(data))
 
 
-def _decode_pcm(raw: bytes, wide: bool) -> array.array:
-    out = array.array('h' if wide else 'b')
-    out.frombytes(raw[:len(raw) - len(raw) % 2] if wide else raw)
-    if wide and sys.byteorder == 'big':
-        out.byteswap()
-    return out
-
-
-def _encode_pcm(waveform, wide: bool) -> bytes:
-    data = array.array('h' if wide else 'b', waveform)
-    if wide and sys.byteorder == 'big':
-        data.byteswap()
-    return data.tobytes()
-
-
-# How a cell's two effects play. The timing follows OpenMPT's playback, which has one effect
-# column and a volume column: both effects become commands (named as below), one stays in the
-# effect column and the other moves to the volume column if it fits there; if it does not,
+# How a cell's two effects play. The timing plays each cell with one effect column and a
+# volume column: both effects become commands (named as below), one stays in the effect
+# column and the other moves to the volume column if it fits there; if it does not,
 # the lower-ranked one is lost.
 _KINDS = ('NONE', 'SPEED', 'TEMPO', 'TONE', 'TONE_VOL', 'VIBRATO', 'VIBRATO_VOL', 'FINEVIBRATO', 'TREMOLO',
           'ARPEGGIO', 'PANNING', 'PANNINGSLIDE', 'VOLUME', 'VOLSLIDE', 'VOLSLIDE', 'FINETUNE', 'NOTESLIDEUP',
@@ -1103,7 +1088,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         inst = self.get_instrument(instrument_idx)
         return inst.samples[self._local_sample(inst, sample_idx)]
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """Yield a snapshot of every sample, numbered across instruments (``instrument_idx`` and
         ``instrument_sample_idx`` are the pair ``get_sample`` takes)."""
         flat = 1
@@ -1482,6 +1467,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         self.pattern_seq = seq
 
         self.instruments = []
+        padding = _Padding(len(data))
         for i_idx in range(n_instruments):
             if pos + _INSTRUMENT_SIZE > len(data):
                 # The instrument is kept but nothing is read into it: it stays empty.
@@ -1498,7 +1484,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
                     self.load_warnings.append(f"The file ends before sample {s_idx + 1} of instrument "
                                               f"{i_idx + 1}; it and later ones are left out.")
                     break
-                smp, pos = self._decode_sample(data, pos, f"Instrument {i_idx + 1} sample {s_idx + 1}")
+                smp, pos = self._decode_sample(data, pos, f"Instrument {i_idx + 1} sample {s_idx + 1}", padding)
                 inst.samples.append(smp)
             # The stored header is reused as it is only while its sample count matches the samples loaded;
             # otherwise saving rewrites the count (and keeps its other bytes).
@@ -1522,7 +1508,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         inst.fadeout = struct.unpack_from('<H', header, 376)[0]
         return inst
 
-    def _decode_sample(self, data: bytes, pos: int, what: str) -> tuple[IMFSample, int]:
+    def _decode_sample(self, data: bytes, pos: int, what: str, padding: _Padding) -> tuple[IMFSample, int]:
         header = bytes(data[pos:pos + _SAMPLE_HEADER_SIZE])
         pos += _SAMPLE_HEADER_SIZE
         smp = IMFSample()
@@ -1533,14 +1519,14 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         wide = smp.is_16bit = bool(flags & _SMP_16BIT)
         width = 2 if wide else 1
         frames = length // width
-        kept = _frames_to_load(frames, len(data) - pos, width)
+        kept = _frames_to_load(frames, len(data) - pos, width, padding)
         if kept < frames:
             self.load_warnings.append(_cut_sample_text(what, frames, kept))
         body = bytes(data[pos:pos + kept * width])
         if len(body) < kept * width:
             self.load_warnings.append(f"{what} is cut short by the end of the file; the missing part is silent.")
             body += bytes(kept * width - len(body))
-        smp.waveform = _decode_pcm(body, wide)
+        smp.waveform = pcm_from_le(body, wide)
         extra = bytes(data[pos + frames * width:pos + length]) if kept == frames else b''
         whole = kept == frames and pos + length <= len(data)   # the file holds every byte the header claims
         pos += length
@@ -1711,7 +1697,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         has_data = len(smp.waveform) > 0
         if has_data and smp.is_16bit != (smp.waveform.typecode == 'h'):
             raise ValueError(f"{where}: is_16bit does not match its waveform's sample width.")
-        body = _encode_pcm(smp.waveform, smp.is_16bit) if has_data else b''
+        body = le_pcm_bytes(smp.waveform, smp.is_16bit) if has_data else b''
         stored = getattr(smp, '_imf_raw', None)
         if stored is not None and stored[1] == smp._fields():
             return stored[0] + body + stored[2]

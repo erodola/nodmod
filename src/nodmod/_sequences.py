@@ -162,9 +162,13 @@ class _MultiSequenceMixin(_Host):
         self._on_mutation()
         return mapping
 
+    def _sequence_orders(self, seq) -> list[int]:
+        """The stored orders of ``seq``, as its file writes them (each format defines it)."""
+        raise NotImplementedError
+
     def _sequence_fields(self, seq) -> dict:
         """What ``diff`` compares of one sequence."""
-        return dataclasses.asdict(seq)
+        return dataclasses.asdict(seq) | {'order_list_raw': self._sequence_orders(seq)}
 
     def _diff_fields(self) -> dict:
         fields = super()._diff_fields()

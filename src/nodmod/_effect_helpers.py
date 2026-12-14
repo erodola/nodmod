@@ -404,10 +404,6 @@ class _EffectHelpersMixin:
     def _check_volume_can_be_emptied(self, note) -> None:
         """Raise ValueError if this cell must keep a volume (669 notes do)."""
 
-    def _supports_effect(self, name: str) -> bool:
-        """Return True if this format has the named effect."""
-        return name in EFFECT_CODES.get(self._effect_format, {})
-
     @staticmethod
     def _check_range(what: str, value: object, lo: int, hi: int) -> None:
         """Raise ValueError unless ``lo <= value <= hi``."""

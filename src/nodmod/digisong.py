@@ -22,7 +22,7 @@ import struct
 from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
-from .song import _PlaceholderPatterns, _cut_sample_text, _frames_to_load
+from .song import _Padding, _PlaceholderPatterns, _cut_sample_text, _frames_to_load
 from .playback import TimingSetup, cell_columns, is_blank, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
@@ -213,6 +213,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
         self.pattern_seq = seq
 
         self.samples = [Sample() for _ in range(self.SAMPLES)]
+        padding = _Padding(len(data))
         for idx, smp in enumerate(self.samples):
             name_raw = bytes(names[32 + 30 * idx:62 + 30 * idx])
             smp._digi_name_raw = name_raw
@@ -221,7 +222,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
             smp.volume = min(volumes[idx], 64)
             smp.finetune = finetunes[idx] & 0x0F
             length = lengths[idx]
-            kept = _frames_to_load(length, len(data) - pos, 1)
+            kept = _frames_to_load(length, len(data) - pos, 1, padding)
             if kept < length:
                 self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length, kept))
             raw = data[pos:pos + kept]

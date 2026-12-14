@@ -478,3 +478,170 @@ def test_an_instrument_kept_as_stored_and_cut_short_reloads_equal_once_stored_an
     song.add_pattern(4)                                                  # stored anew: the missing part as zeros
     back = _load(song.to_bytes())
     assert len(back.samples[0]._med_opaque) == 406 and back.diff(song) == []
+
+
+# v1.2.5 audit follow-ups (#287) ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('cut', [50, 280])
+def test_a_synth_header_or_offset_table_cut_short_is_kept_only_in_place(cut) -> None:
+    # Stored anew, the zeros standing for the missing header or offsets would be followed by the next
+    # instrument, whose bytes would be read as the offsets (and the waveform they name).
+    data = _mmd(1, [(4, 4, {})], [0], [_synth(waves=[bytes(32)])], entries=[(0, 0, 64, 0)])
+    data += bytes(len(data) % 2)
+    at = struct.unpack_from('>I', data, struct.unpack_from('>I', data, 24)[0])[0]
+    data = data[:at + cut]
+    song = _load(data)
+    assert song.samples[0].synth is None and song.samples[0].is_opaque
+    assert song.load_warnings == ['Instrument 1 is a synthetic instrument: it is kept as stored (no waveform).']
+    assert song.to_bytes() == data
+    song.samples[1].waveform = array.array('b', [k % 100 for k in range(300)])
+    with pytest.warns(UserWarning, match=r'drops instrument\(s\) 1 \(cut short by the end of the file'):
+        back = _load(song.to_bytes())
+    assert back.load_warnings == [] and not back.samples[0].is_opaque and back.samples[0].synth is None
+    assert list(back.samples[1].waveform) == [k % 100 for k in range(300)]
+
+
+def _loop_words(data: bytes, slot: int) -> tuple[tuple[int, int], tuple[int, int]]:
+    """An instrument's loop in words: in the song's sample entry, and in its synth header's copy."""
+    song_at = struct.unpack_from('>I', data, 8)[0]
+    instr = struct.unpack_from('>I', data, struct.unpack_from('>I', data, 24)[0] + 4 * slot)[0]
+    return struct.unpack_from('>HH', data, song_at + 8 * slot), struct.unpack_from('>HH', data, instr + 10)
+
+
+@pytest.mark.parametrize('slot', [1, 2])          # a looped hybrid instrument, a looped sample
+def test_a_new_hybrid_sound_writes_the_instrument_loop_to_its_copy(slot) -> None:
+    song = _load(_song_with_synths())
+    if slot == 2:
+        song.samples[2].repeat_point, song.samples[2].repeat_len = 20, 40
+        song = _reload(song)
+    smp = song.samples[slot]
+    assert (smp.repeat_point, smp.repeat_len) == (20, 40)
+    smp.synth = MEDSynth(sample=HYBRID_PCM, waveforms=[bytes(16)])
+    out = song.to_bytes()
+    assert _loop_words(out, slot) == ((10, 20), (10, 20))
+    back = _load(out)
+    assert (back.samples[slot].repeat_point, back.samples[slot].repeat_len) == (20, 40)
+    assert back.samples[slot].synth == smp.synth
+
+
+def test_the_same_sound_set_again_keeps_its_stored_bytes() -> None:
+    data = _song_with_synths()
+    song = _load(data)
+    song.samples[1].synth = song.samples[1].synth
+    assert song.to_bytes() == data
+
+
+def test_a_synthetic_sound_made_hybrid_in_place_saves() -> None:
+    song = _load(_song_with_synths())
+    smp = song.samples[0]
+    smp.synth.sample = array.array('b', range(50))
+    smp.instrument_type = -2
+    back = _load(song.to_bytes())
+    assert back.samples[0].instrument_type == -2 and back.samples[0].synth == smp.synth
+    smp.synth.sample = None                                     # and back
+    with pytest.raises(ValueError, match=r'instrument_type -2 does not match its synth'):
+        song.to_bytes()
+    smp.instrument_type = -1
+    assert _load(song.to_bytes()).samples[0].synth == smp.synth
+
+
+def _capped_synth_song(first: bytes | None) -> MEDSong:
+    """Instrument 2: a synthetic one naming a waveform past the end of the file (kept only in place)."""
+    bad = bytearray(_synth())
+    struct.pack_into('>I', bad, 278 + 4, 0x7FFFFF00)
+    song = _load(_mmd(1, [(4, 4, {(0, 0): (13, 2, 0, 0)})], [0], [first, bytes(bad)],
+                      entries=[(0, 0, 64, 0)] * 2))
+    assert song.samples[1]._med_capped and song.samples[1].is_opaque
+    return song
+
+
+def test_instruments_kept_only_in_place_warn_when_copied_or_moved_and_dropped() -> None:
+    src = _capped_synth_song(_sample(HYBRID_PCM))
+    dst = MEDSong()
+    dst.copy_sample_from(src, 2, 5)
+    with pytest.warns(UserWarning, match=r'drops instrument\(s\) 5 \(cut short by the end of the file, or naming'):
+        back = _load(dst.to_bytes())
+    assert not back.samples[4].is_opaque
+    for first in (None, _sample(HYBRID_PCM)):        # moved to a slot the file does not store, or one it does
+        song = _capped_synth_song(first)
+        assert song.remove_unused_samples() == {2: 1}
+        with pytest.warns(UserWarning, match=r'drops instrument\(s\) 1 \(cut short by the end of the file'):
+            back = _load(song.to_bytes())
+        assert not back.samples[0].is_opaque and not back.samples[1].is_opaque
+
+
+def test_an_empty_waveform_keeps_a_synthetic_sound() -> None:
+    song = MEDSong()
+    smp = song.samples[0]
+    smp.synth = MEDSynth(waveforms=[bytes(4)])
+    smp.waveform = array.array('h')
+    assert (smp.instrument_type, smp.is_16bit, smp.is_opaque) == (-1, False, True)
+    assert _load(song.to_bytes()).samples[0].synth == smp.synth
+
+
+def test_sample_data_given_in_place_hides_the_synthetic_sound() -> None:
+    song = _load(_song_with_synths())
+    smp = song.samples[0]
+    assert smp.synth is not None
+    smp.waveform.extend([1, 2, 3, 4])                         # a sample now, whose type says otherwise
+    assert not smp.is_opaque and smp.synth is None
+    with pytest.raises(ValueError, match='instrument type -1 does not hold a sample of 4 frames'):
+        song.to_bytes()
+    smp.instrument_type = 0
+    back = _load(song.to_bytes())
+    assert list(back.samples[0].waveform) == [1, 2, 3, 4] and back.samples[0].synth is None
+
+
+@pytest.mark.parametrize('fields', [{'sample': [True, False]}, {'waveforms': [[True, False]]}])
+def test_the_constructor_refuses_bools(fields) -> None:
+    with pytest.raises(ValueError, match='8-bit values are integers from -128 to 127'):
+        MEDSynth(**fields)
+
+
+@pytest.mark.parametrize('value, name', [((v for v in range(4)), 'generator'), (5, 'int')])
+def test_data_that_is_not_a_sequence_is_refused_cleanly(value, name) -> None:
+    song = MEDSong()
+    smp = song.samples[0]
+    smp.synth = MEDSynth(sample=bytes(10))
+    smp.synth.sample = value
+    message = rf"hybrid sample is an array\('b'\) or a sequence of ints, not {name}"
+    with pytest.raises(TypeError, match=message):
+        song.to_bytes()
+    with pytest.raises(TypeError, match=message):
+        song.validate_samples()
+    smp.synth.sample = None
+    smp.instrument_type = -1
+    smp.synth.waveforms = [value]
+    with pytest.raises(TypeError, match=rf"synth waveform 0 is an array\('b'\) or a sequence of ints, not {name}"):
+        song.to_bytes()
+
+
+def test_diff_compares_sounds_by_value_and_their_data_only_with_waveforms() -> None:
+    a, b = _load(_song_with_synths()), _load(_song_with_synths())
+    sound = b.samples[1].synth
+    sound.sample = list(sound.sample)                          # the same values, as a list
+    sound.waveforms[0] = bytes(sound.waveforms[0])
+    sound.volume_speed = 7
+    assert [d.field for d in a.diff(b)] == ['synths[1].volume_speed']
+    sound.waveforms[0] = bytes([9]) + bytes(15)
+    sound.sample[3] = -1
+    assert [d.field for d in a.diff(b)] == ['synths[1].volume_speed', 'synths[1].waveforms[0][0]',
+                                            'synths[1].sample[3]']
+    assert [d.field for d in a.diff(b, waveforms=False)] == ['synths[1].volume_speed']
+    assert isinstance(sound.sample, list) and isinstance(sound.waveforms[0], bytes)     # (not changed)
+
+
+@pytest.mark.parametrize('packed', [False, True])
+def test_probe_and_load_agree_on_a_block_array_the_file_cuts_short(packed) -> None:
+    # 20000 block pointers from the file's last byte: what the end of the file cuts off counts as zeros.
+    data = bytearray(_mmdc([(4, 4, {})], [0]) if packed else _mmd(0, [(4, 4, {})], [0]))
+    song_at = struct.unpack_from('>I', data, 8)[0]
+    data = data.ljust(976, b'\x00')[:976]
+    struct.pack_into('>H', data, song_at + 504, 20000)
+    struct.pack_into('>II', data, 4, 976, 52)
+    struct.pack_into('>I', data, 16, 975)
+    struct.pack_into('>I', data, 24, 0)                         # (no instruments)
+    result = probe_bytes(bytes(data))
+    assert result.supported and result.errors == () and result.metadata['n_patterns'] == 20000
+    song = load_song_from_bytes(bytes(data))
+    assert len(song._block_ptrs) == 20000

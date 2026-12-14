@@ -600,10 +600,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         Raw sample values are the exact cell number (ProTracker stores `00..31`).
         Use this accessor when byte-level fidelity is required.
         """
-        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
-            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
-
-        pat = self.patterns[self.pattern_seq[sequence_idx]]
+        pat = self._get_sequence_pattern(sequence_idx)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
 
@@ -749,6 +746,19 @@ class MODSong(_ProTrackerSong):
                 else:
                     break
             self._order_tail = bytes(tail)
+
+    def _check_orders_name_patterns(self) -> None:
+        """Refuse an order naming a pattern the song does not have, unless its value names no stored
+        pattern (in a 31-sample MOD, 128 and up; FLT8 / EXO8: 64 and up; a 15-sample one has none).
+        A MOD file stores every pattern up to the highest one its orders name, so it would hold a blank
+        pattern there, which plays; in the song, such an order plays no rows (#284)."""
+        stored_limit = 256 if self._stk_version is not None else 64 if self._is_flt8() else 128
+        for i, x in enumerate(self.pattern_seq):
+            if len(self.patterns) <= x < stored_limit:
+                raise ValueError(
+                    f"Order {i} names pattern {x}, which the song does not have (patterns 0-{len(self.patterns) - 1}): "
+                    f"a {self._FORMAT_NAME} file stores every pattern up to the highest one its orders name, so "
+                    "it would play there as a blank pattern. Add the pattern, or change the order.")
 
     def _names_no_pattern(self, order: int) -> bool:
         """True for an order past the song length that names no pattern the song can store, kept as it is,
@@ -1201,13 +1211,15 @@ class MODSong(_ProTrackerSong):
             raise OverflowError(f"Too many patterns ({len(self.patterns)}). A {self._tag_for_save()} MOD supports "
                                 "up to 64: its orders name 4-channel halves, pattern n as 2n.")
         # An order byte holds 0-255 (FLT8 / EXO8: the 4-channel half 2n, so patterns 0-127); orders
-        # naming a pattern the song does not have are kept (players skip them) if they fit.
+        # naming a pattern the song does not have are kept (players skip them) where their value names
+        # no stored pattern (see _check_orders_name_patterns).
         order_limit = 128 if self._is_flt8() else 256
         for i, x in enumerate(self.pattern_seq):
             if not 0 <= x < order_limit:
                 held = (f"a {self._tag_for_save()} order holds patterns 0-127 (as 4-channel halves, pattern n as 2n)"
                         if order_limit == 128 else "a MOD order holds 0-255")
                 raise ValueError(f"Order {i} names pattern {x}, which cannot be saved: {held}.")
+        self._check_orders_name_patterns()
 
         data = bytearray()
 

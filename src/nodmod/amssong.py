@@ -86,14 +86,15 @@ import itertools
 import struct
 import sys
 import warnings
-from typing import Any, Mapping, NamedTuple, TypeVar, cast
+from typing import Any, Iterator, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
+from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
-from .song import Song, _frames_to_load, _user_stacklevel
+from .song import Song, _Padding, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -133,11 +134,13 @@ def _version_text(version: int) -> str:
 # Reading ---------------------------------------------------------------------------------------
 
 class _Reader:
-    """A cursor over the file; reading past its end raises IndexError (a damaged file)."""
+    """A cursor over the file; reading past its end raises IndexError (a damaged file). ``padding``: the zeros
+    the load may add for samples the end of the file cuts short."""
 
     def __init__(self, data: bytes, pos: int = 0):
         self.data = data
         self.pos = pos
+        self.padding = _Padding(len(data))
 
     def left(self) -> int:
         return len(self.data) - self.pos
@@ -310,18 +313,6 @@ def _decode_stored(stored: _Stored) -> list[array.array]:
     if stored.wide and sys.byteorder == 'big':
         out.byteswap()
     return [out]
-
-
-def _encode_pcm(waveform: array.array) -> bytes:
-    if waveform.typecode == 'h':
-        if sys.byteorder == 'little':
-            return waveform.tobytes()     # already in the stored byte order
-        pcm = array.array('h', waveform)
-        pcm.byteswap()
-        return pcm.tobytes()
-    if waveform.typecode == 'b':
-        return waveform.tobytes()
-    return array.array('b', waveform).tobytes()
 
 
 # How a cell plays ------------------------------------------------------------------------------------
@@ -1675,7 +1666,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         inst = self.get_instrument(instrument_idx)
         return inst.samples[self._local_sample(inst, sample_idx)]
 
-    def iter_samples(self, *, include_empty: bool = True):
+    def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
         """Yield a snapshot of every sample, numbered across instruments (``instrument_idx`` and
         ``instrument_sample_idx`` are the pair ``get_sample`` takes)."""
         flat = 1
@@ -2376,7 +2367,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             # Packed data read whole is saved as stored (its header says how many bytes it has); cut short, it
             # would claim the bytes saved after it.
             return _Stored(data, frames, wide, True, length, pack_bits, take == 9 + packed_size)
-        frames = _frames_to_load(length, left, width)
+        frames = _frames_to_load(length, left, width, r.padding)
         if frames < length:
             self.load_warnings.append(f"{what} claims {length} frames, but the file ends after {frames}; "
                                       "only those are loaded.")
@@ -2722,7 +2713,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         wide = wave.typecode == 'h' if len(wave) else bool(smp.is_16bit)
         header = getattr(smp, '_ams_header', None)
         pack = header[4] if not len(wave) and header is not None and header[0] is self._token and not header[3] else 0
-        return _encode_pcm(wave), len(wave), pack, wide
+        return le_pcm_bytes(wave), len(wave), pack, wide
 
     def _shares_data(self, smp: AMSSample, source: AMSSample, kept: dict) -> bool:
         mine, theirs = kept[id(smp)], kept[id(source)]

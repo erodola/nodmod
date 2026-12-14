@@ -35,16 +35,16 @@ import copy
 import functools
 import numbers
 import struct
-import sys
 from typing import TypeVar, cast
 
 from . import _wav
+from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong, _first_played_pattern
 from .playback import ORDER_SKIP, TimingSetup, cell_columns
 from .s3msong import _ScreamTrackerSong
-from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample, normalize_loop_type
 from .views import CellView
 
@@ -144,26 +144,9 @@ def _read_track(data: bytes, pos: int):
     return cells, frozenset(starts), min(pos, end)
 
 
-def _decode_pcm(raw: bytes, wide: bool) -> array.array:
-    """Signed 8-bit, or signed 16-bit little-endian, sample data."""
-    if not wide:
-        return array.array('b', raw)
-    pcm = array.array('h', raw[:len(raw) & ~1])
-    if sys.byteorder == 'big':
-        pcm.byteswap()
-    return pcm
-
-
-def _encode_pcm(waveform, wide: bool) -> bytes:
-    pcm = array.array('h' if wide else 'b', waveform)
-    if wide and sys.byteorder == 'big':
-        pcm.byteswap()
-    return pcm.tobytes()
-
-
-# How a cell's two effects play. The timing follows OpenMPT's playback, which has one effect
-# column and a volume column: both effects become commands (named as below), one stays in the
-# effect column and the other moves to the volume column if it fits there. A global command
+# How a cell's two effects play. The timing plays each cell with one effect column and a
+# volume column: both effects become commands (named as below), one stays in the effect
+# column and the other moves to the volume column if it fits there. A global command
 # that fits nowhere goes to the first channel of the row whose effect column is free, which is
 # often the cell being loaded (it is then overwritten): what the timing plays depends on it.
 _WEIGHTS = {kind: idx for idx, kind in enumerate((
@@ -1019,10 +1002,6 @@ class ULTSong(_ScreamTrackerSong):
     # Loading -------------------------------------------------------------------------
 
     @staticmethod
-    def _decode_text(raw: bytes) -> str:
-        return raw.split(b'\x00', 1)[0].decode('latin-1').rstrip(' ')
-
-    @staticmethod
     def _decode_message(raw: bytes) -> str:
         lines = [ULTSong._decode_text(raw[at:at + _LINE]) for at in range(0, len(raw), _LINE)]
         while lines and not lines[-1]:
@@ -1098,6 +1077,7 @@ class ULTSong(_ScreamTrackerSong):
 
         self.samples = [_new_sample() for _ in range(self.MAX_SAMPLES)]
         self._n_sample_headers = n_samples
+        padding = _Padding(len(data))
         for idx, header in enumerate(headers):
             smp = self.samples[idx]
             smp._ult_header = header
@@ -1114,7 +1094,7 @@ class ULTSong(_ScreamTrackerSong):
             smp.is_16bit = wide
             smp.instrument_type = 1 if frames else 0
             width = 2 if wide else 1
-            kept = _frames_to_load(frames, len(data) - pos, width)
+            kept = _frames_to_load(frames, len(data) - pos, width, padding)
             cut = kept < frames
             if cut:
                 self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", frames, kept))
@@ -1125,7 +1105,7 @@ class ULTSong(_ScreamTrackerSong):
                 self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; "
                                           "the missing part is silent.")
                 body += bytes(kept * width - len(body))
-            smp.waveform = _decode_pcm(body, wide)
+            smp.waveform = pcm_from_le(body, wide)
             if wide:
                 loop_start, loop_end = loop_start // 2, loop_end // 2
             loop_end = min(loop_end, kept)
@@ -1221,7 +1201,7 @@ class ULTSong(_ScreamTrackerSong):
         has_data = len(smp.waveform) > 0
         if has_data and smp.is_16bit != (getattr(smp.waveform, 'typecode', 'b') == 'h'):
             raise ValueError(f"Sample {idx}: is_16bit does not match its waveform's sample width.")
-        body = _encode_pcm(smp.waveform, smp.is_16bit) if has_data else b''   # plain PCM: the stored bytes
+        body = le_pcm_bytes(smp.waveform, smp.is_16bit) if has_data else b''   # plain PCM: the stored bytes
         if raw is not None and len(raw) == size and getattr(smp, '_ult_fields', None) == self._sample_fields(smp):
             return raw, body
         header = bytearray(raw[:size] if raw is not None else bytes(size)).ljust(size, b'\x00')

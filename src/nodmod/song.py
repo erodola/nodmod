@@ -97,20 +97,69 @@ def _rebuild_order_list(raw: list[int], seq: list[int], skip: int = ORDER_SKIP_M
 # Samples up to this many frames keep their stored length even when the file ends early.
 _MAX_TRUNCATED_SAMPLE_FRAMES = 0x40000
 
+# The zeros one load may add for samples the end of the file cuts short, past the file's own size (see _Padding).
+_PADDING_SLACK = 1 << 20
+
 _HEX_DIGITS = frozenset('0123456789ABCDEF')
 
 
-def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int) -> int:
+class _Padding:
+    """The zeros one load may add, in all, for the parts of samples the end of the file cuts off: as many
+    bytes as the file has, plus ``_PADDING_SLACK`` (1 MiB). A loader makes one per file and passes it to
+    ``_frames_to_load`` for each sample, so that a small damaged or crafted file (many sample headers
+    claiming long samples past its end) cannot make loading take much more memory than its size."""
+
+    __slots__ = ('left',)
+
+    def __init__(self, file_size: int) -> None:
+        self.left = file_size + _PADDING_SLACK
+
+    def take(self, size: int) -> bool:
+        """Count ``size`` more bytes of zeros; False (counting nothing) when they do not fit."""
+        if size > self.left:
+            return False
+        self.left -= size
+        return True
+
+
+def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int, padding: _Padding | None = None) -> int:
     """How many of a sample's ``frames`` are loaded when ``bytes_left`` bytes of the file follow its start.
 
     Samples of up to 0x40000 frames keep their length, and a part past the end
-    of the file is silent (ProTracker modules rely on this). Longer ones keep
-    only the frames the file holds, so that a damaged length cannot claim
-    gigabytes.
+    of the file is silent (ProTracker modules rely on this), while the zeros
+    for those parts fit the load's ``padding`` (see ``_Padding``). Longer ones,
+    and those past that, keep only the frames the file holds, so that damaged
+    lengths cannot claim gigabytes.
     """
-    if frames <= _MAX_TRUNCATED_SAMPLE_FRAMES:
+    held = -(-max(bytes_left, 0) // bytes_per_frame)
+    if frames <= held:
         return frames
-    return min(frames, -(-max(bytes_left, 0) // bytes_per_frame))
+    if frames > _MAX_TRUNCATED_SAMPLE_FRAMES or (padding is not None
+                                                 and not padding.take((frames - held) * bytes_per_frame)):
+        return held
+    return frames
+
+
+def _planar_frames_to_load(frames: int, bytes_left: int, width: int, channels: int,
+                           padding: _Padding | None = None) -> int:
+    """``_frames_to_load`` for a sample of ``channels`` stored one after the other, each ``frames`` values of
+    ``width`` bytes (IT and MED stereo samples: the left channel, then the right one).
+
+    A sample the file holds whole, or of up to 0x40000 frames whose zeros fit the ``padding``, keeps its
+    length. Otherwise it keeps the frames the file holds of its first channel, the later channels' missing
+    parts silent, while those zeros fit the ``padding``; past that, only the frames every channel holds.
+    """
+    if channels == 1:
+        return _frames_to_load(frames, bytes_left, width, padding)
+    left = max(bytes_left, 0)
+    size = channels * frames * width
+    if left >= size or (frames <= _MAX_TRUNCATED_SAMPLE_FRAMES and (padding is None or padding.take(size - left))):
+        return frames
+    held = min(frames, -(-left // width))
+    present = sum(max(0, min(held * width, left - ch * frames * width)) for ch in range(channels))
+    if padding is None or padding.take(channels * held * width - present):
+        return held
+    return max(0, min(held, (left - (channels - 1) * frames * width) // width))
 
 
 def _cut_sample_text(what: str, frames: int, kept: int) -> str:
@@ -143,6 +192,11 @@ def _encode_name(text: str, length: int, pad: int = 0) -> bytes:
     (with a warning, so the loss is not silent), and longer names are cut.
     """
     return _encode_latin1(text)[:length].ljust(length, bytes([pad]))
+
+
+def _decode_padded(raw: bytes | bytearray) -> str:
+    """Decode a fixed-width text field: it ends at its first 0 byte, and trailing spaces are dropped."""
+    return raw.split(b'\x00', 1)[0].decode('latin-1').rstrip(' ')
 
 
 def _encode_latin1(text: str, what: str = 'Name') -> bytes:
@@ -536,29 +590,6 @@ class Song(_EffectHelpersMixin, ABC):
         if order == "first_use":
             return first_use_values
         return sorted(first_use_values)
-
-    def _iter_notes_by_scope(self, scope: str):
-        """Yield note objects under the requested row-visibility scope."""
-        if scope == "sequence":
-            for _, pattern_idx in self._iter_pattern_entries(sequence_only=True):
-                if pattern_idx < 0 or pattern_idx >= len(self.patterns):
-                    continue
-                pat = self.patterns[pattern_idx]
-                for row in range(pat.n_rows):
-                    for channel in range(pat.n_channels):
-                        yield pat.data[channel][row]
-            return
-
-        for played_row in self.iter_playback_rows():
-            pattern_idx = played_row.pattern_idx
-            if pattern_idx < 0 or pattern_idx >= len(self.patterns):
-                continue
-            pat = self.patterns[pattern_idx]
-            row = played_row.row
-            if row < 0 or row >= pat.n_rows:
-                continue
-            for channel in range(pat.n_channels):
-                yield pat.data[channel][row]
 
     @staticmethod
     def _cell_effects(note_or_effect) -> list[str]:
@@ -1197,8 +1228,9 @@ class Song(_EffectHelpersMixin, ABC):
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+        pat = self._get_sequence_pattern(sequence_idx)
         self._check_new_pattern()
-        self.patterns.append(copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]]))
+        self.patterns.append(copy.deepcopy(pat))
         new_idx = len(self.patterns) - 1
         seq_pos = sequence_idx + 1 if after else sequence_idx
         self.pattern_seq = self.pattern_seq[:seq_pos] + [new_idx] + self.pattern_seq[seq_pos:]
@@ -1215,8 +1247,9 @@ class Song(_EffectHelpersMixin, ABC):
         """
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
+        pat = self._get_sequence_pattern(sequence_idx)
         self._check_new_pattern()
-        self.patterns.append(copy.deepcopy(self.patterns[self.pattern_seq[sequence_idx]]))
+        self.patterns.append(copy.deepcopy(pat))
         n = len(self.patterns) - 1
         self.pattern_seq.append(n)
         self._sequence_changed()
