@@ -2068,16 +2068,16 @@ def test_hex_volumes_follow_the_version_the_song_saves_as() -> None:
 def test_command_data_arrays_lie_one_after_the_other_around_a_page_without_one() -> None:
     cells = {(0, 0): (13, 1, 0x1E, 0x01)}                         # row 0 plays twice
     pages = [{}, {(0, 0): (0x29, 0x10)}]                          # 2910 with its command byte plays an offset
-    cmdext = [bytes(16), None, b'\x55' + bytes(15)]
+    cmdext = [bytes(16), None, b'\x55' + bytes(15)]               # (page 0 has no array: zeros)
     song = _load(_mmd23(3, [(4, 4, cells, pages, cmdext)], [(b'', [0], [])], [0], [_sample(PCM)]))
     assert song._played_rows(song.patterns[0])[0] == [] and song.get_song_duration() == pytest.approx(0.48)
     song.add_pattern(4)                                           # stores the file anew
     before = song.get_song_duration()
     again = _reload(song)
     regions = again._regions
-    assert regions[('cx', 0, 2)][0] == regions[('cx', 0, 0)][0] + 2 * 16     # (players read them from the first)
-    assert again.patterns[0]._med_cmdext[1] is None and again.patterns[0]._med_cmdext[2][0] == 0x55
-    assert again.get_song_duration() == before                     # (openmpt123: 0.96 s)
+    assert [regions[('cx', 0, k)][0] - regions[('cx', 0, 0)][0] for k in (1, 2)] == [16, 32]   # one after the other
+    assert again.patterns[0]._med_cmdext[1] == bytes(16) and again.patterns[0]._med_cmdext[2][0] == 0x55
+    assert again.get_song_duration() == before                     # (openmpt123 too: 0.96 s)
 
 
 def test_scale_volume_in_a_block_with_more_pages_looks_at_the_rows_around_each_cell(monkeypatch) -> None:
@@ -2264,26 +2264,49 @@ _Z, _V, _P29 = bytes(16), b'\x55' + bytes(15), {(0, 0): (0x29, 0x10)}
 
 
 @pytest.mark.parametrize('pages, cmdext, missing, seconds', [
-    ([{}, _P29], [_Z, _V, _Z], (0,), 0.48),                       # the page after a missing one reads the next array
-    ([{}, _P29], [_Z, _Z, _V], (0,), 0.6),
-    ([{}, {}, {}, {}, _P29], [_Z, _Z, _Z, _Z, _V, _Z], (3,), 0.48),
-    ([{}, {}, {}, {}, _P29], [_Z, _Z, _Z, _Z, _V, _Z], (1,), 0.48),
-    ([{}, _P29], [None, _V, _V], (), 0.6),                         # no first array: no command data
+    ([{}, _P29], [_Z, _V, _Z], (0,), 0.6),                        # the array of a missing page is read by none
+    ([{}, _P29], [_Z, _Z, _V], (0,), 0.48),
+    ([{}, {}, {}, {}, _P29], [_Z, _Z, _Z, _Z, _V, _Z], (3,), 0.6),
+    ([{}, {}, {}, {}, _P29], [_Z, _Z, _Z, _Z, _V, _Z], (1,), 0.6),
+    ([{}, _P29], [None, _V, _V], (), 0.48),                        # no first array: the block's cells read zeros
+    ([{}, _P29], [_Z, None, _V], (), 0.48),
+    ([{}, _P29], [_Z, _Z, _V], (), 0.48),                          # (openmpt123 agrees on these two)
+    ([{}, _P29], [_Z, _V, _Z], (), 0.6),
 ])
-def test_command_data_is_read_one_array_for_each_page_the_block_stores(pages, cmdext, missing, seconds) -> None:
-    # (durations checked against openmpt123)
+def test_command_data_is_read_one_array_for_each_page_of_the_page_table(pages, cmdext, missing, seconds) -> None:
+    # Each array at its own pointer, the table's first for the block's cells and the next one for each page of
+    # the page table (#293). Files nodmod stores anew lay them one after the other, and play the same when read
+    # from the first array on, one for each page stored (checked against openmpt123).
     data = _cx_song(pages, cmdext, missing)
     song = _load(data)
-    assert song.get_song_duration() == pytest.approx(seconds)
+    assert song.get_song_duration() == pytest.approx(seconds) and song._is_vol7bit(song.patterns[0])
     assert song.to_bytes() == data
     song.set_note(0, 2, 2, 1, 'C-4')                              # in place: the missing page stays so
     assert _reload(song).get_song_duration() == pytest.approx(seconds)
     song.samples[1].waveform = array.array('b', bytes(300))      # stored anew
     back = _reload(song)
     assert back.get_song_duration() == pytest.approx(seconds) and back.diff(song) == []
+    regions, stored = back._regions, [0] + [k + 1 for k, page in enumerate(back.patterns[0]._med_pages) if page]
+    assert [regions[('cx', 0, k)][0] for k in stored] == [regions[('cx', 0, 0)][0] + 16 * n for n in range(len(stored))]
     if missing and missing[0] < 3:                                # a command on the missing page: it is stored
         song.set_effect(0, 3, 3, '0C20', column=('effect2', 'effect3', 'effect4')[missing[0]])
         assert song.get_song_duration() == pytest.approx(seconds)
         back = _reload(song)
         assert back.patterns[0]._med_pages[missing[0]] is not None
         assert back.get_song_duration() == pytest.approx(seconds)
+
+
+@pytest.mark.parametrize('missing', [(), (0,)])
+def test_a_page_given_commands_takes_no_command_data_it_did_not_play(missing) -> None:
+    # #301: a block of two pages (page 0 missing, or empty) whose last array holds a byte for page 1's cell;
+    # a third page, or the missing one, given a command there plays it without that byte (checked against
+    # openmpt123 on the saved files).
+    song = _load(_cx_song([{}, {}], [_Z, _Z, _V], missing))
+    assert song.get_song_duration() == pytest.approx(0.6)
+    song.set_effect(0, 0, 0, '2910', column='effect4')           # a new page
+    assert song.get_song_duration() == pytest.approx(0.6) and _reload(song).get_song_duration() == pytest.approx(0.6)
+    song = _load(_cx_song([{}, _P29], [_Z, _V, _Z], missing))
+    assert song.get_song_duration() == pytest.approx(0.6)          # (the byte under page 0's cell plays with none)
+    song.set_effect(0, 0, 0, '2910', column='effect2')           # page 0's cell, over its array's byte
+    assert song.get_song_duration() == pytest.approx(0.6) and _reload(song).get_song_duration() == pytest.approx(0.6)
+    assert _reload(song).patterns[0]._med_cmdext[1] == _Z
