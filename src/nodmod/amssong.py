@@ -1329,6 +1329,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     # Instruments ----------------------------------------------------------------------
 
     def get_instrument(self, instrument_idx: int) -> AMSInstrument:
+        """Return the instrument at a 1-based index."""
         return super().get_instrument(instrument_idx)
 
     def list_instruments(self) -> list[AMSInstrument]:
