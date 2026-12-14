@@ -78,6 +78,8 @@ ignore_missing_imports = true
 module = [
     "nodmod._dbm_load",
     "nodmod._dbm_save",
+    "nodmod._mdl_load",
+    "nodmod._mdl_save",
     "nodmod._med_load",
     "nodmod._med_save",
     "nodmod._med_timing",
