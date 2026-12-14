@@ -116,11 +116,14 @@ def looks_like_soundtracker(data: bytes | bytearray) -> bool:
     return malformed_cells(data[HEADER_SIZE:HEADER_SIZE + PATTERN_SIZE], False) <= 16
 
 
-def pattern_count(data: bytes | bytearray, total_sample_bytes: int) -> int | None:
+def pattern_count(data: bytes | bytearray, total_sample_bytes: int, size: int | None = None) -> int | None:
     """Number of stored patterns, or None if the file is too short to be a module.
 
     Patterns named only by orders past the song length ("hidden" ones) count
     unless the first of them looks like sample data.
+
+    :param size: The file's size, when ``data`` holds only its start (at least its header and the pattern
+        after the last one the orders name; default: ``len(data)``).
     """
     song_length, orders = data[470], data[472:600]
     n_patterns = max(orders) + 1
@@ -132,7 +135,7 @@ def pattern_count(data: bytes | bytearray, total_sample_bytes: int) -> int | Non
     if data[471] == 0 and song_length == 0 and n_patterns <= 1:
         return None
     required = n_patterns * PATTERN_SIZE + total_sample_bytes
-    if len(data) - HEADER_SIZE < required - min(required, 65536):  # some slack for cut files
+    if (len(data) if size is None else size) - HEADER_SIZE < required - min(required, 65536):  # slack for cut files
         return None
     return n_patterns
 

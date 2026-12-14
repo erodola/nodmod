@@ -374,6 +374,19 @@ def _probe_mod(path: str, data: bytes) -> ProbeResult:
     )
 
 
+def _stk_pattern_problem(src: _module_io.Peek) -> str | None:
+    """The error ``MODSong``'s load raises for a 15-sample Soundtracker module too short for the patterns and
+    samples its header describes (see ``soundtracker.pattern_count``); None if it does not."""
+    data = src.head
+    if len(data) >= 1084 and mod_tag_channels(data[1080:1084].decode('latin-1')) is not None:
+        return None                                          # (a tagged MOD)
+    total = sum(2 * _stk.sample_header(data, i)[1] for i in range(15))
+    start = src.at(0, min(src.size, _stk.HEADER_SIZE + 129 * _stk.PATTERN_SIZE))   # (a hidden pattern included)
+    if _stk.pattern_count(start, total, size=src.size) is None:
+        return "Not a supported MOD file: too short for the Soundtracker module its header describes."
+    return None
+
+
 def _probe_xm(path: str, data: bytes) -> ProbeResult:
     warnings: list[str] = []
     errors: list[str] = []
@@ -1215,4 +1228,5 @@ _SEEKING_PROBES: dict[str | None, Callable[[str, _module_io.Peek], ProbeResult]]
 # data again past its budget (see song._Padding), checked here once the header is.
 _SAMPLE_REPEATS: dict[str | None, Callable[[_module_io.Peek], str | None]] = {
     'stm': _stm_sample_repeats, 'stx': _stx_sample_repeats, 'ptm': _ptm_sample_repeats,
+    'mod': _stk_pattern_problem,     # (not sample repeats: a Soundtracker module's length, checked as it loads)
 }
