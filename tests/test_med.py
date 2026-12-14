@@ -1431,3 +1431,42 @@ def test_probe_counts_the_play_sequence_entries_load_keeps() -> None:
     data = _mmd23(2, [(4, 4, {}, [], None)], [(b'', [0, 0x7FFF, 0, 0x8000], [])], [0], [_sample(PCM)])
     song = _load(data)
     assert len(song.pattern_seq) == probe_bytes(data, filename='x.mmd2').metadata['n_orders'] == 2
+
+
+def _with_command_data() -> bytes:
+    """An MMD3 block of 4 tracks and 8 rows with a command page: ``2940`` on track 1 (extra byte 0x80) and
+    ``0C20`` on the page, track 2 (extra byte 0x10)."""
+    cells = {(2, 1): (13, 1, 0x29, 0x40)}
+    cmdext = [bytes(9) + b'\x80' + bytes(22), bytes(10) + b'\x10' + bytes(21)]
+    return _mmd23(3, [(4, 8, cells, [{(2, 2): (0x0C, 0x20)}], cmdext)], [(b'', [0], [])], [0], [_sample(PCM)])
+
+
+def _extra_bytes(song: MEDSong) -> list[tuple[int, int, int, int]]:
+    """``(array, row, channel, byte)`` of every non-zero command data byte of block 0 (as saved and loaded)."""
+    pat = _reload(song).patterns[0]
+    tracks = pat._med_tracks
+    return [(k, at // tracks, at % tracks, value) for k, data in enumerate(pat._med_cmdext) for at, value in
+            enumerate(data) if value]
+
+
+@pytest.mark.parametrize('edit, expected', [
+    (lambda s: s.swap_channels(1, 2), [(0, 2, 2, 0x80), (1, 2, 1, 0x10)]),
+    (lambda s: s.remove_channel(0), [(0, 2, 0, 0x80), (1, 2, 1, 0x10)]),
+    (lambda s: s.remove_channel(1), [(1, 2, 1, 0x10)]),
+    (lambda s: s.add_channel(1), [(0, 2, 1, 0x80), (1, 2, 2, 0x10)]),
+    (lambda s: s.resize_pattern(0, 5), [(0, 2, 1, 0x80), (1, 2, 2, 0x10)]),
+    (lambda s: s.resize_pattern(0, 2), []),
+    (lambda s: s.set_effect(0, 1, 2, '2941'), [(1, 2, 2, 0x10)])])      # a changed command loses its byte
+def test_command_data_stays_with_its_cells(edit, expected) -> None:
+    song = _load(_with_command_data())
+    assert _extra_bytes(song) == [(0, 2, 1, 0x80), (1, 2, 2, 0x10)]
+    edit(song)
+    assert _extra_bytes(song) == expected
+
+
+def test_command_data_arrays_lie_one_after_the_other() -> None:
+    song = _load(_with_command_data())
+    song.add_channel(1)
+    song.resize_pattern(0, 7)                                     # 5 tracks x 7 rows: arrays of 35 bytes
+    pat = _reload(song).patterns[0]
+    assert pat._med_cx_ptrs[1] == pat._med_cx_ptrs[0] + 35       # players read them from the first pointer

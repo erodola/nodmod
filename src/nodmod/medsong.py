@@ -36,7 +36,8 @@ samples and editing API (not ``MODSong`` itself). What differs:
   stays (a break, then a jump, a speed, a tempo, then the channel commands; a
   loop or a row repeat weighs little). Two commands of one kind: the page's.
   Extra command bytes (``MMD3`` command data) are kept for the cells that keep
-  their command.
+  their command, also when channels are swapped, added or removed and when the
+  block is resized.
 - ``MMD2`` and ``MMD3`` songs have play sequences (``sequences``,
   :class:`MEDSequence`: a name, the blocks played, and commands that stop the
   song or jump at a position) and sections (``sections``): the play sequences
@@ -1096,6 +1097,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             if self.version >= 2 and len(values) == self.n_channels:
                 values.extend([empty] * count)       # (MMD2/MMD3 store one per track)
         for pat in self.patterns:
+            self._map_tracks(pat, lambda tracks: tracks + [None] * count)
             if pat._stored_cells() is None:
                 for _ in range(count):
                     pat.data.append([MEDNote() for _ in range(pat.n_rows)])
@@ -1118,6 +1120,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 del values[channel]
                 values.append(empty)
         for pat in self.patterns:
+            self._map_tracks(pat, lambda tracks: tracks[:channel] + tracks[channel + 1:])
             pat.data.pop(channel)
             pat.n_channels -= 1
             tracks = getattr(pat, '_med_tracks', None)
@@ -1148,7 +1151,19 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             self._settle_track(pat, channel, column, set())
         self._on_mutation()
 
+    @staticmethod
+    def _map_tracks(pat: Pattern, move: Callable[[list], list]) -> None:
+        """Follow a block's channels as they move (``move`` takes and returns the list of the stored track each
+        channel was loaded as, or None): its command data stays with its cells (see :meth:`_current_cmdext`)."""
+        if getattr(pat, '_med_cmdext', None) is not None:
+            pat._med_chmap = move(list(getattr(pat, '_med_chmap', None) or range(pat.n_channels)))
+
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
+        def swap(tracks: list) -> list:
+            tracks[ch1], tracks[ch2] = tracks[ch2], tracks[ch1]
+            return tracks
+        for pat in self.patterns:
+            self._map_tracks(pat, swap)
         for values, empty in ((self._track_vols, 64), (self._track_pans, 0)):
             a = values[ch1] if ch1 < len(values) else empty
             b = values[ch2] if ch2 < len(values) else empty
@@ -1524,8 +1539,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         """What each row of a track holds in its command slot, ``row -> (kind, parameter byte)`` (see
         ``_paged_track``), from its cells (``column``, by row) and the block's pages past the third (``more``)."""
         n_rows = pat.n_rows
-        raw = getattr(pat, '_med_raw', None)
-        extra = getattr(pat, '_med_cmdext', None) if raw is not None and (n_rows, n_ch) == raw[:2] else None
+        extra = self._current_cmdext(pat, n_ch) if getattr(pat, '_med_cmdext', None) is not None else None
         pages: list[dict[int, tuple[int, int, int]]] = []
         for k, name in enumerate(('effect',) + _PAGE_COLUMNS):
             bytes_k = extra[k] if extra is not None and k < len(extra) else None
@@ -2463,7 +2477,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         for key, (length, _, _) in plan.items():
             if length:                      # (an empty structure is not stored: pointers to it are 0)
                 place[key] = pos
-                pos += length + (length & 1)
+                # A block's command data arrays lie one after the other (players read them from the first).
+                pos += length + (length & 1 if key[0] != 'cx' or (key[0], key[1], key[2] + 1) not in plan else 0)
         out = bytearray(pos)
         for key, (length, build, _) in plan.items():
             if not length:
@@ -2784,41 +2799,60 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             pages.append(None if stored is None and not any(blob) and k >= used else blob)
         while pages and pages[-1] is None and len(pages) > len(getattr(pat, '_med_page_ptrs', ()) or ()):
             pages.pop()
-        loaded_ext = getattr(pat, '_med_cmdext', None)
-        if loaded_ext is None and not (self._vol7bit and getattr(pat, '_med_raw', None) is None):
+        if getattr(pat, '_med_cmdext', None) is None:
+            if self._vol7bit and getattr(pat, '_med_raw', None) is None:
+                return pages, [bytes(size) for _ in range(1 + len(pages))]     # (a new block of such a song)
             return pages, None
-        cmdext: list[bytes | None] = []
-        for k in range(1 + len(pages)):
-            stored = loaded_ext[k] if loaded_ext is not None and same_shape and k < len(loaded_ext) else None
-            if stored is None:
-                cmdext.append(bytes(size) if loaded_ext is None or not same_shape or k >= len(loaded_ext) else None)
+        current = self._current_cmdext(pat, tracks)
+        return pages, [current[k] if k < len(current) else bytes(size) for k in range(1 + len(pages))]
+
+    def _current_cmdext(self, pat: Pattern, tracks: int) -> list[bytes | None]:
+        """A block's command data (see ``_load_block_info``; None: an array the file lacks) for its cells as they
+        are now: a cell keeps its extra byte while it keeps its command on that page, also once moved to
+        another channel (``swap_channels``, ``remove_channel``) or its block resized; other cells' bytes are 0.
+        The data of pages past the third stays as stored while the block keeps its size, as those pages do."""
+        loaded: list[bytes | None] = list(getattr(pat, '_med_cmdext', None) or ())
+        raw = getattr(pat, '_med_raw', None)
+        chmap = getattr(pat, '_med_chmap', None)
+        rows = pat.n_rows
+        same_size = raw is not None and (rows, tracks) == raw[:2]
+        if same_size and chmap is None and pat._stored_cells() is not None:
+            return loaded                       # nothing changed
+        size = rows * tracks
+        old_rows, old_tracks = raw[:2] if raw is not None else (0, 0)
+        if chmap is None:
+            chmap = list(range(tracks))
+        columns = self._block_columns(pat, tracks)
+        pages: list = list(getattr(pat, '_med_pages', ()) or ())
+        out: list[bytes | None] = []
+        for k, data in enumerate(loaded):
+            if data is None:
+                out.append(None if same_size else bytes(size))
                 continue
-            if columns is not None:
-                # A cell whose command changed loses its extra byte.
-                old = stored
-                stored = bytearray(stored)
-                before = getattr(pat, '_med_raw', None)
-                for ch, column in enumerate(columns):
-                    for row in range(rows):
-                        at = row * tracks + ch
-                        if not old[at]:
-                            continue
-                        found = column.get(row)
-                        effect = (found.effect if k == 0 else getattr(found, _PAGE_COLUMNS[k - 1], '')
-                                  if k <= len(_PAGE_COLUMNS) else None) if found is not None else ''
-                        if effect is None:
-                            continue
-                        if k == 0:
-                            was = _cell_model(*_decode_cell(before[2], at * 4, 1))[2] if before else ''
-                        else:
-                            page = loaded_pages[k - 1] if k - 1 < len(loaded_pages) else None
-                            was = f"{page[2 * at]:02X}{page[2 * at + 1]:02X}" if page else ''
-                            was = '' if was == '0000' else was
-                        if (effect or '').upper() != was:
-                            stored[at] = 0
-                stored = bytes(stored)
-            cmdext.append(stored)
-        return pages, cmdext
+            if k > len(_PAGE_COLUMNS):
+                out.append(data if same_size else bytes(size))
+                continue
+            page = pages[k - 1] if k and k - 1 < len(pages) else None
+            name = _ALL_COLUMNS[k]
+            new = bytearray(size)
+            for ch in range(tracks):
+                origin = chmap[ch] if ch < len(chmap) else None
+                if origin is None or origin >= old_tracks:
+                    continue
+                for row in range(min(rows, old_rows)):
+                    at = row * old_tracks + origin
+                    if not data[at]:
+                        continue
+                    if k == 0:
+                        was = _cell_model(*_decode_cell(raw[2], at * 4, 1))[2] if raw is not None else ''
+                    else:
+                        was = f"{page[2 * at]:02X}{page[2 * at + 1]:02X}" if page else ''
+                        was = '' if was == '0000' else was
+                    cell = columns[ch].get(row)
+                    if (getattr(cell, name, '') if cell is not None else '').upper() == was:
+                        new[row * tracks + ch] = data[at]
+            out.append(bytes(new))
+        return out
 
     def _encode_block(self, pat: Pattern, p_idx: int, tracks: int) -> bytes:
         """A block's cells, as stored: unchanged cells keep their bytes."""
