@@ -664,6 +664,9 @@ _DBMSongT = TypeVar('_DBMSongT', bound='DBMSong')   # copy() returns the song's 
 class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """A DigiBooster Pro module (``.dbm``). See the module docstring for the format."""
 
+    _NOTE_CLASS = DBMNote                  # (_InstrumentBankMixin)
+    _INSTRUMENT_CLASS = DBMInstrument
+
     ROWS = 64
     MIN_ROWS = 1
     MAX_ROWS = 1024
@@ -902,13 +905,6 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
                 mask.extend([1] * (max(ch1, ch2) + 1 - len(mask)))   # channels past the mask have no echo
                 mask[ch1], mask[ch2] = mask[ch2], mask[ch1]
 
-    def clear_channel(self, channel: int) -> None:
-        """Clear every cell of a channel in every pattern."""
-        self._check_channel(channel)
-        for pat in self.patterns:
-            pat.data[channel] = [DBMNote() for _ in range(pat.n_rows)]
-        self._on_mutation()
-
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, instruments and channel effects in every pattern (global effects stay)."""
         self._check_channel(channel)
@@ -960,12 +956,6 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
     def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
         super()._check_copied_pattern(pat, src_pattern_idx)   # the copy of a placeholder is saved (and played)
         pat.__dict__.pop('_dbm_index', None)
-
-    def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear every cell of the pattern at a sequence position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        pat.data = [[DBMNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
-        self._on_mutation()
 
     @staticmethod
     def _skipped_bytes(pat: Pattern) -> bytes | None:
@@ -1225,12 +1215,7 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
     # Instruments ----------------------------------------------------------------------
 
     def get_instrument(self, instrument_idx: int) -> DBMInstrument:
-        """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
-        if not 1 <= instrument_idx <= len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
-        return self.instruments[instrument_idx - 1]
+        return super().get_instrument(instrument_idx)
 
     def list_instruments(self) -> list[DBMInstrument]:
         """Return the instruments in order."""

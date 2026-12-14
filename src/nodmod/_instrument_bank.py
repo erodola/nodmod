@@ -8,7 +8,7 @@ sample per instrument). Both are mixed in before the format's other bases.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from . import _wav
 from .types import FileTarget, Sample
@@ -23,7 +23,14 @@ __all__: list[str] = []
 
 
 class _InstrumentBankMixin(_Host):
-    """Instruments and channels of IMF, DBM, MDL and AMS."""
+    """Instruments and channels of IMF, DBM, MDL and AMS.
+
+    A format sets ``_NOTE_CLASS`` and ``_INSTRUMENT_CLASS``, and keeps its narrow
+    return annotation with a one-line ``get_instrument`` override.
+    """
+
+    _NOTE_CLASS: Callable[..., Any]         # an empty cell (the note class)
+    _INSTRUMENT_CLASS: Callable[[], Any]    # an empty instrument
 
     if TYPE_CHECKING:
         instruments: list[Any]   # for type checkers only: set up by the format
@@ -42,6 +49,33 @@ class _InstrumentBankMixin(_Host):
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
         self.set_n_channels(self.n_channels + count)
+
+    def clear_pattern(self, sequence_idx: int) -> None:
+        """Clear every cell of the pattern at a sequence position."""
+        pat = self._get_sequence_pattern(sequence_idx)
+        pat.data = [[self._NOTE_CLASS() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
+        self._on_mutation()
+
+    def clear_channel(self, channel: int) -> None:
+        """Clear every cell of a channel in every pattern."""
+        self._check_channel(channel)
+        for pat in self.patterns:
+            pat.data[channel] = [self._NOTE_CLASS() for _ in range(pat.n_rows)]
+        self._on_mutation()
+
+    def get_instrument(self, instrument_idx: int) -> Any:
+        """Return the instrument at a 1-based index."""
+        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
+            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
+        if not 1 <= instrument_idx <= len(self.instruments):
+            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
+        return self.instruments[instrument_idx - 1]
+
+    def remove_instrument(self, instrument_idx: int) -> None:
+        """Empty an instrument (name and samples) without renumbering the others."""
+        self.get_instrument(instrument_idx)
+        self.instruments[instrument_idx - 1] = self._INSTRUMENT_CLASS()
+        self._on_mutation()
 
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
@@ -77,6 +111,13 @@ class _NestedSamplesMixin(_Host):
         instruments: list[Any]   # for type checkers only: set up by the format
 
         def get_sample(self, instrument_idx: int, sample_idx: int) -> Any: ...
+
+    def _local_sample(self, inst: Any, sample_idx: int) -> int:
+        if isinstance(sample_idx, bool) or not isinstance(sample_idx, int):
+            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
+        if not 1 <= sample_idx <= len(inst.samples):
+            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
+        return sample_idx - 1
 
     def _all_samples(self) -> list:
         return [smp for inst in self.instruments for smp in inst.samples]

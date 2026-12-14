@@ -848,6 +848,9 @@ _MDLSongT = TypeVar('_MDLSongT', bound='MDLSong')   # copy() returns the song's 
 class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, Song):
     """A Digitrakker module (``.mdl``). See the module docstring for the format."""
 
+    _NOTE_CLASS = MDLNote                  # (_InstrumentBankMixin)
+    _INSTRUMENT_CLASS = MDLInstrument
+
     ROWS = 64
     MIN_ROWS = 1
     MAX_ROWS = 256
@@ -1068,13 +1071,6 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         for settings in self._channel_settings_lists():
             settings[ch1], settings[ch2] = settings[ch2], settings[ch1]
 
-    def clear_channel(self, channel: int) -> None:
-        """Clear every cell of a channel in every pattern."""
-        self._check_channel(channel)
-        for pat in self.patterns:
-            pat.data[channel] = [MDLNote() for _ in range(pat.n_rows)]
-        self._on_mutation()
-
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay).
 
@@ -1162,12 +1158,6 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             del column[n_rows:]
             column.extend(MDLNote() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
-        self._on_mutation()
-
-    def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear every cell of the pattern at a sequence position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        pat.data = [[MDLNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
         self._on_mutation()
 
     def _check_pattern_index(self, pattern_idx: int) -> None:
@@ -1537,12 +1527,7 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     # Instruments ----------------------------------------------------------------------
 
     def get_instrument(self, instrument_idx: int) -> MDLInstrument:
-        """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
-        if not 1 <= instrument_idx <= len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
-        return self.instruments[instrument_idx - 1]
+        return super().get_instrument(instrument_idx)
 
     def list_instruments(self) -> list[MDLInstrument]:
         """Return the instruments in order."""
@@ -1558,12 +1543,6 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         self.instruments.append(inst)
         self._on_mutation()
         return len(self.instruments)
-
-    def remove_instrument(self, instrument_idx: int) -> None:
-        """Empty an instrument (name and samples) without renumbering the others."""
-        self.get_instrument(instrument_idx)
-        self.instruments[instrument_idx - 1] = MDLInstrument()
-        self._on_mutation()
 
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``."""
@@ -1614,13 +1593,6 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         name = self._check_text(name, 32, 'Instrument name')
         self.get_instrument(instrument_idx).name = name
         self._on_mutation()
-
-    def _local_sample(self, inst: MDLInstrument, sample_idx: int) -> int:
-        if isinstance(sample_idx, bool) or not isinstance(sample_idx, int):
-            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
-        if not 1 <= sample_idx <= len(inst.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
-        return sample_idx - 1
 
     def _plays(self, smp: MDLSample) -> bool:
         """Whether a sample takes part in its instrument's note ranges.

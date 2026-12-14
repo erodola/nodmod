@@ -462,6 +462,9 @@ _IMFSongT = TypeVar('_IMFSongT', bound='IMFSong')   # copy() returns the song's 
 class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """An Imago Orpheus module (``.imf``). See the module docstring for the format."""
 
+    _NOTE_CLASS = IMFNote                  # (_InstrumentBankMixin)
+    _INSTRUMENT_CLASS = IMFInstrument
+
     ROWS = 64
     MIN_ROWS = 1
     MAX_ROWS = 256
@@ -661,13 +664,6 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         for settings in self._channel_settings_lists():
             settings[ch1], settings[ch2] = settings[ch2], settings[ch1]
 
-    def clear_channel(self, channel: int) -> None:
-        """Clear every cell of a channel in every pattern."""
-        self._check_channel(channel)
-        for pat in self.patterns:
-            pat.data[channel] = [IMFNote() for _ in range(pat.n_rows)]
-        self._on_mutation()
-
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, instruments and channel effects in every pattern (global effects stay)."""
         self._check_channel(channel)
@@ -767,12 +763,6 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         super()._own_pattern(pat)
         pat._imf_skipped = None
 
-    def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear every cell of the pattern at a sequence position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        pat.data = [[IMFNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
-        self._on_mutation()
-
     @staticmethod
     def _skipped_bytes(pat: Pattern) -> bytes | None:
         """The stored bytes of a loaded pattern that is skipped (0 rows, or more than 4096) while it is blank, or None.
@@ -862,12 +852,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     # Instruments ----------------------------------------------------------------------
 
     def get_instrument(self, instrument_idx: int) -> IMFInstrument:
-        """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
-        if not 1 <= instrument_idx <= len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
-        return self.instruments[instrument_idx - 1]
+        return super().get_instrument(instrument_idx)
 
     def list_instruments(self) -> list[IMFInstrument]:
         """Return the instruments in order."""
@@ -933,13 +918,6 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         """Set how fast a released note fades out, 0-4095 (0: no fade)."""
         self._check_range("fadeout", fadeout, 0, 0xFFF)
         self.get_instrument(instrument_idx).fadeout = fadeout
-
-    def _local_sample(self, inst: IMFInstrument, sample_idx: int) -> int:
-        if isinstance(sample_idx, bool) or not isinstance(sample_idx, int):
-            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
-        if not 1 <= sample_idx <= len(inst.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
-        return sample_idx - 1
 
     def _map_index(self, note: str | int) -> int:
         """The note map entry of a note (``'C-1'`` is 0) or of a 0-based map index (0-119)."""

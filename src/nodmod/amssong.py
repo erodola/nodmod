@@ -766,6 +766,9 @@ _AMSSongT = TypeVar('_AMSSongT', bound='AMSSong')   # copy() returns the song's 
 class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, Song):
     """A Velvet Studio (2.x) or Extreme's Tracker (1.x) module (``.ams``). See the module docstring."""
 
+    _NOTE_CLASS = AMSNote                  # (_InstrumentBankMixin)
+    _INSTRUMENT_CLASS = AMSInstrument
+
     ROWS = 64
     MIN_ROWS = 1
     MAX_ROWS = 256
@@ -1029,13 +1032,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         self.channel_names[ch1], self.channel_names[ch2] = self.channel_names[ch2], self.channel_names[ch1]
 
-    def clear_channel(self, channel: int) -> None:
-        """Clear every cell of a channel in every pattern."""
-        self._check_channel(channel)
-        for pat in self.patterns:
-            pat.data[channel] = [AMSNote() for _ in range(pat.n_rows)]
-        self._on_mutation()
-
     def clear_channel_notes(self, channel: int) -> None:
         """Remove a channel's notes, volumes and channel effects in every pattern (global effects stay, with the
         ``2D``-``3F`` commands that change their parameter: those after them in the cell while they hold its
@@ -1154,12 +1150,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         super().remove_all_patterns(sequence_only)
         if not sequence_only:
             self.pattern_names = []
-
-    def clear_pattern(self, sequence_idx: int) -> None:
-        """Clear every cell of the pattern at a sequence position."""
-        pat = self._get_sequence_pattern(sequence_idx)
-        pat.data = [[AMSNote() for _ in range(pat.n_rows)] for _ in range(pat.n_channels)]
-        self._on_mutation()
 
     def _check_pattern_idx(self, pattern_idx: int) -> None:
         if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
@@ -1401,12 +1391,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     # Instruments ----------------------------------------------------------------------
 
     def get_instrument(self, instrument_idx: int) -> AMSInstrument:
-        """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
-        if not 1 <= instrument_idx <= len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
-        return self.instruments[instrument_idx - 1]
+        return super().get_instrument(instrument_idx)
 
     def list_instruments(self) -> list[AMSInstrument]:
         """Return the instruments in order."""
@@ -1424,12 +1409,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         self.instruments.append(inst)
         self._on_mutation()
         return len(self.instruments)
-
-    def remove_instrument(self, instrument_idx: int) -> None:
-        """Empty an instrument (name and samples) without renumbering the others."""
-        self.get_instrument(instrument_idx)
-        self.instruments[instrument_idx - 1] = AMSInstrument()
-        self._on_mutation()
 
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``."""
@@ -1505,13 +1484,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             self._refuse_v1("vibrato envelopes")
         inst.vibrato_amplify = amplify
         self._on_mutation()
-
-    def _local_sample(self, inst: AMSInstrument, sample_idx: int) -> int:
-        if isinstance(sample_idx, bool) or not isinstance(sample_idx, int):
-            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
-        if not 1 <= sample_idx <= len(inst.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(inst.samples)}).")
-        return sample_idx - 1
 
     def _map_index(self, note: str | int) -> int:
         """The note map entry of a note (``'C-0'`` is 0) or of a 0-based map index (0-119)."""
