@@ -907,7 +907,8 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     stored, cut = len(ptrs), 4 * n_blocks - len(ptrs) if blocks_at else 0
     ptrs = ptrs.ljust(4 * n_blocks, b'\x00')
     unpacked = 0                           # MMDC: what the blocks unpack to (see _mmdc.check_size)
-    for at in struct.unpack(f'>{n_blocks}I', ptrs):     # the blocks the song loads (see MEDSong._load_blocks)
+    packed: dict[int, int | None] = {}     # MMDC: the bytes each block takes, packed (by offset)
+    for idx, at in enumerate(struct.unpack(f'>{n_blocks}I', ptrs)):    # (as MEDSong._load_blocks loads them)
         if variant == 'MMDC' and at:
             sizes = src.at(at, 2)
             unpacked += sizes[0] * (sizes[1] + 1) * 3 if len(sizes) == 2 else 0
@@ -917,10 +918,29 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             if 1 <= n <= 64 and lines < 4096:
                 tracks.append(n)
                 if variant == 'MMDC':
-                    continue                   # packed: the load bounds what they unpack to (see _mmdc)
+                    # Packed: what the block's packed bytes take (see MEDSong._unpack_block).
+                    if at not in packed:
+                        size = n * (lines + 1) * 3
+                        held = _mmdc.packed_size(src.at(at + 2, size + -(-size // 128)), size)
+                        packed[at] = None if held is None else 2 + held
+                    if packed[at] is None:
+                        return ProbeResult(path, 'med', False, None, (), (
+                            f"Damaged MMDC module: block {idx}'s packed data is cut short by the end of the file.",),
+                            metadata)
+                    stored += packed[at] or 0
+                    continue
                 size = head_size + n * (lines + 1) * (3 if variant == 'MMD0' else 4)
                 held = max(0, min(size, src.size - at))
                 stored, cut = stored + held, cut + size - held
+    if exp_at:
+        # The MMDInfo chain (see MEDSong._load_exp): each entry's 12-byte header and data, cut at the end of
+        # the file.
+        at, seen = struct.unpack('>I', src.at(exp_at + 56, 4).ljust(4, b'\x00'))[0], set[int]()
+        while at >= 52 and at + 12 <= src.size and at not in seen and len(seen) < 64:
+            seen.add(at)
+            entry = src.at(at, 12)
+            stored += min(12 + struct.unpack_from('>I', entry, 8)[0], src.size - at)
+            at = struct.unpack_from('>I', entry)[0]
     if stored > _LOAD_FACTOR * src.size + _LOAD_STORED_SLACK or cut > _LOAD_FACTOR * src.size + _LOAD_CUT_SLACK:
         return ProbeResult(path, 'med', False, None, (), (_load_too_large(src.size),), metadata)
     if unpacked > _mmdc.MAX_RATIO * src.size:

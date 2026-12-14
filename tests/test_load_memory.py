@@ -215,13 +215,62 @@ def test_med_synth_waveforms_that_repeat_are_kept_as_stored() -> None:
 
 
 @pytest.mark.parametrize('instrument', [_synth_instrument(1, 131070), struct.pack('>Ih', 0x20000, 0) + _pcm(0x20000)])
-def test_med_instrument_pointers_that_repeat_are_refused_past_4_times_the_file(instrument: bytes) -> None:
+def test_med_slots_naming_one_instrument_share_its_bytes(instrument: bytes) -> None:
     data = _mmd0([instrument], [0] * 63)
+    song, peak = _peak(lambda: _load_med(data))                 # (690fb80 refused it; 1.2.5 took 8 MB and 16 MB)
+    assert isinstance(song, MEDSong) and peak < 4 * len(data)
+    assert song.to_bytes() == data
+    if song.samples[0].is_opaque:
+        return
+    first, last = song.samples[0], song.samples[62]
+    assert list(first.waveform) == list(last.waveform) == list(array.array('b', _pcm(0x20000)))
+    first.waveform[0] = -first.waveform[0] or 5                # each slot's waveform is its own
+    assert last.waveform[0] == array.array('b', _pcm(0x20000))[0]
+    back = _load_med(song.to_bytes())
+    assert back.samples[0].waveform[0] == first.waveform[0] and list(back.samples[62].waveform) == list(last.waveform)
+
+
+def test_med_probe_and_load_agree_on_mmdc_packed_blocks_that_repeat() -> None:
+    # A 64-track, 256-row block packed as runs of a cell and 9 zeros: it unpacks to 2.4 times its 20 KiB, so
+    # 8 pointers to it claim more than 4 times the file and 64 KiB, but unpack to far less than 128 times it.
+    sparse = bytes([64, 255]) + (bytes([0x02, 0x01, 0x11, 0x23, 0xF7])) * (64 * 256 // 4)
+    for n, loads in ((1, True), (6, True), (8, False)):
+        data = _mmd0([], [], (sparse,), n, b'MMDC')
+        song, _ = _peak(lambda: _load_med(data))
+        assert isinstance(song, MEDSong) == loads, (n, song)
+        probed = nodmod.probe_bytes(data)
+        assert probed.supported == loads, (n, probed.errors)        # (before, probe accepted them all)
+    cut = _mmd0([], [], (sparse[:200],), 1, b'MMDC')
+    with pytest.raises(NotImplementedError, match='cut short'):
+        _load_med(cut)
+    assert 'cut short' in nodmod.probe_bytes(cut).errors[0]
+
+
+def _with_mmdinfo(n: int, tail: int) -> bytes:
+    """An MMD1 module whose MMDInfo chain has ``n`` entries, each claiming the rest of the file (``tail`` bytes
+    of zeros after the chain)."""
+    data = bytearray(_mmd0([], []))
+    data[:4] = b'MMD1'
+    exp = len(data)
+    data += bytes(80)
+    first = len(data)
+    for k in range(n):
+        data += struct.pack('>III', first + 12 * (k + 1) if k + 1 < n else 0, 0, 12 * (n - k - 1) + tail)
+    data += bytes(tail)
+    struct.pack_into('>I', data, exp + 56, first)
+    struct.pack_into('>I', data, 32, exp)
+    struct.pack_into('>I', data, 4, len(data))
+    return bytes(data)
+
+
+def test_med_mmdinfo_entries_that_overlap_are_refused_past_4_times_the_file() -> None:
+    data = _with_mmdinfo(64, 1 << 18)
     song, peak = _peak(lambda: _load_med(data))
-    assert isinstance(song, NotImplementedError) and 'instruments claim far more' in str(song)
-    assert peak < 6 * len(data) + (1 << 20)                     # (before: 8 MB and 16 MB, then 0.5 GB read)
-    song = _load_med(_mmd0([instrument], [0] * 4))              # 4 times: loaded
-    assert song.to_bytes() == _mmd0([instrument], [0] * 4)
+    assert isinstance(song, NotImplementedError) and 'MMDInfo entries claim far more' in str(song)
+    assert peak < 6 * len(data) + (1 << 20)                     # (before: 64 times the file)
+    assert not nodmod.probe_bytes(data).supported
+    data = _with_mmdinfo(3, 1 << 18)
+    assert _load_med(data).to_bytes() == data and nodmod.probe_bytes(data).supported
 
 
 @pytest.mark.parametrize('shared', [True, False])

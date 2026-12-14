@@ -70,11 +70,13 @@ MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
   are kept as stored. MIDI instruments are slots with a ``midi_channel``.
 
 A file whose blocks (an MMDC file's: their packed bytes), command pages, play
-sequences and instruments claim more than 4 times its size and 64 KiB (pointers
-that repeat), or past that and 256 KiB more for what its end cuts off, is
-refused with ``NotImplementedError``. Instruments cut short by the end of the
-file are padded with zeros, at most the file's size and 1 MiB in all; past that
-they keep only what the file holds.
+sequences and MMDInfo entries claim more than 4 times its size and 64 KiB
+(pointers that repeat), or past that and 256 KiB more for what its end cuts
+off, is refused with ``NotImplementedError``. Slots that name one instrument
+share its stored bytes as loaded (each decodes its own waveform when first
+read). Instruments cut short by the end of the file are padded with zeros, at
+most the file's size and 1 MiB in all; past that they keep only what the file
+holds.
 
 Unchanged files save back byte for byte (MMDC files: as the ``MMD0`` module
 they pack, stored anew). Edits that keep the size of every stored structure
@@ -147,14 +149,15 @@ _NEW_INFO_SIZE = 42                 # instrument info entries: a 40-character na
 _MAX_ENTRY_SIZE = 64                # extension and info entry bytes a new file keeps
 _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # Loading: the blocks (an MMDC file's: their packed bytes), their command pages and data, the play sequences
-# and the instruments may claim at most 4 times the file's bytes and 64 KiB (pointers that repeat claim the
-# same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off (the
-# zeros of instruments cut short count apart: see song._Padding).
+# and the MMDInfo entries may claim at most 4 times the file's bytes and 64 KiB (pointers that repeat claim the
+# same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off. The
+# instruments count apart: slots that name one instrument share its bytes, and the zeros of instruments cut
+# short have their own budget (see song._Padding).
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
 _CLAIMED = frozenset({'blockarr', 'block', 'binfo', 'hlmask', 'bname', 'ptable', 'page', 'cxtable', 'cx', 'pseqarr',
-                      'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans', 'instr'})
+                      'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans', 'mmdinfo'})
 
 # Song flags (``flags``) and ``flags2``.
 FLAG_VOLHEX = 0x10
@@ -185,8 +188,8 @@ _EXP_DROPPED = {'nextmod': "the file's other songs", 'dumps': "MIDI dumps", 'rex
 
 
 def _load_too_large(size: int) -> str:
-    return (f"Not a valid OctaMED module: its blocks, command pages, play sequences and instruments claim far more "
-            f"than the file's {size} bytes (pointers that repeat, or sizes past the end of the file).")
+    return (f"Not a valid OctaMED module: its blocks, command pages, play sequences and MMDInfo entries claim far "
+            f"more than the file's {size} bytes (pointers that repeat, or sizes past the end of the file).")
 
 
 def _note_name(value: int, base: int = _NOTE_BASE) -> str:
@@ -2428,7 +2431,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         blocks are unpacked (see :attr:`was_packed`).
 
         :raises NotImplementedError: Not an OctaMED module, or one too damaged to read: blocks,
-            command pages, play sequences and instruments claiming more than 4 times the file's
+            command pages, play sequences and MMDInfo entries claiming more than 4 times the file's
             size (pointers that repeat; see the module docstring), and for an MMDC file also
             packed blocks cut short by the end of the file, or blocks that would unpack to more
             than 128 times the file's size.
@@ -2798,6 +2801,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         ptrs = self._read_pointers(('smplarr',), array_at, self._n_slots)
         self._sample_ptrs = ptrs
         padding = _Padding(len(data))
+        shared: dict = {}                  # what the instruments read so far keep (see _load_instrument)
         self.samples = [MEDSample() for _ in range(self.SAMPLES)]
         for slot in range(self.SAMPLES):
             smp = self.samples[slot]
@@ -2819,57 +2823,56 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             at = ptrs[slot] if slot < len(ptrs) else 0
             length = 0
             if at:
-                length = self._load_instrument(smp, slot, at, padding)
+                length = self._load_instrument(smp, slot, at, padding, shared)
             loop = self._stored_loop(entry, ext, length or smp._loop_frames())
             smp.repeat_point, smp.repeat_len = loop
             smp._med_loop = loop
             smp._med_fields = self._sample_fields(smp)
             smp._med_slot, smp._med_image = slot, self._image
 
-    def _load_instrument(self, smp: MEDSample, slot: int, at: int, padding: _Padding) -> int:
+    def _load_instrument(self, smp: MEDSample, slot: int, at: int, padding: _Padding,
+                         shared: dict | None = None) -> int:
         """Read one instrument into ``smp``; return its sample length (0 for one kept as stored). ``padding``:
-        the zeros the load may still add for the parts of instruments the end of the file cuts off."""
+        the zeros the load may still add for the parts of instruments the end of the file cuts off. ``shared``:
+        what the instruments read so far keep: slots that name one instrument share its stored bytes (immutable;
+        each decodes its own waveform when first read), so they take no more memory to load."""
         data = self._image
         if not self._pointer_ok(at, _INSTR_HEADER_SIZE):
             self.load_warnings.append(f"Instrument {slot + 1} is not in the file (at {at}); it is empty.")
             return 0
         length, kind = struct.unpack_from('>Ih', data, at)
         smp.instrument_type = smp._med_kind = kind
-        if kind in _PLAIN_TYPES:
-            frames = _frames_to_load(length, len(data) - at - _INSTR_HEADER_SIZE, 1, padding)
-            raw = self._region(('instr', slot), at, _INSTR_HEADER_SIZE + length)
-            body = raw[_INSTR_HEADER_SIZE:_INSTR_HEADER_SIZE + frames]
-            if frames < length:
-                self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", length, frames))
-            elif len(body) < length:
-                self.load_warnings.append(f"Instrument {slot + 1} is cut short by the end of the file; the missing "
-                                          "part is silent.")
-            body = body.ljust(frames, b'\x00')
-            # Decoded when first read (see Sample.waveform): scans and saves do not read it.
-            smp._pending = (_decode_pcm, (body,), len(body))
-            smp._med_body = body
-            smp._med_instr = raw
-            return len(body)
-        if kind > 0 and not kind & TYPE_PACKED and kind & 0x0F in _PLAIN_TYPES:
-            # A 16-bit, stereo or delta-coded sample: the length is one channel's bytes; a stereo sample
-            # stores its left channel, then its right one.
+        shared = {} if shared is None else shared
+        if kind in _PLAIN_TYPES or (kind > 0 and not kind & TYPE_PACKED and kind & 0x0F in _PLAIN_TYPES):
+            # 8-bit mono (a plain type), or 16-bit, stereo or delta-coded: the length is one channel's bytes;
+            # a stereo sample stores its left channel, then its right one.
             width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
-            total = length * channels
+            if at not in shared:
+                shared[at] = (self._region(('instr', slot), at, _INSTR_HEADER_SIZE + length * channels),
+                              self._regions[('instr', slot)])
+            raw, self._regions[('instr', slot)] = shared[at]
             stored = length // width
+            cut = len(raw) < _INSTR_HEADER_SIZE + length * channels
+            # (each slot's zeros count against the padding, so a slot past it keeps what the file holds)
             frames = _planar_frames_to_load(stored, len(data) - at - _INSTR_HEADER_SIZE, width, channels, padding)
-            raw = self._region(('instr', slot), at, _INSTR_HEADER_SIZE + total)
+            if (at, frames) not in shared:
+                size = frames * width          # (of each channel, read where the file stores it)
+                shared[at, frames] = b''.join(raw[_INSTR_HEADER_SIZE + ch * length:
+                                                  _INSTR_HEADER_SIZE + ch * length + size].ljust(size, b'\x00')
+                                              for ch in range(channels))
+            body = shared[at, frames]
             if frames < stored:
                 self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", stored, frames))
-            elif len(raw) < _INSTR_HEADER_SIZE + total:
+            elif cut:
                 self.load_warnings.append(f"Instrument {slot + 1} is cut short by the end of the file; the missing "
                                           "part is silent.")
-            size = frames * width              # (of each channel, read where the file stores it)
-            body = b''.join(raw[_INSTR_HEADER_SIZE + ch * length:_INSTR_HEADER_SIZE + ch * length + size].ljust(
-                size, b'\x00') for ch in range(channels))
-            smp._pending = (_decode_pcm, (body, kind & (TYPE_16BIT | TYPE_STEREO | TYPE_DELTA)), frames)
+            # Decoded when first read (see Sample.waveform): scans and saves do not read it.
+            smp._pending = (_decode_pcm, (body,) if kind in _PLAIN_TYPES else
+                            (body, kind & (TYPE_16BIT | TYPE_STEREO | TYPE_DELTA)), frames)
             smp._med_body = body
             smp._med_instr = raw
-            smp.is_16bit, smp.is_stereo = width == 2, channels == 2
+            if kind not in _PLAIN_TYPES:
+                smp.is_16bit, smp.is_stereo = width == 2, channels == 2
             return frames
         # The part the end of the file cuts off is kept as zeros; but a damaged length cannot claim
         # gigabytes: past 256 KiB, only what the file holds is kept, and the instrument is kept only
@@ -2878,12 +2881,14 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         # name other bytes.
         full, outside = self._instrument_extent(at, length, kind)
         extent = _frames_to_load(full, len(data) - at, 1, padding)
-        smp._med_opaque = self._region(('instr', slot), at, extent)
+        if at not in shared:                 # (the bytes the file holds: those of every slot naming it)
+            shared[at] = (self._region(('instr', slot), at, extent), self._regions[('instr', slot)])
+        smp._med_opaque, self._regions[('instr', slot)] = shared[at]
         smp._med_extent = extent
         smp._med_capped = extent < full or outside
         smp._med_instr = smp._med_opaque
         if kind in (TYPE_SYNTH, TYPE_HYBRID) and _medsynth.readable(smp):
-            if len(smp._med_opaque) < extent:
+            if len(smp._med_opaque) < smp._med_extent:
                 self.load_warnings.append(f"Instrument {slot + 1} is cut short by the end of the file; the missing "
                                           "part is silent.")
             return 0                         # its sound: smp.synth, read when first asked for
