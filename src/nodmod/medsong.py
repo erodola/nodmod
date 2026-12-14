@@ -111,6 +111,7 @@ _ALL_COLUMNS = ('effect',) + _PAGE_COLUMNS   # the first three command pages
 _CMD_STOP, _CMD_JUMP = 1, 2         # play sequence commands
 _MAX_LOADED_TRACKS = 64             # blocks with more tracks cannot be played: kept as stored
 _MAX_LOADED_ROWS = 4096
+_NO_BLOCK = 0xFFFFFFFF              # a block pointer new files store for a block they lack (past every file's end)
 _MAX_ORDERS = 256
 _RGB_SIZE = 16                      # 8 colours
 _NOTATION_SIZE = 108
@@ -1959,7 +1960,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         stored: dict[int, Pattern] = {}
         high_notes = 0
         for idx, at in enumerate(self._block_ptrs):
-            if not at:
+            if not at or at == _NO_BLOCK:
                 continue
             if not self._pointer_ok(at, head):
                 self.load_warnings.append(f"Block {idx} is not in the file (at {at}); orders naming it are skipped.")
@@ -2521,9 +2522,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                     return struct.pack('>I', nxt) + raw[4:8] + struct.pack('>I', len(raw) - 12) + raw[12:]
                 add(('mmdinfo', k), len(raw), mmdinfo)
         if n_blocks:
+            # A block the file does not store, before one it stores, points past the end of the file: players
+            # read a block at a pointer of 0 (the file's header) and skip one they cannot reach.
             add(('blockarr',), 4 * n_blocks, lambda place, inplace: b''.join(
                 struct.pack('>I', self._pointer(place, inplace, ('block', idx),
-                                                self._loaded_pointer('_block_ptrs', idx)))
+                                                self._loaded_pointer('_block_ptrs', idx)) or (0 if inplace else _NO_BLOCK))
                 for idx in range(n_blocks)))
         for idx in stored:
             self._plan_block(add, idx, self.patterns[idx])

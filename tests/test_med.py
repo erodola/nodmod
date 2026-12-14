@@ -1372,3 +1372,26 @@ def test_helpers_do_not_write_where_a_page_tempo_takes_the_row() -> None:
     with pytest.raises(ValueError, match='no channel with a free effect column where 0904 plays'):
         song.set_speed(0, 1, 1, 4, if_occupied='free_channel')
     assert all(_at(song, 0, ch, 1).effect != '0904' for ch in range(4))
+
+
+@pytest.mark.parametrize('version', [0, 1, 2, 3])
+def test_blocks_the_file_lacks_before_a_stored_one_are_not_null_pointers(version) -> None:
+    song = MEDSong()
+    song.version = version
+    song.resize_pattern(0, 16)
+    song.add_pattern(16)
+    data = bytearray(song.to_bytes())
+    song_at = struct.unpack_from('>I', data, 8)[0]
+    if version < 2:
+        data[song_at + 508 + 1] = 5                                  # the second order names block 5
+    else:
+        first = struct.unpack_from('>I', data, struct.unpack_from('>I', data, song_at + 508)[0])[0]
+        struct.pack_into('>H', data, first + 42 + 2, 5)
+    song = _load(bytes(data))
+    song.add_pattern(16)                                             # block 6, after the missing 2-5
+    out = song.to_bytes()
+    ptrs = struct.unpack_from('>7I', out, struct.unpack_from('>I', out, 16)[0])
+    # Players read a block at a pointer of 0 (openmpt123 refused the file); one past the end is skipped.
+    assert ptrs[2:6] == (0xFFFFFFFF,) * 4 and all(ptrs[:2] + ptrs[6:])
+    again = _load(out)
+    assert again.load_warnings == [] and again.get_song_duration() == pytest.approx(32 * ROW)   # openmpt123: 3.84
