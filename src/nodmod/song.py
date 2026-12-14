@@ -1542,7 +1542,7 @@ class Song(_EffectHelpersMixin, ABC):
             new = load_wav(os.fspath(source))
         else:
             raise TypeError(f"Expected a WAV path or a {type(target).__name__}, got {type(source).__name__}.")
-        n = len(new.waveform)
+        n = new._frame_count()     # frames, not bytes (#314)
         if n == 0:
             raise ValueError("The new sample has no waveform data.")
         self._check_sample_frames(n, getattr(new, 'is_16bit', False))

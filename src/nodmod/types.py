@@ -765,6 +765,15 @@ class S3MSample(Sample):
         """True for an Adlib (OPL2 FM) instrument, which has no waveform."""
         return 2 <= self.instrument_type <= 7
 
+    def _frame_count(self) -> int:
+        """The number of frames: 16-bit data given as bytes holds 2 bytes a frame (#314; an odd last byte is
+        not counted here, and is refused on save)."""
+        data = None if self.__dict__.get('_pending') is not None else self.waveform   # (pending data stays so)
+        if isinstance(data, (bytes, bytearray, memoryview)):
+            size = data.nbytes if isinstance(data, memoryview) else len(data)
+            return size // 2 if self.is_16bit else size
+        return super()._frame_count()
+
     @property
     def _reserved_byte(self) -> int:
         """Backward-compatible alias for the S3M instrument-header dsk byte."""

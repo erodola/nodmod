@@ -68,6 +68,37 @@ def test_16bit_bytes_with_an_odd_byte_are_refused() -> None:
         song.to_bytes()
 
 
+
+@pytest.mark.parametrize('kind', _KINDS)
+def test_iter_samples_counts_frames_of_16bit_bytes(kind) -> None:
+    song = S3MSong()
+    song.load_sample_from_raw(bytes(8), 2)
+    song.get_sample(1).waveform = kind(bytes(8))       # 4 frames
+    assert [v.length for v in song.iter_samples(include_empty=False)] == [4]
+
+
+def test_validate_samples_counts_frames_of_16bit_bytes() -> None:
+    song = S3MSong()
+    song.load_sample_from_raw(bytes(8), 2)
+    smp = song.get_sample(1)
+    smp.waveform, smp.repeat_point, smp.repeat_len = bytes(8), 2, 4      # 4 frames: the loop ends past them
+    with pytest.raises(ValueError, match="Loop end 6 exceeds sample length 4"):
+        song.validate_samples()
+
+
+def test_replace_sample_checks_the_frames_of_16bit_bytes(monkeypatch) -> None:
+    source = S3MSong()
+    source.load_sample_from_raw(bytes(8), 2)
+    source.get_sample(1).waveform = bytes(8)          # 4 frames
+    song = S3MSong()
+    song.load_sample_from_raw(bytes(4), 1)
+    monkeypatch.setattr(song, '_sample_frame_limit', lambda is_16bit: 4)   # a format holding 4 frames
+    song.replace_sample(1, source.get_sample(1))
+    assert song.get_sample(1).waveform == bytes(8)
+    source.get_sample(1).waveform = b'\x01'           # no whole frame
+    with pytest.raises(ValueError, match="no waveform data"):
+        song.replace_sample(1, source.get_sample(1))
+
 # --- #318 item 4: the STX probe agrees with load ------------------------------------------------------------
 # (STX order lists end at 99 or 255, as in STM; 254 is no marker in STX)
 
