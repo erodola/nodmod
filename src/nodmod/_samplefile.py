@@ -1,8 +1,10 @@
 """Standalone sample and instrument files: picking the type and applying 8SVX metadata (#236).
 
 Saving: ``file_format`` names the type (``'wav'``, ``'its'``, ``'8svx'``, ``'xi'``, ``'iti'``); with
-``None`` the target's extension picks it (case-insensitive), and an unknown extension or an
-in-memory target gives the method's default type (WAV for samples).
+``None`` the target's extension picks it (case-insensitive). An unknown extension, an in-memory
+target, or an extension naming a type this format or this sample cannot take gives the method's
+default type (WAV for samples), so calls without ``file_format`` write what they wrote before #236.
+Only an explicit ``file_format`` the method cannot write raises ``ValueError``.
 
 Loading: :func:`nodmod._wav.read_wav` reads 8SVX files too, by their header bytes. A format's
 ``load_sample`` decorated with :func:`loads_sample_files` then gives the new sample the 8SVX
@@ -34,17 +36,21 @@ _NAME_LENGTHS = (40, 32, 30, 28, 26, 25, 22, 20, 12, 8)
 _F = TypeVar('_F', bound=Callable[..., Any])
 
 
+class _Inferred(str):
+    """A file type picked from the target's extension: :func:`write` falls back to WAV where the
+    sample cannot be stored that way, as an unknown extension does."""
+
+
 def resolve(target, file_format: str | None, allowed: tuple[str, ...], what: str) -> str:
     """The file type to write: ``file_format``, or the one ``target``'s extension names
-    (``allowed[0]`` for an unknown extension or an in-memory target).
+    (``allowed[0]`` for an unknown extension, an in-memory target, or a type not in ``allowed``).
 
-    Raises ValueError for a type ``what`` cannot write here, naming the ones it can.
+    Raises ValueError for an explicit ``file_format`` ``what`` cannot write here, naming the ones it can.
     """
     if file_format is None:
         ext = os.path.splitext(_wav.source_name(target))[1].lower()
         kind = _EXTENSIONS.get(ext, allowed[0])
-        if kind not in allowed and kind in ('xi', 'iti') and allowed[0] in ('wav', 'its'):
-            kind = allowed[0]          # an instrument extension for a sample: not a sample type
+        return _Inferred(kind if kind in allowed else allowed[0])
     else:
         if not isinstance(file_format, str):
             raise TypeError(f"file_format must be a string or None, not {type(file_format).__name__}.")
@@ -72,8 +78,9 @@ def write(target, audio: _wav.WavAudio, smp, kind: str, *, volume_max: int | Non
           name: str | None = None) -> None:
     """Write ``audio`` (a sample's data, ``smp`` for its metadata; ``name`` for the sample's name if
     given) as a WAV or 8SVX file."""
-    if kind == 'wav':
-        _wav.write_wav(target, audio)
+    if kind == 'wav' or (isinstance(kind, _Inferred) and (audio.width != 1 or audio.channels != 1
+                                                           or not 1 <= audio.rate <= 0xFFFF)):
+        _wav.write_wav(target, audio)       # (an extension 8SVX cannot take: a WAV, as before #236)
         return
     if audio.width != 1:
         raise ValueError(f"8SVX files hold 8-bit samples; this sample is {8 * audio.width}-bit "
@@ -150,6 +157,8 @@ def _apply(song, addr: tuple, svx: _iff8svx.Svx, volume_max: int | None) -> None
         ratio = frames / svx.frames if svx.frames else 1.0
         start = min(frames, round(svx.loop_start * ratio))
         length = min(frames - start, round(svx.loop_length * ratio))
+        if song._SAMPLE_FILE_LOOP_WORDS:        # loops stored in words: the loop the file will keep
+            start, length = start & ~1, (start + length) // 2 * 2 - (start & ~1)
         if length > 0:
             try:
                 song.set_sample_loop(*addr, start, length)

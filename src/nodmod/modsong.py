@@ -255,13 +255,19 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     def _sample_from_wav(self, fname) -> Sample:
         """A new sample holding a WAV's audio, mono, 8-bit, at the rate ``C-5`` plays samples at."""
         rate = self._C5_RATE
-        audio = _wav.resample(_wav.to_mono(_wav.read_wav(fname)), rate)
-        waveform = _wav.to_array(_wav.to_width(audio, 1))
-        if len(waveform) > self.MAX_SAMPLE_BYTES:
+        audio = _wav.to_mono(_wav.read_wav(fname))
+        # The length is checked before resampling too: audio at a tiny rate would grow without bound.
+        frames = len(audio.samples) * rate // audio.rate if audio.rate > 0 else 0
+        if frames <= self.MAX_SAMPLE_BYTES:
+            _wav.check_growth(len(audio.samples), frames, audio.rate, rate)
+            audio = _wav.resample(audio, rate)
+            frames = len(audio.samples)
+        if frames > self.MAX_SAMPLE_BYTES:
             raise ValueError(
-                f"{fname!r} is {len(waveform) / rate:.1f} s long at {rate} Hz; "
+                f"{fname!r} is {frames / rate:.1f} s long at {rate} Hz; "
                 f"{type(self).__name__.removesuffix('Song')} samples hold at most {self.MAX_SAMPLE_BYTES} bytes "
                 f"({self.MAX_SAMPLE_BYTES / rate:.1f} s).")
+        waveform = _wav.to_array(_wav.to_width(audio, 1))
         smp = Sample()
         smp.waveform = waveform
         return smp
@@ -473,7 +479,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :param period: Note text used as the playback reference pitch (None: ``C-5``).
         :param force_sample_rate: Optional output WAV rate to resample to.
         :param file_format: ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
-            ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, or a file
+            ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, a type the sample cannot take, or a file
             object without a name, WAV).
         :return: None.
         """
@@ -597,6 +603,7 @@ class MODSong(_ProTrackerSong):
     """A ProTracker MOD module (``.mod``): 4 channels, or 1-32 in multi-channel variants (``6CHN``, ``8CHN``, ...)."""
 
     _MAX_PATTERNS = 128
+    _SAMPLE_FILE_LOOP_WORDS = True
     PAL_CLOCK = _PAL_CLOCK
     NTSC_SR = _NTSC_SR
     PERIOD_TABLE = _PERIOD_TABLE

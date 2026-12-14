@@ -2154,7 +2154,8 @@ class XMSong(InstrumentMemoryMixin, Song):
         :raises NotImplementedError: An ``.xi`` version other than 1.02.
         """
         data = _module_io.read(source)
-        label = repr(_wav.source_name(source) or 'The .xi data')
+        file_name = _wav.source_name(source)
+        label = repr(file_name) if file_name else 'The .xi data'
         if data[:len(self._XI_MAGIC)] != self._XI_MAGIC:
             raise ValueError(f"{label} is not an .xi instrument file.")
         if len(data) < self._XI_HEADER:
@@ -2205,7 +2206,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             the note ``C-5`` plays the sample (from its relative note and finetune).
         :param force_sample_rate: Optional rate to resample the audio to.
         :param file_format: ``'wav'`` or ``'8svx'`` (8-bit samples); ``None`` picks it from
-            ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, or a file
+            ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, a type the sample cannot take, or a file
             object without a name, WAV). Instruments go to ``.xi`` files with :meth:`save_instrument`.
         """
         kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')

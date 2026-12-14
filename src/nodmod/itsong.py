@@ -881,7 +881,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         ``fname`` is a path, an ``os.PathLike`` or a binary file object. ``file_format`` (keyword):
         ``'wav'``, ``'its'`` (an Impulse Tracker sample: its header and data, uncompressed) or
         ``'8svx'`` (8-bit mono samples); ``None`` picks it from ``fname``'s extension (``.its`` gives
-        ITS; ``.8svx``, ``.iff`` and ``.svx`` 8SVX; any other, or a file object without a name, WAV).
+        ITS; ``.8svx``, ``.iff`` and ``.svx`` 8SVX; any other, a type the sample cannot take, or a file
+        object without a name, WAV). An explicit ``file_format`` the sample cannot take raises ``ValueError``.
         """
         kind = _samplefile.resolve(fname, file_format, ('wav', 'its', '8svx'), 'save_sample')
         if kind == 'its':
@@ -1257,7 +1258,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         :raises ValueError: The file is not an ``.iti`` file, or is cut short.
         """
         data = _module_io.read(source)
-        label = repr(_wav.source_name(source) or 'The .iti data')
+        file_name = _wav.source_name(source)
+        label = repr(file_name) if file_name else 'The .iti data'
         if data[:4] != b'IMPI':
             raise ValueError(f"{label} is not an .iti instrument file.")
         if len(data) < _INSTRUMENT_SIZE:

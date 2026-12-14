@@ -1462,7 +1462,7 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         """Save a sample as a WAV file (at the rate ``C-5`` plays it unless ``sample_rate`` is given).
 
         ``file_format`` (keyword): ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
-        ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, or a file object
+        ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, a type the sample cannot take, or a file object
         without a name, WAV).
         """
         kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')

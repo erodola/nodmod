@@ -298,8 +298,6 @@ def test_impossible_types_raise_value_error(tmp_path):
     s3m.load_sample(io.BytesIO(svx()))
     with pytest.raises(ValueError, match="'its'"):
         s3m.save_sample(1, io.BytesIO(), file_format='its')
-    with pytest.raises(ValueError, match="'its'"):
-        s3m.save_sample(1, str(tmp_path / 'x.its'))
     with pytest.raises(ValueError):
         s3m.save_sample(1, io.BytesIO(), file_format='mp3')
     xm = XMSong()
@@ -314,8 +312,8 @@ def test_impossible_types_raise_value_error(tmp_path):
     it.new_instrument('x', 1)
     with pytest.raises(ValueError, match="'iti'"):
         it.save_instrument(1, io.BytesIO(), file_format='xi')
-    with pytest.raises(ValueError, match="'iti'"):
-        it.save_instrument(1, str(tmp_path / 'x.xi'))
+    it.save_instrument(1, str(tmp_path / 'x.xi'))        # an extension it cannot write: its own type
+    assert (tmp_path / 'x.xi').read_bytes()[:4] == b'IMPI'
     with pytest.raises(TypeError):
         it.save_sample(1, io.BytesIO(), file_format=3)    # type: ignore[arg-type]
 
@@ -467,8 +465,10 @@ def test_iti_truncated_raises_value_error(cut):
 
 
 def test_iti_not_an_instrument():
-    with pytest.raises(ValueError, match='not an .iti'):
+    with pytest.raises(ValueError, match=r'^The \.iti data is not an \.iti instrument file'):
         ITSong().load_instrument(io.BytesIO(b'IMPS' + bytes(600)))
+    with pytest.raises(ValueError, match=r'^The \.xi data is not'):
+        XMSong().load_instrument(io.BytesIO(bytes(600)))
 
 
 # ---- .xi ---------------------------------------------------------------------------------------------------
@@ -527,3 +527,75 @@ def test_xi_other_version_and_too_many_samples():
     data[296:298] = (60000).to_bytes(2, 'little')
     with pytest.raises(ValueError, match='at most 16'):
         XMSong().load_instrument(io.BytesIO(bytes(data)))
+
+
+# ---- audit follow-ups ---------------------------------------------------------------------------------------
+
+def _wav_bytes(samples, width, channels, rate):
+    buf = io.BytesIO()
+    _wav.write_wav(buf, _wav.WavAudio(list(samples), width, channels, rate))
+    return buf.getvalue()
+
+
+def test_inferred_types_the_format_or_sample_cannot_take_write_a_wav(tmp_path):
+    """Calls without ``file_format`` write the WAV they wrote before #236; only an explicit type raises."""
+    mod = MODSong()
+    mod.load_sample(io.BytesIO(svx(rate=8287)))
+    mod.save_sample(1, str(tmp_path / 'x.its'))
+    plain = io.BytesIO()
+    mod.save_sample(1, plain)
+    assert (tmp_path / 'x.its').read_bytes() == plain.getvalue()
+    s3m = S3MSong()
+    s3m.load_sample(io.BytesIO(svx()))
+    s3m.save_sample(1, str(tmp_path / 'y.its'))
+    assert (tmp_path / 'y.its').read_bytes()[:4] == b'RIFF'
+    it = ITSong()
+    it.load_sample(io.BytesIO(_wav_bytes([v * 256 for v in PCM], 2, 1, 8363)))              # 16-bit
+    it.load_sample(io.BytesIO(_wav_bytes([v for v in PCM for _ in (0, 1)], 1, 2, 8363)))  # stereo
+    it.load_sample(io.BytesIO(svx(rate=8363)))
+    it.set_sample_rate(3, 96000)                                                             # past 8SVX's rates
+    for idx in (1, 2, 3):
+        for ext in ('.8svx', '.IFF', '.svx'):
+            path = tmp_path / f"s{idx}{ext}"
+            it.save_sample(idx, str(path))
+            expected = io.BytesIO()
+            it.save_sample(idx, expected)
+            assert path.read_bytes() == expected.getvalue()
+        with pytest.raises(ValueError):
+            it.save_sample(idx, io.BytesIO(), file_format='8svx')
+    med = MEDSong()
+    med.load_sample_from_raw([0.1, -0.2] * 50)
+    med.get_sample(1).is_stereo = True
+    med.get_sample(1).waveform_right = array.array('b', med.get_sample(1).waveform)
+    med.save_sample(1, str(tmp_path / 'm.svx'))
+    assert (tmp_path / 'm.svx').read_bytes()[:4] == b'RIFF'
+    with pytest.raises(ValueError):
+        mod.save_sample(1, io.BytesIO(), file_format='its')
+
+
+@pytest.mark.parametrize('cls', [MODSong, nodmod.MTMSong, nodmod.Composer669Song, nodmod.FARSong])
+@pytest.mark.parametrize('kind', ['wav', '8svx'])
+def test_tiny_rates_are_refused_before_resampling(cls, kind):
+    import tracemalloc
+    data = _iff8svx.write([0] * 2000, 1) if kind == '8svx' else _wav_bytes([0] * 2000, 1, 1, 1)
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError):
+            cls().load_sample(io.BytesIO(data))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 5_000_000
+
+
+def test_odd_8svx_loop_survives_a_mod_save():
+    data = _iff8svx.write([((i * 7) % 256) - 128 for i in range(4001)], 8287, 'Name', 0x8000, 1001, 1999)
+    for cls in (MODSong, nodmod.OKTSong):
+        song = cls()
+        idx, smp = song.load_sample(io.BytesIO(data))
+        assert smp.repeat_point % 2 == 0 and smp.repeat_len % 2 == 0
+        assert smp.repeat_point + smp.repeat_len == 3000
+        again = cls()
+        again.load(io.BytesIO(song.to_bytes()))
+        back = again.get_sample(idx)
+        assert (back.repeat_point, back.repeat_len) == (smp.repeat_point, smp.repeat_len)

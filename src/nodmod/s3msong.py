@@ -318,6 +318,11 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             audio = _wav.to_width(audio, 2)
         rate = self._FIXED_SAMPLE_RATE or min(audio.rate, self._MAX_SAMPLE_RATE)
         if audio.rate != rate:      # 669 plays every sample at 8363 Hz; STM stores rates up to 65535 Hz
+            if audio.rate > 0:      # checked first: audio at a tiny rate would grow without bound
+                frames = len(audio.samples) // audio.channels
+                resampled = frames * rate // audio.rate
+                self._check_sample_frames(resampled, audio.width == 2 and 2 in self._SAMPLE_WIDTHS)
+                _wav.check_growth(frames, resampled, audio.rate, rate)
             audio = _wav.resample(audio, rate)
         if audio.width == 2 and 2 not in self._SAMPLE_WIDTHS:   # 8-bit formats: rounded to the nearest step
             audio = _wav.WavAudio([min(127, (v + 128) >> 8) for v in audio.samples], 1, 1, audio.rate)
@@ -382,7 +387,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         A stereo S3M sample gives a stereo WAV, the others a mono one.
         ``fname`` is a path, an ``os.PathLike`` or a binary file object.
         ``file_format`` (keyword): ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
-        ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, or a file object
+        ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, a type the sample cannot take, or a file object
         without a name, WAV).
         """
         kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
