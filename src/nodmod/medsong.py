@@ -8,7 +8,7 @@ array of instruments and an optional expansion structure (instrument names and
 extra settings, the song name, an annotation). ``MMDC`` files are ``MMD0``
 modules whose blocks are packed (cells stored as runs of zeros and runs of bytes
 as they are): they load as the ``MMD0`` module they pack
-(:attr:`MEDSong.was_packed`) and save unpacked, as ``MMD0``. ``MEDSong`` shares
+(:attr:`~nodmod.MEDSong.was_packed`) and save unpacked, as ``MMD0``. ``MEDSong`` shares
 MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
 
 - Blocks have their own row count (``MMD0``: 1-256; later: 1-3200) and track
@@ -55,16 +55,16 @@ MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
   (``flags2 & 0x20``) a value plays at ``value * rows_per_beat / 4`` BPM (values
   below 7: 111.5); in 8-channel mode (``flags & 0x40``) 1-10 pick a tempo from
   179 down to 99 BPM. A ``0Fxx`` command plays its tempo rounded to the whole
-  BPM (``0F01`` and ``0F02`` play at 112). See :meth:`MEDSong.tempo_to_bpm`.
+  BPM (``0F01`` and ``0F02`` play at 112). See :meth:`~nodmod.MEDSong.tempo_to_bpm`.
 - Up to 63 instruments (``MEDSample``): 8-bit or 16-bit samples, mono or
   stereo (``waveform_right``), with a volume (0-64), a transpose, a finetune,
   loops in words (or in bytes, when the file's instrument extension holds
   them). Delta-coded samples are decoded, and saved delta-coded while their
   type keeps the flag (new data drops it). Multi-octave IFF instruments keep
   all their octaves in ``waveform``. Synthetic and hybrid instruments have
-  their sound in :attr:`MEDSample.synth` (:class:`~nodmod.MEDSynth`: a volume
+  their sound in :attr:`~nodmod.MEDSample.synth` (:class:`~nodmod.MEDSynth`: a volume
   and a waveform program, short waveforms, and a hybrid's sample); their
-  ``waveform`` is empty and :attr:`MEDSample.is_opaque` is True. Packed
+  ``waveform`` is empty and :attr:`~nodmod.MEDSample.is_opaque` is True. Packed
   samples (and synthetic instruments that do not read as such, among them
   those whose waveforms repeat, taking more bytes than the instrument stores)
   are kept as stored. MIDI instruments are slots with a ``midi_channel``.
