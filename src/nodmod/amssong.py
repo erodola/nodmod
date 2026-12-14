@@ -1179,7 +1179,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
             raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
         if not 0 <= pattern_idx < len(self.patterns):
-            raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns) - 1}).")
+            raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
 
     def get_pattern_name(self, pattern_idx: int) -> str:
         """A pattern's name ('' if it has none)."""

@@ -389,7 +389,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
             raise TypeError(f"A pattern index must be an int (got {pattern_idx!r}).")
         if not 0 <= pattern_idx < len(self.patterns):
-            raise IndexError(f"Invalid pattern {pattern_idx} (expected 0-{len(self.patterns) - 1}).")
+            raise IndexError(f"Invalid pattern {pattern_idx} ({self._patterns_text('expected')}).")
         return self.patterns[pattern_idx]
 
     def get_pattern_time_signature(self, pattern_idx: int) -> tuple[int, int] | None:

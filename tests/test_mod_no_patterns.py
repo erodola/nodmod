@@ -1,9 +1,10 @@
 """MOD: a file stores pattern 0 at least, so save() refuses a song with no patterns; messages about a song with no
-patterns say so, not "patterns 0--1" (#303)."""
+patterns say so, not "patterns 0--1", in every format (#303)."""
 from __future__ import annotations
 
 import pytest
 
+import nodmod
 from nodmod import MODSong, SFXSong
 
 from .test_mod_flt8_limit_and_song_length import _flt8
@@ -62,3 +63,12 @@ def test_wording_with_patterns_is_unchanged() -> None:
     with pytest.raises(IndexError, match=r"Invalid pattern index 5 \(expected 0-0\)"):
         song.add_to_sequence(5)
 
+
+
+@pytest.mark.parametrize("cls_name, call", [("AMSSong", "get_pattern_name"), ("MDLSong", "get_pattern_name"),
+                                            ("MPTMSong", "get_pattern_time_signature")])
+def test_pattern_calls_of_other_formats_with_no_patterns(cls_name: str, call: str) -> None:
+    song = getattr(nodmod, cls_name)()
+    song.remove_all_patterns(sequence_only=False)
+    with pytest.raises(IndexError, match=r"Invalid pattern (index )?0 \(the song has no patterns\)"):
+        getattr(song, call)(0)
