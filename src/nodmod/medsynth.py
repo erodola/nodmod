@@ -92,7 +92,8 @@ class MEDSynth:
 
         The other fields are checked when the sound is set on a :class:`MEDSample` and when it is saved.
 
-        :raises ValueError: A waveform or the sample holds a value that is not a signed 8-bit integer.
+        :raises ValueError: A waveform or the sample holds a value that is not a signed 8-bit integer (a bool is
+            not one).
         """
         self.volume_table: list[int] = list(volume_table)
         self.waveform_table: list[int] = list(waveform_table)
@@ -109,9 +110,29 @@ class MEDSynth:
         """Whether the sound is a hybrid instrument's (it has a ``sample``)."""
         return self.sample is not None
 
+    # Song.diff walks the fields; these hold sample data, compared only with ``waveforms=True``.
+    _DIFF_DATA = frozenset({'waveforms', 'sample'})
+
     def _fields(self) -> tuple:
-        return (list(self.volume_table), list(self.waveform_table), self.volume_speed, self.waveform_speed,
-                [list(w) for w in self.waveforms], None if self.sample is None else list(self.sample))
+        waveforms = self.waveforms
+        return (_values(self.volume_table), _values(self.waveform_table), self.volume_speed, self.waveform_speed,
+                [_values(w) for w in waveforms] if isinstance(waveforms, list) else waveforms, _values(self.sample))
+
+    def _diff_view(self) -> MEDSynth:
+        """The sound as ``Song.diff`` compares it: its data as stored (``array('b')``; tables as lists), so that
+        values set as other sequences compare by their values. Itself when they are so already."""
+        data = (self.volume_table, self.waveform_table, self.sample, *(self.waveforms if isinstance(
+            self.waveforms, list) else ()))
+        if all(type(value) is list for value in data[:2]) and all(
+                value is None or isinstance(value, array.array) and value.typecode == 'b' for value in data[2:]):
+            return self
+        view = object.__new__(MEDSynth)
+        view.__dict__.update(self.__dict__)
+        view.volume_table, view.waveform_table = _values(self.volume_table), _values(self.waveform_table)
+        view.sample = _diff_array(self.sample)
+        if isinstance(self.waveforms, list):
+            view.waveforms = [_diff_array(w) for w in self.waveforms]
+        return view
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, MEDSynth):
@@ -121,7 +142,9 @@ class MEDSynth:
     __hash__ = None      # type: ignore[assignment]  # (mutable)
 
     def __repr__(self) -> str:
-        kind = f"hybrid, a {len(self.sample)}-byte sample and" if self.sample is not None else "synthetic,"
+        sample: Any = self.sample
+        size = len(sample) if hasattr(sample, '__len__') else '?'
+        kind = f"hybrid, a {size}-byte sample and" if sample is not None else "synthetic,"
         return (f"MEDSynth({kind} {len(self.waveforms)} waveforms, tables of {len(self.volume_table)} and "
                 f"{len(self.waveform_table)} steps)")
 
@@ -145,14 +168,29 @@ class MEDSynth:
             raise ValueError(f"{where}a {'hybrid' if self.sample is not None else 'synthetic'} instrument holds at "
                              f"most {most} synth waveforms ({len(waveforms)}).")
         for k, wave in enumerate(waveforms):
-            _signed_bytes(wave, f"{where}synth waveform {k}")
-            if len(wave) % 2 or len(wave) > _MAX_WAVEFORM_BYTES:
-                raise ValueError(f"{where}synth waveform {k} has {len(wave)} values: an even number, at most "
+            size = len(_signed_bytes(wave, f"{where}synth waveform {k}"))
+            if size % 2 or size > _MAX_WAVEFORM_BYTES:
+                raise ValueError(f"{where}synth waveform {k} has {size} values: an even number, at most "
                                  f"{_MAX_WAVEFORM_BYTES} (the file stores lengths in words).")
         if self.sample is not None:
-            _signed_bytes(self.sample, f"{where}hybrid sample")
-            if len(self.sample) > _MAX_SAMPLE_BYTES:
-                raise ValueError(f"{where}hybrid sample of {len(self.sample)} bytes (at most {_MAX_SAMPLE_BYTES}).")
+            size = len(_signed_bytes(self.sample, f"{where}hybrid sample"))
+            if size > _MAX_SAMPLE_BYTES:
+                raise ValueError(f"{where}hybrid sample of {size} bytes (at most {_MAX_SAMPLE_BYTES}).")
+
+
+def _values(data: Any) -> Any:
+    """A sequence as a list (to compare by value); anything else (None, an iterator) as it is, not consumed."""
+    return list(data) if hasattr(data, '__len__') and hasattr(data, '__iter__') else data
+
+
+def _diff_array(data: Any) -> Any:
+    """Data as ``array('b')`` when it is a sequence of 8-bit values; else as it is."""
+    if data is None or isinstance(data, array.array) and data.typecode == 'b' or not hasattr(data, '__len__'):
+        return data
+    try:
+        return _signed_array(data, '', held=True)
+    except (TypeError, ValueError):
+        return data
 
 
 def _check_byte(value: Any, what: str) -> None:
@@ -162,21 +200,37 @@ def _check_byte(value: Any, what: str) -> None:
         raise ValueError(f"{what} {value} out of range (0-255).")
 
 
-def _signed_array(data: Any, what: str) -> array.array:
-    """``data`` as signed 8-bit values (``array('b')``)."""
+def _signed_array(data: Any, what: str, *, held: bool = False) -> array.array:
+    """``data`` as signed 8-bit values (``array('b')``; ``held``: a field's value, read without consuming it).
+
+    :raises TypeError: ``held`` and ``data`` is not a sequence (an iterator, a number).
+    :raises ValueError: A value is not an integer from -128 to 127 (a bool is not one).
+    """
+    if held:
+        check_sequence(data, what)
     try:
+        if not isinstance(data, (array.array, bytes, bytearray, memoryview)):
+            data = data if isinstance(data, (list, tuple)) else list(data)
+            if bool in set(map(type, data)):
+                raise TypeError("True and False are not 8-bit values")
         return array.array('b', data)
     except (OverflowError, TypeError) as exc:
         raise ValueError(f"{what}: 8-bit values are integers from -128 to 127 ({exc}).") from None
 
 
+def check_sequence(data: Any, what: str) -> None:
+    """Raise TypeError unless ``data`` (a field's value) is a sequence, read without consuming it."""
+    if not (hasattr(data, '__len__') and hasattr(data, '__iter__')):
+        raise TypeError(f"{what} is an array('b') or a sequence of ints, not {type(data).__name__}.")
+
+
 def _signed_bytes(data: Any, what: str) -> bytes:
-    """``data`` as stored: signed 8-bit values."""
+    """A field's data as stored: signed 8-bit values."""
     if isinstance(data, array.array):
         if data.typecode != 'b':
             raise ValueError(f"{what} is 8-bit: array('b'), not array({data.typecode!r}).")
         return data.tobytes()
-    return _signed_array(data, what).tobytes()
+    return _signed_array(data, what, held=True).tobytes()
 
 
 # Reading and writing ---------------------------------------------------------------------------

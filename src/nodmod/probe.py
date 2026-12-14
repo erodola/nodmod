@@ -933,11 +933,13 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                 n_orders = sum(1 for (order,) in struct.iter_unpack('>H', entries[:len(entries) // 2 * 2])
                                if order < max(n_blocks, 256))
         metadata['n_subsongs'] = max(1, n_seqs)
-    ptrs = src.at(blocks_at, 4 * n_blocks).ljust(4 * n_blocks, b'\x00')
+    ptrs = src.at(blocks_at, 4 * n_blocks) if blocks_at and n_blocks else b''
     old_style = variant in ('MMD0', 'MMDC')      # MMDC: an MMD0 module with packed blocks (headers as stored)
     head_size = 2 if old_style else 8
     tracks = []
-    stored, cut = 4 * n_blocks, 0          # the bytes the blocks claim (see MEDSong._claim)
+    # The bytes the blocks claim (see MEDSong._claim): the pointers the file holds, zeros for those its end cuts off.
+    stored, cut = len(ptrs), 4 * n_blocks - len(ptrs) if blocks_at else 0
+    ptrs = ptrs.ljust(4 * n_blocks, b'\x00')
     unpacked = 0                           # MMDC: what the blocks unpack to (see _mmdc.check_size)
     for at in struct.unpack(f'>{n_blocks}I', ptrs):     # the blocks the song loads (see MEDSong._load_blocks)
         if variant == 'MMDC' and at:

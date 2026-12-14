@@ -620,10 +620,10 @@ class MEDSample(Sample):
     @property
     def synth(self) -> 'MEDSynth | None':
         """A synthetic or hybrid instrument's sound, or ``None``: see the class docstring."""
+        if self._frame_count():
+            return None                      # sample data (also given in place): a sample, as is_opaque says
         if '_synth' in self.__dict__:
             return self.__dict__['_synth']
-        if self._frame_count():
-            return None
         synth = _medsynth.loaded_synth(self)              # read when first asked for
         if synth is not None:
             self.__dict__['_synth'] = synth
@@ -644,6 +644,9 @@ class MEDSample(Sample):
             self.instrument_type = TYPE_HYBRID if value.sample is not None else TYPE_SYNTH
             if value.sample is None:
                 self.repeat_point = self.repeat_len = 0
+            if value is not self.__dict__.get('_synth'):
+                # Another sound: its copy of the loop (see medsynth) is written from the instrument's loop.
+                self.__dict__.pop('_med_loop', None)
         self.__dict__.pop('_pending', None)
         self.__dict__.pop('_med_kind', None)
         self._waveform = array.array('b')
@@ -660,6 +663,7 @@ class MEDSample(Sample):
         synth = self.synth if self.instrument_type == TYPE_HYBRID and not self._frame_count() else None
         if synth is None or synth.sample is None:
             return None
+        _medsynth.check_sequence(synth.sample, "hybrid sample")
         stand_in = Sample()
         stand_in.waveform = synth.sample
         stand_in.repeat_point, stand_in.repeat_len = self.repeat_point, self.repeat_len
@@ -684,8 +688,9 @@ class MEDSample(Sample):
         Sample.waveform.fset(self, value)
         if len(value):
             self._data_given()
-        elif self.__dict__.get('_med_opaque') is None:
-            # No data: no right channel, and a type without the stereo and delta flags.
+        elif self.__dict__.get('_med_opaque') is None and self.__dict__.get('_synth') is None:
+            # No data: no right channel, and a type without the stereo and delta flags. (An instrument kept as
+            # stored, or with a synthetic or hybrid sound, has no waveform: it keeps its type.)
             self._waveform_right = None
             self.is_stereo = False
             self.is_16bit = getattr(value, 'typecode', 'b') == 'h'
@@ -1657,7 +1662,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
         fields['opaque_instruments'] = [stored(smp) if smp.is_opaque and synth is None else None
                                         for smp, synth in zip(self.samples, synths)]
-        fields['synths'] = synths
+        fields['synths'] = [synth._diff_view() if isinstance(synth, MEDSynth) else synth for synth in synths]
 
         def tracks(values: list[int], default: int) -> list[int]:     # (the song's channels)
             return (list(values) + [default] * self.n_channels)[:self.n_channels]
@@ -2811,17 +2816,19 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def _instrument_extent(self, at: int, length: int, kind: int) -> tuple[int, bool]:
         """How many bytes an instrument nodmod keeps as stored takes (its header, tables and waveforms), and
-        whether a synthetic or hybrid one names a waveform past the end of the file."""
+        whether a synthetic or hybrid one names data past the end of the file: its waveform offsets, cut short
+        (stored anew, the zeros standing for them would be read as offsets), or a waveform."""
         data = self._image
         if kind >= 0:
             return _INSTR_HEADER_SIZE + length * (2 if kind & 0x20 else 1), False
         if not self._pointer_ok(at, _SYNTH_HEADER_SIZE):
-            return _SYNTH_HEADER_SIZE, False
+            count_bytes = data[at + 20:at + 22]
+            return _SYNTH_HEADER_SIZE, len(count_bytes) < 2 or 0 < struct.unpack('>H', count_bytes)[0] <= 64
         count = struct.unpack_from('>H', data, at + 20)[0]
         count = count if count <= 64 else 0
         end = _SYNTH_HEADER_SIZE + 4 * count
         if not self._pointer_ok(at, end):
-            return end, False
+            return end, True
         outside = False
         for k, offset in enumerate(struct.unpack_from(f'>{count}I', data, at + _SYNTH_HEADER_SIZE)):
             where = at + offset
@@ -2947,10 +2954,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                          or bool(smp.is_stereo) != bool(kind & TYPE_STEREO)):
                 raise ValueError(f"{where}is_16bit ({smp.is_16bit!r}) and is_stereo ({smp.is_stereo!r}) must match "
                                  f"instrument type {kind:#x} (flag 0x10 16-bit, 0x20 stereo).")
+            synth = smp.__dict__.get('_synth') if not frames else None
+            if synth is not None:            # (a sound set or read; stored as checked here, see medsynth)
+                if not isinstance(synth, MEDSynth):
+                    raise TypeError(f"{where}synth is a MEDSynth or None, not {type(synth).__name__}.")
+                synth._check(where)
             if not frames and kind in (TYPE_SYNTH, TYPE_HYBRID) and (smp.is_16bit or smp.is_stereo):
                 raise ValueError(f"{where}a synthetic or hybrid instrument is 8-bit and mono (its sample too): "
                                  f"is_16bit ({smp.is_16bit!r}) and is_stereo ({smp.is_stereo!r}) must be False.")
-            if smp.is_opaque and kind != getattr(smp, '_med_kind', kind):
+            if smp.is_opaque and smp.__dict__.get('_synth') is None and kind != getattr(smp, '_med_kind', kind):
+                # (a synthetic or hybrid sound read or set is checked against its type when stored: see medsynth)
                 raise ValueError(f"{where}the type of an instrument kept as stored cannot change (it is "
                                  f"{smp._med_kind}); give it a waveform to make it a sample.")
             if getattr(smp, '_med_instr', None) is not None and self._data_unchanged(smp):
@@ -3635,9 +3648,13 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             else:
                 full = struct.pack('>Ih', len(smp._med_body) // (2 if smp.instrument_type & TYPE_STEREO else 1),
                                    smp.instrument_type) + smp._med_body
-            if loaded is None:               # copied or moved to a slot the file did not store: a new file
-                if full:
-                    add(('instr', slot), len(full), lambda place, inplace: full)
+            # In place, the bytes as loaded go where the slot's were: its own, or the bytes of another whole
+            # instrument, or cut short by the end of the file there too (else what follows would be read as
+            # theirs). Copied or moved to a slot the file did not store: a new file (an instrument capped at
+            # load is dropped from it, with a warning: see _rebuild).
+            if loaded is None or not (getattr(smp, '_med_slot', None) == slot or loaded[0] + loaded[1] == len(self._image)
+                                      or raw == full):
+                add(('instr', slot), len(full), lambda place, inplace: full)
                 return
             add(('instr', slot), len(full), lambda place, inplace: raw if inplace else full, len(raw))
             return

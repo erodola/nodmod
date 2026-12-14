@@ -174,8 +174,9 @@ class _DiffCollector:
                 self.compare_value(section, index, f"{field}[{k}]", x, y)
             return
         if hasattr(a, '__dict__') and type(a) is type(b) and not isinstance(a, type):
+            data = () if self.waveforms else getattr(a, '_DIFF_DATA', ())    # fields of sample data
             for name, value in vars(a).items():
-                if not name.startswith('_'):
+                if not name.startswith('_') and name not in data:
                     self.compare_value(section, index, f"{field}.{name}", value, getattr(b, name, None))
             return
         if a != b:
