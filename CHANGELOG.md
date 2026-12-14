@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- MED: instrument slots whose stored bytes overlap those of another slot count against the budget of samples that read the same stored data again, as slots naming the same instrument do (#317). Only slots with the same pointer counted: 63 slots 6 bytes apart in one 1 MB payload, each naming the rest of it, took 126 MB to load and 193 MB once every `waveform` was read. `MEDSong.load()` and `probe_file` now refuse such files (`NotImplementedError`); a few overlapping slots still load.
+
 ## [1.2.8] - 2026-12-14
 
 ### Fixed

@@ -2378,6 +2378,35 @@ def test_null_play_sequence_and_block_pointers_sharing_one_zero_buffer_are_refus
         assert _refused(bytes(base)) == (refused, refused), n_seqs
 
 
+@pytest.mark.parametrize('stereo', [False, True])
+def test_overlapping_instruments_count_against_the_shared_instrument_budget(stereo) -> None:
+    # #317: instrument slots 6 bytes apart in one large payload, each naming the rest of it: only slots naming
+    # the same pointer counted (63 slots in a 1 MB file took 126 MB to load, 193 MB once decoded). Slots whose
+    # bytes overlap those of another now count as those naming one instrument do.
+    def overlapping(slots: int, payload: int) -> bytes:
+        raw = bytearray(MEDSong().to_bytes())
+        song_at = struct.unpack_from('>I', raw, 8)[0]
+        raw[song_at + 787] = slots
+        array_at = len(raw)
+        raw += bytes(4 * slots)
+        payload_at = len(raw)
+        raw += bytes(payload)
+        for k in range(slots):
+            at = payload_at + 6 * k
+            struct.pack_into('>I', raw, array_at + 4 * k, at)
+            channels = 2 if stereo else 1
+            struct.pack_into('>Ih', raw, at, (len(raw) - (at + 6)) // channels, 0x20 if stereo else 0)  # (0x20: stereo)
+        struct.pack_into('>I', raw, 24, array_at)
+        struct.pack_into('>I', raw, 4, len(raw))
+        return bytes(raw)
+    data = overlapping(63, 200_000)
+    assert not probe_bytes(data).supported
+    with pytest.raises(NotImplementedError, match='read the same stored data'):
+        _load(data)
+    data = overlapping(5, 200_000)                  # (a few overlapping slots still load)
+    assert probe_bytes(data).supported and len(_load(data).samples[4].waveform) > 0
+
+
 def _block_info(name_at: int = 0, name_len: int = 0, table: int = 0, ext: int = 0) -> bytes:
     return struct.pack('>IIIII', 0, name_at, name_len, table, ext) + bytes(16)
 

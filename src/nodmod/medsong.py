@@ -151,9 +151,9 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # Loading: the blocks (an MMDC file's: their packed bytes), their command pages and data, the play sequences
 # and the MMDInfo entries may claim at most 4 times the file's bytes and 64 KiB (pointers that repeat claim the
 # same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off. The
-# instruments count apart (see song._Padding): the zeros of instruments cut short, and the slots that name an
-# instrument another slot names too (each decodes its own waveform or sound, and is stored whole in a file
-# stored anew), have their own budgets. Each block and play sequence listed loads into an object of
+# instruments count apart (see song._Padding): the zeros of instruments cut short, and the slots whose stored bytes
+# overlap those of another slot (each decodes its own waveform or sound, and is stored whole in a file stored
+# anew), have their own budgets. Each block and play sequence listed loads into an object of
 # a few hundred bytes, however little the file stores for it: at most _LOAD_CUT_ENTRIES of them, blocks and play
 # sequences together, may load nothing from the file (a pointer of 0, past the end of the file or cut off by
 # it, an array pointer of 0, or a block whose header holds no playable size), so that a small file listing tens
@@ -248,7 +248,7 @@ def _is_pcm_type(kind: int) -> bool:
 
 def _instruments_problem(read: Callable[[int, int], bytes], size: int, array_at: int, n_slots: int) -> str | None:
     """Why loading the instruments of a file of ``size`` bytes (``read(at, n)``: its bytes) is refused, or
-    None: slots naming an instrument another slot names too, past their budget (see
+    None: slots whose stored bytes overlap those of another slot, past their budget (see
     ``MEDSong._load_instrument``). For the probe; the load counts them as it reads them."""
     padding = _Padding(size)
     raw = read(array_at, 4 * n_slots) if array_at else b''
@@ -260,11 +260,12 @@ def _instruments_problem(read: Callable[[int, int], bytes], size: int, array_at:
             width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
             frames = _planar_frames_to_load(length // width, size - at - _INSTR_HEADER_SIZE, width, channels,
                                             padding)
-            decoded = frames * width * channels
+            decoded, span = frames * width * channels, _INSTR_HEADER_SIZE + length * channels
         else:
-            decoded = _frames_to_load(_instrument_extent(read, size, at, length, kind)[0], size - at, 1, padding)
+            decoded = span = _frames_to_load(_instrument_extent(read, size, at, length, kind)[0], size - at, 1,
+                                             padding)
         try:
-            padding.claim_stored(('instr', at), decoded)
+            padding.claim(at, at + span, decoded)
         except NotImplementedError as error:
             return str(error)
     return None
@@ -2914,11 +2915,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                          shared: dict | None = None) -> int:
         """Read one instrument into ``smp``; return its sample length (0 for one kept as stored). ``padding``:
         the zeros the load may still add for the parts of instruments the end of the file cuts off, and the
-        budget of the slots naming an instrument another slot names too. ``shared``: what the instruments read
+        budget of the slots whose stored bytes overlap those of another slot. ``shared``: what the instruments read
         so far keep: slots that name one instrument share its stored bytes (immutable), but each decodes its
-        own waveform or sound when first read, and is stored whole once the file is stored anew: from the
-        second slot on, each counts its bytes against ``padding`` (see ``_Padding.claim_stored``), so that a
-        small file whose slots all name one large instrument is refused."""
+        own waveform or sound when first read, and is stored whole once the file is stored anew: each slot whose
+        stored bytes (its header, and its data or tables) overlap those of a slot read before, the same
+        instrument or not, counts its bytes against ``padding`` (see ``_Padding.claim``), so that a small file
+        whose slots all name one large instrument, or instruments that overlap, is refused."""
         data = self._image
         if not self._pointer_ok(at, _INSTR_HEADER_SIZE):
             self.load_warnings.append(f"Instrument {slot + 1} is not in the file (at {at}); it is empty.")
@@ -2945,7 +2947,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                                            size, width, bool(kind & TYPE_DELTA))
                                               for ch in range(channels))
             body = shared[at, frames]
-            padding.claim_stored(('instr', at), len(body))
+            padding.claim(at, at + _INSTR_HEADER_SIZE + length * channels, len(body))
             if frames < stored:
                 self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", stored, frames))
             elif cut:
@@ -2969,7 +2971,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         if at not in shared:                 # (the bytes the file holds: those of every slot naming it)
             shared[at] = (self._region(('instr', slot), at, extent), self._regions[('instr', slot)])
         smp._med_opaque, self._regions[('instr', slot)] = shared[at]
-        padding.claim_stored(('instr', at), extent)
+        padding.claim(at, at + extent, extent)
         smp._med_extent = extent
         smp._med_capped = extent < full or outside
         smp._med_instr = smp._med_opaque
