@@ -16,8 +16,8 @@ from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load,
-                   _rebuild_order_list, _user_stacklevel)
+from .song import (ORDER_END_MARKER, Song, _Padding, _cut_sample_text, _encode_latin1, _encode_name,
+                   _frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
@@ -1909,7 +1909,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         old_instruments = self.compatible_with < 0x200
         self.instruments = [self._load_instrument(data, ptr, old_instruments) for ptr in instrument_offsets]
         first_data_block = len(self._blocks)
-        self.samples = [self._load_sample(data, ptr, idx, name) for idx, ptr in enumerate(sample_offsets, start=1)]
+        padding = _Padding(len(data))
+        self.samples = [self._load_sample(data, ptr, idx, name, padding)
+                        for idx, ptr in enumerate(sample_offsets, start=1)]
 
         # Order entries may refer to patterns that are not stored. They stay in pattern_seq
         # and are skipped during traversal, as they are when playing.
@@ -2062,7 +2064,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         inst._padding = raw[0x226:_INSTRUMENT_SIZE]
         return inst
 
-    def _load_sample(self, data: bytes, ptr: int, sample_idx: int, name: str) -> ITSample:
+    def _load_sample(self, data: bytes, ptr: int, sample_idx: int, name: str,
+                     padding: _Padding | None = None) -> ITSample:
         """Load one sample header and its PCM data."""
         smp = ITSample()
         if ptr == 0 or ptr + 4 > len(data) or data[ptr:ptr + 4] != b'IMPS':
@@ -2113,7 +2116,7 @@ class ITSong(InstrumentMemoryMixin, Song):
             # A compressed frame takes at least one bit per channel, which bounds the frames the file can hold.
             kept = min(length, max(len(data) - data_ptr, 0) * (8 // n_channels))
         else:
-            kept = _frames_to_load(length, len(data) - data_ptr, n_channels * (2 if smp.is_16bit else 1))
+            kept = _frames_to_load(length, len(data) - data_ptr, n_channels * (2 if smp.is_16bit else 1), padding)
         if kept < length:
             self.load_warnings.append(_cut_sample_text(f"Sample {sample_idx}", length, kept))
             length = kept

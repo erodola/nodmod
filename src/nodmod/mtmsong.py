@@ -35,7 +35,7 @@ from typing import Any, Iterable, TypeVar
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong, _first_played_pattern, _is_blank
 from .playback import TimingSetup, row_cells
-from .song import Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
+from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['MTMSong']
@@ -472,10 +472,11 @@ class MTMSong(_ProTrackerSong):
         pos += comment_size
 
         self._extra_samples = []
+        padding = _Padding(len(data))
         for idx, (length, wide) in enumerate(lengths):
             # The samples follow one another; none of a sample of 2 bytes or less is read.
             width = 2 if wide else 1
-            kept = _frames_to_load(length // width, len(data) - pos, width)
+            kept = _frames_to_load(length // width, len(data) - pos, width, padding)
             if kept < length // width:
                 self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept))
             raw = bytes(data[pos:pos + min(length, kept * width)])

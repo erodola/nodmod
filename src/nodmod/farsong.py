@@ -33,7 +33,7 @@ from . import scaling as _scaling
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, cell_columns, is_blank, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['FARSong']
@@ -604,6 +604,7 @@ class FARSong(_ScreamTrackerSong):
         self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]
         self._sample_map_raw = bytes(data[pos:pos + 8]).ljust(8, b'\x00')
         pos += 8
+        padding = _Padding(len(data))
         for idx in range(_MAX_SAMPLES):
             if not self._sample_map_raw[idx >> 3] & (1 << (idx & 7)):
                 continue
@@ -614,7 +615,7 @@ class FARSong(_ScreamTrackerSong):
             pos += _SAMPLE_HEADER_SIZE
             length, _, volume, loop_start, loop_end, kind, loop = struct.unpack_from('<IBBIIBB', header, 32)
             width = 2 if kind & 0x01 else 1
-            kept = _frames_to_load(length // width, len(data) - pos, width) * width
+            kept = _frames_to_load(length // width, len(data) - pos, width, padding) * width
             body = bytes(data[pos:pos + min(length, kept)])
             pos += length
             cut = kept < length - length % width        # a damaged length: only what the file holds

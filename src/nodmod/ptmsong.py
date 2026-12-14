@@ -38,7 +38,7 @@ from .modsong import _ProTrackerSong
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample, Sample, normalize_loop_type
 
 __all__ = ['PTMSong']
@@ -509,6 +509,7 @@ class PTMSong(_ScreamTrackerSong):
 
         self.samples = [_new_sample() for _ in range(self.MAX_SAMPLES)]
         self._n_sample_headers = n_samples
+        padding = _Padding(len(data))
         for idx in range(n_samples):
             at = _HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE
             header = bytes(data[at:at + _SAMPLE_HEADER_SIZE])
@@ -524,7 +525,7 @@ class PTMSong(_ScreamTrackerSong):
                 smp.instrument_type = 1
                 smp.is_16bit = bool(flags & _SMP_16BIT)
                 width = 2 if smp.is_16bit else 1
-                kept = _frames_to_load(length // width, len(data) - offset, width) * width
+                kept = _frames_to_load(length // width, len(data) - offset, width, padding) * width
                 cut = kept < length - length % width          # a damaged length: only what the file holds
                 if cut:
                     self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", length // width, kept // width))

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, TypeVar, cast
 
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import Song, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
+from .song import Song, _Padding, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from ._openmpt_ext import OpenMPTExtensions
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
@@ -1038,6 +1038,7 @@ class XMSong(InstrumentMemoryMixin, Song):
             # an extended header with sample mapping and envelopes follows.
             
             instrument_data = pattern_data[cur_pat_idx:]
+            padding = _Padding(len(instrument_data))
             cur_inst_idx = 0
             instruments_complete = True
 
@@ -1247,7 +1248,7 @@ class XMSong(InstrumentMemoryMixin, Song):
                             sample_data_offset += sample_length
                             width = 2 if is_16bit else 1
                             frames = sample_length // width
-                            kept = _frames_to_load(frames, len(instrument_data) - data_start, width)
+                            kept = _frames_to_load(frames, len(instrument_data) - data_start, width, padding)
                             if kept < frames:
                                 self.load_warnings.append(
                                     _cut_sample_text(f"Sample {s + 1} of instrument {i + 1}", frames, kept))

@@ -96,7 +96,7 @@ from ._effect_helpers import _effect_helper
 from .effects import format_named_effect
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
-from .song import Song, _frames_to_load, _user_stacklevel
+from .song import Song, _Padding, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -2440,6 +2440,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         width = 57 if self._v0 else 59
         pos = 1
         sa = data or b''
+        padding = _Padding(len(info or b'') + len(sa))     # (silent frames, cut short or not stored, count too)
         cursor = 0
         if info is not None and len(info) >= 1:
             for idx in range(info[0]):
@@ -2466,7 +2467,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
                 if data is None:
                     if frames:
                         self.load_warnings.append(f"{what} has no data (the file has no SA chunk); it is silent.")
-                        frames = _frames_to_load(frames, 0, 2 if wide else 1)
+                        frames = _frames_to_load(frames, 0, 2 if wide else 1, padding)
                 elif packed:
                     frames = min(frames, left * 8)
                     if frames and left >= 8:
@@ -2478,7 +2479,8 @@ class MDLSong(InstrumentMemoryMixin, Song):
                                                           "is silent.")
                             # A frame takes at least 5 bits (16-bit data: 13); a longer sample than its data
                             # can hold keeps only those frames.
-                            kept = _frames_to_load(frames, (len(taken) - 4) * 8, 13 if wide else 5)
+                            held = -(-(len(taken) - 4) * 8 // (13 if wide else 5))
+                            kept = _frames_to_load(frames, held * (2 if wide else 1), 2 if wide else 1, padding)
                             if kept < frames:
                                 self.load_warnings.append(f"{what} claims {frames} frames, more than its packed "
                                                           f"data can hold; {kept} are loaded.")
@@ -2489,12 +2491,12 @@ class MDLSong(InstrumentMemoryMixin, Song):
                             self.load_warnings.append(f"{what}'s packed data claims {size} bytes (less than 4); "
                                                       "it is silent, and the next sample's data starts at its "
                                                       "size field.")
-                            frames = _frames_to_load(frames, 0, 1)
+                            frames = _frames_to_load(frames, 0, 1, padding)
                     elif frames:
                         self.load_warnings.append(f"{what} has no packed data; it is silent.")
                 elif frames:
                     step = 2 if wide else 1
-                    kept = _frames_to_load(frames, left, step)
+                    kept = _frames_to_load(frames, left, step, padding)
                     if kept < frames:
                         self.load_warnings.append(f"{what} claims {frames} frames, but the file ends after {kept}; "
                                                   "only those are loaded.")

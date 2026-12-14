@@ -97,20 +97,47 @@ def _rebuild_order_list(raw: list[int], seq: list[int], skip: int = ORDER_SKIP_M
 # Samples up to this many frames keep their stored length even when the file ends early.
 _MAX_TRUNCATED_SAMPLE_FRAMES = 0x40000
 
+# The zeros one load may add for samples the end of the file cuts short, past the file's own size (see _Padding).
+_PADDING_SLACK = 1 << 20
+
 _HEX_DIGITS = frozenset('0123456789ABCDEF')
 
 
-def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int) -> int:
+class _Padding:
+    """The zeros one load may add, in all, for the parts of samples the end of the file cuts off: as many
+    bytes as the file has, plus ``_PADDING_SLACK`` (1 MiB). A loader makes one per file and passes it to
+    ``_frames_to_load`` for each sample, so that a small damaged or crafted file (many sample headers
+    claiming long samples past its end) cannot make loading take much more memory than its size."""
+
+    __slots__ = ('left',)
+
+    def __init__(self, file_size: int) -> None:
+        self.left = file_size + _PADDING_SLACK
+
+    def take(self, size: int) -> bool:
+        """Count ``size`` more bytes of zeros; False (counting nothing) when they do not fit."""
+        if size > self.left:
+            return False
+        self.left -= size
+        return True
+
+
+def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int, padding: _Padding | None = None) -> int:
     """How many of a sample's ``frames`` are loaded when ``bytes_left`` bytes of the file follow its start.
 
     Samples of up to 0x40000 frames keep their length, and a part past the end
-    of the file is silent (ProTracker modules rely on this). Longer ones keep
-    only the frames the file holds, so that a damaged length cannot claim
-    gigabytes.
+    of the file is silent (ProTracker modules rely on this), while the zeros
+    for those parts fit the load's ``padding`` (see ``_Padding``). Longer ones,
+    and those past that, keep only the frames the file holds, so that damaged
+    lengths cannot claim gigabytes.
     """
-    if frames <= _MAX_TRUNCATED_SAMPLE_FRAMES:
+    held = -(-max(bytes_left, 0) // bytes_per_frame)
+    if frames <= held:
         return frames
-    return min(frames, -(-max(bytes_left, 0) // bytes_per_frame))
+    if frames > _MAX_TRUNCATED_SAMPLE_FRAMES or (padding is not None
+                                                 and not padding.take((frames - held) * bytes_per_frame)):
+        return held
+    return frames
 
 
 def _cut_sample_text(what: str, frames: int, kept: int) -> str:

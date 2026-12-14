@@ -36,7 +36,7 @@ from . import scaling as _scaling
 from .playback import ORDER_SKIP, TimingSetup, cell_columns, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _encode_latin1
+from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['Composer669Song']
@@ -688,6 +688,7 @@ class Composer669Song(_ScreamTrackerSong):
         self.pattern_seq = seq
 
         self.samples = [S3MSample() for _ in range(self.MAX_SAMPLES)]
+        padding = _Padding(len(data))
         for idx, header in enumerate(headers, start=1):
             smp = self.samples[idx - 1]
             smp._c669_name_raw = bytes(header[:13])
@@ -695,8 +696,12 @@ class Composer669Song(_ScreamTrackerSong):
             smp.filename = ''
             length, loop_start, loop_end = struct.unpack_from('<3I', header, 13)
             smp._c669_loop = (loop_start, loop_end)
-            raw = data[pos:pos + length]
+            kept = _frames_to_load(length, len(data) - pos, 1, padding)
+            raw = data[pos:pos + kept]
             pos += length
+            if kept < length:
+                self.load_warnings.append(_cut_sample_text(f"Sample {idx}", length, kept))
+                length = kept
             if len(raw) < length:
                 if raw or length:
                     self.load_warnings.append(f"Sample {idx} is cut short by the end of the file; "

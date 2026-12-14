@@ -93,7 +93,7 @@ from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
-from .song import Song, _frames_to_load, _user_stacklevel
+from .song import Song, _Padding, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -133,11 +133,13 @@ def _version_text(version: int) -> str:
 # Reading ---------------------------------------------------------------------------------------
 
 class _Reader:
-    """A cursor over the file; reading past its end raises IndexError (a damaged file)."""
+    """A cursor over the file; reading past its end raises IndexError (a damaged file). ``padding``: the zeros
+    the load may add for samples the end of the file cuts short."""
 
     def __init__(self, data: bytes, pos: int = 0):
         self.data = data
         self.pos = pos
+        self.padding = _Padding(len(data))
 
     def left(self) -> int:
         return len(self.data) - self.pos
@@ -2376,7 +2378,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
             # Packed data read whole is saved as stored (its header says how many bytes it has); cut short, it
             # would claim the bytes saved after it.
             return _Stored(data, frames, wide, True, length, pack_bits, take == 9 + packed_size)
-        frames = _frames_to_load(length, left, width)
+        frames = _frames_to_load(length, left, width, r.padding)
         if frames < length:
             self.load_warnings.append(f"{what} claims {length} frames, but the file ends after {frames}; "
                                       "only those are loaded.")

@@ -1,0 +1,176 @@
+"""Load memory stays within a bound relative to the file's size (#283).
+
+- Samples cut short by the end of the file are padded with at most the file's size plus 1 MiB of zeros in
+  all; past that they keep only the frames the file holds.
+"""
+from __future__ import annotations
+
+import array
+import io
+import struct
+import tracemalloc
+
+import pytest
+
+import nodmod
+from nodmod import MEDSong, load_song
+from nodmod.song import _PADDING_SLACK, _Padding, _frames_to_load
+
+
+def _peak(fn):
+    """``(fn(), peak traced bytes)``; an exception from ``fn`` is returned in place of its result."""
+    tracemalloc.start()
+    try:
+        try:
+            result = fn()
+        except NotImplementedError as exc:
+            result = exc
+        return result, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+# The padding budget ------------------------------------------------------------------------------------------
+
+def test_padding_budget_counts_the_zeros_of_every_sample() -> None:
+    padding = _Padding(100)
+    assert _frames_to_load(1000, 10, 2, padding) == 1000            # 1990 bytes of zeros: they fit
+    assert padding.left == 100 + _PADDING_SLACK - 1990             # (the file holds 5 frames)
+    assert _frames_to_load(0x40000, 0, 4, padding) == 0              # 1 MiB more: past the budget
+    assert _frames_to_load(0x40000, 0, 4) == 0x40000                 # (without a budget: kept whole)
+    assert _frames_to_load(500, 2000, 1, padding) == 500             # held whole: no zeros
+    assert _frames_to_load(0x40001, 300, 1, padding) == 300          # longer than 0x40000: what the file holds
+
+
+def _pcm(n: int) -> bytes:
+    return bytes([0x11]) * n
+
+
+def _song(fmt: str, k: int, n: int):
+    """A song of ``k`` 8-bit samples of ``n`` frames."""
+    if fmt in ('digi', 'mtm', 'med'):
+        song = {'digi': nodmod.DIGISong, 'mtm': nodmod.MTMSong, 'med': nodmod.MEDSong}[fmt]()
+        for i in range(k):
+            song.samples[i].waveform = array.array('b', _pcm(n))
+            song.samples[i].volume = 64
+    elif fmt in ('669', 'ult'):
+        song = {'669': nodmod.Composer669Song, 'ult': nodmod.ULTSong}[fmt]()
+        for i in range(k):
+            song.load_sample_from_raw(_pcm(n), 1, sample_idx=i + 1)
+    elif fmt == 'ptm':
+        song = nodmod.PTMSong()
+        for i in range(k):
+            song.load_sample_from_raw(_pcm(n), 1, sample_idx=i + 1)
+    elif fmt in ('it', 'mptm'):
+        song = nodmod.ITSong() if fmt == 'it' else nodmod.MPTMSong()
+        for _ in range(k):
+            song.load_sample_from_raw(_pcm(n), 1)
+    else:
+        song = {'ams': nodmod.AMSSong, 'mdl': nodmod.MDLSong}[fmt]()
+        for i in range(k):
+            song.new_instrument(f'i{i}')
+            song.load_sample_from_raw(i + 1, _pcm(n), 1)
+    return song
+
+
+def _cut_before_samples(song) -> bytes:
+    """The song's file, cut where its first sample's data starts (every sample is cut short)."""
+    data = song.to_bytes()
+    for marker in (_pcm(64), bytes([0x91]) * 64, _pcm(1) + bytes(63)):   # (669: unsigned; PTM: delta-coded)
+        at = data.find(marker)
+        if at >= 0:
+            return data[:at]
+    raise AssertionError("no sample data found")
+
+
+def _sample_objects(song) -> list:
+    out = list(getattr(song, 'samples', None) or [])
+    for inst in getattr(song, 'instruments', None) or []:
+        out += list(getattr(inst, 'samples', None) or [])
+    return out
+
+
+@pytest.mark.parametrize('fmt', ['digi', 'mtm', '669', 'ult', 'ptm', 'it', 'mptm', 'ams', 'mdl'])
+def test_samples_cut_short_are_padded_within_the_files_size_and_1_mib(fmt: str) -> None:
+    data = _cut_before_samples(_song(fmt, 16, 0x40000))         # 16 samples claiming 4 MiB past the end
+    song, load_peak = _peak(lambda: load_song(io.BytesIO(data)))
+    frames, read_peak = _peak(lambda: sum(len(smp.waveform) for smp in _sample_objects(song)))
+    assert frames <= len(data) + _PADDING_SLACK
+    assert frames >= _PADDING_SLACK - 0x40000                    # the first ones keep their length
+    assert any('only those are loaded' in text for text in song.load_warnings)
+    # Before: 4 MiB of zeros, and about 5 times that decoded (PTM); now about 1 MiB.
+    assert load_peak < len(data) + 2 * _PADDING_SLACK and read_peak < 6 * _PADDING_SLACK
+
+
+def test_669_samples_cannot_claim_gigabytes_past_the_end_of_the_file() -> None:
+    song = nodmod.Composer669Song()
+    for i in range(4):
+        song.load_sample_from_raw(_pcm(64), 1, sample_idx=i + 1)
+    data = bytearray(_cut_before_samples(song))
+    for i in range(4):
+        struct.pack_into('<I', data, 497 + 25 * i + 13, 0x4000000 - 1)   # just under 64 MiB each
+    back, peak = _peak(lambda: load_song(io.BytesIO(bytes(data))))
+    assert peak < 1 << 20                                       # (before: 64 MiB per sample, twice)
+    assert all(len(smp.waveform) == 0 for smp in back.samples)
+    assert back.load_warnings[0] == ("Sample 1 claims 67108863 frames, but the file ends after 0; only those "
+                                     "are loaded.")
+
+
+def test_a_sample_cut_short_within_the_budget_keeps_its_length() -> None:
+    data = _cut_before_samples(_song('digi', 1, 0x40000))
+    back = load_song(io.BytesIO(data))
+    assert len(back.samples[0].waveform) == 0x40000
+    assert back.load_warnings == ["Sample 1 is cut short by the end of the file; the missing part is silent."]
+
+
+# MED -----------------------------------------------------------------------------------------------------------
+
+def _mmd0(instruments: list[bytes], pointers: list[int], blocks: tuple[bytes, ...] = (), n_block_ptrs: int = 1,
+          magic: bytes = b'MMD0') -> bytes:
+    """An MMD0 (or MMDC) module: block pointers to ``blocks[0]`` (a 4-track, 64-row empty block by default),
+    and slots pointing at ``instruments[pointers[slot]]``."""
+    song = bytearray(788)
+    struct.pack_into('>HH', song, 504, n_block_ptrs, 1)
+    struct.pack_into('>HbBBB', song, 764, 33, 0, 0, 0, 6)
+    song[787] = len(pointers)
+    for slot in range(len(pointers)):
+        song[slot * 8 + 6] = 64
+    out = bytearray(52) + song
+    block_arr = len(out)
+    out += bytes(4 * n_block_ptrs)
+    block_at = len(out)
+    out += blocks[0] if blocks else bytes([4, 63]) + bytes(4 * 64 * 3)
+    for k in range(n_block_ptrs):
+        struct.pack_into('>I', out, block_arr + 4 * k, block_at)
+    smp_arr = len(out)
+    out += bytes(4 * len(pointers))
+    places = []
+    for blob in instruments:
+        out += bytes(len(out) & 1)
+        places.append(len(out))
+        out += blob
+    for slot, k in enumerate(pointers):
+        struct.pack_into('>I', out, smp_arr + 4 * slot, places[k])
+    out[:4] = magic
+    struct.pack_into('>IIIIIII', out, 4, len(out), 52, 0, block_arr, 0, smp_arr if pointers else 0, 0)
+    return bytes(out)
+
+
+def _load_med(data: bytes) -> MEDSong:
+    song = MEDSong()
+    song._load_data(data)
+    return song
+
+
+@pytest.mark.parametrize('shared', [True, False])
+def test_med_short_instruments_claiming_256_kib_are_padded_within_the_budget(shared: bool) -> None:
+    # 63 slots naming one short instrument header (or 63 headers in a row), each claiming 256 KiB.
+    data = _mmd0([struct.pack('>Ih', 0x40000, 0) + bytes(16)], [0] * 63) if shared else \
+        _mmd0([struct.pack('>Ih', 0x40000, 0)] * 63, list(range(63)))
+    song, peak = _peak(lambda: _load_med(data))
+    assert len(song.load_warnings) == 63
+    frames, read_peak = _peak(lambda: sum(len(smp.waveform) for smp in song.samples))
+    # (what the file holds of headers in a row counts again for each: claimed, up to 4 times the file)
+    assert frames <= 5 * len(data) + (1 << 16) + _PADDING_SLACK
+    assert max(peak, read_peak) < len(data) + 3 * _PADDING_SLACK   # (before: 15.9 MB, and 32.6 MB read)
+    assert song.to_bytes() == data

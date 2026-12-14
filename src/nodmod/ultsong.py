@@ -44,7 +44,7 @@ from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong, _first_played_pattern
 from .playback import ORDER_SKIP, TimingSetup, cell_columns
 from .s3msong import _ScreamTrackerSong
-from .song import Song, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample, normalize_loop_type
 from .views import CellView
 
@@ -1098,6 +1098,7 @@ class ULTSong(_ScreamTrackerSong):
 
         self.samples = [_new_sample() for _ in range(self.MAX_SAMPLES)]
         self._n_sample_headers = n_samples
+        padding = _Padding(len(data))
         for idx, header in enumerate(headers):
             smp = self.samples[idx]
             smp._ult_header = header
@@ -1114,7 +1115,7 @@ class ULTSong(_ScreamTrackerSong):
             smp.is_16bit = wide
             smp.instrument_type = 1 if frames else 0
             width = 2 if wide else 1
-            kept = _frames_to_load(frames, len(data) - pos, width)
+            kept = _frames_to_load(frames, len(data) - pos, width, padding)
             cut = kept < frames
             if cut:
                 self.load_warnings.append(_cut_sample_text(f"Sample {idx + 1}", frames, kept))

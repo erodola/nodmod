@@ -70,7 +70,9 @@ MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
 
 A file whose blocks, command pages and play sequences claim more than 4 times
 its size (pointers that repeat), or past that and 256 KiB more for what its end
-cuts off, is refused with ``NotImplementedError``.
+cuts off, is refused with ``NotImplementedError``. Instruments cut short by the
+end of the file are padded with zeros, at most the file's size and 1 MiB in all;
+past that they keep only what the file holds.
 
 Unchanged files save back byte for byte (MMDC files: as the ``MMD0`` module
 they pack, stored anew). Edits that keep the size of every stored structure
@@ -104,7 +106,8 @@ from . import scaling as _scaling
 from . import _mmdc, medsynth as _medsynth
 from .medsynth import MEDSynth
 from .effects import EffectInfo, decode_effect
-from .song import Song, _InvalidNote, _PlaceholderPatterns, _encode_latin1, _frames_to_load, _cut_sample_text, _user_stacklevel
+from .song import (Song, _InvalidNote, _Padding, _PlaceholderPatterns, _encode_latin1, _frames_to_load, _cut_sample_text,
+                   _user_stacklevel)
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 from .views import CellView
 
@@ -2704,6 +2707,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         song = self._song_raw
         ptrs = self._read_pointers(('smplarr',), array_at, self._n_slots)
         self._sample_ptrs = ptrs
+        padding = _Padding(len(data))
         self.samples = [MEDSample() for _ in range(self.SAMPLES)]
         for slot in range(self.SAMPLES):
             smp = self.samples[slot]
@@ -2725,15 +2729,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             at = ptrs[slot] if slot < len(ptrs) else 0
             length = 0
             if at:
-                length = self._load_instrument(smp, slot, at)
+                length = self._load_instrument(smp, slot, at, padding)
             loop = self._stored_loop(entry, ext, length or smp._loop_frames())
             smp.repeat_point, smp.repeat_len = loop
             smp._med_loop = loop
             smp._med_fields = self._sample_fields(smp)
             smp._med_slot = slot
 
-    def _load_instrument(self, smp: MEDSample, slot: int, at: int) -> int:
-        """Read one instrument into ``smp``; return its sample length (0 for one kept as stored)."""
+    def _load_instrument(self, smp: MEDSample, slot: int, at: int, padding: _Padding) -> int:
+        """Read one instrument into ``smp``; return its sample length (0 for one kept as stored). ``padding``:
+        the zeros the load may still add for the parts of instruments the end of the file cuts off."""
         data = self._image
         if not self._pointer_ok(at, _INSTR_HEADER_SIZE):
             self.load_warnings.append(f"Instrument {slot + 1} is not in the file (at {at}); it is empty.")
@@ -2741,7 +2746,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         length, kind = struct.unpack_from('>Ih', data, at)
         smp.instrument_type = smp._med_kind = kind
         if kind in _PLAIN_TYPES:
-            frames = _frames_to_load(length, len(data) - at - _INSTR_HEADER_SIZE, 1)
+            frames = _frames_to_load(length, len(data) - at - _INSTR_HEADER_SIZE, 1, padding)
             raw = self._region(('instr', slot), at, _INSTR_HEADER_SIZE + length)
             body = raw[_INSTR_HEADER_SIZE:_INSTR_HEADER_SIZE + frames]
             if frames < length:
@@ -2760,7 +2765,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             # stores its left channel, then its right one.
             width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
             total = length * channels
-            kept = _frames_to_load(total // width, len(data) - at - _INSTR_HEADER_SIZE, width) * width
+            kept = _frames_to_load(total // width, len(data) - at - _INSTR_HEADER_SIZE, width, padding) * width
             raw = self._region(('instr', slot), at, _INSTR_HEADER_SIZE + total)
             body = raw[_INSTR_HEADER_SIZE:_INSTR_HEADER_SIZE + kept]
             if kept < total:
@@ -2781,7 +2786,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         # instrument with a waveform past the end of the file: stored anew elsewhere, its offset would
         # name other bytes.
         full, outside = self._instrument_extent(at, length, kind)
-        extent = _frames_to_load(full, len(data) - at, 1)
+        extent = _frames_to_load(full, len(data) - at, 1, padding)
         smp._med_opaque = self._region(('instr', slot), at, extent)
         smp._med_extent = extent
         smp._med_capped = extent < full or outside

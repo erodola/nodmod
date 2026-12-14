@@ -41,7 +41,8 @@ from ._effect_helpers import _effect_helper
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup, is_blank
-from .song import Song, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load, _rebuild_order_list
+from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
+                   _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -1482,6 +1483,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         self.pattern_seq = seq
 
         self.instruments = []
+        padding = _Padding(len(data))
         for i_idx in range(n_instruments):
             if pos + _INSTRUMENT_SIZE > len(data):
                 # The instrument is kept but nothing is read into it: it stays empty.
@@ -1498,7 +1500,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
                     self.load_warnings.append(f"The file ends before sample {s_idx + 1} of instrument "
                                               f"{i_idx + 1}; it and later ones are left out.")
                     break
-                smp, pos = self._decode_sample(data, pos, f"Instrument {i_idx + 1} sample {s_idx + 1}")
+                smp, pos = self._decode_sample(data, pos, f"Instrument {i_idx + 1} sample {s_idx + 1}", padding)
                 inst.samples.append(smp)
             # The stored header is reused as it is only while its sample count matches the samples loaded;
             # otherwise saving rewrites the count (and keeps its other bytes).
@@ -1522,7 +1524,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         inst.fadeout = struct.unpack_from('<H', header, 376)[0]
         return inst
 
-    def _decode_sample(self, data: bytes, pos: int, what: str) -> tuple[IMFSample, int]:
+    def _decode_sample(self, data: bytes, pos: int, what: str, padding: _Padding) -> tuple[IMFSample, int]:
         header = bytes(data[pos:pos + _SAMPLE_HEADER_SIZE])
         pos += _SAMPLE_HEADER_SIZE
         smp = IMFSample()
@@ -1533,7 +1535,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         wide = smp.is_16bit = bool(flags & _SMP_16BIT)
         width = 2 if wide else 1
         frames = length // width
-        kept = _frames_to_load(frames, len(data) - pos, width)
+        kept = _frames_to_load(frames, len(data) - pos, width, padding)
         if kept < frames:
             self.load_warnings.append(_cut_sample_text(what, frames, kept))
         body = bytes(data[pos:pos + kept * width])
