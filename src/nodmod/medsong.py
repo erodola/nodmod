@@ -671,6 +671,14 @@ class MEDSample(Sample):
         Sample.waveform.fset(self, value)
         if len(value):
             self._data_given()
+        elif self.__dict__.get('_med_opaque') is None:
+            # No data: no right channel, and a type without the stereo and delta flags.
+            self._waveform_right = None
+            self.is_stereo = False
+            self.is_16bit = getattr(value, 'typecode', 'b') == 'h'
+            kind = getattr(self, 'instrument_type', TYPE_SAMPLE)
+            if isinstance(kind, int) and not isinstance(kind, bool) and 0 <= kind and not kind & TYPE_PACKED:
+                self.instrument_type = kind & 0x0F | (TYPE_16BIT if self.is_16bit else 0)
 
     waveform = property(Sample.waveform.fget, _set_waveform, doc=Sample.waveform.__doc__)
 
@@ -1241,6 +1249,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                              "name them.")
         super().set_sequence_name(index, name)
 
+    def _check_sequence_name(self, name: str) -> None:
+        super()._check_sequence_name(name)
+        if '\x00' in name:
+            raise ValueError(f"Invalid play sequence name {name!r}: OctaMED names hold no NULs.")
+
     def remove_sequence(self, index: int) -> None:
         """Delete a play sequence (not the last one); later ones move down by one, and so do the sections
         naming them. Sections naming it are removed."""
@@ -1281,8 +1294,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             raise ValueError(f"Invalid channel count {count!r} (expected >=1).")
         self._check_tracks(self.n_channels + count)
         for values, empty in ((self._track_vols, 64), (self._track_pans, 0)):
-            if self.version >= 2 and len(values) == self.n_channels:
-                values.extend([empty] * count)       # (MMD2/MMD3 store one per track)
+            if self.version >= 2 and self.n_channels <= len(values) < self.n_channels + count:
+                values.extend([empty] * (self.n_channels + count - len(values)))   # (MMD2/MMD3: one per track)
         for pat in self.patterns:
             self._map_tracks(pat, lambda tracks: tracks + [None] * count)
             if pat._stored_cells() is None:
@@ -1305,7 +1318,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         for values, empty in ((self._track_vols, 64), (self._track_pans, 0)):
             if channel < len(values):                # the tracks after it move down, with their settings
                 del values[channel]
-                values.append(empty)
+                if self.version < 2 or len(values) + 1 != self.n_channels:
+                    values.append(empty)             # (MMD2/MMD3 settings of one per channel stay so)
         for pat in self.patterns:
             self._map_tracks(pat, lambda tracks: tracks[:channel] + tracks[channel + 1:])
             pat.data.pop(channel)
@@ -1425,6 +1439,17 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             self._check_rows(pat.n_rows)
         except ValueError as exc:
             raise ValueError(f"Source pattern {src_pattern_idx}: {exc}") from None
+        # A block of another version's song: its notes and effects must be ones this version stores.
+        for ch, row, note in pat._cells_by_channel():
+            try:
+                if note.period:
+                    self._canonical_note(note.period)
+                for column in _ALL_COLUMNS:
+                    if getattr(note, column, '') and self._canonical_effect(getattr(note, column)) \
+                            and column not in self._EFFECT_COLUMNS:
+                        raise ValueError("MMD0 blocks have no command pages (effect2-effect4).")
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"Source pattern {src_pattern_idx}, row {row}, channel {ch}: {exc}") from None
         self._own_pattern(pat)
         tracks = getattr(pat, '_med_tracks', None)
         if tracks is not None and tracks > self.n_channels:
@@ -2791,6 +2816,13 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 raise TypeError(f"{where}instrument_type is an int, not {type(kind).__name__}.")
             self._check_range(f"{where}instrument type", kind, -0x8000, 0x7FFF)
             frames = smp._frame_count()
+            right = smp.waveform_right if '_pending' not in smp.__dict__ else None
+            if not frames and right is not None and len(right):
+                raise ValueError(f"{where}a right channel without a left one (set waveform first).")
+            if frames and kind >= 0 and (smp.is_16bit is not bool(kind & TYPE_16BIT)
+                                         or smp.is_stereo is not bool(kind & TYPE_STEREO)):
+                raise ValueError(f"{where}is_16bit ({smp.is_16bit!r}) and is_stereo ({smp.is_stereo!r}) must match "
+                                 f"instrument type {kind:#x} (flag 0x10 16-bit, 0x20 stereo).")
             if smp.is_opaque and kind != getattr(smp, '_med_kind', kind):
                 raise ValueError(f"{where}the type of an instrument kept as stored cannot change (it is "
                                  f"{smp._med_kind}); give it a waveform to make it a sample.")
@@ -2827,8 +2859,36 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                  f"{'stereo' if stereo else 'mono'}): flag 0x10 is 16-bit, 0x20 stereo.")
 
     def _check_sequences(self) -> None:
-        """The play sequences and sections this version can store."""
+        """The play sequences and sections this version can store, and the tracks' volumes and panning."""
         version = self.version
+        sequences = self.sequences
+        if not isinstance(sequences, list) or not 1 <= len(sequences) <= self._MAX_SEQUENCES:
+            raise ValueError(f"Invalid play sequences: a list of 1-{self._MAX_SEQUENCES} MEDSequence.")
+        for k, seq in enumerate(sequences):
+            if not isinstance(seq, MEDSequence):
+                raise TypeError(f"Play sequence {k} is a {type(seq).__name__}, not a MEDSequence.")
+            for what, values, top in (('order_list_raw', seq.order_list_raw, 0xFFFF),
+                                      ('pattern_seq', seq.pattern_seq, _SEQ_SKIP - 1)):
+                if not isinstance(values, list) or any(isinstance(v, bool) or not isinstance(v, int)
+                                                       or not 0 <= v <= top for v in values):
+                    raise ValueError(f"Play sequence {k}: {what} is a list of ints from 0 to {top}.")
+            if not isinstance(seq.commands, list):
+                raise ValueError(f"Play sequence {k}: commands is a list of (position, command, extra bytes).")
+            for entry in seq.commands:
+                if not isinstance(entry, (tuple, list)) or len(entry) != 3 or not all(
+                        isinstance(v, int) and not isinstance(v, bool) for v in entry[:2]) \
+                        or not 0 <= entry[0] < 0xFFFF or not 0 <= entry[1] <= 255 \
+                        or not isinstance(entry[2], (bytes, bytearray)) or len(entry[2]) > 255:
+                    raise ValueError(f"Play sequence {k}: invalid command {entry!r} (position 0-65534, command "
+                                     "0-255, up to 255 extra bytes).")
+        for what, values, lo, hi in (('track volumes', self._track_vols, 0, 255),
+                                     ('track panning', self._track_pans, -128, 127)):
+            if not isinstance(values, list) or any(isinstance(v, bool) or not isinstance(v, int)
+                                                   or not lo <= v <= hi for v in values):
+                raise ValueError(f"Invalid {what} {values!r}: ints from {lo} to {hi}.")
+        if not isinstance(self.sections, list) or any(isinstance(v, bool) or not isinstance(v, int)
+                                                      for v in self.sections):
+            raise ValueError(f"Invalid sections {self.sections!r}: a list of play sequence indices.")
         if version < 2:
             if len(self.sequences) != 1 or list(self.sections) != [0]:
                 raise ValueError(f"MMD{version} files hold one play sequence (the song has {len(self.sequences)}, "
@@ -2849,18 +2909,14 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             raise ValueError(f"Invalid sections {sections!r}: a list of play sequence indices (0-65535), at most "
                              f"{_SECTIONS_MAX}.")
         for k, seq in enumerate(self.sequences):
-            self._check_sequence_name(seq.name)
+            try:
+                self._check_sequence_name(seq.name)
+            except (TypeError, ValueError) as exc:
+                raise type(exc)(f"Play sequence {k}: {exc}") from None
             _encode_latin1(seq.name, f"Play sequence {k}'s name")
-            orders = self._sequence_orders(seq)
-            if len(orders) > 0xFFFF or any(isinstance(p, bool) or not isinstance(p, int) or not 0 <= p <= 0xFFFF
-                                           for p in orders) or any(p >= _SEQ_SKIP for p in seq.pattern_seq):
+            if len(self._sequence_orders(seq)) > 0xFFFF:
                 raise ValueError(f"Play sequence {k}: OctaMED play sequences hold at most 65535 entries, naming "
                                  f"blocks 0-32767.")
-            for offset, command, extra in seq.commands:
-                if not (isinstance(offset, int) and 0 <= offset < 0xFFFF and isinstance(command, int)
-                        and 0 <= command <= 255 and isinstance(extra, (bytes, bytearray)) and len(extra) <= 255):
-                    raise ValueError(f"Play sequence {k}: invalid command {(offset, command, extra)!r} (position "
-                                     "0-65534, command 0-255, up to 255 extra bytes).")
 
     # A save plan: every structure to store, in the order a new file holds them, as
     # ``key -> (size, build(place, inplace), size in place)``. ``place`` maps keys to offsets;
@@ -2881,6 +2937,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 warnings.warn(f"MMD{self.version} files do not store {' or '.join(dropped)}: saving drops "
                               f"{'it' if len(dropped) == 1 else 'them'} (MMD2 and MMD3 files store "
                               f"{'it' if len(dropped) == 1 else 'them'}).", UserWarning, stacklevel=_user_stacklevel())
+        if self.version == 0:
+            self._warn_mmd0_drops()
         plan = self._plan()
         regions = self._regions
         kept = {key for key, entry in plan.items() if entry[2] != _NEW_FILE_ONLY or key in regions}
@@ -2897,6 +2955,25 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             if all(out[place[key]:place[key] + len(blob)] == blob for key, blob in blobs.items()):
                 return bytes(out)
         return self._rebuild(plan)
+
+    def _warn_mmd0_drops(self) -> None:
+        """MMD0 blocks have no block information: warn of what saving drops of a block loaded or made with one."""
+        dropped: dict[str, list[str]] = {}
+        for idx, pat in enumerate(self.patterns):
+            if not self._pattern_is_stored(pat):
+                continue
+            pages = getattr(pat, '_med_pages', None) or ()
+            if any(page is not None and any(page) for page in pages[len(_PAGE_COLUMNS):]):
+                dropped.setdefault(f"the command pages past the first {len(_PAGE_COLUMNS)}", []).append(str(idx))
+            if self._is_vol7bit(pat):
+                dropped.setdefault("the command data (with it, hexadecimal volumes of 0-127 become volumes of "
+                                   "0-64)" if self.flags & FLAG_VOLHEX else "the command data", []).append(str(idx))
+            if getattr(pat, '_med_name', None) or any(getattr(pat, '_med_hlmask', None) or b''):
+                dropped.setdefault("the names and highlighted rows", []).append(str(idx))
+        if dropped:
+            what = '; '.join(f"{name} of block(s) {', '.join(blocks)}" for name, blocks in dropped.items())
+            warnings.warn(f"MMD0 blocks store no block information: saving drops {what} (MMD1 to MMD3 files "
+                          "store it).", UserWarning, stacklevel=_user_stacklevel())
 
     def _rebuild(self, plan: dict) -> bytes:
         """A new file: the structures one after the other, at even offsets."""
@@ -3148,8 +3225,6 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         head = 2 if version == 0 else 8
         stored = getattr(pat, '_med_raw', None)
         loaded = self._regions.get(('block', idx))
-        same_shape = stored is not None and stored[0] == pat.n_rows and stored[1] == tracks \
-            and getattr(pat, '_med_width', None) == self._layout()
         raw_info = 0
         if loaded is not None and version >= 1 and getattr(pat, '_med_width', (3,))[0] == 4 and loaded[1] >= 8:
             raw_info = struct.unpack_from('>I', self._image, loaded[0] + 4)[0]
@@ -3171,7 +3246,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         info_raw = getattr(pat, '_med_info', None)
         mask = getattr(pat, '_med_hlmask', None)
         name = getattr(pat, '_med_name', None)
-        pages, cmdext = self._encode_pages(pat, idx, tracks, same_shape)
+        # Command pages and command data store the same bytes in MMD1 to MMD3: kept across those versions.
+        same_pages = stored is not None and stored[0] == pat.n_rows and stored[1] == tracks \
+            and getattr(pat, '_med_width', (0,))[0] == self._layout()[0]
+        pages, cmdext = self._encode_pages(pat, idx, tracks, same_pages)
         if info_raw is None and not pages and cmdext is None:
             return
         page_ptrs = list(getattr(pat, '_med_page_ptrs', ()) or ())

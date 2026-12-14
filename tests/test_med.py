@@ -9,7 +9,7 @@ import warnings
 
 import pytest
 
-from nodmod import MEDNote, MEDSample, MEDSong, detect_format, detect_format_from_bytes, load_song, \
+from nodmod import MEDNote, MEDSample, MEDSequence, MEDSong, detect_format, detect_format_from_bytes, load_song, \
     load_song_from_bytes, probe_bytes, probe_file
 from nodmod.effects import decode_effect, format_named_effect
 from nodmod.medsong import med_header_problem, tempo_to_bpm
@@ -1780,3 +1780,134 @@ def test_helpers_refusing_a_write_of_one_column_name_no_other_column() -> None:
         song.set_tempo(0, 0, 15, 500)
     message = str(error.value)
     assert 'other column' not in message and 'free channel' not in message and message.endswith('does not play.')
+
+
+def _four_pages(version: int, cmdext=None) -> bytes:
+    """A block of 4 tracks and 8 rows whose fourth command page holds speed 3 (track 0, row 0)."""
+    pages = [{}, {}, {}, {(0, 0): (0x09, 0x03)}]
+    return _mmd23(version, [(4, 8, {(0, 1): (37, 1, 0, 0)}, pages, cmdext)], [(b'', [0], [])], [0], [_sample(PCM)])
+
+
+@pytest.mark.parametrize('loaded, saved', [(2, 3), (3, 2), (3, 1), (1, 3)])
+def test_pages_past_the_third_survive_a_change_between_mmd1_and_mmd3(loaded, saved) -> None:
+    song = _load(_four_pages(loaded) if loaded >= 2 else _four_pages(2))
+    song.version = saved
+    before = song.get_song_duration()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        again = _load(song.to_bytes())
+    assert again.patterns[0]._med_pages[3][:2] == b'\x09\x03' and again.get_song_duration() == before
+
+
+def test_saving_command_data_as_mmd0_warns() -> None:
+    cells = {(0, 0): (37, 1, 0x0C, 0x40)}                         # volume 32 in a block storing 7-bit volumes
+    song = _load(_mmd23(3, [(4, 8, cells, [], [bytes(32)])], [(b'', [0], [])], [0], [_sample(PCM)], flags=0x10))
+    song.version = 0
+    with pytest.warns(UserWarning, match=r'command data .*of block\(s\) 0'):
+        song.to_bytes()
+    song = _load(_four_pages(2))
+    song.version = 0
+    with pytest.warns(UserWarning, match=r'command pages past the first 3 of block\(s\) 0'):
+        song.to_bytes()
+
+
+def test_blocks_copied_from_another_version_are_checked_when_copied() -> None:
+    def song_of(version: int) -> MEDSong:
+        song = MEDSong()
+        song.version = version
+        return song
+    src = song_of(3)
+    src.set_note(0, 0, 0, 1, 'C-2')                               # MMD3 only
+    with pytest.raises(ValueError, match='Source pattern 0, row 0, channel 0'):
+        song_of(2).copy_pattern_from(src, 0)
+    src = song_of(2)
+    src.set_note(0, 1, 2, 1, 'B-9')                               # MMD1 and MMD2 only
+    dst = song_of(3)
+    with pytest.raises(ValueError, match='row 2, channel 1'):
+        dst.copy_pattern_from(src, 0)
+    assert len(dst.patterns) == 1
+    src = song_of(1)
+    src.set_note(0, 0, 0, 0, '', effect2='0C20')
+    with pytest.raises(ValueError, match='command pages'):
+        song_of(0).copy_pattern_from(src, 0)
+    src.set_note(0, 0, 0, 0, '', '1D05', effect2='')
+    with pytest.raises(ValueError, match='MMD0'):
+        song_of(0).copy_pattern_from(src, 0)
+    src.set_note(0, 0, 0, 0, 'C-5', '0D05')
+    assert song_of(0).copy_pattern_from(src, 0) == 1
+
+
+def test_track_settings_follow_channels_removed_and_added() -> None:
+    song = _load(_pair(2, track_vols=[64, 50, 40, 30], track_pans=[0, -16, 16, 3]))
+    song.remove_channel(1)
+    assert song._track_vols == [64, 40, 30] and song._track_pans == [0, 16, 3]
+    song.add_channel(2)
+    again = _reload(song)
+    assert again.n_channels == 5 and again._track_vols == [64, 40, 30, 64, 64]
+    assert again._track_pans == [0, 16, 3, 0, 0]
+
+
+@pytest.mark.parametrize('edit, error', [
+    (lambda s: s.__dict__.__setitem__('sequences', []), ValueError),
+    (lambda s: s.sequences.append('loop'), TypeError),
+    (lambda s: s.sequences.extend(MEDSequence() for _ in range(0x10000)), ValueError),
+    (lambda s: setattr(s.sequences[0], 'commands', [(True, 2, b'\x00\x00')]), ValueError),
+    (lambda s: setattr(s.sequences[0], 'commands', [(0, True, b'')]), ValueError),
+    (lambda s: setattr(s.sequences[0], 'commands', [(0, 2)]), ValueError),
+    (lambda s: setattr(s.sequences[0], 'commands', [5]), ValueError),
+    (lambda s: setattr(s.sequences[0], 'pattern_seq', [False, 1]), ValueError),   # (order_list_raw: [0, 1])
+    (lambda s: setattr(s.sequences[0], 'pattern_seq', [0.0, 1]), ValueError),
+    (lambda s: setattr(s.sequences[0], 'order_list_raw', ['bad']), ValueError),
+    (lambda s: setattr(s, 'sections', [False, 1, 0]), ValueError),
+    (lambda s: setattr(s.sequences[0], 'name', 'a\x00b'), ValueError),
+    (lambda s: s._track_vols.__setitem__(0, True), ValueError),
+    (lambda s: s._track_vols.__setitem__(0, 1.5), ValueError),
+    (lambda s: s._track_pans.__setitem__(0, 200), ValueError),
+    (lambda s: s._track_pans.__setitem__(0, -200), ValueError)])
+def test_bad_play_sequences_and_track_settings_fail_cleanly_on_save(edit, error) -> None:
+    song = _load(_pair(2, track_vols=[64, 50, 40, 30], track_pans=[0, -16, 16, 3]))
+    edit(song)
+    with pytest.raises(error, match='Play sequence|play sequences|track|sections'):
+        song.to_bytes()
+
+
+def test_mmd1_sections_refuse_bools() -> None:
+    song = MEDSong()
+    song.sections = [False]
+    with pytest.raises(ValueError, match='sections'):
+        song.to_bytes()
+    with pytest.raises(ValueError, match='NUL'):
+        song.version = 2
+        song.set_sequence_name(0, 'a\x00b')
+
+
+def test_an_emptied_stereo_sample_leaves_no_stereo_state() -> None:
+    song = MEDSong()
+    smp = song.samples[0]
+    smp.waveform = array.array('h', [1, 2, 3])
+    smp.waveform_right = array.array('h', [4, 5, 6])
+    assert smp.instrument_type == 0x30
+    smp.waveform = array.array('b')
+    assert (smp.is_stereo, smp.is_16bit, smp.waveform_right, smp.instrument_type) == (False, False, None, 0)
+    song.to_bytes()
+    smp.waveform_right = array.array('b', [1, 2])                 # a right channel without a left one
+    with pytest.raises(ValueError, match='right channel without a left one'):
+        song.to_bytes()
+    smp.waveform_right = None
+    smp.waveform = array.array('b', [1, 2])
+    smp.is_stereo = True                                          # flags that do not match the data
+    with pytest.raises(ValueError, match='is_stereo'):
+        song.to_bytes()
+
+
+def test_swapped_channels_take_their_pages_past_the_third_along() -> None:
+    cmdext = [bytes(32)] * 4 + [b'\x77' + bytes(31)]
+    for version, extra in ((2, None), (3, cmdext)):
+        song = _load(_four_pages(version, extra))
+        before = song.get_song_duration()
+        song.swap_channels(0, 1)
+        assert song.get_song_duration() == before
+        pat = _reload(song).patterns[0]
+        assert pat._med_pages[3][:4] == b'\x00\x00\x09\x03'
+        if extra is not None:
+            assert pat._med_cmdext[4][:2] == b'\x00\x77'
