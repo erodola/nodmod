@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-14
+
 ### Fixed
 - AMS `resize_pattern` to the row count a pattern already has changes nothing (#269): a loaded pattern's grid is no longer built, as in the other formats.
 - AMS `scale_tempo` scales the tempo a cell plays when a `0Fxx` comes after a `2D`-`3F` command in the cell (#256). A cell's commands play in order into one effect slot: a `2D`-`3F` changes the parameter of the command holding it, and a `0Fxx` after it takes the slot with its own parameter. The cell's last `2D`-`3F` was scaled instead: `('0110', '2D05', '0F80')` became `('0110', '2D80', '0F80')` with a factor of 1.0, and a factor of 1.5 raised `ValueError`. The `0Fxx` is now scaled (`0FC0` for 1.5); a `2D`-`3F` after it still gives the tempo and is the one scaled. Checked against openmpt123.
