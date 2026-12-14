@@ -193,3 +193,49 @@ def test_scale_volume_it() -> None:
     assert_true(song.channel_volume[2] == 64 and "maximum, 64" in notes[0], notes)
     with pytest.raises(ValueError, match="instruments"):
         song.scale_volume(0.5, instrument=1)
+
+
+# The two-column formats through the shared _Volumes (#295 B4) ------------------------------------------------
+
+def test_volumes_iterate_the_effect_columns_with_per_format_slide_flags() -> None:
+    from nodmod import dbmsong, imfsong, scaling, ultsong
+    assert hasattr(scaling._Volumes, 'slide_flags')
+    for cls in (imfsong._IMFVolumes, dbmsong._DBMVolumes, ultsong._ULTVolumes):
+        assert not {'explicit', 'slides', 'write', 'free_place'} & set(vars(cls)), cls
+
+
+def _two_column_song(cls):
+    song = cls()
+    for ch in range(4):
+        song.set_note(0, ch, 0, 0, '')
+    return song
+
+
+def test_scale_volume_imf_both_columns() -> None:
+    from nodmod import IMFSong
+    song = _two_column_song(IMFSong)
+    for row, (effect, effect2) in enumerate([('', 'C30'), ('D0F', 'DF2'), ('E0F', 'EF0'), ('C40', 'D40')]):
+        song.set_note(0, 0, row, 0, '', effect, effect2)
+    assert song.scale_volume(0.5, channel=0) == []
+    cells = [(song.patterns[0].data[0][row].effect, song.patterns[0].data[0][row].effect2) for row in range(4)]
+    assert cells == [('', 'C18'), ('D08', 'D81'), ('E08', 'E80'), ('C20', 'D20')]
+
+
+def test_scale_volume_dbm_both_columns() -> None:
+    from nodmod import DBMSong
+    song = _two_column_song(DBMSong)
+    for row, (effect, effect2) in enumerate([('', 'C30'), ('A8F', 'AF8'), ('EA4', 'EB6'), ('C40', 'A40')]):
+        song.set_note(0, 0, row, 0, '', effect, effect2)
+    assert song.scale_volume(0.5, channel=0) == []
+    cells = [(song.patterns[0].data[0][row].effect, song.patterns[0].data[0][row].effect2) for row in range(4)]
+    assert cells == [('', 'C18'), ('A4F', 'AF4'), ('EA2', 'EB3'), ('C20', 'A20')]
+
+
+def test_scale_volume_ult_both_columns_up_to_255() -> None:
+    from nodmod import ULTSong
+    song = _two_column_song(ULTSong)
+    for row, (effect, effect2) in enumerate([('', 'CC0'), ('A8F', 'AF8'), ('EA4', 'EB6'), ('C40', 'A40')]):
+        song.set_note(0, 0, row, 0, '', effect, effect2)
+    assert song.scale_volume(0.5, channel=0) == []
+    cells = [(song.patterns[0].data[0][row].effect, song.patterns[0].data[0][row].effect2) for row in range(4)]
+    assert cells == [('', 'C60'), ('A48', 'A84'), ('EA2', 'EB3'), ('C20', 'A20')]

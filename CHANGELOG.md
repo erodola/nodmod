@@ -22,6 +22,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - Docs for sample and instrument files (#325): the README, the usage guide and the format notes describe 8SVX, `.its`, `.xi` and `.iti` files, `load_instrument` / `save_instrument` and `file_format=`; the `load_sample` docstrings of AMS, MDL, IMF, DBM, 669, FAR and ULT say they read 8SVX files too; the IT notes name `save_sample`'s second parameter `fname`, as the method does. `save_sample` in MOD (and the formats sharing its code) and XM is annotated `-> None`, and `tests/typing_smoke.py` checks `file_format=`, `load_instrument` and `save_instrument`.
+- Internal refactor, with no change to what any call returns or writes (#295): AMS keeps the patterns standing for those a cut-short file lacks through the placeholder mechanism the S3M family, IMF, DBM and MED use, in place of its own copy: the same patterns are left unplayed and unsaved, and the same edits make them patterns of the song's own. Checked against 1.2.9 on cut-short files and on the AMS corpus (untouched saves, durations, saves after edits and resizes, `scale_volume`, `remove_unused_patterns`).
+- Internal refactor, with no change to what any call returns or writes (#295): `scale_volume` reads set-volume effects and volume slides in every effect column of a format through one shared code path, with each format's slide rules as a setting; IMF, DBM and ULT no longer carry their own copies. Checked on the IMF, DBM, ULT and AMS corpora and 50 files each of XM, IT, S3M and MOD (`scale_volume` 0.5 and 1.5 by channel, instrument and sample) against 1.2.9.
 
 ## [1.2.9] - 2026-12-14
 
