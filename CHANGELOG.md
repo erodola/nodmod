@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
 ### Fixed
 - IT/MPTM `.iti` files: the sample headers of one file share the load budget of samples that read the same stored data again, as in `load()` (#323). Each header had a budget of its own, so data offsets that repeat or overlap were never charged: a 521 KB `.iti` of 255 headers naming one 500 KB sample took 137 MB to load, and a 71 KB one naming one compressed block of 400,000 frames grew to 102 MB once read. `load_instrument` now refuses both (`NotImplementedError`, as `load()` does) at a peak of 2.1 MB and 0.2 MB; a few headers naming one sample still load.
 - IT/MPTM `load_instrument` switches the song to instrument mode before adding the file's samples, and checks that their numbers fit a note map (1-255) before changing the song (#324). A song in sample mode got 1:1 instruments for the file's samples too (4 instruments instead of 2), and a song with 254 samples got a note map naming sample 256, which `save()` refused. On any error (these, or MPTM's sample and instrument limits) the song is left unchanged; samples were left behind.
