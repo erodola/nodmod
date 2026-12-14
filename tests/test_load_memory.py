@@ -1,5 +1,7 @@
-"""Load memory stays within a bound relative to the file's size (#283).
+"""Load memory stays within a bound relative to the file's size (#282, #283).
 
+- MED pointers that repeat (blocks, an MMDC file's packed blocks, instruments) claim their bytes again, up to
+  4 times the file's size and 64 KiB; a synthetic instrument whose waveforms repeat is kept as stored.
 - Samples cut short by the end of the file are padded with at most the file's size plus 1 MiB of zeros in
   all; past that they keep only the frames the file holds.
 """
@@ -160,6 +162,66 @@ def _load_med(data: bytes) -> MEDSong:
     song = MEDSong()
     song._load_data(data)
     return song
+
+
+def _dense_block(packed: bool) -> bytes:
+    """A 64-track, 256-row block, every cell used (MMDC: packed in literal runs of 128 bytes)."""
+    cells = bytes([0x01, 0x11, 0x23]) * (64 * 256)
+    if packed:
+        cells = b''.join(bytes([len(cells[k:k + 128]) - 1]) + cells[k:k + 128] for k in range(0, len(cells), 128))
+    return bytes([64, 255]) + cells
+
+
+@pytest.mark.parametrize('magic', [b'MMD0', b'MMDC'])
+def test_med_block_pointers_that_repeat_are_refused_past_4_times_the_file(magic: bytes) -> None:
+    block = _dense_block(magic == b'MMDC')
+    for n, loads in ((1, True), (4, True), (6, False), (130, False)):
+        data = _mmd0([], [], (block,), n, magic)
+        song, peak = _peak(lambda: _load_med(data))
+        assert isinstance(song, MEDSong) == loads, (n, song)
+        if not loads:
+            assert 'claim far more' in str(song)
+        # A dense block's cells take about 55 times its bytes; 4 times the file at most (before, MMDC: 334 MB
+        # for 130 pointers to a 50 KB block).
+        assert peak < 300 * len(data) + (4 << 20), (n, peak)
+
+
+def test_med_untouched_mmd0_with_repeated_block_pointers_saves_as_stored() -> None:
+    data = _mmd0([], [], (_dense_block(False)[:2] + bytes(64 * 256 * 3),), 3)
+    song = _load_med(data)
+    assert song.to_bytes() == data and len(song.patterns) == 3
+
+
+def _synth_instrument(n_waves: int, wave: int) -> bytes:
+    """A synthetic instrument whose ``n_waves`` waveform offsets all name one waveform of ``wave`` bytes."""
+    head = struct.pack('>IhB3sHHHHBBH', 272, -1, 0, bytes(3), 0, 0, 1, 1, 1, 1, n_waves)
+    head += bytes([64]) + bytes(127) + bytes([0]) + bytes(127)
+    at = len(head) + 4 * n_waves
+    head += struct.pack('>I', at) * n_waves
+    return head + struct.pack('>H', wave // 2) + bytes([0x11]) * wave
+
+
+def test_med_synth_waveforms_that_repeat_are_kept_as_stored() -> None:
+    data = _mmd0([_synth_instrument(64, 131070)], [0])
+    song = _load_med(data)
+    assert song.load_warnings == ["Instrument 1 is a synthetic instrument: it is kept as stored (no waveform)."]
+    synth, peak = _peak(lambda: song.samples[0].synth)
+    assert synth is None and song.samples[0].is_opaque
+    _, diff_peak = _peak(lambda: song.diff(song.copy()))
+    assert max(peak, diff_peak) < 4 * len(data)                 # (before: 8.8 MB, and 145 MB for diff)
+    assert song.to_bytes() == data
+    readable = _load_med(_mmd0([_synth_instrument(2, 100)], [0]))    # (repeating within its size: read)
+    assert readable.samples[0].synth is not None and len(readable.samples[0].synth.waveforms) == 2
+
+
+@pytest.mark.parametrize('instrument', [_synth_instrument(1, 131070), struct.pack('>Ih', 0x20000, 0) + _pcm(0x20000)])
+def test_med_instrument_pointers_that_repeat_are_refused_past_4_times_the_file(instrument: bytes) -> None:
+    data = _mmd0([instrument], [0] * 63)
+    song, peak = _peak(lambda: _load_med(data))
+    assert isinstance(song, NotImplementedError) and 'instruments claim far more' in str(song)
+    assert peak < 6 * len(data) + (1 << 20)                     # (before: 8 MB and 16 MB, then 0.5 GB read)
+    song = _load_med(_mmd0([instrument], [0] * 4))              # 4 times: loaded
+    assert song.to_bytes() == _mmd0([instrument], [0] * 4)
 
 
 @pytest.mark.parametrize('shared', [True, False])

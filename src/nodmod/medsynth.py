@@ -18,6 +18,10 @@ such an instrument (big-endian) as:
   signed 8-bit values; a hybrid instrument's first one is its sample, an
   instrument header of its own (the length in bytes, type 0) and its values.
 
+An instrument whose waveforms take more bytes in all than it stores (offsets
+that repeat, or waveforms that overlap) does not read as one: it is kept as
+stored, so that reading it takes no more memory than its size.
+
 A hybrid instrument's loop is read as a sample's is: from the song's sample
 entry (in words), and from the instrument extension when the file has one
 (with 6 bytes or more, its loop flag says whether the sample loops; with 18
@@ -203,6 +207,8 @@ def _layout(raw: bytes) -> tuple | None:
         if start + length > len(raw):
             return None
         places.append((offset, start, length))
+    if sum(length for _, _, length in places) > len(raw):
+        return None        # waveforms that repeat (or overlap) claim more than the instrument stores: kept as stored
     return fields, places
 
 

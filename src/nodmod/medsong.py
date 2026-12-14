@@ -65,14 +65,16 @@ MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
   their sound in :attr:`MEDSample.synth` (:class:`~nodmod.MEDSynth`: a volume
   and a waveform program, short waveforms, and a hybrid's sample); their
   ``waveform`` is empty and :attr:`MEDSample.is_opaque` is True. Packed
-  samples (and synthetic instruments that do not read as such) are kept as
-  stored. MIDI instruments are slots with a ``midi_channel``.
+  samples (and synthetic instruments that do not read as such, among them
+  those whose waveforms repeat, taking more bytes than the instrument stores)
+  are kept as stored. MIDI instruments are slots with a ``midi_channel``.
 
-A file whose blocks, command pages and play sequences claim more than 4 times
-its size (pointers that repeat), or past that and 256 KiB more for what its end
-cuts off, is refused with ``NotImplementedError``. Instruments cut short by the
-end of the file are padded with zeros, at most the file's size and 1 MiB in all;
-past that they keep only what the file holds.
+A file whose blocks (an MMDC file's: their packed bytes), command pages, play
+sequences and instruments claim more than 4 times its size and 64 KiB (pointers
+that repeat), or past that and 256 KiB more for what its end cuts off, is
+refused with ``NotImplementedError``. Instruments cut short by the end of the
+file are padded with zeros, at most the file's size and 1 MiB in all; past that
+they keep only what the file holds.
 
 Unchanged files save back byte for byte (MMDC files: as the ``MMD0`` module
 they pack, stored anew). Edits that keep the size of every stored structure
@@ -144,14 +146,15 @@ _NEW_EXT_SIZE = 18                  # instrument extension entries new files sto
 _NEW_INFO_SIZE = 42                 # instrument info entries: a 40-character name (and 2 bytes)
 _MAX_ENTRY_SIZE = 64                # extension and info entry bytes a new file keeps
 _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
-# Loading: the blocks, their command pages and data, and the play sequences may claim at most 4 times the
-# file's bytes (pointers that repeat claim the same bytes again), and 4 times plus 256 KiB of zeros for what
-# the end of the file cuts off.
+# Loading: the blocks (an MMDC file's: their packed bytes), their command pages and data, the play sequences
+# and the instruments may claim at most 4 times the file's bytes and 64 KiB (pointers that repeat claim the
+# same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off (the
+# zeros of instruments cut short count apart: see song._Padding).
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
 _CLAIMED = frozenset({'blockarr', 'block', 'binfo', 'hlmask', 'bname', 'ptable', 'page', 'cxtable', 'cx', 'pseqarr',
-                      'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans'})
+                      'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans', 'instr'})
 
 # Song flags (``flags``) and ``flags2``.
 FLAG_VOLHEX = 0x10
@@ -182,8 +185,8 @@ _EXP_DROPPED = {'nextmod': "the file's other songs", 'dumps': "MIDI dumps", 'rex
 
 
 def _load_too_large(size: int) -> str:
-    return (f"Not a valid OctaMED module: its blocks, command pages and play sequences claim far more than the "
-            f"file's {size} bytes (pointers that repeat, or sizes past the end of the file).")
+    return (f"Not a valid OctaMED module: its blocks, command pages, play sequences and instruments claim far more "
+            f"than the file's {size} bytes (pointers that repeat, or sizes past the end of the file).")
 
 
 def _note_name(value: int, base: int = _NOTE_BASE) -> str:
@@ -2342,9 +2345,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         (default: its ``name``; with neither, the metadata stays as loaded). An MMDC file's
         blocks are unpacked (see :attr:`was_packed`).
 
-        :raises NotImplementedError: Not an OctaMED module, or one too damaged to read (for an
-            MMDC file also: packed blocks cut short by the end of the file, or blocks that would
-            unpack to more than 128 times the file's size).
+        :raises NotImplementedError: Not an OctaMED module, or one too damaged to read: blocks,
+            command pages, play sequences and instruments claiming more than 4 times the file's
+            size (pointers that repeat; see the module docstring), and for an MMDC file also
+            packed blocks cut short by the end of the file, or blocks that would unpack to more
+            than 128 times the file's size.
         """
         if verbose:
             print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
@@ -2647,9 +2652,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             self.patterns.append(pat)
 
     def _unpack_block(self, data: bytes, idx: int, at: int, size: int) -> bytes:
-        """MMDC: a block's cells, unpacked (see ``_mmdc.check_size`` for how much a file's blocks may unpack to)."""
+        """MMDC: a block's cells, unpacked (see ``_mmdc.check_size`` for how much a file's blocks may unpack to).
+        Its packed bytes count as claimed (see ``_claim``): each cell stored takes at least one, so blocks that
+        repeat cannot make loading take much more memory than the file's size."""
         body, end = _mmdc.unpack_block(data, at + 2, size, idx)
         self._regions[('block', idx)] = (at, end - at)
+        self._claim(end - at, 0)
         return body
 
     def _read_pointers(self, key: tuple, at: int, count: int) -> list[int]:
