@@ -79,6 +79,8 @@ module = [
     "nodmod._med_load",
     "nodmod._med_save",
     "nodmod._med_timing",
+    "nodmod._xm_load",
+    "nodmod._xm_save",
     "nodmod.amssong",
     "nodmod.composer669song",
     "nodmod.dbmsong",
