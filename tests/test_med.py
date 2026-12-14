@@ -1900,6 +1900,23 @@ def test_an_emptied_stereo_sample_leaves_no_stereo_state() -> None:
         song.to_bytes()
 
 
+def test_a_hybrid_instrument_takes_no_right_channel_or_stereo_flags() -> None:
+    from nodmod import MEDSynth
+    song = MEDSong()
+    smp = song.samples[0]
+    smp.synth = MEDSynth(volume_table=[64], waveform_table=[0], sample=array.array('b', range(-50, 50)))
+    song.to_bytes()
+    smp.waveform_right = array.array('b', [1, 2])
+    with pytest.raises(ValueError, match='right channel without a left one'):
+        song.to_bytes()
+    smp.waveform_right = None
+    smp.is_stereo = True
+    with pytest.raises(ValueError, match='8-bit and mono'):
+        song.to_bytes()
+    with pytest.raises(ValueError, match='mono'):
+        song.get_sample_pcm(1, right=True)
+
+
 def test_swapped_channels_take_their_pages_past_the_third_along() -> None:
     cmdext = [bytes(32)] * 4 + [b'\x77' + bytes(31)]
     for version, extra in ((2, None), (3, cmdext)):

@@ -2828,6 +2828,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                          or bool(smp.is_stereo) != bool(kind & TYPE_STEREO)):
                 raise ValueError(f"{where}is_16bit ({smp.is_16bit!r}) and is_stereo ({smp.is_stereo!r}) must match "
                                  f"instrument type {kind:#x} (flag 0x10 16-bit, 0x20 stereo).")
+            if not frames and kind in (TYPE_SYNTH, TYPE_HYBRID) and (smp.is_16bit or smp.is_stereo):
+                raise ValueError(f"{where}a synthetic or hybrid instrument is 8-bit and mono (its sample too): "
+                                 f"is_16bit ({smp.is_16bit!r}) and is_stereo ({smp.is_stereo!r}) must be False.")
             if smp.is_opaque and kind != getattr(smp, '_med_kind', kind):
                 raise ValueError(f"{where}the type of an instrument kept as stored cannot change (it is "
                                  f"{smp._med_kind}); give it a waveform to make it a sample.")
