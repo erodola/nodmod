@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- MOD and SoundFX `save()` / `to_bytes()` raise `ValueError` for an order naming a pattern the song does not have, unless its value names no stored pattern (MOD order bytes of 128 and up; `FLT8` / `EXO8`: patterns 64 and up; a 15-sample module has none) (#284). Such a file stores every pattern up to the highest one its orders name, so that order plays a pattern in the file, while in the song it plays no rows. Only the song's patterns were written, so the reloaded file read its samples' bytes as the missing patterns and played them: `pattern_seq = [0, 5, 0]` with one pattern lasts 15.36 s, and lasted 23.04 s once saved (a blank padded pattern plays in openmpt123 too). Add the patterns, or change the order. The other formats save such an order as one naming a pattern the file lacks, which the reloaded song skips too (MTM refuses it).
+- `detect_format()` and `probe_file()` on a `gzip.GzipFile` reading a file object with no `seek` (a reader of one's own with `read()` only) raised `AttributeError` on Python 3.12 and later, putting the file back (#289). A seek failing that way counts as a failed seek: the file is read as a gzip file over a pipe is.
+- Calls on an order naming pattern -1 (set in `pattern_seq`) used the song's last pattern (#289): OKT and XM `resize_pattern` resized it, XM `set_note` and `clear_pattern` wrote into it, `get_note_raw` / `get_note` of MOD, XM, SFX, DIGI, MTM, OKT, STP and MED read it, and every format's `insert_pattern` and `duplicate_pattern` copied it. They raise `IndexError`, as for an order naming a pattern the song does not have, for which these calls raised a bare `IndexError: list index out of range`.
+- Python 3.10 on Windows: `probe_file()` and `detect_format()` read a `tempfile.SpooledTemporaryFile` rolled over to disk only as far as needed (#289), as on other systems since 1.2.5 (#274). There it holds a `NamedTemporaryFile`, and was read whole.
+- IT, MPTM and MDL `resize_pattern` to the row count a pattern has no longer builds a loaded pattern's grid (#289), as in the other formats.
+
 ## [1.2.5] - 2026-12-14
 
 ### Fixed
