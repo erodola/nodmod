@@ -32,15 +32,16 @@ MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
   cell, played over the block's own. The first three are the cells'
   ``effect2``-``effect4`` columns (``set_effect2``, ``set_effect(...,
   column='effect3')``); later ones are kept as stored while the block keeps its
-  size. A cell plays one command and keeps a second one in a volume column: of
+  size (also from one of ``MMD1`` to ``MMD3`` to another). A cell plays one command and keeps a second one in a volume column: of
   two commands, the page's takes the cell's place, and the cell keeps the one
   it had too when one of the two can play from a volume column (a volume, most
   slides, portamentos and vibratos, panning); otherwise the one of more weight
   stays (a break, then a jump, a speed, a tempo, then the channel commands; a
   loop or a row repeat weighs little). Two commands of one kind: the page's.
   Extra command bytes (``MMD3`` command data) are kept for the cells that keep
-  their command, also when channels are swapped, added or removed and when the
-  block is resized.
+  their command, also when channels are swapped, added or removed, rows are
+  shifted and the block is resized; the pages past the third move with swapped
+  channels and shifted rows too.
 - ``MMD2`` and ``MMD3`` songs have play sequences (``sequences``,
   :class:`MEDSequence`: a name, the blocks played, and commands that stop the
   song or jump at a position) and sections (``sections``): the play sequences
@@ -65,6 +66,10 @@ MOD's cells, samples and editing API (not ``MODSong`` itself). What differs:
   ``waveform`` is empty and :attr:`MEDSample.is_opaque` is True. Packed
   samples (and synthetic instruments that do not read as such) are kept as
   stored. MIDI instruments are slots with a ``midi_channel``.
+
+A file whose blocks, command pages and play sequences claim more than 4 times
+its size (pointers that repeat), or past that and 256 KiB more for what its end
+cuts off, is refused with ``NotImplementedError``.
 
 Unchanged files save back byte for byte (MMDC files: as the ``MMD0`` module
 they pack, stored anew). Edits that keep the size of every stored structure
