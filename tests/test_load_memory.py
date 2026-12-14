@@ -220,18 +220,31 @@ def test_med_synth_waveforms_that_repeat_are_kept_as_stored() -> None:
 
 @pytest.mark.parametrize('instrument', [_synth_instrument(1, 131070), struct.pack('>Ih', 0x20000, 0) + _pcm(0x20000)])
 def test_med_slots_naming_one_instrument_share_its_bytes(instrument: bytes) -> None:
-    data = _mmd0([instrument], [0] * 63)
+    data = _mmd0([instrument], [0] * 8)
     song, peak = _peak(lambda: _load_med(data))                 # (690fb80 refused it; 1.2.5 took 8 MB and 16 MB)
     assert isinstance(song, MEDSong) and peak < 4 * len(data)
     assert song.to_bytes() == data
     if song.samples[0].is_opaque:
         return
-    first, last = song.samples[0], song.samples[62]
+    first, last = song.samples[0], song.samples[7]
     assert list(first.waveform) == list(last.waveform) == list(array.array('b', _pcm(0x20000)))
     first.waveform[0] = -first.waveform[0] or 5                # each slot's waveform is its own
     assert last.waveform[0] == array.array('b', _pcm(0x20000))[0]
     back = _load_med(song.to_bytes())
-    assert back.samples[0].waveform[0] == first.waveform[0] and list(back.samples[62].waveform) == list(last.waveform)
+    assert back.samples[0].waveform[0] == first.waveform[0] and list(back.samples[7].waveform) == list(last.waveform)
+
+
+@pytest.mark.parametrize('instrument', [_synth_instrument(1, 131070), struct.pack('>Ih', 0x20000, 0) + _pcm(0x20000)])
+def test_med_slots_naming_one_instrument_count_against_the_load_budget(instrument: bytes) -> None:
+    # #308: each slot decodes its own waveform or sound when read, and is stored whole in a file stored anew:
+    # 63 slots naming one 1 MiB sample held 69 MiB once read, and saved as 65 MB. From the second slot on, each
+    # counts its bytes against the budget of samples that read the same stored data again.
+    data = _mmd0([instrument], [0] * 63)
+    with pytest.raises(NotImplementedError, match="naming one stored sample"):
+        _load_med(data)
+    result = nodmod.probe_bytes(data)
+    assert not result.supported and "naming one stored sample" in result.errors[0]
+    assert nodmod.probe_bytes(_mmd0([instrument], [0] * 8)).supported
 
 
 def test_med_probe_and_load_agree_on_mmdc_packed_blocks_that_repeat() -> None:

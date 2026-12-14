@@ -997,7 +997,7 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
 def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
     from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CUT_ENTRIES, _LOAD_FACTOR, _LOAD_STORED_SLACK,
-                          _PSEQ_HEAD, _entries_empty, _entries_held, _load_too_large)
+                          _PSEQ_HEAD, _entries_empty, _entries_held, _load_too_large, _instruments_problem)
     from . import _mmdc
     head = src.head
     problem = _med_header_problem(head, src.size)
@@ -1115,6 +1115,9 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             at = struct.unpack_from('>I', entry)[0]
     if _med_past_budget(stored, cut, src.size):
         return too_large
+    problem = _instruments_problem(src.at, src.size, struct.unpack_from('>I', head, 24)[0], n_slots)
+    if problem:
+        return ProbeResult(path, 'med', False, None, (), (problem,), metadata)
     if unpacked > _mmdc.MAX_RATIO * src.size:
         return ProbeResult(path, 'med', False, None, (), (
             f"Damaged MMDC module: its blocks unpack to {unpacked} bytes, more than {_mmdc.MAX_RATIO} times the "

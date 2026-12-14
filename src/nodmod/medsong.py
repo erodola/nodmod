@@ -151,8 +151,9 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # Loading: the blocks (an MMDC file's: their packed bytes), their command pages and data, the play sequences
 # and the MMDInfo entries may claim at most 4 times the file's bytes and 64 KiB (pointers that repeat claim the
 # same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off. The
-# instruments count apart: slots that name one instrument share its bytes, and the zeros of instruments cut
-# short have their own budget (see song._Padding). Each block and play sequence listed loads into an object of
+# instruments count apart (see song._Padding): the zeros of instruments cut short, and the slots that name an
+# instrument another slot names too (each decodes its own waveform or sound, and is stored whole in a file
+# stored anew), have their own budgets. Each block and play sequence listed loads into an object of
 # a few hundred bytes, however little the file stores for it: at most _LOAD_CUT_ENTRIES of them, blocks and play
 # sequences together, may load nothing from the file (a pointer of 0, past the end of the file or cut off by
 # it, an array pointer of 0, or a block whose header holds no playable size), so that a small file listing tens
@@ -203,6 +204,70 @@ def _entries_empty(pointers: Iterable[int], size: int, head: int) -> int:
     """How many ``pointers`` (blocks or play sequences) name nothing a file of ``size`` bytes holds: 0, or
     a structure of ``head`` bytes past its end (see ``_LOAD_CUT_ENTRIES``)."""
     return sum(1 for at in pointers if not _HEADER_SIZE <= at <= size - head)
+
+
+def _instrument_extent(read: Callable[[int, int], bytes], size: int, at: int, length: int,
+                       kind: int) -> tuple[int, bool]:
+    """How many bytes an instrument nodmod keeps as stored takes (its header, tables and waveforms), and
+    whether a synthetic or hybrid one names data past the end of the file: its waveform offsets, cut short
+    (stored anew, the zeros standing for them would be read as offsets), or a waveform. ``read(at, n)``: the
+    file's bytes; ``size``: its size."""
+    def pointer_ok(where: int, n: int) -> bool:
+        return _HEADER_SIZE <= where and where + n <= size
+    if kind >= 0:
+        return _INSTR_HEADER_SIZE + length * (2 if kind & 0x20 else 1), False
+    if not pointer_ok(at, _SYNTH_HEADER_SIZE):
+        count_bytes = read(at + 20, 2)
+        return _SYNTH_HEADER_SIZE, len(count_bytes) < 2 or 0 < struct.unpack('>H', count_bytes)[0] <= 64
+    count = struct.unpack('>H', read(at + 20, 2))[0]
+    count = count if count <= 64 else 0
+    end = _SYNTH_HEADER_SIZE + 4 * count
+    if not pointer_ok(at, end):
+        return end, True
+    outside = False
+    for k, offset in enumerate(struct.unpack(f'>{count}I', read(at + _SYNTH_HEADER_SIZE, 4 * count))):
+        where = at + offset
+        hybrid_sample = kind == TYPE_HYBRID and k == 0       # an instrument header; else a waveform's length
+        if offset < _SYNTH_HEADER_SIZE:
+            continue
+        if not pointer_ok(where, 6 if hybrid_sample else 2):
+            outside = True
+            continue
+        if hybrid_sample:
+            end = max(end, offset + _INSTR_HEADER_SIZE + struct.unpack('>I', read(where, 4))[0])
+        else:
+            end = max(end, offset + 2 + 2 * struct.unpack('>H', read(where, 2))[0])
+    return end, outside
+
+
+def _is_pcm_type(kind: int) -> bool:
+    """Whether an instrument type is a sample nodmod decodes: 8-bit mono (a plain type), or 16-bit, stereo or
+    delta-coded."""
+    return kind in _PLAIN_TYPES or (kind > 0 and not kind & TYPE_PACKED and kind & 0x0F in _PLAIN_TYPES)
+
+
+def _instruments_problem(read: Callable[[int, int], bytes], size: int, array_at: int, n_slots: int) -> str | None:
+    """Why loading the instruments of a file of ``size`` bytes (``read(at, n)``: its bytes) is refused, or
+    None: slots naming an instrument another slot names too, past their budget (see
+    ``MEDSong._load_instrument``). For the probe; the load counts them as it reads them."""
+    padding = _Padding(size)
+    raw = read(array_at, 4 * n_slots) if array_at else b''
+    for at in struct.unpack(f'>{n_slots}I', raw.ljust(4 * n_slots, b'\x00')):
+        if not (at and _HEADER_SIZE <= at and at + _INSTR_HEADER_SIZE <= size):
+            continue
+        length, kind = struct.unpack('>Ih', read(at, _INSTR_HEADER_SIZE))
+        if _is_pcm_type(kind):
+            width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
+            frames = _planar_frames_to_load(length // width, size - at - _INSTR_HEADER_SIZE, width, channels,
+                                            padding)
+            decoded = frames * width * channels
+        else:
+            decoded = _frames_to_load(_instrument_extent(read, size, at, length, kind)[0], size - at, 1, padding)
+        try:
+            padding.claim_stored(('instr', at), decoded)
+        except NotImplementedError as error:
+            return str(error)
+    return None
 
 
 def _load_too_large(size: int) -> str:
@@ -2848,9 +2913,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def _load_instrument(self, smp: MEDSample, slot: int, at: int, padding: _Padding,
                          shared: dict | None = None) -> int:
         """Read one instrument into ``smp``; return its sample length (0 for one kept as stored). ``padding``:
-        the zeros the load may still add for the parts of instruments the end of the file cuts off. ``shared``:
-        what the instruments read so far keep: slots that name one instrument share its stored bytes (immutable;
-        each decodes its own waveform when first read), so they take no more memory to load."""
+        the zeros the load may still add for the parts of instruments the end of the file cuts off, and the
+        budget of the slots naming an instrument another slot names too. ``shared``: what the instruments read
+        so far keep: slots that name one instrument share its stored bytes (immutable), but each decodes its
+        own waveform or sound when first read, and is stored whole once the file is stored anew: from the
+        second slot on, each counts its bytes against ``padding`` (see ``_Padding.claim_stored``), so that a
+        small file whose slots all name one large instrument is refused."""
         data = self._image
         if not self._pointer_ok(at, _INSTR_HEADER_SIZE):
             self.load_warnings.append(f"Instrument {slot + 1} is not in the file (at {at}); it is empty.")
@@ -2858,7 +2926,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         length, kind = struct.unpack_from('>Ih', data, at)
         smp.instrument_type = smp._med_kind = kind
         shared = {} if shared is None else shared
-        if kind in _PLAIN_TYPES or (kind > 0 and not kind & TYPE_PACKED and kind & 0x0F in _PLAIN_TYPES):
+        if _is_pcm_type(kind):
             # 8-bit mono (a plain type), or 16-bit, stereo or delta-coded: the length is one channel's bytes;
             # a stereo sample stores its left channel, then its right one.
             width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
@@ -2877,6 +2945,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                                            size, width, bool(kind & TYPE_DELTA))
                                               for ch in range(channels))
             body = shared[at, frames]
+            padding.claim_stored(('instr', at), len(body))
             if frames < stored:
                 self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", stored, frames))
             elif cut:
@@ -2900,6 +2969,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         if at not in shared:                 # (the bytes the file holds: those of every slot naming it)
             shared[at] = (self._region(('instr', slot), at, extent), self._regions[('instr', slot)])
         smp._med_opaque, self._regions[('instr', slot)] = shared[at]
+        padding.claim_stored(('instr', at), extent)
         smp._med_extent = extent
         smp._med_capped = extent < full or outside
         smp._med_instr = smp._med_opaque
@@ -2914,34 +2984,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return 0
 
     def _instrument_extent(self, at: int, length: int, kind: int) -> tuple[int, bool]:
-        """How many bytes an instrument nodmod keeps as stored takes (its header, tables and waveforms), and
-        whether a synthetic or hybrid one names data past the end of the file: its waveform offsets, cut short
-        (stored anew, the zeros standing for them would be read as offsets), or a waveform."""
         data = self._image
-        if kind >= 0:
-            return _INSTR_HEADER_SIZE + length * (2 if kind & 0x20 else 1), False
-        if not self._pointer_ok(at, _SYNTH_HEADER_SIZE):
-            count_bytes = data[at + 20:at + 22]
-            return _SYNTH_HEADER_SIZE, len(count_bytes) < 2 or 0 < struct.unpack('>H', count_bytes)[0] <= 64
-        count = struct.unpack_from('>H', data, at + 20)[0]
-        count = count if count <= 64 else 0
-        end = _SYNTH_HEADER_SIZE + 4 * count
-        if not self._pointer_ok(at, end):
-            return end, True
-        outside = False
-        for k, offset in enumerate(struct.unpack_from(f'>{count}I', data, at + _SYNTH_HEADER_SIZE)):
-            where = at + offset
-            hybrid_sample = kind == TYPE_HYBRID and k == 0       # an instrument header; else a waveform's length
-            if offset < _SYNTH_HEADER_SIZE:
-                continue
-            if not self._pointer_ok(where, 6 if hybrid_sample else 2):
-                outside = True
-                continue
-            if hybrid_sample:
-                end = max(end, offset + _INSTR_HEADER_SIZE + struct.unpack_from('>I', data, where)[0])
-            else:
-                end = max(end, offset + 2 + 2 * struct.unpack_from('>H', data, where)[0])
-        return end, outside
+        return _instrument_extent(lambda where, size: data[where:where + size], len(data), at, length, kind)
 
     def _stored_loop(self, entry: bytes, ext: bytes, length: int) -> tuple[int, int]:
         """``(repeat_point, repeat_len)`` a sample plays from its stored entry and extension (``(0, 0)``: none).
