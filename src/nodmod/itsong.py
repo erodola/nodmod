@@ -2143,6 +2143,10 @@ class ITSong(InstrumentMemoryMixin, Song):
             padding = _Padding(len(data))
         kept, end, silent = _sample_frames(lambda at, n: data[at:at + n], len(data), data_ptr, length, width,
                                            n_channels, compressed, padding)
+        if compressed and min(end, len(data)) > data_ptr:
+            # The stored bytes the blocks span count when they repeat, even where they decode to fewer frames
+            # or to none (a run of empty blocks is read through too).
+            padding.claim(data_ptr, end, max(n_channels * kept * width, min(end, len(data)) - data_ptr))
         if kept < length:
             self.load_warnings.append(_cut_sample_text(f"Sample {sample_idx}", length, kept))
             length = kept
@@ -2154,8 +2158,6 @@ class ITSong(InstrumentMemoryMixin, Song):
             # Decoded when the sample data is first read (see ITSample.waveform).
             smp.was_compressed = True
             self._blocks.append((data_ptr, end))
-            # The stored bytes the blocks span count when they repeat, even where they decode to fewer.
-            padding.claim(data_ptr, end, max(n_channels * length * width, min(end, len(data)) - data_ptr))
             smp._pending = (_decompress_it_sample, (data, data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA),
                                                     n_channels, stored), length)
             return smp

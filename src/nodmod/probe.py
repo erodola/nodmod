@@ -695,9 +695,11 @@ def _probe_it(path: str, src: _module_io.Peek) -> ProbeResult:
                 kept, end, _ = _sample_frames(src.at, src.size, data_ptr, length, width, n_channels,
                                               bool(smp_flags & 0x08), padding)
                 try:
-                    if kept:
-                        padding.claim(data_ptr, end, n_channels * kept * width if not smp_flags & 0x08
-                                      else max(n_channels * kept * width, min(end, src.size) - data_ptr))
+                    if smp_flags & 0x08:     # (compressed: the blocks read count even when none decode)
+                        if min(end, src.size) > data_ptr:
+                            padding.claim(data_ptr, end, max(n_channels * kept * width, min(end, src.size) - data_ptr))
+                    elif kept:
+                        padding.claim(data_ptr, end, n_channels * kept * width)
                 except NotImplementedError as exc:
                     errors.append(str(exc))
             header = src.at(ptr, 0x30) if ptr + 80 <= src.size else b''
