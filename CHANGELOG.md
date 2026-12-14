@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - MED: instrument slots whose stored bytes overlap those of another slot count against the budget of samples that read the same stored data again, as slots naming the same instrument do (#317). Only slots with the same pointer counted: 63 slots 6 bytes apart in one 1 MB payload, each naming the rest of it, took 126 MB to load and 193 MB once every `waveform` was read. `MEDSong.load()` and `probe_file` now refuse such files (`NotImplementedError`); a few overlapping slots still load.
+- MED: a block or play sequence whose stored bytes overlap those of one loaded before (pointers that repeat, or point into another's bytes) claims the memory of its object (512 bytes) on top of its bytes, against the load budget of 4 times the file's size plus 64 KiB, and a play-sequence command table read again claims 64 bytes for each of its commands (#314). They claimed only their bytes: 32,767 `MMD0` block pointers to one 5-byte block (a 133 KB file) took 22 MB to load and 40 MB after `copy()`, and 30,000 play sequences 4 bytes apart in a 373 KB `MMD2` took 32 MB and 79 MB. `load()` and `probe_file` now refuse such files; the largest variants still accepted take at most 2.6 times the budget to load, as the corpus files do (up to 3 times). Files of many distinct small blocks or play sequences load as before, and so do the 334 MED corpus files, none of which repeats a block or play sequence.
 
 ## [1.2.8] - 2026-12-14
 

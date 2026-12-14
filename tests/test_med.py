@@ -2378,6 +2378,45 @@ def test_null_play_sequence_and_block_pointers_sharing_one_zero_buffer_are_refus
         assert _refused(bytes(base)) == (refused, refused), n_seqs
 
 
+@pytest.mark.parametrize('version', [0, 1, 2])
+def test_pointers_to_one_small_block_claim_the_memory_each_block_takes(version) -> None:
+    # #314: each block whose bytes another block read already claims the memory its object takes
+    # (medsong._LOAD_OBJECT), not only its bytes: 32,767 pointers to one 5-byte MMD0 block claimed 163 KB of a
+    # 132 KB file's budget and took 39 MB to load.
+    base = bytearray(_small(max(version, 1)))
+    if version == 0:
+        base[:4] = b'MMD0'
+    block = b'\x01\x00' + bytes(3) if version == 0 else struct.pack('>HHI', 1, 0, 0) + bytes(4)
+    for count, refused in ((60, False), (1000, True)):
+        data, _ = _with_blocks(bytes(base), [-1] * count, extra=block)
+        assert _refused(bytes(data)) == (refused, refused), count
+    song = _load(bytes(_with_blocks(bytes(base), [-1] * 60, extra=block)[0]))
+    assert len(song.patterns) == 60 and song.patterns[59].n_rows == 1
+
+
+def test_overlapping_play_sequences_claim_the_memory_each_takes() -> None:
+    # #314: play sequence pointers 4 bytes apart, overlapping in one region of pointers to a shared command
+    # table: each sequence claimed 46 bytes but loaded into an object of about 1 KB (a 373 KB file took 32 MB).
+    # Each sequence overlapping another now claims its object too (medsong._LOAD_OBJECT), and each command table
+    # read again its commands (_LOAD_COMMAND).
+    def overlapping(count: int) -> bytes:
+        data = bytearray(_small(2))
+        data += bytes(-len(data) % 4)
+        commands = len(data)
+        data += b'\xff\xff\x00\x00'
+        region = len(data)
+        data += struct.pack('>I', commands) * (count + 11)
+        table = len(data)
+        data += b''.join(struct.pack('>I', region + 4 * k) for k in range(count))
+        song_at = struct.unpack_from('>I', data, 8)[0]
+        struct.pack_into('>I', data, song_at + 508, table)
+        struct.pack_into('>H', data, song_at + 522, count)
+        return bytes(data)
+    for count, refused in ((50, False), (3000, True)):
+        assert _refused(overlapping(count)) == (refused, refused), count
+    assert len(_load(overlapping(50)).sequences) == 50
+
+
 @pytest.mark.parametrize('stereo', [False, True])
 def test_overlapping_instruments_count_against_the_shared_instrument_budget(stereo) -> None:
     # #317: instrument slots 6 bytes apart in one large payload, each naming the rest of it: only slots naming
@@ -2453,7 +2492,9 @@ def test_probe_counts_play_sequences_as_load_does(commands) -> None:
     base += bytes(32) + struct.pack('>IIH', seq_at + 42 if commands else 0, 0, 0 if commands else 0xFFFF)
     base += bytes(32768)
     song_at = struct.unpack_from('>I', base, 8)[0]
-    for n, refused in ((2, False), (12, True)):
+    # (#314: a command table read again claims the memory of its commands, 64 bytes each: the second pointer
+    # to a table of 8,192 commands, zeros to the end of the file, is refused too)
+    for n, refused in ((1 if commands else 2, False), (2 if commands else 12, True)):
         data = base + struct.pack(f'>{n}I', *[seq_at] * n)
         struct.pack_into('>I', data, song_at + 508, len(base))
         struct.pack_into('>H', data, song_at + 522, n)
@@ -2483,14 +2524,15 @@ def test_an_odd_loop_from_loops_in_words_survives_longer_data() -> None:
 
 def test_probe_reads_overlapping_play_sequences_once(monkeypatch, tmp_path) -> None:
     # Play sequences 4 bytes apart in one region, all naming one command table: the probe read 64 KiB per
-    # sequence (30,000 of them: 1.97 GB from a 373 KB file). It reads each byte of the file at most once.
+    # sequence (30,000 of them: 1.97 GB from a 373 KB file). It reads each byte of the file at most once. (Since
+    # #314 each sequence overlapping another claims the memory of its object: 500 of them still load.)
     from nodmod import _module_io
     data = bytearray(_mmd23(2, [(4, 4, {}, [], None)], [(b'', [0], [])], [0], [_sample(PCM)]))
     data += bytes(-len(data) % 4)
     commands = len(data)
     data += b'\xff\xff\x00\x00' + bytes(70000)
     region = len(data)
-    n = 3000
+    n = 500
     data += struct.pack('>I', commands) * (n + 11)
     table = len(data)
     data += b''.join(struct.pack('>I', region + 4 * k) for k in range(n))
@@ -2508,4 +2550,4 @@ def test_probe_reads_overlapping_play_sequences_once(monkeypatch, tmp_path) -> N
         return out
     monkeypatch.setattr(_module_io.Peek, 'at', counting)
     assert probe_file(str(path)).supported
-    assert read[0] < 2 * len(data)                  # (before: 3,000 reads of 64 KiB, 1,500 times the file)
+    assert read[0] < 2 * len(data)                  # (before: 500 reads of 64 KiB, 400 times the file)

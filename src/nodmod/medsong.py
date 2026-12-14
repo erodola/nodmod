@@ -153,15 +153,21 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off. The
 # instruments count apart (see song._Padding): the zeros of instruments cut short, and the slots whose stored bytes
 # overlap those of another slot (each decodes its own waveform or sound, and is stored whole in a file stored
-# anew), have their own budgets. Each block and play sequence listed loads into an object of
-# a few hundred bytes, however little the file stores for it: at most _LOAD_CUT_ENTRIES of them, blocks and play
-# sequences together, may load nothing from the file (a pointer of 0, past the end of the file or cut off by
-# it, an array pointer of 0, or a block whose header holds no playable size), so that a small file listing tens
-# of thousands of them is refused.
+# anew), have their own budgets. Each block and play sequence listed loads into an object of a few hundred bytes,
+# however little the file stores for it: at most _LOAD_CUT_ENTRIES of them, blocks and play sequences together,
+# may load nothing from the file (a pointer of 0, past the end of the file or cut off by it, an array pointer of
+# 0, or a block whose header holds no playable size), so that a small file listing tens of thousands of them is
+# refused. A block, play sequence or play sequence command table whose stored bytes overlap those of one loaded
+# before (pointers that repeat, or point into another's bytes) loads into objects of its own all the same: on
+# top of its bytes, it claims the memory they take: _LOAD_OBJECT bytes for the block or play sequence (a
+# block's cells claim their bytes alone) and _LOAD_COMMAND for each command of the table, so that a small file
+# naming one small block or play sequence tens of thousands of times is refused.
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
 _LOAD_CUT_ENTRIES = 1024
+_LOAD_OBJECT = 512
+_LOAD_COMMAND = 64
 _UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
 _CLAIMED = frozenset({'blockarr', 'block', 'binfo', 'hlmask', 'bname', 'ptable', 'page', 'cxtable', 'cx', 'pseqarr',
                       'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans', 'mmdinfo'})
@@ -2511,10 +2517,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._on_mutation()
         self._mmdc = packed
         self._claimed: list[int] | None = [0, 0, 0]   # (see _claim and _claim_entries)
+        # The stored bytes the blocks, play sequences and command tables loaded so far read (see _claim_repeat).
+        self._repeats: dict[str, _Padding] | None = {kind: _Padding(len(data)) for kind in ('block', 'pseq', 'pcmd')}
         try:
             self._load_parts(data, version, song_at, n_blocks, n_orders, n_slots)
         finally:
-            self._claimed = None
+            self._claimed = self._repeats = None
         self._update_n_actual_samples()
         self._on_mutation()
 
@@ -2574,6 +2582,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             self._pseq_raw[k] = raw
             seq.name = raw[:32].split(b'\x00', 1)[0].decode('latin-1')
             count = (len(raw) - _PSEQ_HEAD) // 2
+            self._claim_repeat('pseq', at, len(raw), _LOAD_OBJECT)
             if count < length:
                 self.load_warnings.append(f"Play sequence {k} is cut short by the end of the file.")
             seq.order_list_raw = list(struct.unpack_from(f'>{count}H', raw, _PSEQ_HEAD))
@@ -2609,6 +2618,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             commands.append((offset, command, bytes(data[pos:pos + size])))
             pos += size
         raw = self._region(('pcmd', k), at, pos - at)
+        self._claim_repeat('pcmd', at, len(raw), _LOAD_COMMAND * len(commands))
         # A table the end of the file (or the count) cuts short is stored anew whole, with its end mark.
         self._pcmd_raw[k] = (list(commands), raw if ended else _command_table(commands))
         return commands
@@ -2641,6 +2651,14 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         size = len(self._image)
         if claimed[0] > _LOAD_FACTOR * size + _LOAD_STORED_SLACK or claimed[1] > _LOAD_FACTOR * size + _LOAD_CUT_SLACK:
             raise NotImplementedError(_load_too_large(size))
+
+    def _claim_repeat(self, kind: str, at: int, length: int, memory: int) -> None:
+        """Count ``memory`` bytes more if the ``length`` stored bytes at ``at`` of a structure being loaded (a
+        ``'block'``, ``'pseq'`` or ``'pcmd'`` table) overlap those of one of its kind loaded before: see
+        ``_LOAD_OBJECT``."""
+        repeats = getattr(self, '_repeats', None)
+        if repeats is not None and repeats[kind].claim(at, at + length, 0):
+            self._claim(memory, 0)
 
     def _claim_entries(self, at: int, count: int) -> None:
         """Count the entries of a pointer array at ``at`` (blocks or play sequences) past the pointers the file
@@ -2744,6 +2762,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 body = self._unpack_block(data, idx, at, size)
             else:
                 body = self._region(('block', idx), at, head + size)[head:]
+            self._claim_repeat('block', *self._regions[('block', idx)], _LOAD_OBJECT)
             cut = len(body) < size
             if cut:
                 self.load_warnings.append(f"Block {idx} is cut short by the end of the file; its missing rows are "
