@@ -101,6 +101,10 @@ _HEADER_CHECKS = {
     'dbm': ('dbmsong', 'dbm_header_problem'),
     'mdl': ('mdlsong', 'mdl_header_problem'),
     'ams': ('amssong', 'ams_header_problem'),
+    'digi': ('digisong', 'digi_header_problem'),
+    'okt': ('oktsong', 'okt_header_problem'),
+    'stp': ('stpsong', 'stp_header_problem'),
+    'ult': ('ultsong', 'ult_header_problem'),
 }
 
 
@@ -142,6 +146,28 @@ def _start_header_passes(name: str, src: _module_io.Peek) -> bool:
     if problem is not None and name == 'dbm' and _dbm_info_in(src.head):
         return False
     return _passes(problem, src)
+
+
+def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
+    """Whether the header check of format ``name`` passes, for detection: run on the module's head only.
+
+    DigiBooster 1.x, Soundtracker Pro II and UltraTracker headers lie in the head (at most 610, 204 and
+    25,297 bytes long). The OctaMED check reads the first 52 bytes, and checks the pointers there against
+    the file's size. A FAR header runs to at most 66,404 bytes: in the head of a longer file, its order
+    list is not looked for past the head. An Oktalyzer module's channel setup (its ``CMOD`` chunk, the
+    first chunk in files Oktalyzer writes) is not looked for past the head either: such a file is taken
+    for Oktalyzer, and probe_file and load check the rest.
+    """
+    data = src.head
+    if name == 'med':
+        return _med_header_problem(data, src.size) is None
+    if name == 'far':
+        from .farsong import far_header_problem
+        return far_header_problem(data, partial=not src.complete) is None
+    problem = _header_problem(name, data)
+    if problem is not None and name == 'okt' and not src.complete:
+        return True                     # (the chunk walk left the head: what the rest holds is not read)
+    return problem is None
 
 
 def _dbm_info_in(data: bytes) -> bool:
@@ -192,6 +218,26 @@ class _Clues:
     @functools.cached_property
     def mtm_signature(self) -> bool:
         return self.data[:3] == b'MTM' and len(self.data) >= 66
+
+    @functools.cached_property
+    def digi_signature(self) -> bool:
+        return self.data[:20] == b'DIGI Booster module\x00'
+
+    @functools.cached_property
+    def okt_signature(self) -> bool:
+        return self.data[:8] == b'OKTASONG'
+
+    @functools.cached_property
+    def far_signature(self) -> bool:
+        return self.data[:4] == b'FAR\xfe'
+
+    @functools.cached_property
+    def stp_signature(self) -> bool:
+        return self.data[:4] == b'STP3'
+
+    @functools.cached_property
+    def ult_signature(self) -> bool:
+        return self.data[:14] == b'MAS_UTrack_V00'
 
     @functools.cached_property
     def imf_signature(self) -> bool:
@@ -261,13 +307,13 @@ _DETECTION_RULES: tuple[tuple[str, str, Callable[[_Clues], bool]], ...] = (
     ('signature', 'it', lambda c: c.data.startswith(b'IMPM')),
     ('signature', 's3m', _s3m_rule),
     ('signature', 'mtm', lambda c: c.mtm_signature and _passes(_header_problem('mtm', c.data), c.src)),
-    ('signature', 'digi', lambda c: c.data[:20] == b'DIGI Booster module\x00'),
-    ('signature', 'okt', lambda c: c.data[:8] == b'OKTASONG'),
-    ('signature', 'far', lambda c: c.data[:4] == b'FAR\xfe'),
-    ('signature', 'stp', lambda c: c.data[:4] == b'STP3'),
-    ('signature', 'ult', lambda c: c.data[:14] == b'MAS_UTrack_V00'),
+    ('signature', 'digi', lambda c: c.digi_signature and _head_header_passes('digi', c.src)),
+    ('signature', 'okt', lambda c: c.okt_signature and _head_header_passes('okt', c.src)),
+    ('signature', 'far', lambda c: c.far_signature and _head_header_passes('far', c.src)),
+    ('signature', 'stp', lambda c: c.stp_signature and _head_header_passes('stp', c.src)),
+    ('signature', 'ult', lambda c: c.ult_signature and _head_header_passes('ult', c.src)),
     ('signature', 'imf', lambda c: c.imf_signature and _passes(_header_problem('imf', c.data), c.src)),
-    ('signature', 'med', lambda c: c.med_signature and _med_header_problem(c.data, c.src.size) is None),
+    ('signature', 'med', lambda c: c.med_signature and _head_header_passes('med', c.src)),
     ('signature', 'dbm', lambda c: c.signature_passes('dbm')),
     ('signature', 'mdl', lambda c: c.signature_passes('mdl')),
     ('signature', 'ams', lambda c: c.signature_passes('ams')),
@@ -286,6 +332,11 @@ _DETECTION_RULES: tuple[tuple[str, str, Callable[[_Clues], bool]], ...] = (
     ('weak', 'ptm', lambda c: c.ptm_signature),          # a damaged one
     ('damaged', 'mod', _soundtracker_rule),
     ('damaged', 'mtm', lambda c: c.mtm_signature),
+    ('damaged', 'digi', lambda c: c.digi_signature),
+    ('damaged', 'okt', lambda c: c.okt_signature),
+    ('damaged', 'far', lambda c: c.far_signature),
+    ('damaged', 'stp', lambda c: c.stp_signature),
+    ('damaged', 'ult', lambda c: c.ult_signature),
     ('damaged', 'imf', lambda c: c.imf_signature),
     ('damaged', 'dbm', lambda c: c.dbm_signature),
     ('damaged', 'mdl', lambda c: c.mdl_signature),

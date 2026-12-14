@@ -54,8 +54,12 @@ _UNPLAYED = frozenset('0ADE')   # commands that play no effect (a break can go t
 _EMPTY_CELL = ('', 0, -1, '')
 
 
-def far_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a valid FAR module (None if it is)."""
+def far_header_problem(data: bytes, *, partial: bool = False) -> str | None:
+    """Why ``data`` is not a valid FAR module (None if it is).
+
+    ``partial``: ``data`` is the start of a longer file, so a header or order list running past its end
+    is not a problem (format detection checks the first 64 KiB of a file only).
+    """
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 98-byte header"
     if data[:4] != _MAGIC:
@@ -65,10 +69,10 @@ def far_header_problem(data: bytes) -> str | None:
     header_length = struct.unpack_from('<H', data, 47)[0]
     if header_length < _HEADER_SIZE:
         return f"the header length is {header_length} (at least 98)"
-    if len(data) < header_length:
+    if len(data) < header_length and not partial:
         return "the file ends inside the header"
     message_length = struct.unpack_from('<H', data, 96)[0]
-    if len(data) < _HEADER_SIZE + message_length + _ORDER_HEADER_SIZE:
+    if len(data) < _HEADER_SIZE + message_length + _ORDER_HEADER_SIZE and not partial:
         return "the file ends inside the order list"
     return None
 
