@@ -38,6 +38,7 @@ from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
+from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, TimingSetup, is_blank
 from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
@@ -458,7 +459,7 @@ class _IMFVolumes(_scaling._Volumes):
 _IMFSongT = TypeVar('_IMFSongT', bound='IMFSong')   # copy() returns the song's own class
 
 
-class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
+class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """An Imago Orpheus module (``.imf``). See the module docstring for the format."""
 
     ROWS = 64
@@ -521,9 +522,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
     def copy(self: _IMFSongT) -> _IMFSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
-
-    def _all_samples(self) -> list:
-        return [smp for inst in self.instruments for smp in inst.samples]
 
     # Song settings --------------------------------------------------------------------
 
@@ -593,10 +591,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
-            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
-
     def set_n_channels(self, n: int) -> None:
         """Set the number of channels (1-32), adding empty channels or dropping the last ones."""
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
@@ -627,14 +621,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         if status == _STATUS_DISABLED:
             raise ValueError(f"Channel {channel} is disabled and would be the last one, but IMF files end at the "
                              "last channel that is not: enable it (set_channel_enabled) or remove it first.")
-
-    def add_channel(self, count: int = 1) -> None:
-        """Append ``count`` empty channels."""
-        if isinstance(count, bool) or not isinstance(count, int):
-            raise TypeError(f"Invalid channel count {count!r} (expected an int).")
-        if count <= 0:
-            raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        self.set_n_channels(self.n_channels + count)
 
     def remove_channel(self, channel: int) -> None:
         """Delete a channel from every pattern; later channels (and their settings) move one place left."""
@@ -904,18 +890,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         self.instruments[instrument_idx - 1] = IMFInstrument()
         self._on_mutation()
 
-    def remove_unused_instruments(self) -> dict[int, int]:
-        """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
-
-        Notes are renumbered to match. An instrument counts as used when a note in
-        any stored pattern names it.
-        """
-        used = self._note_numbers_used(len(self.instruments))
-        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
-        self._renumber_notes(mapping)
-        self._on_mutation()
-        return mapping
-
     def remove_unused_samples(self) -> dict[tuple[int, int], int]:
         """Remove each instrument's samples its note map never plays; return ``{(instrument, old): new}``."""
         mapping: dict[tuple[int, int], int] = {}
@@ -928,10 +902,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
             mapping.update({(inst_idx, old + 1): new + 1 for old, new in renumber.items()})
         self._on_mutation()
         return mapping
-
-    def duplicate_instrument(self, instrument_idx: int) -> int:
-        """Append a copy of an instrument, samples included, and return the copy's number."""
-        return self.copy_instrument_from(self, instrument_idx)
 
     def copy_instrument_from(self, src: 'IMFSong', instrument_idx: int) -> int:
         """Append a copy of another IMF song's instrument (samples included); return its number here."""
@@ -1182,14 +1152,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
             audio = _wav.resample(audio, force_sample_rate)
         _wav.write_wav(fname, audio)
 
-    def get_sample_pcm(self, instrument_idx: int, sample_idx: int, *, normalized: bool = False):
-        """Return a copy of a sample's data (``array('b')`` / ``array('h')``, or floats with ``normalized``)."""
-        return self._get_pcm(self.get_sample(instrument_idx, sample_idx), normalized)
-
-    def set_sample_pcm(self, instrument_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
-        """Replace a sample's data, keeping its settings (the loop is cut to the new length)."""
-        self._set_pcm(self.get_sample(instrument_idx, sample_idx), pcm, sample_width)
-
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
         """Replace a sample's audio from a WAV path or an ``IMFSample``, keeping its slot and settings.
@@ -1258,13 +1220,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         smp.loop_type = kind
         self._on_mutation()
 
-    def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
-        """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
-            return 'none'
-        return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
-
     def validate_sample_loop(self, instrument_idx: int, sample_idx: int) -> None:
         """Raise ValueError if a sample's loop is enabled but empty or reaches past the end of the sample."""
         smp = self.get_sample(instrument_idx, sample_idx)
@@ -1275,15 +1230,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         if smp.repeat_point < 0 or smp.repeat_point + smp.repeat_len > len(smp.waveform):
             raise ValueError(f"Loop end {smp.repeat_point + smp.repeat_len} exceeds sample length "
                              f"{len(smp.waveform)}.")
-
-    def validate_samples(self) -> None:
-        """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
-        for inst_idx, inst in enumerate(self.instruments, start=1):
-            for sample_idx in range(1, len(inst.samples) + 1):
-                try:
-                    self.validate_sample_loop(inst_idx, sample_idx)
-                except ValueError as exc:
-                    raise ValueError(f"Instrument {inst_idx} sample {sample_idx}: {exc}") from exc
 
     def sanitize_samples(self, *, mode: str = "coerce") -> None:
         """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
@@ -1319,12 +1265,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         self.get_sample(*sample)
         return {tuple(sample)}
 
-    def get_used_instruments(self, *, scope: str = 'sequence', order: str = 'sorted',
-                             resolved: bool = True) -> list[int]:
-        """Return the instruments the song's notes use (see ``XMSong.get_used_instruments``)."""
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
-
     def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                          resolved: bool = True) -> list[int]:
         """Return the samples the song's notes play, numbered across instruments as :meth:`iter_samples` does.
@@ -1352,10 +1292,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
                     seen.add(number)
                     found.append(number)
         return self._finalize_used_values(found, order)
-
-    def _sample_changed(self, sample) -> None:
-        if sample.loop_type == Sample.LOOP_NONE:
-            sample.repeat_point = sample.repeat_len = 0
 
     # Timing ---------------------------------------------------------------------------
 

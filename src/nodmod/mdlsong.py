@@ -95,6 +95,7 @@ from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .effects import format_named_effect
+from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
 from .song import Song, _Padding, _frames_to_load, _user_stacklevel
@@ -844,7 +845,7 @@ class _MDLVolumes(_scaling._Volumes):
 _MDLSongT = TypeVar('_MDLSongT', bound='MDLSong')   # copy() returns the song's own class
 
 
-class MDLSong(InstrumentMemoryMixin, Song):
+class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, Song):
     """A Digitrakker module (``.mdl``). See the module docstring for the format."""
 
     ROWS = 64
@@ -922,9 +923,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
     def copy(self: _MDLSongT) -> _MDLSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
-
-    def _all_samples(self) -> list:
-        return [smp for inst in self.instruments for smp in inst.samples]
 
     @property
     def _v0(self) -> bool:
@@ -1026,10 +1024,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
 
-    def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
-            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
-
     def set_n_channels(self, n: int) -> None:
         """Set the number of channels (1-32), adding empty channels or dropping the last ones."""
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
@@ -1050,14 +1044,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         self.channel_names[ch] = ''
         self.channel_panning[ch] = 64
         self.channel_enabled[ch] = True
-
-    def add_channel(self, count: int = 1) -> None:
-        """Append ``count`` empty channels."""
-        if isinstance(count, bool) or not isinstance(count, int):
-            raise TypeError(f"Invalid channel count {count!r} (expected an int).")
-        if count <= 0:
-            raise ValueError(f"Invalid channel count {count} (expected >=1).")
-        self.set_n_channels(self.n_channels + count)
 
     def remove_channel(self, channel: int) -> None:
         """Delete a channel from every pattern; later channels (and their settings) move one place left."""
@@ -1603,10 +1589,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         memo = {id(src._bank_token): src._bank_token} if src is self else {}
         return copy.deepcopy(item, memo)
 
-    def duplicate_instrument(self, instrument_idx: int) -> int:
-        """Append a copy of an instrument, samples included, and return the copy's number."""
-        return self.copy_instrument_from(self, instrument_idx)
-
     def copy_instrument_from(self, src: 'MDLSong', instrument_idx: int) -> int:
         """Append a copy of another MDL song's instrument (samples included); return its number here.
 
@@ -1967,25 +1949,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         smp.rate = rate
         return self.add_sample(instrument_idx, smp)
 
-    def save_sample(self, instrument_idx: int, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
-                    force_sample_rate: int | None = None) -> None:
-        """Save a sample as a WAV file (at its rate unless ``sample_rate`` is given)."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if not len(smp.waveform):
-            raise ValueError(f"Instrument {instrument_idx} sample {sample_idx} has no waveform data")
-        audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, sample_rate or smp.rate or 8363)
-        if force_sample_rate is not None:
-            audio = _wav.resample(audio, force_sample_rate)
-        _wav.write_wav(fname, audio)
-
-    def get_sample_pcm(self, instrument_idx: int, sample_idx: int, *, normalized: bool = False):
-        """Return a copy of a sample's data (``array('b')`` / ``array('h')``, or floats with ``normalized``)."""
-        return self._get_pcm(self.get_sample(instrument_idx, sample_idx), normalized)
-
-    def set_sample_pcm(self, instrument_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
-        """Replace a sample's data, keeping its settings (the loop is cut to the new length)."""
-        self._set_pcm(self.get_sample(instrument_idx, sample_idx), pcm, sample_width)
-
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
         """Replace a sample's audio from a WAV path or an ``MDLSample``, keeping its slot and settings.
@@ -2098,61 +2061,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
         smp.loop_type = kind
         self._on_mutation()
 
-    def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
-        """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
-            return 'none'
-        return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
-
-    def validate_sample_loop(self, instrument_idx: int, sample_idx: int) -> None:
-        """Raise ValueError if a sample's loop is enabled but empty or reaches past the end of the sample."""
-        smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE:
-            return
-        if smp.repeat_len <= 0:
-            raise ValueError("Loop length must be >0 when the loop is enabled.")
-        if smp.repeat_point < 0 or smp.repeat_point + smp.repeat_len > smp._frame_count():
-            raise ValueError(f"Loop end {smp.repeat_point + smp.repeat_len} exceeds sample length "
-                             f"{smp._frame_count()}.")
-
-    def validate_samples(self) -> None:
-        """Raise ValueError naming the first sample whose loop :meth:`validate_sample_loop` refuses."""
-        for inst_idx, inst in enumerate(self.instruments, start=1):
-            for sample_idx in range(1, len(inst.samples) + 1):
-                try:
-                    self.validate_sample_loop(inst_idx, sample_idx)
-                except ValueError as exc:
-                    raise ValueError(f"Instrument {inst_idx} sample {sample_idx}: {exc}") from exc
-
-    def sanitize_samples(self, *, mode: str = "coerce") -> None:
-        """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
-
-        Negative values become 0 and a loop running past the end is shortened to
-        end there; an empty loop, or one starting past the end, is turned off.
-        """
-        if mode != "coerce":
-            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
-        changed = False
-        for smp in self._all_samples():
-            if smp.loop_type == Sample.LOOP_NONE:
-                continue
-            frames = smp._frame_count()
-            start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
-            length = min(length, frames - start) if start < frames else 0
-            kind = smp.loop_type if length > 0 else Sample.LOOP_NONE
-            if length <= 0:
-                start = length = 0
-            if (start, length, kind) != (smp.repeat_point, smp.repeat_len, smp.loop_type):
-                smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
-                changed = True
-        if changed:
-            self._on_mutation()
-
-    def _sample_changed(self, sample) -> None:
-        if sample.loop_type == Sample.LOOP_NONE:
-            sample.repeat_point = sample.repeat_len = 0
-
     def _volume_targets(self, sample, instrument) -> set:
         if instrument is not None:
             inst = self.get_instrument(instrument)
@@ -2161,12 +2069,6 @@ class MDLSong(InstrumentMemoryMixin, Song):
             raise TypeError("MDL samples are (instrument, sample) pairs: give sample=(instrument, sample).")
         self.get_sample(*sample)
         return {tuple(sample)}
-
-    def get_used_instruments(self, *, scope: str = 'sequence', order: str = 'sorted',
-                             resolved: bool = True) -> list[int]:
-        """Return the instruments the song's notes use (see ``XMSong.get_used_instruments``)."""
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
     def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                          resolved: bool = True) -> list[int]:

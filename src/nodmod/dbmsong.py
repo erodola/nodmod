@@ -95,6 +95,7 @@ from . import scaling as _scaling
 from ._effect_helpers import _cell_place, _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
+from ._instrument_bank import _InstrumentBankMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup
 from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
@@ -660,7 +661,7 @@ class _DBMVolumes(_scaling._Volumes):
 _DBMSongT = TypeVar('_DBMSongT', bound='DBMSong')   # copy() returns the song's own class
 
 
-class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
+class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """A DigiBooster Pro module (``.dbm``). See the module docstring for the format."""
 
     ROWS = 64
@@ -855,10 +856,6 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     @n_channels.setter
     def n_channels(self, n: int) -> None:
         self.set_n_channels(n)
-
-    def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
-            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
 
     def set_n_channels(self, n: int) -> None:
         """Add or remove channels at the end so the song has ``n`` (1-128)."""
@@ -1259,18 +1256,6 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         self.instruments[instrument_idx - 1] = DBMInstrument()
         self._on_mutation()
 
-    def remove_unused_instruments(self) -> dict[int, int]:
-        """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
-
-        Notes are renumbered to match. An instrument counts as used when a note in
-        any stored pattern names it.
-        """
-        used = self._note_numbers_used(len(self.instruments))
-        self.instruments, mapping = self._compact_note_slots(self.instruments, used)
-        self._renumber_notes(mapping)
-        self._on_mutation()
-        return mapping
-
     def _copied_instrument(self, src: 'DBMSong', inst: DBMInstrument, instrument_idx: int) -> DBMInstrument:
         """A copy of ``inst`` (of ``src``): within one song the copy keeps sharing the stored sample data.
 
@@ -1625,20 +1610,10 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         if changed:
             self._on_mutation()
 
-    def _sample_changed(self, sample) -> None:
-        if sample.loop_type == Sample.LOOP_NONE:
-            sample.repeat_point = sample.repeat_len = 0
-
     def _volume_targets(self, sample, instrument) -> set:
         number = instrument if instrument is not None else sample
         self.get_instrument(number)
         return {number}
-
-    def get_used_instruments(self, *, scope: str = 'sequence', order: str = 'sorted',
-                             resolved: bool = True) -> list[int]:
-        """Return the instruments the song's notes use (see ``XMSong.get_used_instruments``)."""
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
     def get_used_samples(self, *, scope: str = 'sequence', order: str = 'sorted',
                          resolved: bool = True) -> list[int]:
