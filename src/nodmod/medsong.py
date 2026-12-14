@@ -163,6 +163,12 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # top of its bytes, it claims the memory they take: _LOAD_OBJECT bytes for the block or play sequence,
 # _LOAD_CELL for each cell of the block (its notes, once its grid is built) and _LOAD_COMMAND for each command
 # of the table, so that a small file naming one block or play sequence many times is refused.
+# Every block, and every placeholder standing for one the file lacks (see _PlaceholderPatterns), loads into a
+# pattern whose grid is as wide as the song's widest block once built: each claims _GRID_OBJECT bytes, and for
+# each of the song's channels _GRID_COLUMN bytes and _GRID_CELL for each of its rows, at most 4 times the file's
+# bytes and _LOAD_GRID_SLACK (96 MiB) in all, so that a small file of tens of thousands of distinct tiny blocks
+# next to one wide block, or of a thousand placeholders next to one, is refused (see _grids_claim). The
+# slack lets a file of 2,000 small blocks load, at 4 channels and 64 rows each (67 MB claimed).
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
@@ -170,6 +176,12 @@ _LOAD_CUT_ENTRIES = 1024
 _LOAD_OBJECT = 512
 _LOAD_CELL = 128
 _LOAD_COMMAND = 64
+_LOAD_GRID_SLACK = 96 << 20
+_GRID_OBJECT = 1536                 # a pattern and the cells stored for it, before its grid is built
+_GRID_COLUMN = 64                   # a channel's list of cells
+_GRID_CELL = 128                    # a cell's note
+_DEFAULT_CHANNELS = 4               # a song's channels when it has no block
+_DEFAULT_ROWS = 64                  # a placeholder block's rows
 _UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
 _CLAIMED = frozenset({'blockarr', 'block', 'binfo', 'hlmask', 'bname', 'ptable', 'page', 'cxtable', 'cx', 'pseqarr',
                       'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans', 'mmdinfo'})
@@ -212,6 +224,33 @@ def _entries_empty(pointers: Iterable[int], size: int, head: int) -> int:
     """How many ``pointers`` (blocks or play sequences) name nothing a file of ``size`` bytes holds: 0, or
     a structure of ``head`` bytes past its end (see ``_LOAD_CUT_ENTRIES``)."""
     return sum(1 for at in pointers if not _HEADER_SIZE <= at <= size - head)
+
+
+def _patterns_loaded(n_blocks: int, orders: Iterable[int]) -> int:
+    """How many patterns loading a file of ``n_blocks`` listed blocks makes, its play sequences naming the
+    blocks ``orders`` (entries from 0x8000 left out): one for each block listed or named, up to the 256th
+    past those listed (see ``MEDSong._load_blocks``)."""
+    top = max([n_blocks - 1, *orders])
+    return min(top, max(n_blocks, MEDSong.MAX_PATTERNS) - 1) + 1
+
+
+def _grids_claim(blocks: list[tuple[int, int]], n_patterns: int) -> int:
+    """The memory the ``n_patterns`` patterns of a load claim (see ``_LOAD_GRID_SLACK``): ``blocks``, the tracks
+    and rows of each block loaded from the file; the others placeholders, of 64 rows. Each grid is as wide as
+    the widest block."""
+    width = max((tracks for tracks, _ in blocks), default=_DEFAULT_CHANNELS)
+    rows = sum(rows for _, rows in blocks) + _DEFAULT_ROWS * (n_patterns - len(blocks))
+    return (_GRID_OBJECT + _GRID_COLUMN * width) * n_patterns + _GRID_CELL * width * rows
+
+
+def _grids_too_large(size: int, claimed: int) -> bool:
+    return claimed > _LOAD_FACTOR * size + _LOAD_GRID_SLACK
+
+
+def _grids_too_large_text(size: int) -> str:
+    return (f"Not a valid OctaMED module: its blocks claim far more memory than the file's {size} bytes allow once "
+            f"loaded (each block's grid as wide as the song's widest block, and placeholders for the blocks the "
+            f"file lacks): more than {_LOAD_FACTOR} times its size plus {_LOAD_GRID_SLACK >> 20} MiB.")
 
 
 def _instrument_extent(read: Callable[[int, int], bytes], size: int, at: int, length: int,
@@ -268,7 +307,9 @@ def _instruments_problem(read: Callable[[int, int], bytes], size: int, array_at:
             width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
             frames = _planar_frames_to_load(length // width, size - at - _INSTR_HEADER_SIZE, width, channels,
                                             padding)
-            decoded, span = frames * width * channels, _INSTR_HEADER_SIZE + length * channels
+            span = _INSTR_HEADER_SIZE + length * channels
+            # (the waveform the slot decodes, or the stored bytes it keeps, if more: see MEDSong._load_instrument)
+            decoded = max(frames * width * channels, min(span, size - at))
         else:
             decoded = span = _frames_to_load(_instrument_extent(read, size, at, length, kind)[0], size - at, 1,
                                              padding)
@@ -1843,7 +1884,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return idx
 
     def save_sample(self, sample_idx: int, fname: FileTarget, period: str | None = "C-5",
-                    force_sample_rate: int | None = None, *, file_format: str | None = None):
+                    force_sample_rate: int | None = None, *, file_format: str | None = None) -> None:
         """See :meth:`MODSong.save_sample`: a stereo sample is saved as a two-channel WAV (8-bit or 16-bit, as
         the sample is). 8SVX files (``file_format``) hold 8-bit mono samples only."""
         if sample_idx <= 0 or sample_idx > self.SAMPLES:
@@ -2743,6 +2784,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             _mmdc.check_size(data, self._block_ptrs)
         self._claim_entries(array_at, n_blocks)
         self._claim_empty(self._block_ptrs[:_entries_held(array_at, n_blocks, len(data))], head)
+        self._claim_grids(data, head)
         self._unplayable = []
         stored: dict[int, Pattern] = {}
         high_notes = 0
@@ -2838,6 +2880,23 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 pat._med_missing = True
             pat.n_channels = self._n_channels    # (a grid not built yet gets empty channels when it is)
             self.patterns.append(pat)
+
+    def _claim_grids(self, data: bytes, head: int) -> None:
+        """Count the memory the patterns being loaded take, from the blocks' headers, before any is read: see
+        ``_LOAD_GRID_SLACK``."""
+        if getattr(self, '_claimed', None) is None:
+            return
+        blocks = []
+        for at in self._block_ptrs:          # (the blocks _load_blocks loads)
+            if not at or not self._pointer_ok(at, head):
+                continue
+            tracks, lines = (data[at], data[at + 1]) if self.version == 0 else struct.unpack_from('>HH', data, at)
+            if 1 <= tracks <= _MAX_LOADED_TRACKS and lines < _MAX_LOADED_ROWS:
+                blocks.append((tracks, lines + 1))
+        n_patterns = _patterns_loaded(len(self._block_ptrs),
+                                      (order for seq in self.sequences for order in seq.pattern_seq))
+        if _grids_too_large(len(data), _grids_claim(blocks, n_patterns)):
+            raise NotImplementedError(_grids_too_large_text(len(data)))
 
     def _unpack_block(self, data: bytes, idx: int, at: int, size: int) -> bytes:
         """MMDC: a block's cells, unpacked (see ``_mmdc.check_size`` for how much a file's blocks may unpack to).
@@ -2973,7 +3032,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                                            size, width, bool(kind & TYPE_DELTA))
                                               for ch in range(channels))
             body = shared[at, frames]
-            padding.claim(at, at + _INSTR_HEADER_SIZE + length * channels, len(body))
+            # (the slot keeps its stored bytes, for an in-place save, and its own waveform once read: a slot
+            # whose waveform the end of the file cuts to nothing still keeps the stored bytes it names)
+            padding.claim(at, at + _INSTR_HEADER_SIZE + length * channels, max(len(body), len(raw)))
             if frames < stored:
                 self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", stored, frames))
             elif cut:
@@ -3182,11 +3243,14 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             for what, values, top in (('order_list_raw', seq.order_list_raw, 0xFFFF),
                                       ('pattern_seq', seq.pattern_seq, blocks)):
                 if not _ints_within(values, 0, top):
-                    if what == 'pattern_seq' and _is_sequence(values):
+                    if _is_sequence(values):
                         bad = next(((i, v) for i, v in enumerate(values) if not _is_int(v)), None)
-                        if bad is not None:                                     # (#314)
+                        if bad is not None and what == 'pattern_seq':           # (#314)
                             raise TypeError(f"Play sequence {k}: order {bad[0]} is {bad[1]!r}, which cannot be saved: "
                                             f"an order names a block by its index, an int.")
+                        if bad is not None:                                     # (#321)
+                            raise TypeError(f"Play sequence {k}: order_list_raw entry {bad[0]} is {bad[1]!r}, which "
+                                            f"cannot be saved: a stored entry is an int from 0 to {top}.")
                     if what == 'pattern_seq' and _is_sequence(values) and all(   # ints, one out of range (#291)
                             _is_int(v) for v in values):
                         i, block = next((i, v) for i, v in enumerate(values) if not 0 <= v <= top)
