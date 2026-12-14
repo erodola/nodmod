@@ -14,7 +14,7 @@ __all__: list[str] = []
 
 
 class _PlaceholderPatterns(Song):
-    """A song whose loader can add placeholder patterns (S3M family, DIGI, OKT, IMF, STP).
+    """A song whose loader can add placeholder patterns (S3M family, DIGI, OKT, IMF, STP, AMS).
 
     A placeholder stands for a pattern the file lacks (an order naming a pattern
     past those stored): blank and flagged ``_unstored``, it is skipped by playback

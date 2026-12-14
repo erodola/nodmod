@@ -93,8 +93,8 @@ from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import TimingSetup
-from .song import Song, _Padding, _frames_to_load, _user_stacklevel
+from .playback import TimingSetup, is_blank
+from .song import Song, _Padding, _PlaceholderPatterns, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 from ._ams_codec import (
@@ -701,7 +701,7 @@ class _AMSVolumes(_scaling._Volumes):
 _AMSSongT = TypeVar('_AMSSongT', bound='AMSSong')   # copy() returns the song's own class
 
 
-class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, Song):
+class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
     """A Velvet Studio (2.x) or Extreme's Tracker (1.x) module (``.ams``). See the module docstring."""
 
     _NOTE_CLASS = AMSNote                  # (_InstrumentBankMixin)
@@ -747,7 +747,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         self._token = _Token()
         self._loaded_version: int | None = None   # None: nothing loaded, nothing kept as stored
         self._stored: dict = {}              # the loaded file's parts, to save unchanged ones as they were
-        self._placeholders: list[Pattern] = []   # the empty patterns standing for those the file lacks
         self._non_ascii = False
         self.add_pattern()
 
@@ -764,6 +763,14 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def copy(self: _AMSSongT) -> _AMSSongT:
         """Create a deep copy of the song."""
         return copy.deepcopy(self)
+
+    def __setstate__(self, state: dict) -> None:
+        # Songs pickled by nodmod 1.2.x listed the patterns standing for those the file lacks in
+        # ``_placeholders``; the ones still blank with 64 rows are flagged placeholders (_PlaceholderPatterns).
+        for pat in state.pop('_placeholders', None) or ():
+            if pat.n_rows == 64 and is_blank(pat):
+                pat._unstored = True
+        self.__dict__.update(state)
 
     @property
     def _v1(self) -> bool:
@@ -1025,6 +1032,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             raise ValueError(f"Invalid AMS pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def _check_copied_pattern(self, pat, src_pattern_idx: int) -> None:
+        super()._check_copied_pattern(pat, src_pattern_idx)   # a copy of a placeholder is a pattern of the song's own
         if not self._v1:
             return
         if pat.n_rows != 64:
@@ -1058,31 +1066,14 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             del column[n_rows:]
             column.extend(AMSNote() for _ in range(n_rows - len(column)))
         pat.n_rows = n_rows
+        self._own_pattern(pat)          # a resized placeholder is saved (and played), with its rows
         self._on_mutation()
-
-    def _on_mutation(self) -> None:
-        # A placeholder for a missing pattern that was written into is a pattern of the song's own from then
-        # on, played even once cleared again.
-        if getattr(self, '_placeholders', None):
-            self._placeholders = [pat for pat in self._placeholders if self._still_empty(pat)]
-        super()._on_mutation()
 
     @property
     def _missing_patterns(self) -> frozenset[int]:
-        """The patterns standing for those the file lacks (not played) while they are still empty 64-row ones."""
-        if not self._placeholders:
-            return frozenset()
-        ids = {id(pat) for pat in self._placeholders}
-        return frozenset(idx for idx, pat in enumerate(self.patterns) if id(pat) in ids and self._still_empty(pat))
-
-    @staticmethod
-    def _still_empty(pat: Pattern) -> bool:
-        if pat.n_rows != 64:
-            return False
-        cells = pat._stored_cells()
-        if cells is not None:
-            return not any(note for column in cells.values() for note in column.values() if not note.is_empty())
-        return all(note.is_empty() for column in pat.data for note in column)
+        """The placeholders still blank: the patterns standing for those the file lacks (not played; see
+        _PlaceholderPatterns). They are the 64-row ones the loader adds."""
+        return frozenset(idx for idx, pat in enumerate(self.patterns) if self._is_placeholder(pat) and is_blank(pat))
 
     def remove_all_patterns(self, sequence_only: bool) -> None:
         """Clear the order list; with ``sequence_only=False`` remove the patterns (and their names) too."""
@@ -1915,7 +1906,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         self.load_warnings = []
         self._token = _Token()
         self._stored = {}
-        self._placeholders = []
         self.artist = ''
         self.message = ''
         self.linear_slides = False
@@ -2041,6 +2031,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
                                               "missing patterns are skipped, and saving keeps them skipped while "
                                               "those patterns stay empty.")
                 missing.append(self._new_pattern(64))
+                missing[-1]._unstored = True      # a placeholder (_PlaceholderPatterns)
                 self.patterns.append(missing[-1])
                 self.pattern_names.append('')
                 continue
@@ -2059,7 +2050,7 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             pat = self._read_pattern(chunk[3 + name_len:], n_rows, header, name, p_idx)
             self.patterns.append(pat)
             used_channels = max(used_channels, (header & 0x1F) + 1, pat.n_channels)
-        self._placeholders = missing
+        self._placeholder_scan = None          # collected from the new patterns on the next edit
         self._n_channels = used_channels
         for pat in self.patterns:
             pat.n_channels = used_channels

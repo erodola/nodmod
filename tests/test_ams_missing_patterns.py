@@ -80,3 +80,65 @@ def test_a_file_missing_every_pattern_stores_one_unplayed() -> None:
     _, back = _reloaded(song)
     assert len(back.patterns) == 1 and back.pattern_seq == [2, 1, 2]       # the format stores one at least
     assert back.get_song_duration() == 0                                   # openmpt123: 0 s
+
+
+# The placeholders through _PlaceholderPatterns (#295 B3): the same rules as before ------------------------------
+
+def test_missing_patterns_are_placeholders_of_the_shared_mixin() -> None:
+    from nodmod.song import _PlaceholderPatterns
+    song = _load(_cut())
+    assert isinstance(song, _PlaceholderPatterns)
+    assert [song._is_placeholder(pat) for pat in song.patterns] == [False, False, True]
+    assert song._missing_patterns == frozenset({2})
+    assert not hasattr(song, '_placeholders')
+
+
+def test_a_placeholder_resized_to_its_rows_stays_one_and_resized_otherwise_is_owned() -> None:
+    cut = _cut()
+    song = _load(cut)
+    song.resize_pattern(0, 64)                            # order 0 names the placeholder 2: nothing changes
+    assert song._missing_patterns == frozenset({2}) and song.get_song_duration() == pytest.approx(64 * ROW)
+    assert song.to_bytes() == _load(cut).to_bytes()
+    song.resize_pattern(0, 32)
+    assert song._missing_patterns == frozenset() and song.get_song_duration() == pytest.approx(96 * ROW)
+    song.resize_pattern(0, 64)                            # back to 64 blank rows: still a pattern of its own
+    assert song._missing_patterns == frozenset() and song.get_song_duration() == pytest.approx(128 * ROW)
+    _, back = _reloaded(song)
+    assert len(back.patterns) == 3 and back.get_song_duration() == pytest.approx(128 * ROW)
+
+
+def test_a_placeholder_written_into_and_cleared_stays_owned() -> None:
+    song = _load(_cut())
+    song.set_note(0, 0, 3, 1, 'C-4')
+    song.set_note(0, 0, 3, 0, '')
+    assert song.is_pattern_empty(0)
+    assert song._missing_patterns == frozenset() and song.get_song_duration() == pytest.approx(128 * ROW)
+    _, back = _reloaded(song)
+    assert len(back.patterns) == 3 and back.get_song_duration() == pytest.approx(128 * ROW)
+
+
+def test_copies_of_a_placeholder_are_owned_and_copies_of_the_song_keep_it() -> None:
+    song = _load(_cut())
+    src = _load(_cut())
+    idx = song.copy_pattern_from(src, 2)                  # the placeholder of another song: a pattern of its own
+    assert idx == 3 and song._missing_patterns == frozenset({2})
+    song = _load(_cut())
+    song.insert_pattern(0)                                # a copy of order 0's pattern (the placeholder)
+    assert song._missing_patterns == frozenset({2})
+    copy = _load(_cut()).copy()
+    assert copy._missing_patterns == frozenset({2}) and copy.get_song_duration() == pytest.approx(64 * ROW)
+
+
+def test_a_song_pickled_with_a_placeholder_list_keeps_its_placeholders() -> None:
+    import pickle
+    song = _load(_cut())
+    for pat in song.patterns:
+        pat.__dict__.pop('_unstored', None)
+    state = dict(song.__dict__)
+    state['_placeholders'] = [song.patterns[2]]          # as nodmod 1.2.x pickled it
+    old = AMSSong.__new__(AMSSong)
+    old.__setstate__(pickle.loads(pickle.dumps(state)))
+    assert old._missing_patterns == frozenset({2}) and old.get_song_duration() == pytest.approx(64 * ROW)
+    assert old.to_bytes() == _load(_cut()).to_bytes()
+    back = pickle.loads(pickle.dumps(_load(_cut())))
+    assert back._missing_patterns == frozenset({2})
