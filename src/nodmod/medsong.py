@@ -113,6 +113,7 @@ _CMD_STOP, _CMD_JUMP = 1, 2         # play sequence commands
 _MAX_LOADED_TRACKS = 64             # blocks with more tracks cannot be played: kept as stored
 _MAX_LOADED_ROWS = 4096
 _NO_BLOCK = 0xFFFFFFFF              # a block pointer new files store for a block they lack (past every file's end)
+_NEW_FILE_ONLY = -1                 # the in-place size of a structure a new file stores but the loaded one lacks
 _MAX_ORDERS = 256
 _RGB_SIZE = 16                      # 8 colours
 _NOTATION_SIZE = 108
@@ -732,6 +733,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._pseq_raw: dict[int, bytes] = {}             # MMD2/MMD3: the play sequences, as stored
         self._pcmd_raw: dict[int, tuple[list, bytes]] = {}  # and their command tables (with their end mark)
         self._pseq_ptrs: list[int] = []
+        self._loaded_play: tuple = ()     # MMD2/MMD3: the sections, play sequence count and track volumes loaded
         self._n_slots = 0                 # the song's instrument count, as stored
         self._ext_size = _NEW_EXT_SIZE
         self._info_size = _NEW_INFO_SIZE
@@ -1915,7 +1917,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self.load_warnings = []
         self.artist = ''
         self.version = self._loaded_version = version
-        self._pseq_raw, self._pcmd_raw, self._pseq_ptrs = {}, {}, []
+        self._pseq_raw, self._pcmd_raw, self._pseq_ptrs, self._loaded_play = {}, {}, [], ()
         self._image = bytes(data)
         self._regions = {}
         self._hdr_raw = bytes(data[:_HEADER_SIZE])
@@ -1984,6 +1986,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._track_vols = list(self._region(('trackvols',), vols_at, n_tracks)) if vols_at and n_tracks else []
         self._track_pans = [b - 256 if b > 127 else b for b in self._region(('trackpans',), pans_at, n_tracks)] \
             if pans_at and n_tracks else []
+        self._loaded_play = (list(self.sections), len(sequences), list(self._track_vols))
 
     def _load_sequence_commands(self, k: int, at: int) -> list[tuple[int, int, bytes]]:
         """A play sequence's command table, up to its end mark (position 0xFFFF)."""
@@ -2509,10 +2512,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                               f"{'it' if len(dropped) == 1 else 'them'}).", UserWarning, stacklevel=_user_stacklevel())
         plan = self._plan()
         regions = self._regions
-        if self._image and set(plan) == set(regions) and all(plan[key][2] == regions[key][1] for key in plan):
+        kept = {key for key, entry in plan.items() if entry[2] != _NEW_FILE_ONLY or key in regions}
+        if self._image and kept == set(regions) and all(plan[key][2] == regions[key][1] for key in kept):
             out = bytearray(self._image)
             place = {key: at for key, (at, _) in regions.items()}
-            blobs = {key: build(place, True) for key, (_, build, _) in plan.items()}
+            blobs = {key: plan[key][1](place, True) for key in kept}
             for key, blob in blobs.items():
                 at = place[key]
                 if out[at:at + len(blob)] != blob:
@@ -2691,9 +2695,21 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         """MMD2/MMD3: the play sequence table, the play sequences and their commands, the sections, and the
         tracks' volumes and panning."""
         sequences = self.sequences
-        add(('pseqarr',), 4 * len(sequences), lambda place, inplace: b''.join(
+        regions = self._regions
+        as_loaded = self._loaded_play
+        # A play sequence the file lacks (a pointer of 0, or past its end), still empty, stays so in place.
+        absent = [('pseq', k) not in regions and not seq.name and not seq.pattern_seq and not seq.order_list_raw
+                  and not seq.commands and bool(as_loaded) and len(sequences) == as_loaded[1] for k, seq in
+                  enumerate(sequences)]
+        table = regions.get(('pseqarr',))
+        size = 4 * len(sequences)
+        if table is None:
+            table_kept = _NEW_FILE_ONLY if all(absent) and self._image else None
+        else:
+            table_kept = table[1] if table[1] < size and all(absent[table[1] // 4:]) else None
+        add(('pseqarr',), size, lambda place, inplace: b''.join(
             struct.pack('>I', self._pointer(place, inplace, ('pseq', k), self._loaded_pointer('_pseq_ptrs', k)))
-            for k in range(len(sequences))))
+            for k in range(len(sequences)))[:table_kept if inplace and table_kept is not None else None], table_kept)
         for k, seq in enumerate(sequences):
             stored = self._pseq_raw.get(k, b'')
             orders = self._sequence_orders(seq)
@@ -2717,7 +2733,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 struct.pack_into('>I', out, 32, self._pointer(place, inplace, ('pcmd', k), commands_at))
                 return bytes(out) + entries
             blob = bytes(head) + entries
-            kept = self._kept_size(('pseq', k), blob)
+            kept = _NEW_FILE_ONLY if absent[k] else self._kept_size(('pseq', k), blob)
             add(('pseq', k), len(blob), (lambda place, inplace, build=build, kept=kept:
                                          build(place, inplace)[:kept] if inplace and kept is not None
                                          else build(place, inplace)), kept)
@@ -2727,13 +2743,17 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 kept = len(stored) if loaded is not None and table is loaded[1] and stored != table else None
                 add(('pcmd', k), len(table), (lambda place, inplace, table=table, stored=stored, kept=kept:
                                               stored if inplace and kept is not None else table), kept)
-        if self.sections:
+        if self.sections or ('sections',) in regions:
             self._add_blob(add, ('sections',), struct.pack(f'>{len(self.sections)}H', *self.sections))
         vols, pans = self._track_settings()
-        if vols:
+        region = regions.get(('trackvols',))
+        if region is not None and not region[1] and as_loaded and self._track_vols == as_loaded[2]:
+            # A table past the end of the file stays so in place; a new file stores the volumes played.
+            add(('trackvols',), len(vols), lambda place, inplace, blob=bytes(vols): b'' if inplace else blob, 0)
+        elif vols:
             self._add_blob(add, ('trackvols',), bytes(vols))
-        if pans:
-            self._add_blob(add, ('trackpans',), bytes(value & 0xFF for value in pans))
+        if pans or ('trackpans',) in regions:
+            self._add_blob(add, ('trackpans',), bytes(value & 0xFF for value in pans or ()))
 
     def _loaded_pointer(self, name: str, idx: int) -> int:
         ptrs = getattr(self, name, ())
@@ -2797,28 +2817,36 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         if pages or ('ptable', idx) in self._regions:
             table_head = getattr(pat, '_med_ptable_head', b'') or bytes(4)
 
+            size = 4 + 4 * len(pages)
+            loaded_table = self._regions.get(('ptable', idx))
+            table_kept = loaded_table[1] if loaded_table and loaded_table[1] < size \
+                and len(pages) == len(page_ptrs) else None
+
             def table(place: dict, inplace: bool) -> bytes:
-                out = bytearray(struct.pack('>H', len(pages)) + table_head[2:4])
+                # (in place, the count stays as stored: past 256, nodmod loads the first 256 pages)
+                count = table_head[:2] if inplace and len(pages) == len(page_ptrs) and len(table_head) == 4 \
+                    else struct.pack('>H', len(pages))
+                out = bytearray(count + table_head[2:4])
                 for k in range(len(pages)):
                     stored_at = page_ptrs[k] if k < len(page_ptrs) else 0
                     out += struct.pack('>I', self._pointer(place, inplace, ('page', idx, k), stored_at))
-                return bytes(out)
-            size = 4 + 4 * len(pages)
-            loaded_table = self._regions.get(('ptable', idx))
-            add(('ptable', idx), size, table, loaded_table[1] if loaded_table and loaded_table[1] < size
-                and len(pages) == len(page_ptrs) else None)
+                return bytes(out[:table_kept] if inplace and table_kept is not None else out)
+            add(('ptable', idx), size, table, table_kept)
             for k, page in enumerate(pages):
                 if page is not None:
                     self._add_blob(add, ('page', idx, k), page)
         if cmdext is not None:
-            def ext_table(place: dict, inplace: bool) -> bytes:
-                return b''.join(struct.pack('>I', self._pointer(place, inplace, ('cx', idx, k),
-                                                                cx_ptrs[k] if k < len(cx_ptrs) else 0))
-                                for k in range(len(cmdext)))
             size = 4 * len(cmdext)
             loaded_table = self._regions.get(('cxtable', idx))
-            add(('cxtable', idx), size, ext_table, loaded_table[1] if loaded_table and loaded_table[1] < size
-                and len(cmdext) == len(cx_ptrs) else None)
+            ext_kept = loaded_table[1] if loaded_table and loaded_table[1] < size \
+                and len(cmdext) == len(cx_ptrs) else None
+
+            def ext_table(place: dict, inplace: bool) -> bytes:
+                out = b''.join(struct.pack('>I', self._pointer(place, inplace, ('cx', idx, k),
+                                                               cx_ptrs[k] if k < len(cx_ptrs) else 0))
+                               for k in range(len(cmdext)))
+                return out[:ext_kept] if inplace and ext_kept is not None else out
+            add(('cxtable', idx), size, ext_table, ext_kept)
             for k, array_bytes in enumerate(cmdext):
                 if array_bytes is not None:
                     self._add_blob(add, ('cx', idx, k), array_bytes)
@@ -3183,10 +3211,17 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             place = place or {}
             raw = struct.unpack_from('>IIIHHI', out, 508)
             vols, pans = self._track_settings()
-            struct.pack_into('>HH', out, 504, n_blocks, len(self.sections))
+            # In place, a count stays as stored while what it counts is as loaded (also when the file holds
+            # less of it than it says).
+            loaded = self._loaded_play if inplace and self._loaded_play else None
+            n_sections = struct.unpack_from('>H', out, 506)[0] if loaded and self.sections == loaded[0] \
+                else len(self.sections)
+            n_seqs = raw[4] if loaded and len(self.sequences) == loaded[1] else len(self.sequences)
+            n_tracks = raw[3] if loaded and self._track_vols == loaded[2] else len(vols)
+            struct.pack_into('>HH', out, 504, n_blocks, n_sections)
             struct.pack_into('>IIIHHI', out, 508, self._pointer(place, inplace, ('pseqarr',), raw[0]),
                              self._pointer(place, inplace, ('sections',), raw[1]),
-                             self._pointer(place, inplace, ('trackvols',), raw[2]), len(vols), len(self.sequences),
+                             self._pointer(place, inplace, ('trackvols',), raw[2]), n_tracks, n_seqs,
                              self._pointer(place, inplace, ('trackpans',), raw[5]))
         else:
             seq = list(self.pattern_seq)

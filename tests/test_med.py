@@ -1531,3 +1531,35 @@ def test_an_odd_loop_ending_at_the_sample_s_end_keeps_its_last_byte() -> None:
     song.remove_unused_samples()                                  # sample 2 is saved anew as sample 1
     again = _reload(song)
     assert (again.samples[0].repeat_point, again.samples[0].repeat_len) == (16, 85)
+
+
+def _damaged(at: int, fmt: str, value) -> bytes:
+    data = bytearray(_pair())
+    struct.pack_into(fmt, data, 52 + at, len(data) + 4 if value == 'past' else value)
+    return bytes(data)
+
+
+@pytest.mark.parametrize('at, fmt, value', [
+    (508, '>I', 'past'),        # the play sequence table past the end of the file
+    (522, '>H', 0),             # no play sequences
+    (512, '>I', 0),             # no sections, while the count says 3
+    (512, '>I', 'past'),
+    (516, '>I', 'past')])       # the track volumes past the end of the file
+def test_damaged_play_sequences_save_as_stored(at, fmt, value) -> None:
+    data = _damaged(at, fmt, value)
+    song = _load(data)
+    assert song.to_bytes() == data
+    song.set_n_channels(5)                                        # stored anew: a file that loads
+    again = _reload(song)
+    assert again.sections == song.sections and len(again.sequences) == len(song.sequences)
+
+
+def test_a_missing_play_sequence_and_more_than_256_command_pages_save_as_stored() -> None:
+    song = _load(_pair())
+    data = bytearray(_pair())
+    struct.pack_into('>I', data, struct.unpack_from('>I', data, 52 + 508)[0] + 4, 0)     # play sequence 1: none
+    struct.pack_into('>H', data, song._regions[('ptable', 0)][0], 300)                   # 300 command pages
+    data = bytes(data)
+    song = _load(data)
+    assert song.sequences[1].pattern_seq == [] and len(song.patterns[0]._med_pages) == 256
+    assert song.to_bytes() == data
