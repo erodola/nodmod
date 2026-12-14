@@ -2448,6 +2448,34 @@ def test_overlapping_instruments_count_against_the_shared_instrument_budget(ster
     assert probe_bytes(data).supported and len(_load(data).samples[4].waveform) > 0
 
 
+@pytest.mark.parametrize('kind', [0x20, 0x30])
+def test_overlapping_cut_short_stereo_instruments_count_the_bytes_they_keep(kind) -> None:
+    # #323: stereo slots 6 bytes apart, each one channel as long as the rest of the file (the right channel past
+    # its end): once the padding ran out, they decoded no frame and counted nothing, yet each kept the stored
+    # bytes it names (a 1 MB file took 67 MB). Each now counts those bytes, in load() and in the probe.
+    def overlapping(slots: int, payload: int) -> bytes:
+        raw = bytearray(MEDSong().to_bytes())
+        song_at = struct.unpack_from('>I', raw, 8)[0]
+        raw[song_at + 787] = slots
+        array_at = len(raw)
+        raw += bytes(4 * slots)
+        payload_at = len(raw)
+        raw += bytes(payload)
+        for k in range(slots):
+            at = payload_at + 6 * k
+            struct.pack_into('>I', raw, array_at + 4 * k, at)
+            struct.pack_into('>Ih', raw, at, len(raw) - at - 6, kind)
+        struct.pack_into('>I', raw, 24, array_at)
+        struct.pack_into('>I', raw, 4, len(raw))
+        return bytes(raw)
+    data = overlapping(63, 1_000_000)
+    assert not probe_bytes(data).supported
+    with pytest.raises(NotImplementedError, match='read the same stored data'):
+        _load(data)
+    data = overlapping(3, 1_000_000)                # (a few still load)
+    assert probe_bytes(data).supported and _load(data).samples[2].instrument_type == kind
+
+
 def _block_info(name_at: int = 0, name_len: int = 0, table: int = 0, ext: int = 0) -> bytes:
     return struct.pack('>IIIII', 0, name_at, name_len, table, ext) + bytes(16)
 

@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- MED: an instrument slot whose stored bytes overlap those of another slot counts the stored bytes it keeps (for an in-place save) against the budget of samples that read the same stored data again, when they are more than the waveform it decodes, in `load()` and `probe_file` (#323). Stereo slots 6 bytes apart in one payload, each one channel as long as the rest of the file, decoded no frame once the padding for the missing right channels ran out, and counted nothing: 63 of them in a 1 MB file took 67 MB to load, and the probe accepted it. `load()` and `probe_file` now refuse such files (`NotImplementedError`); a few such slots still load.
 - MED `save()` / `to_bytes()` raise `TypeError` naming the entry for a play sequence `order_list_raw` entry that is not an int (`'x'`, `1.5`, `None`), as for `pattern_seq` since #314 (#321). It raised `ValueError`; an int out of range still does.
 
 ## [1.2.9] - 2026-12-14

@@ -268,7 +268,9 @@ def _instruments_problem(read: Callable[[int, int], bytes], size: int, array_at:
             width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
             frames = _planar_frames_to_load(length // width, size - at - _INSTR_HEADER_SIZE, width, channels,
                                             padding)
-            decoded, span = frames * width * channels, _INSTR_HEADER_SIZE + length * channels
+            span = _INSTR_HEADER_SIZE + length * channels
+            # (the waveform the slot decodes, or the stored bytes it keeps, if more: see MEDSong._load_instrument)
+            decoded = max(frames * width * channels, min(span, size - at))
         else:
             decoded = span = _frames_to_load(_instrument_extent(read, size, at, length, kind)[0], size - at, 1,
                                              padding)
@@ -2973,7 +2975,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                                            size, width, bool(kind & TYPE_DELTA))
                                               for ch in range(channels))
             body = shared[at, frames]
-            padding.claim(at, at + _INSTR_HEADER_SIZE + length * channels, len(body))
+            # (the slot keeps its stored bytes, for an in-place save, and its own waveform once read: a slot
+            # whose waveform the end of the file cuts to nothing still keeps the stored bytes it names)
+            padding.claim(at, at + _INSTR_HEADER_SIZE + length * channels, max(len(body), len(raw)))
             if frames < stored:
                 self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", stored, frames))
             elif cut:
