@@ -2094,3 +2094,11 @@ def test_scale_volume_in_a_block_with_more_pages_looks_at_the_rows_around_each_c
         assert _at(song, 0, 0, 5).effect == '0C32'
         assert sum(seen) <= 16 * rows                             # (not rows * rows)
 
+
+def test_orders_naming_blocks_far_past_the_file_are_saved_as_stored() -> None:
+    data = _mmd23(2, [(4, 8, {}, [], None)], [(b'', [0, 300, 0], [])], [0], [_sample(PCM)])
+    song = _load(data)
+    assert song.pattern_seq == [0, 0] and song.sequences[0].order_list_raw == [0, 300, 0]
+    assert song.to_bytes() == data
+    song.resize_pattern(0, 9)                                     # stored anew
+    assert _reload(song).sequences[0].order_list_raw == [0, 300, 0]

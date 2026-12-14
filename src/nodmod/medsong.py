@@ -1264,8 +1264,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             seq.order_list_raw = list(seq.pattern_seq)     # (an edited one stores no skipped entries)
 
     def _sequence_orders(self, seq: MEDSequence) -> list[int]:
-        """The entries to store for a play sequence."""
-        if [order for order in seq.order_list_raw if order < _SEQ_SKIP] == list(seq.pattern_seq):
+        """The entries to store for a play sequence: as stored while they give the blocks it plays (entries from
+        ``0x8000`` on are skipped, and so are those naming blocks far past the song's, see ``_load_blocks``)."""
+        limit = max(len(self.patterns), self.MAX_PATTERNS)
+        if [order for order in seq.order_list_raw if order < min(_SEQ_SKIP, limit)] == list(seq.pattern_seq):
             return list(seq.order_list_raw)
         return list(seq.pattern_seq)
 
