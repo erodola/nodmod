@@ -460,13 +460,32 @@ def _s3m_sample_repeats(src: _module_io.Peek, offsets: list[int], stereo: bool =
     return None
 
 
+def _stx_word(src: _module_io.Peek, offset: int) -> int:
+    """The little-endian word at ``offset``, or 0 past the end of the module (as STXSong.load reads it)."""
+    word = src.at(offset, 2)
+    return struct.unpack('<H', word)[0] if len(word) == 2 else 0
+
+
 def _stx_sample_repeats(src: _module_io.Peek) -> str | None:
-    """:func:`_s3m_sample_repeats` for an STX module (its sample table, as STXSong.load reads it)."""
+    """:func:`_s3m_sample_repeats` for an STX module (its sample table, as STXSong.load reads it), and the
+    order list and patterns the load refuses (#318)."""
+    from .stmsong import _ORDER_END
+    from .stxsong import _MAX_PATTERN_BYTES, _NEW_PATTERN_SIZE
+    orders_at, n_orders = (struct.unpack_from('<H', src.head, 36)[0] << 4) + 32, struct.unpack_from('<H', src.head, 52)[0]
+    entries = src.at(orders_at, 5 * n_orders)
+    if any(order > 63 and order not in (_ORDER_END, 255) for order in entries[::5]):
+        return "Not an STX module: the order list names patterns past 63."
     patterns, n_patterns = struct.unpack_from('<H', src.head, 32)[0] << 4, struct.unpack_from('<H', src.head, 48)[0]
     pointers = src.at(patterns, 2 * n_patterns)
-    for p_idx, ptr in enumerate(struct.unpack(f'<{len(pointers) // 2}H', pointers)):
+    pattern_ptrs = struct.unpack(f'<{len(pointers) // 2}H', pointers)
+    for p_idx, ptr in enumerate(pattern_ptrs):
         if ptr << 4 > src.size:     # (as the load refuses it)
             return f"Not an STX module: pattern {p_idx} starts past the end of the file."
+    pattern_size = struct.unpack_from('<H', src.head, 28)[0]
+    if pattern_ptrs and pattern_size != _NEW_PATTERN_SIZE and _stx_word(src, pattern_ptrs[0] << 4) == pattern_size:
+        for p_idx, ptr in enumerate(pattern_ptrs):     # the old format: each pattern starts with its size
+            if _stx_word(src, ptr << 4) > _MAX_PATTERN_BYTES:
+                return f"Not an STX module: pattern {p_idx} is too large."
     table, n_samples = struct.unpack_from('<H', src.head, 34)[0] << 4, struct.unpack_from('<H', src.head, 50)[0]
     pointers = src.at(table, 2 * n_samples)
     return _s3m_sample_repeats(src, [para << 4 for para in struct.unpack(f'<{len(pointers) // 2}H', pointers)],

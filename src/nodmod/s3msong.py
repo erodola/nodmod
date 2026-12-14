@@ -56,6 +56,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
     _SAMPLE_WIDTHS: tuple[int, ...] = (1, 2)
     # S3M sample headers can mark a sample stereo (flag 0x02); the other formats' samples are mono.
     _STEREO_SAMPLES = False
+    # S3M and STX sample headers can hold Adlib (OPL2 FM) instruments; the other formats' samples are all PCM.
+    _ADLIB_SAMPLES = False
     _MAX_SAMPLE_NAME = 28
     _MAX_SAMPLE_RATE = 0xFFFFFFFF
     _FIXED_SAMPLE_RATE: int | None = None   # 669: every sample plays at 8363 Hz (WAVs are resampled to it)
@@ -253,7 +255,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         if self._STEREO_SAMPLES:
             return
         for idx, smp in enumerate(self.samples, start=1):
-            if smp.is_stereo and not smp.is_adlib:
+            if smp.is_stereo and not (self._ADLIB_SAMPLES and smp.is_adlib):   # (#318)
                 raise ValueError(f"Sample {idx} is stereo; {self._FORMAT_NAME} samples are mono "
                                  "(mix it down, for example with set_sample_pcm).")
 
@@ -580,6 +582,8 @@ class _S3MSampleHeaders:
 
     Reads ``sample_type`` (1: signed data, 2: unsigned) and ``instrument_offsets``.
     """
+
+    _ADLIB_SAMPLES = True   # these headers hold Adlib instruments (types 2-7) as well as PCM samples
 
     def _sample_changed(self, sample) -> None:
         # S3M and STX sample headers store flags: the loop, stereo and 16-bit bits of ``flags`` follow the sample, as save() writes them.

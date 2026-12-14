@@ -173,12 +173,13 @@ def test_s3m_saves_256_orders_without_an_end_marker() -> None:
 
 # --- #306: probe and load agree on cut S3M and STX files ----------------------------------------------------
 
-def _stx_song() -> bytes:
+def _stx_song(pattern_format: int = 1) -> bytes:
     song = STXSong()
     for k in range(1, 4):
         song.set_sample_pcm(k, bytes(range(k * 50)))
     song.insert_pattern(0)
     song.insert_pattern(1)
+    song._pattern_format = pattern_format     # 0: each pattern starts with its size (#318)
     return song.to_bytes()
 
 
@@ -193,7 +194,7 @@ def _s3m_stereo_song() -> bytes:
 
 
 def _fixed_files() -> list[tuple[str, bytes]]:
-    files = [('stereo.s3m', _s3m_stereo_song()), ('three.stx', _stx_song())]
+    files = [('stereo.s3m', _s3m_stereo_song()), ('three.stx', _stx_song()), ('old.stx', _stx_song(0))]
     for name in ('c2/s3m/openmpt_tests/AmigaLimits.s3m', 'c2/s3m/openmpt_tests/OffsetPastSampleEnd.s3m',
                  'stx/1B3bZd3_k7flG1YhOT4lmB0xKQYrU32Zj.stx', 'stx/1z2EMvwT5MwjjMCPgfqXqeHynUXlIKiD5.stx'):
         path = _CORPUS / name

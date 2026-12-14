@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - S3M 16-bit sample data given as `bytes`, `bytearray` or `memoryview` counts frames (2 bytes each), not bytes (#314). `save()` wrote the byte count as the sample's length, so a mono sample reloaded with twice its frames (the second half silent) and a cut-short warning; a stereo sample's `waveform_right` given as bytes was refused as a length mismatch (`4 frames vs 8`); `set_sample_loop` accepted loops up to the byte count. 16-bit bytes with an odd trailing byte are refused (`ValueError`) by `set_sample_loop` and `save()` alike.
+- STX `probe_file` / `probe_bytes` refuse what the load refuses (#318): an order list naming a pattern past 63 (99 and 255 end the list), and an old-format file (the first pattern starting with the header's pattern size) with a pattern whose stored size is past 0x840 bytes. They called both supported.
+- STM, 669, PTM, FAR and ULT `save()` refuse a stereo sample also when its `instrument_type` is 2-7 (#318). These formats have no Adlib instruments, so the exemption Adlib instruments have in S3M and STX let such a sample past the check.
 
 ## [1.2.8] - 2026-12-14
 

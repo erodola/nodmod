@@ -1,11 +1,15 @@
-"""S3M-family follow-ups of v1.2.9: 16-bit sample data given as bytes counts frames (#314)."""
+"""S3M-family follow-ups of v1.2.9: 16-bit sample data given as bytes counts frames (#314), the STX probe
+agrees with load on order lists and old-format pattern sizes (#318), and only formats with Adlib instruments
+exempt them from the mono-only check (#318)."""
 from __future__ import annotations
 
 import array
+import struct
 
 import pytest
 
-from nodmod import S3MSong, load_song_from_bytes
+import nodmod
+from nodmod import (Composer669Song, FARSong, PTMSong, S3MSong, STMSong, STXSong, ULTSong, load_song_from_bytes)
 
 
 # --- #314: 16-bit data given as bytes, bytearray or memoryview ----------------------------------------------
@@ -62,3 +66,64 @@ def test_16bit_bytes_with_an_odd_byte_are_refused() -> None:
         song.set_sample_loop(1, 0, 2)
     with pytest.raises(ValueError, match="has 9 bytes; 16-bit data takes 2 bytes a frame"):
         song.to_bytes()
+
+
+# --- #318 item 4: the STX probe agrees with load ------------------------------------------------------------
+# (STX order lists end at 99 or 255, as in STM; 254 is no marker in STX)
+
+def _stx(pattern_format: int = 1) -> bytes:
+    song = STXSong()
+    song.set_sample_pcm(1, bytes(range(40)))
+    song.insert_pattern(0)
+    song.set_sequence([0, 1])
+    song._pattern_format = pattern_format
+    return song.to_bytes()
+
+
+def _agree(data: bytes) -> bool:
+    result = nodmod.probe_bytes(data)
+    try:
+        load_song_from_bytes(data)
+        loads = True
+    except NotImplementedError:
+        loads = False
+    assert result.supported == loads, result.errors
+    return loads
+
+
+@pytest.mark.parametrize('order,loads', [(63, True), (64, False), (99, True), (100, False), (0xFE, False), (0xFF, True)])
+def test_stx_probe_and_load_agree_on_order_entries(order: int, loads: bool) -> None:
+    data = bytearray(_stx())
+    entries = (struct.unpack_from('<H', data, 36)[0] << 4) + 32
+    data[entries + 5] = order
+    assert _agree(bytes(data)) is loads
+
+
+@pytest.mark.parametrize('size,loads', [(0x840, True), (0x841, False), (0xFFFF, False)])
+def test_stx_probe_and_load_agree_on_old_format_pattern_sizes(size: int, loads: bool) -> None:
+    data = bytearray(_stx(pattern_format=0))
+    pointers = struct.unpack_from('<H', data, 32)[0] << 4
+    first, second = (ptr << 4 for ptr in struct.unpack_from('<2H', data, pointers))
+    assert struct.unpack_from('<H', data, first)[0] == struct.unpack_from('<H', data, 28)[0]   # format 0
+    struct.pack_into('<H', data, second, size)
+    assert _agree(bytes(data)) is loads
+
+
+# --- #318 item 5: formats without Adlib instruments refuse a stereo sample of any instrument type -----------
+
+@pytest.mark.parametrize('cls', [STMSong, Composer669Song, PTMSong, FARSong, ULTSong])
+def test_mono_only_formats_refuse_a_stereo_sample_typed_as_adlib(cls) -> None:
+    song = cls()
+    song.load_sample_from_raw(bytes(10), 1)
+    smp = song.get_sample(1)
+    smp.is_stereo, smp.waveform_right = True, array.array('b', bytes(10))
+    smp.instrument_type = 2
+    with pytest.raises(ValueError, match=f"Sample 1 is stereo; {song._FORMAT_NAME} samples are mono"):
+        song.to_bytes()
+
+
+def test_stx_adlib_instrument_keeps_its_exemption() -> None:
+    song = STXSong()
+    smp = song.get_sample(1)
+    smp.instrument_type, smp.opl_registers, smp.is_stereo = 2, bytes(12), True
+    song.to_bytes()       # an Adlib instrument has no sample data: its stereo flag is not a stereo sample
