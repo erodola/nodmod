@@ -213,3 +213,61 @@ def test_mdl_patterns_naming_one_track_within_the_budget_load() -> None:
     assert nodmod.probe_bytes(data).supported
     song = _load(nodmod.MDLSong, data)
     assert [str(p.data[31][63]) for p in song.patterns] == [str(song.patterns[0].data[0][0])] * 4
+
+
+# S3M pattern parapointers that repeat (#308) -------------------------------------------------------------------
+
+def _s3m_shared_patterns(n_pat: int) -> bytes:
+    """``n_pat`` pattern parapointers naming one packed pattern of 64 rows x 32 channels, every cell a note."""
+    song = nodmod.S3MSong()
+    while len(song.patterns) < n_pat:
+        song.add_pattern()
+    raw = bytearray(song.to_bytes())
+    ordnum, insnum, patnum = struct.unpack_from('<3H', raw, 32)
+    table = 96 + ordnum + 2 * insnum
+    body = bytearray()
+    for _ in range(64):
+        for ch in range(32):
+            body += bytes([0x20 | ch, 0x41, 0x01])
+        body.append(0)
+    while len(raw) % 16:
+        raw.append(0)
+    at = len(raw)
+    raw += struct.pack('<H', len(body) + 2) + body
+    for k in range(patnum):
+        struct.pack_into('<H', raw, table + 2 * k, at >> 4)
+    return bytes(raw)
+
+
+def test_s3m_pattern_parapointers_that_repeat_are_refused_past_4_times_the_file() -> None:
+    data = _s3m_shared_patterns(100)
+    tracemalloc.start()
+    try:
+        song = _load(nodmod.S3MSong, data)
+    except NotImplementedError as exc:
+        song = exc
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    # Before: 100 patterns of 2,048 stored cells each from a 14.6 KB file (14 MiB once their grids were built).
+    assert isinstance(song, NotImplementedError) and 'read the same packed pattern data again' in str(song)
+    assert peak < 1 << 20
+    probed = nodmod.probe_bytes(data)
+    assert not probed.supported and 'read the same packed pattern data again' in probed.errors[0]
+
+
+def test_s3m_pattern_parapointers_that_repeat_within_the_budget_load_as_separate_patterns() -> None:
+    data = _s3m_shared_patterns(4)
+    assert nodmod.probe_bytes(data).supported
+    song = _load(nodmod.S3MSong, data)
+    assert [str(p.data[5][7]) for p in song.patterns] == [str(song.patterns[0].data[5][7])] * 4
+    song.patterns[1].data[5][7].instrument_idx = 2
+    assert [p.data[5][7].instrument_idx for p in song.patterns] == [1, 2, 1, 1]
+
+
+def test_s3m_pattern_span_ends_where_its_64_rows_end() -> None:
+    from nodmod.s3msong import _pattern_spans
+    body = bytes([0x20 | 1, 0x41, 0x01, 0xE0 | 2, 0x41, 1, 32, 1, 2]) + bytes(64) + b'\xff' * 10
+    data = bytes(16) + b'\x00\x00' + body
+    read = lambda at, n: data[at:at + n]                                 # noqa: E731
+    assert _pattern_spans(read, len(data), [0, 16]) == [(18, 18 + 9 + 64)]
+    assert _pattern_spans(read, 30, [16]) == [(18, 30)]                  # (cut short: to the end of the file)

@@ -576,6 +576,14 @@ def _probe_s3m(path: str, src: _module_io.Peek) -> ProbeResult:
             problem = _s3m_sample_repeats(src, [para << 4 for para in instrument_ptrs])
             if problem:
                 errors.append(problem)
+        if not errors:
+            from .s3msong import _pattern_spans as _s3m_pattern_spans
+            from .song import _check_pattern_repeats
+            try:
+                _check_pattern_repeats(_s3m_pattern_spans(src.at, src.size, [para << 4 for para in pattern_ptrs]),
+                                       src.size)
+            except NotImplementedError as exc:
+                errors.append(str(exc))
 
     supported = len(errors) == 0
     return ProbeResult(

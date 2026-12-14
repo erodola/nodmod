@@ -14,7 +14,7 @@ from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _decode_padded,
+from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_name, _planar_frames_to_load, _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
@@ -825,6 +825,32 @@ def _channel_pcm(data, is_16bit: bool, what: str) -> array.array:
 _S3MSongT = TypeVar('_S3MSongT', bound='S3MSong')   # copy() returns the song's own class
 
 
+def _pattern_spans(read: Callable[[int, int], bytes], size: int, offsets: list[int]) -> list[tuple[int, int]]:
+    """The packed bytes of each pattern stored at ``offsets`` (0: none), as ``(start, end)``: from past its
+    2-byte length (which trackers write inconsistently) to where its 64 rows end, or the end of the file
+    (``read(at, n)``: the file's bytes, ``size`` long). The loader and the probe both use it (see
+    ``_check_pattern_repeats``)."""
+    spans = []
+    for offset in offsets:
+        if not offset or offset + 2 > size:
+            continue
+        pos = start = offset + 2
+        row = 0
+        while row < 64 and pos < size:
+            chunk = read(pos, min(size - pos, 0x4000))
+            i, n = 0, len(chunk)
+            while row < 64 and i < n:
+                what = chunk[i]
+                i += 1
+                if what == 0:
+                    row += 1
+                else:      # a cell: note and instrument, volume, command and info, as its flags say
+                    i += 2 * bool(what & 0x20) + bool(what & 0x40) + 2 * bool(what & 0x80)
+            pos += i
+        spans.append((start, min(pos, size)))
+    return spans
+
+
 class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
@@ -1411,15 +1437,18 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
 
     def _load_patterns(self, data: bytes, fname: str) -> None:
         """Load all packed S3M patterns from the file image into in-memory patterns."""
+        for pat_idx, pat_offset in enumerate(self.pattern_offsets):
+            if pat_offset and pat_offset + 2 > len(data):
+                raise NotImplementedError(
+                    f"Invalid S3M pattern pointer for pattern {pat_idx} in {os.path.basename(fname)}."
+                )
+        _check_pattern_repeats(_pattern_spans(lambda at, n: data[at:at + n], len(data), self.pattern_offsets),
+                               len(data))
         self.patterns = []
         for pat_idx, pat_offset in enumerate(self.pattern_offsets):
             if pat_offset == 0:
                 self.patterns.append(Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, {}))  # empty
                 continue
-            if pat_offset + 2 > len(data):
-                raise NotImplementedError(
-                    f"Invalid S3M pattern pointer for pattern {pat_idx} in {os.path.basename(fname)}."
-                )
             # The pattern starts with its packed length, which trackers write
             # inconsistently (with or without the two length bytes, or wrong).
             # Like Scream Tracker, ignore it and read until 64 rows end.
