@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.8] - 2026-12-14
+
 ### Fixed
 - `save()` / `to_bytes()` raise `TypeError` naming the order for an order that is not an int (`True`, `1.5`, `'x'`, `None`), in every format that checks its orders on save (#311). `True` and `False` were saved as patterns 1 and 0, `1.5` raised a bare `struct.error` (AMS) and `'x'` a bare `TypeError` from a comparison. NumPy ints still save in these formats (DBM, MPTM and MED check their orders themselves and refuse anything but a plain int with `ValueError`, as before). IMF's check on a stored order list entry (`order_list_raw`) names the entry and says what entries hold: a pattern 0-254, or 255 for `+++`.
 - Messages about a song with no instruments or samples, or an instrument with no samples, say so (`the song has no instruments`) instead of `expected 1-0` (#305), in IT, XM, IMF, DBM, MDL and AMS. XM's `set_song_restart` on an empty order list says `the order list is empty` instead of `expected 0--1` (#311).
