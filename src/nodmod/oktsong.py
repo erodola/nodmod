@@ -29,7 +29,7 @@ import struct
 from typing import Any, TypeVar
 
 from .modsong import _ProTrackerSong, _encode_name
-from .playback import ORDER_SKIP, TimingSetup, cell_columns, is_blank, row_cells
+from .playback import ORDER_SKIP, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import Song, _PlaceholderPatterns
@@ -286,11 +286,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
             raise ValueError(f"Loop ({start}, {length}) is not in whole words: Oktalyzer loop points are even.")
 
     def _stored_patterns(self) -> list[Pattern]:
-        count = len(self.patterns)
-        while count and getattr(self.patterns[count - 1], '_unstored', False) and \
-                is_blank(self.patterns[count - 1]):
-            count -= 1
-        return self.patterns[:count]
+        return self.patterns[:self._stored_pattern_count()]
 
     # Samples -----------------------------------------------------------------------
 

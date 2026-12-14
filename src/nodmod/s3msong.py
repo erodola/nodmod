@@ -18,7 +18,7 @@ from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _deco
                    _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup, is_blank, row_cells
+from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
 
 __all__ = ['S3MSong']
 
@@ -104,23 +104,6 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
     def _new_pattern(self) -> Pattern:
         """Create a new empty S3M pattern using S3M note objects (its grid is built when first used)."""
         return Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, {})
-
-    def _stored_pattern_count(self) -> int:
-        """Number of patterns to store: all but trailing placeholders still blank.
-
-        When the order list names patterns past the ones a file stores, the
-        loader adds blank placeholder patterns so they can be edited. Players
-        skip those orders, so a placeholder counts as unstored (skipped by
-        playback, not saved) until something is written into it (it stays a
-        pattern of the song's own once cleared again: see _PlaceholderPatterns),
-        or until a pattern is stored after it: the file then has to store it
-        too, and players play it as an empty 64-row pattern.
-        """
-        count = len(self.patterns)
-        while count and getattr(self.patterns[count - 1], '_unstored', False) and \
-                is_blank(self.patterns[count - 1]):
-            count -= 1
-        return count
 
     def get_used_samples(
         self,

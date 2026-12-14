@@ -23,7 +23,7 @@ from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from .song import _Padding, _PlaceholderPatterns, _cut_sample_text, _frames_to_load
-from .playback import TimingSetup, cell_columns, is_blank, row_cells
+from .playback import TimingSetup, cell_columns, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['DIGISong']
@@ -112,13 +112,9 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
     # Patterns the file stores ----------------------------------------------------
 
     def _stored_patterns(self) -> list[Pattern]:
-        """The patterns to store: all but trailing placeholders still blank (see _ScreamTrackerSong._stored_pattern_count
-        and _PlaceholderPatterns)."""
-        count = len(self.patterns)
-        while count and getattr(self.patterns[count - 1], '_unstored', False) and \
-                is_blank(self.patterns[count - 1]):
-            count -= 1
-        return self.patterns[:count]
+        """The patterns to store: all but trailing placeholders still blank (see
+        _PlaceholderPatterns._stored_pattern_count)."""
+        return self.patterns[:self._stored_pattern_count()]
 
     # Timing --------------------------------------------------------------------
 

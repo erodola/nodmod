@@ -800,14 +800,6 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
             return None
         return raw
 
-    def _stored_pattern_count(self) -> int:
-        """Patterns to store: all but trailing placeholders (orders naming patterns the file lacks) still blank."""
-        count = len(self.patterns)
-        while count and getattr(self.patterns[count - 1], '_unstored', False) and all(
-                cell.is_empty() for column in self.patterns[count - 1].data for cell in column):
-            count -= 1
-        return count
-
     def _cell(self, sequence_idx: int, channel: int, row: int) -> IMFNote:
         pat = self._get_sequence_pattern(sequence_idx)
         if row < 0 or row >= pat.n_rows:

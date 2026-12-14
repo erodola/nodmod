@@ -2314,6 +2314,23 @@ class _PlaceholderPatterns(Song):
         """Make a placeholder a pattern of the song's own."""
         setattr(pat, '_unstored', False)
 
+    def _stored_pattern_count(self) -> int:
+        """Number of patterns to store: all but trailing placeholders still blank.
+
+        When the order list names patterns past the ones a file stores, the
+        loader adds blank placeholder patterns so they can be edited. Players
+        skip those orders, so a placeholder counts as unstored (skipped by
+        playback, not saved) until something is written into it (it stays a
+        pattern of the song's own once cleared again), or until a pattern is
+        stored after it: the file then has to store it too, and players play it
+        as an empty pattern (S3M: of 64 rows).
+        """
+        count = len(self.patterns)
+        while count and getattr(self.patterns[count - 1], '_unstored', False) and \
+                _playback.is_blank(self.patterns[count - 1]):
+            count -= 1
+        return count
+
     def _on_mutation(self) -> None:
         patterns = getattr(self, 'patterns', None)
         if patterns is not None:
