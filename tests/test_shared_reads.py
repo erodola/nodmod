@@ -269,5 +269,47 @@ def test_s3m_pattern_span_ends_where_its_64_rows_end() -> None:
     body = bytes([0x20 | 1, 0x41, 0x01, 0xE0 | 2, 0x41, 1, 32, 1, 2]) + bytes(64) + b'\xff' * 10
     data = bytes(16) + b'\x00\x00' + body
     read = lambda at, n: data[at:at + n]                                 # noqa: E731
-    assert _pattern_spans(read, len(data), [0, 16]) == [(18, 18 + 9 + 64)]
-    assert _pattern_spans(read, 30, [16]) == [(18, 30)]                  # (cut short: to the end of the file)
+    assert list(_pattern_spans(read, len(data), [0, 16])) == [(18, 18 + 9 + 64)]
+    assert list(_pattern_spans(read, 30, [16])) == [(18, 30)]                  # (cut short: to the end of the file)
+
+
+def _s3m_endless_patterns(n_pat: int, run: int, step: int) -> bytes:
+    """``n_pat`` pattern parapointers into one run of ``run`` 0xFF bytes (cells of 6 bytes, no row ends), each
+    ``step`` paragraphs past the one before (0: all naming its start)."""
+    song = nodmod.S3MSong()
+    raw = bytearray(song.to_bytes()[:96])
+    struct.pack_into('<3H', raw, 32, 2, 0, n_pat)
+    raw += bytes([0, 0xFF])
+    table = len(raw)
+    raw += bytes(2 * n_pat)
+    raw += bytes(-len(raw) % 16)
+    at = len(raw)
+    raw += struct.pack('<H', run & 0xFFFF) + b'\xff' * run
+    for k in range(n_pat):
+        struct.pack_into('<H', raw, table + 2 * k, (at >> 4) + k * step)
+    return bytes(raw)
+
+
+@pytest.mark.parametrize('step', [0, 1])
+def test_s3m_parapointers_into_a_pattern_with_no_row_ends_are_scanned_within_the_budget(step: int) -> None:
+    data = _s3m_endless_patterns(1000, 40_000, step)
+    # Before: each parapointer scanned the run to the end of the file again, all of them before the budget was
+    # checked (millions of calls); now an offset is scanned once, and the check stops at the first pattern
+    # past the budget.
+    probed, probe_calls = _calls(lambda: nodmod.probe_bytes(data, filename='x.s3m'))
+    song, load_calls = _calls(lambda: _load(nodmod.S3MSong, data))
+    assert not probed.supported and 'read the same packed pattern data again' in probed.errors[0]
+    assert isinstance(song, NotImplementedError) and 'read the same packed pattern data again' in str(song)
+    assert probe_calls < 8_000 and load_calls < 8_000              # (before: about 19,000 each)
+    read = []
+    real_at = nodmod._module_io.Peek.at
+    def counting_at(self, offset: int, length: int) -> bytes:
+        got = real_at(self, offset, length)
+        read.append(len(got))
+        return got
+    nodmod._module_io.Peek.at = counting_at                       # type: ignore[method-assign]
+    try:
+        nodmod.probe_bytes(data, filename='x.s3m')
+    finally:
+        nodmod._module_io.Peek.at = real_at                        # type: ignore[method-assign]
+    assert sum(read) < 6 * len(data) + (1 << 16)                   # (before: about 20 MB)

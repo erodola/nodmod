@@ -7,7 +7,7 @@ import array
 import os
 import struct
 import sys
-from typing import TYPE_CHECKING, Any, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Iterator, TypeVar
 
 from . import _wav
 from . import scaling as _scaling
@@ -825,30 +825,37 @@ def _channel_pcm(data, is_16bit: bool, what: str) -> array.array:
 _S3MSongT = TypeVar('_S3MSongT', bound='S3MSong')   # copy() returns the song's own class
 
 
-def _pattern_spans(read: Callable[[int, int], bytes], size: int, offsets: list[int]) -> list[tuple[int, int]]:
+def _pattern_spans(read: Callable[[int, int], bytes], size: int,
+                   offsets: list[int]) -> Iterator[tuple[int, int]]:
     """The packed bytes of each pattern stored at ``offsets`` (0: none), as ``(start, end)``: from past its
     2-byte length (which trackers write inconsistently) to where its 64 rows end, or the end of the file
     (``read(at, n)``: the file's bytes, ``size`` long). The loader and the probe both use it (see
-    ``_check_pattern_repeats``)."""
-    spans = []
+    ``_check_pattern_repeats``).
+
+    Given one at a time, so that the check stops at the first pattern past its budget, and scanned once for
+    each offset: an offset that repeats gives its span again without reading it.
+    """
+    seen: dict[int, tuple[int, int]] = {}
     for offset in offsets:
         if not offset or offset + 2 > size:
             continue
-        pos = start = offset + 2
-        row = 0
-        while row < 64 and pos < size:
-            chunk = read(pos, min(size - pos, 0x4000))
-            i, n = 0, len(chunk)
-            while row < 64 and i < n:
-                what = chunk[i]
-                i += 1
-                if what == 0:
-                    row += 1
-                else:      # a cell: note and instrument, volume, command and info, as its flags say
-                    i += 2 * bool(what & 0x20) + bool(what & 0x40) + 2 * bool(what & 0x80)
-            pos += i
-        spans.append((start, min(pos, size)))
-    return spans
+        span = seen.get(offset)
+        if span is None:
+            pos = start = offset + 2
+            row = 0
+            while row < 64 and pos < size:
+                chunk = read(pos, min(size - pos, 0x4000))
+                i, n = 0, len(chunk)
+                while row < 64 and i < n:
+                    what = chunk[i]
+                    i += 1
+                    if what == 0:
+                        row += 1
+                    else:      # a cell: note and instrument, volume, command and info, as its flags say
+                        i += 2 * bool(what & 0x20) + bool(what & 0x40) + 2 * bool(what & 0x80)
+                pos += i
+            span = seen[offset] = (start, min(pos, size))
+        yield span
 
 
 class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
