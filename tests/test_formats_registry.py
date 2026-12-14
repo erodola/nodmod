@@ -21,6 +21,19 @@ def test_song_types_come_from_the_registry() -> None:
     assert loader._SONG_TYPES == {spec.name: getattr(nodmod, spec.song_class) for spec in _formats.FORMATS}
 
 
+def test_song_classes_still_import_from_the_loader() -> None:
+    # 1.2.9 imported every Song class into nodmod.loader; the registry gives them by name (#295 audit).
+    from nodmod.loader import AMSSong, MEDSong, XMSong  # noqa: F401
+    assert XMSong is nodmod.XMSong and MEDSong is nodmod.MEDSong
+    for spec in _formats.FORMATS:
+        assert getattr(loader, spec.song_class) is getattr(nodmod, spec.song_class)
+    assert loader.Song is nodmod.Song
+    with pytest.raises(AttributeError, match="no attribute 'NotASong'"):
+        loader.NotASong  # noqa: B018
+    with pytest.raises(ImportError):
+        from nodmod.loader import NotASong  # noqa: F401
+
+
 def test_every_format_has_one_probe_of_its_kind() -> None:
     tables = {'head': probe._HEAD_PROBES, 'seeking': probe._SEEKING_PROBES, 'whole': probe._WHOLE_PROBES}
     for spec in _formats.FORMATS:

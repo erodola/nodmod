@@ -83,6 +83,16 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
 
 # The Song class of each format, from the registry of formats.
 _SONG_TYPES: dict[str, type[Song]] = {spec.name: spec.load_class() for spec in _formats.FORMATS}
+_SONG_CLASSES: dict[str, _formats.FormatSpec] = {spec.song_class: spec for spec in _formats.FORMATS}
+
+
+def __getattr__(name: str) -> type[Song]:
+    """The Song classes by name (``from nodmod.loader import XMSong``), as this module imported them
+    before the registry of formats: taken from it."""
+    spec = _SONG_CLASSES.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return spec.load_class()
 
 
 def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", verbose: bool = False,
