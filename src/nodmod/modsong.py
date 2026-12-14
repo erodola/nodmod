@@ -1210,17 +1210,22 @@ class MODSong(_ProTrackerSong):
                              "(see add_pattern).")
         if len(self.pattern_seq) > 128 or len(self.patterns) > 128:
             raise OverflowError(f"Too many patterns (sequence: {len(self.pattern_seq)}, unique: {len(self.patterns)}). MOD supports up to 128.")
+        stk = self._stk_version is not None
         if len(self.patterns) > 64 and self._is_flt8():
             raise OverflowError(f"Too many patterns ({len(self.patterns)}). A {self._tag_for_save()} MOD supports "
                                 "up to 64: its orders name 4-channel halves, pattern n as 2n.")
-        # An order byte holds 0-255 (FLT8 / EXO8: the 4-channel half 2n, so patterns 0-127); orders
-        # naming a pattern the song does not have are kept (players skip them) where their value names
-        # no stored pattern (see _check_orders_name_patterns).
+        if len(self.patterns) > 64 and stk:   # (#297)
+            raise OverflowError(f"Too many patterns ({len(self.patterns)}). A 15-sample Soundtracker MOD holds "
+                                "up to 64: its orders name patterns 0-63.")
+        # An order byte holds 0-255 (FLT8 / EXO8: the 4-channel half 2n, so patterns 0-127; a 15-sample
+        # module 0-63); orders naming a pattern the song does not have are kept (players skip them)
+        # where their value names no stored pattern (see _check_orders_name_patterns).
         if self._is_flt8():
             held = f"a {self._tag_for_save()} order holds patterns 0-127 (as 4-channel halves, pattern n as 2n)"
             self._check_saved_orders(127, held)
         else:
-            self._check_saved_orders(255, "a MOD order holds 0-255")
+            self._check_saved_orders(63 if stk else 255, "a 15-sample Soundtracker order holds patterns 0-63" if stk
+                                     else "a MOD order holds 0-255")
         self._check_orders_name_patterns()
 
         data = bytearray()
@@ -1237,7 +1242,6 @@ class MODSong(_ProTrackerSong):
         # Write the sample headers
         # ----------------------------
 
-        stk = self._stk_version is not None
         if stk:
             extra = [s + 1 for s in range(15, MODSong.SAMPLES) if len(self.samples[s].waveform)]
             # (as _note_numbers_used, reading the stored cells only while a grid is not built)
@@ -1570,6 +1574,10 @@ class MODSong(_ProTrackerSong):
         if len(self.patterns) >= 64 and self._is_flt8():
             raise ValueError(f"{self._tag_for_save()} MOD files hold at most 64 patterns "
                              "(their orders name 4-channel halves, pattern n as 2n).")
+        # A 15-sample Soundtracker module's orders name patterns 0-63 (#297).
+        if len(self.patterns) >= 64 and self._stk_version is not None:
+            raise ValueError("15-sample Soundtracker MOD files hold at most 64 patterns (their orders name patterns "
+                             "0-63; see convert_to_31_samples).")
         super()._check_new_pattern(new_orders)
 
     def _tag_for_save(self) -> str:
