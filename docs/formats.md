@@ -6,7 +6,7 @@ nodmod loads, edits, saves and times 21 tracker formats. `load_song` recognizes 
 |---|---|---|---|---|---|---|---|---|---|
 | [MOD](#mod) | `MODSong` | `.mod` (`.stk`, `.m15`) | 4; 1-32 tagged multi-channel | 15 or 31 samples | — | 1 | forward | — | — |
 | [XM](#xm) | `XMSong` | `.xm` | 1-127 (FT2: 32) | instruments of samples | full (volume + commands) | 1 | forward, ping-pong | — | — |
-| [S3M](#s3m) | `S3MSong` | `.s3m` | 1-32 | 99 samples (PCM, Adlib) | volume 0-64 | 1 | forward | yes | — |
+| [S3M](#s3m) | `S3MSong` | `.s3m` | 1-32 | 99 samples (PCM 8/16-bit, mono/stereo; Adlib) | volume 0-64 | 1 | forward | yes | — |
 | [IT](#it) | `ITSong` | `.it` | 1-64 | samples, or instruments of samples | full (volume + commands) | 1 | forward, ping-pong; sustain | yes | — |
 | [STM](#stm) | `STMSong` | `.stm` | 4 | 31 samples | volume 0-64 | 1 | forward | — | — |
 | [STX](#stx) | `STXSong` | `.stx` (often `.stm`) | 4 | 96 samples | volume 0-64 | 1 | forward | — | — |
@@ -73,7 +73,8 @@ Scream Tracker 3.
 
 - S3M notes reference sample / instrument slots directly; slots are 1-based.
 - PCM S3M modules are supported for load, edit, save, and round-trip tests.
-- Samples are edited with the same calls as in the other formats: `load_sample` / `save_sample` (WAV; stereo is mixed to mono), `load_sample_from_raw`, `remove_sample`, `set_sample_name` / `_volume` / `_loop` / `_rate`; the song with `set_default_speed` / `set_default_tempo` and `set_default_channel_panning`.
+- Samples are edited with the same calls as in the other formats: `load_sample` / `save_sample` (WAV; stereo stays stereo, more channels are mixed to mono), `load_sample_from_raw`, `remove_sample`, `set_sample_name` / `_volume` / `_loop` / `_rate`; the song with `set_default_speed` / `set_default_tempo` and `set_default_channel_panning`.
+- Stereo samples (sample header flag `0x02`) load, edit and save: the file stores the left channel, then the right one, each as long as the header's length (8- or 16-bit, signed or unsigned as the song's `sample_type` says). `waveform` holds the left channel and `waveform_right` the right one (`None` for mono samples), as in IT; `get_sample_pcm(..., right=True)` and `sample.to_numpy(right=True)` read it, `set_sample_pcm` makes the sample mono, and saving refuses a stereo sample whose channels differ in length. Scream Tracker 3 itself never plays stereo samples: they come from the format's definition of the flag, and nodmod reads and writes them as defined. A sample (mono or stereo) cut short by the end of the file raises `NotImplementedError`.
 - Adlib (OPL2 FM) instruments load and save as stored: `sample.is_adlib` is True, `sample.opl_registers` holds the 12 OPL2 register bytes (`instrument_type` 2 for melody, 3-7 for drums), and `volume`, `c2spd`, `name` edit as for PCM samples. They have no waveform, so sample-data calls (`set_sample_pcm`, `save_sample`, ...) refuse them. Patterns, timing and analysis treat them like any instrument, and `render()` plays them through the external renderer's OPL emulation, which plays melody instruments only.
 - A muted channel (`set_channel_enabled`) is stored in the channel settings; Scream Tracker 3 plays no effect on it, so its speed, tempo and jump commands no longer count.
 - Timing reads which tracker wrote the file from the header and follows that tracker's rules.
@@ -109,6 +110,7 @@ Scream Tracker 2.
 Scream Tracker Music Interface Kit.
 
 - `STXSong` is Scream Tracker 2 music stored in Scream Tracker 3's file layout (S3M packed patterns and sample headers), as STM2STX wrote it (not an `STMSong` or `S3MSong` since 1.1.7): STM's channels, patterns, effects, timing and editing API, with `Axy` always read as hex, notes `C-0`-`B-9` (and `off`), volumes stored only when set and up to 96 8-bit samples. STX files are often named `.stm`; `load_song` and `probe_file` tell them apart by content, and `STMSong().load` refuses them with a message naming `STXSong`.
+- Samples are mono: STM2STX converts Scream Tracker 2 modules, whose samples are 8-bit mono, so a sample header marked stereo (S3M's flag `0x02`) is refused on load (`NotImplementedError`) and a stereo sample on save (`ValueError`); `load_sample` mixes a stereo WAV down.
 - Effects are read from the command byte's low four bits, volumes above 64 play as 64, and cells on channels past the fourth are ignored. Unchanged patterns and sample headers save back as stored, in either STM2STX pattern format (1.0, with a size before each pattern, or 1.1).
 
 ## MTM

@@ -198,7 +198,7 @@ class _SampleBankMixin(_Host):
         and of the stored result for floats; it defaults to the sample's own (MOD,
         DIGI, OKT, SFX, STP, STM, STX and 669 store 8-bit samples only). Name, volume, tuning and everything
         that uses the sample stay; the loop stays too, cut to the new length. In
-        S3M an empty slot becomes a sample (at 8363 Hz).
+        S3M an empty slot becomes a sample (at 8363 Hz), and a stereo sample becomes mono.
         """
         target = self.get_sample(sample_idx)
         self._check_pcm_slot(target, sample_idx)

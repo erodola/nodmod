@@ -53,6 +53,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
     # What a sample header stores: S3M (and STX) samples are 8- or 16-bit, with 28-character
     # names and 32-bit rates; STM and 669 narrow these.
     _SAMPLE_WIDTHS: tuple[int, ...] = (1, 2)
+    # S3M sample headers can mark a sample stereo (flag 0x02); the other formats' samples are mono.
+    _STEREO_SAMPLES = False
     _MAX_SAMPLE_NAME = 28
     _MAX_SAMPLE_RATE = 0xFFFFFFFF
     _FIXED_SAMPLE_RATE: int | None = None   # 669: every sample plays at 8363 Hz (WAVs are resampled to it)
@@ -278,6 +280,9 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             self._sample_changed(target)    # its loop / 16-bit flags, now that it is a sample
 
     def _check_replacement_sample(self, new: S3MSample, keep_tuning: bool) -> None:
+        if new.is_stereo and not self._STEREO_SAMPLES:
+            raise ValueError(f"{self._FORMAT_NAME} samples are mono; mix the sample down first "
+                             "(for example with set_sample_pcm in its own song).")
         if new.is_16bit and 2 not in self._SAMPLE_WIDTHS:
             raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit; convert the sample first "
                              "(for example with set_sample_pcm(..., sample_width=1) in its own song).")
@@ -310,8 +315,10 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
         8/16/24/32-bit PCM or 32/64-bit floating-point audio. The WAV's sample rate
         becomes the sample's ``c2spd``, so the note ``C-4`` plays it at its original
-        pitch. Audio with more than one channel is mixed down to mono (nodmod writes
-        mono S3M samples), and 24-bit, 32-bit and floating-point audio is reduced to 16 bits
+        pitch. In S3M stereo audio stays stereo (``waveform`` and ``waveform_right``)
+        and more channels are mixed down to mono; the other formats' samples are mono,
+        so they mix down any audio with more than one channel. 24-bit, 32-bit and
+        floating-point audio is reduced to 16 bits
         (in STM, STX and 669, whose samples are 8-bit, to 8 bits). STM resamples audio
         above 65535 Hz to 65535 Hz, and 669, whose samples all play at 8363 Hz, resamples
         every WAV to 8363 Hz, so it keeps its pitch.
@@ -321,7 +328,9 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         """
         if name is not None:
             self._check_sample_name(name)
-        audio = _wav.to_mono(_wav.read_wav(fname))
+        audio = _wav.read_wav(fname)
+        if audio.channels > (2 if self._STEREO_SAMPLES else 1):
+            audio = _wav.to_mono(audio)
         if audio.width > 2:
             audio = _wav.to_width(audio, 2)
         rate = self._FIXED_SAMPLE_RATE or min(audio.rate, self._MAX_SAMPLE_RATE)
@@ -337,7 +346,12 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         sample.is_16bit = audio.width == 2
         sample.c2spd = audio.rate
         sample.volume = 64
-        sample.waveform = _wav.to_array(audio)
+        pcm = _wav.to_array(audio)
+        if audio.channels == 2:
+            sample.is_stereo = True
+            sample.waveform, sample.waveform_right = pcm[0::2], pcm[1::2]
+        else:
+            sample.waveform = pcm
         return self._store_sample(sample, sample_idx)
 
     def load_sample_from_raw(
@@ -380,17 +394,28 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         return self._store_sample(sample, sample_idx)
 
     def save_sample(self, sample_idx: int, fname: FileTarget) -> None:
-        """Write a sample to a mono WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz).
+        """Write a sample to a WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz).
 
+        A stereo S3M sample gives a stereo WAV, the others a mono one.
         ``fname`` is a path, an ``os.PathLike`` or a binary file object.
         """
         smp = self.get_sample(sample_idx)
         if len(smp.waveform) == 0:
             raise ValueError(f"Sample {sample_idx} has no waveform data.")
         width = 2 if smp.is_16bit else 1
-        pcm = array.array('h' if smp.is_16bit else 'b', smp.waveform)   # refuses values out of range
+        typecode = 'h' if smp.is_16bit else 'b'
+        pcm = array.array(typecode, smp.waveform)   # refuses values out of range
+        channels = 1
+        if smp.is_stereo and smp.waveform_right is not None:
+            right = array.array(typecode, smp.waveform_right)
+            if len(right) != len(pcm):
+                raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
+                                 f"waveform ({len(pcm)} frames; found {len(right)} frames).")
+            frames, pcm = pcm, array.array(typecode, bytes(2 * width * len(pcm)))
+            pcm[0::2], pcm[1::2] = frames, right
+            channels = 2
         rate = smp.c2spd if smp.c2spd > 0 else 8363   # a rate of 0 plays at 8363 Hz
-        _wav.write_wav(fname, _wav.WavAudio(list(pcm), width, 1, rate))
+        _wav.write_wav(fname, _wav.WavAudio(list(pcm), width, channels, rate))
 
     _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ('c2spd',)
 
@@ -632,13 +657,18 @@ class _S3MSampleHeaders:
                 raise NotImplementedError(
                     f"Packed S3M samples are not supported yet (instrument {inst_idx} in {os.path.basename(fname)})."
                 )
-            if sample.is_stereo:
+            if sample.is_stereo and not self._STEREO_SAMPLES:
                 raise NotImplementedError(
-                    f"Stereo S3M samples are not supported yet (instrument {inst_idx} in {os.path.basename(fname)})."
+                    f"Stereo samples are not part of the {self._FORMAT_NAME} format "
+                    f"(instrument {inst_idx} in {os.path.basename(fname)}): {self._MONO_SAMPLES_REASON}"
                 )
 
+            # ``length`` counts frames per channel: a stereo sample stores its left channel, then its right one.
             byte_length = length_units * (2 if sample.is_16bit else 1)
             sample.waveform = self._decode_sample_waveform(data, sample.sample_offset, byte_length, sample.is_16bit)
+            if sample.is_stereo and len(sample.waveform):
+                sample.waveform_right = self._decode_sample_waveform(
+                    data, sample.sample_offset + byte_length, byte_length, sample.is_16bit)
 
             sample.repeat_point = loop_start
             if sample.flags & 0x01 and loop_end > loop_start:
@@ -667,6 +697,9 @@ class _S3MSampleHeaders:
             waveform.byteswap()
         return waveform
 
+    # Why a format of these headers has no stereo samples (STX), in load errors.
+    _MONO_SAMPLES_REASON = ''
+
     def _sample_slot_used(self, sample: S3MSample) -> bool:
         """Return True if a sample slot contains any serializable S3M content."""
         return (
@@ -683,8 +716,20 @@ class _S3MSampleHeaders:
                              f"(got {len(sample.opl_registers)}).")
         if sample.pack != 0:
             raise NotImplementedError(f"Packed S3M samples are not supported yet (sample {sample_idx}).")
-        if sample.is_stereo:
-            raise NotImplementedError(f"Stereo S3M samples are not supported yet (sample {sample_idx}).")
+        self._check_stereo_for_save(sample, sample_idx)
+
+    def _check_stereo_for_save(self, sample: S3MSample, sample_idx: int) -> None:
+        """Raise ValueError if a stereo sample cannot be saved: the format has none, or its channels differ in length."""
+        if not sample.is_stereo or sample.is_adlib or not len(sample.waveform):
+            return
+        if not self._STEREO_SAMPLES:
+            raise ValueError(f"Sample {sample_idx} is stereo; {self._FORMAT_NAME} samples are mono "
+                             "(mix it down, for example with set_sample_pcm).")
+        right = sample.waveform_right
+        if right is None or len(right) != len(sample.waveform):
+            found = 'none' if right is None else f"{len(right)} frames"
+            raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as waveform "
+                             f"({len(sample.waveform)} frames; found {found}).")
 
     def _build_instrument_header(self, sample: S3MSample, sample_paragraph: int) -> bytes:
         """Assemble the 80-byte S3M instrument header for one sample slot."""
@@ -730,32 +775,39 @@ class _S3MSampleHeaders:
         return bytes(header)
 
     def _encode_sample_data(self, sample: S3MSample) -> bytes:
-        """Encode an in-memory waveform into S3M PCM bytes."""
+        """Encode an in-memory waveform into S3M PCM bytes (a stereo sample: the left channel, then the right one)."""
         if len(sample.waveform) == 0:
             return b''
-        typecode = 'h' if sample.is_16bit else 'b'
-        if isinstance(sample.waveform, array.array) and sample.waveform.typecode == typecode:
+        raw = self._encode_channel(sample.waveform, sample.is_16bit)
+        if sample.is_stereo and sample.waveform_right is not None:
+            raw += self._encode_channel(sample.waveform_right, sample.is_16bit)
+        return raw
+
+    def _encode_channel(self, data, is_16bit: bool) -> bytes:
+        """Encode one channel of PCM data in the song's ``sample_type`` (1: signed, 2: unsigned)."""
+        typecode = 'h' if is_16bit else 'b'
+        if isinstance(data, array.array) and data.typecode == typecode:
             # Fast path: the data is already signed 8/16-bit (any other sequence is clipped below).
-            waveform = array.array(typecode, sample.waveform)
-            if sample.is_16bit and sys.byteorder != 'little':
+            waveform = array.array(typecode, data)
+            if is_16bit and sys.byteorder != 'little':
                 waveform.byteswap()
             raw = waveform.tobytes()
-            return raw if self.sample_type == 1 else _flip_sign(raw, sample.is_16bit)
-        if sample.is_16bit:
+            return raw if self.sample_type == 1 else _flip_sign(raw, is_16bit)
+        if is_16bit:
             if self.sample_type == 1:
-                waveform = array.array('h', (int(value) for value in sample.waveform))
+                waveform = array.array('h', (int(value) for value in data))
                 if sys.byteorder != 'little':
                     waveform.byteswap()
                 return waveform.tobytes()
-            unsigned_waveform = array.array('H', (max(0, min(65535, int(value) + 32768)) for value in sample.waveform))
+            unsigned_waveform = array.array('H', (max(0, min(65535, int(value) + 32768)) for value in data))
             if sys.byteorder != 'little':
                 unsigned_waveform.byteswap()
             return unsigned_waveform.tobytes()
 
         if self.sample_type == 1:
-            waveform = array.array('b', (max(-128, min(127, int(value))) for value in sample.waveform))
+            waveform = array.array('b', (max(-128, min(127, int(value))) for value in data))
             return waveform.tobytes()
-        unsigned_waveform = array.array('B', (max(0, min(255, int(value) + 128)) for value in sample.waveform))
+        unsigned_waveform = array.array('B', (max(0, min(255, int(value) + 128)) for value in data))
         return unsigned_waveform.tobytes()
 
 
@@ -765,12 +817,27 @@ _S3MSongT = TypeVar('_S3MSongT', bound='S3MSong')   # copy() returns the song's 
 class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
-    PCM samples and Adlib (OPL2 FM) instruments load and save (Adlib
-    instruments as stored; see :class:`S3MSample`). Packed and stereo samples
-    are detected and rejected explicitly.
+    PCM samples (8- or 16-bit, mono or stereo) and Adlib (OPL2 FM) instruments
+    load and save (Adlib instruments as stored; see :class:`S3MSample`). A
+    stereo sample (header flag 0x02) stores its left channel, then its right
+    one, each as long as the header's length; ``waveform`` holds the left
+    channel and ``waveform_right`` the right one. Packed samples are detected
+    and rejected explicitly.
     """
 
     _MAX_PATTERNS = 0xFE    # orders name patterns 0-253 (254 and 255 are +++ and ---)
+    _STEREO_SAMPLES = True
+
+    def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False, right: bool = False):
+        """Return a sample's data (8- or 16-bit); ``right=True``: a stereo sample's right channel.
+
+        ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
+        ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
+        (divided by 128 or 32768; see :mod:`nodmod.pcm`).
+
+        :raises ValueError: ``right=True`` and the sample is mono.
+        """
+        return self._get_pcm(self.get_sample(sample_idx), normalized, right)
 
     @staticmethod
     def get_bpm(note_or_effect) -> int | None:

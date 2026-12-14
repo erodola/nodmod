@@ -466,13 +466,8 @@ def _probe_s3m(path: str, src: _module_io.Peek) -> ProbeResult:
             if inst_type not in (0, 1):
                 errors.append(f"Unsupported S3M instrument type {inst_type} at instrument {inst_idx}.")
                 continue
-            if inst_type == 1:
-                pack = header[30]
-                flags = header[31]
-                if pack != 0:
-                    errors.append(f"Packed S3M samples are unsupported (instrument {inst_idx}).")
-                if flags & 0x02:
-                    errors.append(f"Stereo S3M samples are unsupported (instrument {inst_idx}).")
+            if inst_type == 1 and header[30] != 0:   # (stereo samples, flag 0x02, load)
+                errors.append(f"Packed S3M samples are unsupported (instrument {inst_idx}).")
 
     supported = len(errors) == 0
     return ProbeResult(

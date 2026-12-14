@@ -21,7 +21,7 @@ The project is built around direct programmatic editing. You load or create a so
 |---|---|---|---|---|---|---|---|---|---|
 | MOD | `MODSong` | `.mod` (`.stk`, `.m15`) | 4; 1-32 tagged multi-channel | 15 or 31 samples | — | 1 | forward | — | — |
 | XM | `XMSong` | `.xm` | 1-127 (FT2: 32) | instruments of samples | full (volume + commands) | 1 | forward, ping-pong | — | — |
-| S3M | `S3MSong` | `.s3m` | 1-32 | 99 samples (PCM, Adlib) | volume 0-64 | 1 | forward | yes | — |
+| S3M | `S3MSong` | `.s3m` | 1-32 | 99 samples (PCM 8/16-bit, mono/stereo; Adlib) | volume 0-64 | 1 | forward | yes | — |
 | IT | `ITSong` | `.it` | 1-64 | samples, or instruments of samples | full (volume + commands) | 1 | forward, ping-pong; sustain | yes | — |
 | STM | `STMSong` | `.stm` | 4 | 31 samples | volume 0-64 | 1 | forward | — | — |
 | STX | `STXSong` | `.stx` (often `.stm`) | 4 | 96 samples | volume 0-64 | 1 | forward | — | — |
@@ -47,11 +47,11 @@ Each format's details (limits, effects, timing rules, what is kept as stored) ar
 
 ## What It Does
 
-- Load and save all 21 formats, edited or newly created (including IT compressed and stereo samples, and S3M Adlib instruments), from and to files or memory
+- Load and save all 21 formats, edited or newly created (including IT compressed and stereo samples, and S3M stereo samples and Adlib instruments), from and to files or memory
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, and XM, IT, MPTM, IMF, DBM, MDL and AMS instruments and their envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
-- Import and export WAV samples at their original pitch (every format; IT keeps stereo both ways, MED on export), and replace a sample's audio in place (`replace_sample`)
+- Import and export WAV samples at their original pitch (every format; IT and S3M keep stereo both ways, MED on export), and replace a sample's audio in place (`replace_sample`)
 - Read and write sample data as integers or normalized floats, the same way in every format, with NumPy arrays or without NumPy (`get_sample_pcm`, `set_sample_pcm`, `sample.to_numpy()`)
 - Remove unused patterns, instruments and samples, renumbering everything that refers to them
 - Compare two songs field by field and cell by cell (`diff`)
@@ -246,7 +246,7 @@ song.set_sample_pcm(1, [v * 0.5 for v in floats])   # 6 dB quieter
 # XM, S3M, IT, MPTM, MTM, PTM, FAR, ULT, IMF, DBM, MDL, AMS and MED can store floats as 16-bit: set_sample_pcm(..., floats, sample_width=2)
 ```
 
-NumPy is optional (`pip install "nodmod[numpy]"`). `sample.to_numpy()` gives the data as a `float32` array in `[-1.0, 1.0)` (`normalized=False`: the integers as `int8` / `int16`; `right=True`: the right channel of a stereo IT or MED sample), and `set_sample_pcm` takes NumPy arrays: `int8` / `int16` arrays are integer samples, float arrays normalized ones, quantized with the rule above (`float32` and `float64` give the same integers as plain Python floats). Arrays convert without a Python loop:
+NumPy is optional (`pip install "nodmod[numpy]"`). `sample.to_numpy()` gives the data as a `float32` array in `[-1.0, 1.0)` (`normalized=False`: the integers as `int8` / `int16`; `right=True`: the right channel of a stereo IT, S3M or MED sample), and `set_sample_pcm` takes NumPy arrays: `int8` / `int16` arrays are integer samples, float arrays normalized ones, quantized with the rule above (`float32` and `float64` give the same integers as plain Python floats). Arrays convert without a Python loop:
 
 ```python
 import numpy as np
