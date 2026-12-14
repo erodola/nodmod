@@ -168,30 +168,35 @@ def _load_med(data: bytes) -> MEDSong:
     return song
 
 
-def _dense_block(packed: bool) -> bytes:
-    """A 64-track, 256-row block, every cell used (MMDC: packed in literal runs of 128 bytes)."""
-    cells = bytes([0x01, 0x11, 0x23]) * (64 * 256)
+def _dense_block(packed: bool, tracks: int = 64, rows: int = 256) -> bytes:
+    """A block (64 tracks, 256 rows by default), every cell used (MMDC: packed in literal runs of 128 bytes)."""
+    cells = bytes([0x01, 0x11, 0x23]) * (tracks * rows)
     if packed:
         cells = b''.join(bytes([len(cells[k:k + 128]) - 1]) + cells[k:k + 128] for k in range(0, len(cells), 128))
-    return bytes([64, 255]) + cells
+    return bytes([tracks, rows - 1]) + cells
 
 
 @pytest.mark.parametrize('magic', [b'MMD0', b'MMDC'])
-def test_med_block_pointers_that_repeat_are_refused_past_4_times_the_file(magic: bytes) -> None:
-    block = _dense_block(magic == b'MMDC')
-    for n, loads in ((1, True), (4, True), (6, False), (130, False)):
+@pytest.mark.parametrize('tracks, rows, counts', [(64, 256, ((1, True), (2, False), (130, False))),
+                                                  (4, 16, ((1, True), (4, True), (12, False), (130, False)))])
+def test_med_block_pointers_that_repeat_are_refused_past_the_budget(magic: bytes, tracks: int, rows: int,
+                                                                    counts: tuple) -> None:
+    # Each pointer to a block read before claims the memory of its object and cells (512 and 128 bytes each,
+    # #314): before, only its bytes counted, so pointers to a dense block loaded up to 4 times the file, its
+    # cells taking about 40 times their bytes (MMDC before 1.2.7: 334 MB for 130 pointers to a 50 KB block).
+    block = _dense_block(magic == b'MMDC', tracks, rows)
+    for n, loads in counts:
         data = _mmd0([], [], (block,), n, magic)
         song, peak = _peak(lambda: _load_med(data))
         assert isinstance(song, MEDSong) == loads, (n, song)
+        assert nodmod.probe_bytes(data).supported == loads, n
         if not loads:
             assert 'claim far more' in str(song)
-        # A dense block's cells take about 55 times its bytes; 4 times the file at most (before, MMDC: 334 MB
-        # for 130 pointers to a 50 KB block).
-        assert peak < 300 * len(data) + (4 << 20), (n, peak)
+        assert peak < 20 * len(data) + (2 << 20), (n, peak)
 
 
 def test_med_untouched_mmd0_with_repeated_block_pointers_saves_as_stored() -> None:
-    data = _mmd0([], [], (_dense_block(False)[:2] + bytes(64 * 256 * 3),), 3)
+    data = _mmd0([], [], (_dense_block(False, 4, 16),), 3)
     song = _load_med(data)
     assert song.to_bytes() == data and len(song.patterns) == 3
 
@@ -248,10 +253,10 @@ def test_med_slots_naming_one_instrument_count_against_the_load_budget(instrumen
 
 
 def test_med_probe_and_load_agree_on_mmdc_packed_blocks_that_repeat() -> None:
-    # A 64-track, 256-row block packed as runs of a cell and 9 zeros: it unpacks to 2.4 times its 20 KiB, so
-    # 8 pointers to it claim more than 4 times the file and 64 KiB, but unpack to far less than 128 times it.
+    # A 64-track, 256-row block packed as runs of a cell and 9 zeros: it unpacks to 2.4 times its 20 KiB, far
+    # less than 128 times the file; a second pointer to it claims the memory of its 16,384 cells (#314).
     sparse = bytes([64, 255]) + (bytes([0x02, 0x01, 0x11, 0x23, 0xF7])) * (64 * 256 // 4)
-    for n, loads in ((1, True), (6, True), (8, False)):
+    for n, loads in ((1, True), (2, False), (8, False)):
         data = _mmd0([], [], (sparse,), n, b'MMDC')
         song, _ = _peak(lambda: _load_med(data))
         assert isinstance(song, MEDSong) == loads, (n, song)

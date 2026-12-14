@@ -95,6 +95,7 @@ import copy
 import dataclasses
 import itertools
 import math
+import numbers
 import struct
 import sys
 import warnings
@@ -105,7 +106,7 @@ from .modsong import _ProTrackerSong, _PAL_CLOCK
 from ._effect_helpers import _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, cell_columns, simulate as _playback_simulate
-from . import _wav
+from . import _samplefile, _wav
 from . import scaling as _scaling
 from . import _mmdc, medsynth as _medsynth
 from .medsynth import MEDSynth
@@ -151,17 +152,24 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # Loading: the blocks (an MMDC file's: their packed bytes), their command pages and data, the play sequences
 # and the MMDInfo entries may claim at most 4 times the file's bytes and 64 KiB (pointers that repeat claim the
 # same bytes again), and 4 times plus 256 KiB of zeros for the structures the end of the file cuts off. The
-# instruments count apart (see song._Padding): the zeros of instruments cut short, and the slots that name an
-# instrument another slot names too (each decodes its own waveform or sound, and is stored whole in a file
-# stored anew), have their own budgets. Each block and play sequence listed loads into an object of
-# a few hundred bytes, however little the file stores for it: at most _LOAD_CUT_ENTRIES of them, blocks and play
-# sequences together, may load nothing from the file (a pointer of 0, past the end of the file or cut off by
-# it, an array pointer of 0, or a block whose header holds no playable size), so that a small file listing tens
-# of thousands of them is refused.
+# instruments count apart (see song._Padding): the zeros of instruments cut short, and the slots whose stored bytes
+# overlap those of another slot (each decodes its own waveform or sound, and is stored whole in a file stored
+# anew), have their own budgets. Each block and play sequence listed loads into an object of a few hundred bytes,
+# however little the file stores for it: at most _LOAD_CUT_ENTRIES of them, blocks and play sequences together,
+# may load nothing from the file (a pointer of 0, past the end of the file or cut off by it, an array pointer of
+# 0, or a block whose header holds no playable size), so that a small file listing tens of thousands of them is
+# refused. A block, play sequence or play sequence command table whose stored bytes overlap those of one loaded
+# before (pointers that repeat, or point into another's bytes) loads into objects of its own all the same: on
+# top of its bytes, it claims the memory they take: _LOAD_OBJECT bytes for the block or play sequence,
+# _LOAD_CELL for each cell of the block (its notes, once its grid is built) and _LOAD_COMMAND for each command
+# of the table, so that a small file naming one block or play sequence many times is refused.
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
 _LOAD_CUT_ENTRIES = 1024
+_LOAD_OBJECT = 512
+_LOAD_CELL = 128
+_LOAD_COMMAND = 64
 _UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
 _CLAIMED = frozenset({'blockarr', 'block', 'binfo', 'hlmask', 'bname', 'ptable', 'page', 'cxtable', 'cx', 'pseqarr',
                       'pseq', 'pcmd', 'sections', 'trackvols', 'trackpans', 'mmdinfo'})
@@ -248,7 +256,7 @@ def _is_pcm_type(kind: int) -> bool:
 
 def _instruments_problem(read: Callable[[int, int], bytes], size: int, array_at: int, n_slots: int) -> str | None:
     """Why loading the instruments of a file of ``size`` bytes (``read(at, n)``: its bytes) is refused, or
-    None: slots naming an instrument another slot names too, past their budget (see
+    None: slots whose stored bytes overlap those of another slot, past their budget (see
     ``MEDSong._load_instrument``). For the probe; the load counts them as it reads them."""
     padding = _Padding(size)
     raw = read(array_at, 4 * n_slots) if array_at else b''
@@ -260,11 +268,12 @@ def _instruments_problem(read: Callable[[int, int], bytes], size: int, array_at:
             width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
             frames = _planar_frames_to_load(length // width, size - at - _INSTR_HEADER_SIZE, width, channels,
                                             padding)
-            decoded = frames * width * channels
+            decoded, span = frames * width * channels, _INSTR_HEADER_SIZE + length * channels
         else:
-            decoded = _frames_to_load(_instrument_extent(read, size, at, length, kind)[0], size - at, 1, padding)
+            decoded = span = _frames_to_load(_instrument_extent(read, size, at, length, kind)[0], size - at, 1,
+                                             padding)
         try:
-            padding.claim_stored(('instr', at), decoded)
+            padding.claim(at, at + span, decoded)
         except NotImplementedError as error:
             return str(error)
     return None
@@ -914,10 +923,14 @@ def _is_sequence(values: Any) -> bool:
     return isinstance(values, collections.abc.Sequence) and not isinstance(values, (str, bytes, bytearray))
 
 
+def _is_int(value: Any) -> bool:
+    """Whether ``value`` is an int (a NumPy int too; not a bool)."""
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+
 def _ints_within(values: Any, lo: int, hi: int) -> bool:
     """Whether ``values`` is a sequence of ints (not bools) from ``lo`` to ``hi``."""
-    return _is_sequence(values) and all(isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
-                                        for v in values)
+    return _is_sequence(values) and all(_is_int(v) and lo <= v <= hi for v in values)
 
 
 def _without_tempos(commands: list[tuple[int, str, Any]]) -> list[tuple]:
@@ -1830,15 +1843,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return idx
 
     def save_sample(self, sample_idx: int, fname: FileTarget, period: str | None = "C-5",
-                    force_sample_rate: int | None = None):
+                    force_sample_rate: int | None = None, *, file_format: str | None = None):
         """See :meth:`MODSong.save_sample`: a stereo sample is saved as a two-channel WAV (8-bit or 16-bit, as
-        the sample is)."""
+        the sample is). 8SVX files (``file_format``) hold 8-bit mono samples only."""
         if sample_idx <= 0 or sample_idx > self.SAMPLES:
             raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
         smp = self.samples[sample_idx - 1]
         right = smp.waveform_right
         if right is None or not len(right) or not len(smp.waveform):
-            return super().save_sample(sample_idx, fname, period, force_sample_rate)
+            return super().save_sample(sample_idx, fname, period, force_sample_rate, file_format=file_format)
+        _samplefile.resolve(fname, file_format, ('wav',), 'save_sample (a stereo MED sample)')
         left = smp.waveform
         if len(right) != len(left) or getattr(right, 'typecode', 'b') != getattr(left, 'typecode', 'b'):
             raise ValueError(f"Sample {sample_idx}: the right channel must have the left one's length and width.")
@@ -2510,10 +2524,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._on_mutation()
         self._mmdc = packed
         self._claimed: list[int] | None = [0, 0, 0]   # (see _claim and _claim_entries)
+        # The stored bytes the blocks, play sequences and command tables loaded so far read (see _claim_repeat).
+        self._repeats: dict[str, _Padding] | None = {kind: _Padding(len(data)) for kind in ('block', 'pseq', 'pcmd')}
         try:
             self._load_parts(data, version, song_at, n_blocks, n_orders, n_slots)
         finally:
-            self._claimed = None
+            self._claimed = self._repeats = None
         self._update_n_actual_samples()
         self._on_mutation()
 
@@ -2573,6 +2589,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             self._pseq_raw[k] = raw
             seq.name = raw[:32].split(b'\x00', 1)[0].decode('latin-1')
             count = (len(raw) - _PSEQ_HEAD) // 2
+            self._claim_repeat('pseq', at, len(raw), _LOAD_OBJECT)
             if count < length:
                 self.load_warnings.append(f"Play sequence {k} is cut short by the end of the file.")
             seq.order_list_raw = list(struct.unpack_from(f'>{count}H', raw, _PSEQ_HEAD))
@@ -2608,6 +2625,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             commands.append((offset, command, bytes(data[pos:pos + size])))
             pos += size
         raw = self._region(('pcmd', k), at, pos - at)
+        self._claim_repeat('pcmd', at, len(raw), _LOAD_COMMAND * len(commands))
         # A table the end of the file (or the count) cuts short is stored anew whole, with its end mark.
         self._pcmd_raw[k] = (list(commands), raw if ended else _command_table(commands))
         return commands
@@ -2640,6 +2658,14 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         size = len(self._image)
         if claimed[0] > _LOAD_FACTOR * size + _LOAD_STORED_SLACK or claimed[1] > _LOAD_FACTOR * size + _LOAD_CUT_SLACK:
             raise NotImplementedError(_load_too_large(size))
+
+    def _claim_repeat(self, kind: str, at: int, length: int, memory: int) -> None:
+        """Count ``memory`` bytes more if the ``length`` stored bytes at ``at`` of a structure being loaded (a
+        ``'block'``, ``'pseq'`` or ``'pcmd'`` table) overlap those of one of its kind loaded before: see
+        ``_LOAD_OBJECT``."""
+        repeats = getattr(self, '_repeats', None)
+        if repeats is not None and repeats[kind].claim(at, at + length, 0):
+            self._claim(memory, 0)
 
     def _claim_entries(self, at: int, count: int) -> None:
         """Count the entries of a pointer array at ``at`` (blocks or play sequences) past the pointers the file
@@ -2743,6 +2769,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 body = self._unpack_block(data, idx, at, size)
             else:
                 body = self._region(('block', idx), at, head + size)[head:]
+            self._claim_repeat('block', *self._regions[('block', idx)], _LOAD_OBJECT + _LOAD_CELL * tracks * rows)
             cut = len(body) < size
             if cut:
                 self.load_warnings.append(f"Block {idx} is cut short by the end of the file; its missing rows are "
@@ -2914,11 +2941,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                          shared: dict | None = None) -> int:
         """Read one instrument into ``smp``; return its sample length (0 for one kept as stored). ``padding``:
         the zeros the load may still add for the parts of instruments the end of the file cuts off, and the
-        budget of the slots naming an instrument another slot names too. ``shared``: what the instruments read
+        budget of the slots whose stored bytes overlap those of another slot. ``shared``: what the instruments read
         so far keep: slots that name one instrument share its stored bytes (immutable), but each decodes its
-        own waveform or sound when first read, and is stored whole once the file is stored anew: from the
-        second slot on, each counts its bytes against ``padding`` (see ``_Padding.claim_stored``), so that a
-        small file whose slots all name one large instrument is refused."""
+        own waveform or sound when first read, and is stored whole once the file is stored anew: each slot whose
+        stored bytes (its header, and its data or tables) overlap those of a slot read before, the same
+        instrument or not, counts its bytes against ``padding`` (see ``_Padding.claim``), so that a small file
+        whose slots all name one large instrument, or instruments that overlap, is refused."""
         data = self._image
         if not self._pointer_ok(at, _INSTR_HEADER_SIZE):
             self.load_warnings.append(f"Instrument {slot + 1} is not in the file (at {at}); it is empty.")
@@ -2945,7 +2973,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                                                            size, width, bool(kind & TYPE_DELTA))
                                               for ch in range(channels))
             body = shared[at, frames]
-            padding.claim_stored(('instr', at), len(body))
+            padding.claim(at, at + _INSTR_HEADER_SIZE + length * channels, len(body))
             if frames < stored:
                 self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", stored, frames))
             elif cut:
@@ -2969,7 +2997,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         if at not in shared:                 # (the bytes the file holds: those of every slot naming it)
             shared[at] = (self._region(('instr', slot), at, extent), self._regions[('instr', slot)])
         smp._med_opaque, self._regions[('instr', slot)] = shared[at]
-        padding.claim_stored(('instr', at), extent)
+        padding.claim(at, at + extent, extent)
         smp._med_extent = extent
         smp._med_capped = extent < full or outside
         smp._med_instr = smp._med_opaque
@@ -3154,8 +3182,13 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             for what, values, top in (('order_list_raw', seq.order_list_raw, 0xFFFF),
                                       ('pattern_seq', seq.pattern_seq, blocks)):
                 if not _ints_within(values, 0, top):
+                    if what == 'pattern_seq' and _is_sequence(values):
+                        bad = next(((i, v) for i, v in enumerate(values) if not _is_int(v)), None)
+                        if bad is not None:                                     # (#314)
+                            raise TypeError(f"Play sequence {k}: order {bad[0]} is {bad[1]!r}, which cannot be saved: "
+                                            f"an order names a block by its index, an int.")
                     if what == 'pattern_seq' and _is_sequence(values) and all(   # ints, one out of range (#291)
-                            isinstance(v, int) and not isinstance(v, bool) for v in values):
+                            _is_int(v) for v in values):
                         i, block = next((i, v) for i, v in enumerate(values) if not 0 <= v <= top)
                         raise ValueError(f"Play sequence {k}: order {i} names block {block}, which cannot be saved: "
                                          f"MMD{version} orders name blocks 0-{top}.")

@@ -93,6 +93,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
     """An Oktalyzer module (``.okt``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'Oktalyzer'   # in error messages
+    _SAMPLE_FILE_LOOP_WORDS = True
 
     _NOTE_OCTAVES = (4, 6)
     _EFFECT_LETTERS = _COMMANDS

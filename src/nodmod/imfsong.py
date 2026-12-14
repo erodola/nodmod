@@ -34,7 +34,7 @@ import numbers
 import struct
 from typing import Any, Iterable, Iterator, TypeVar, cast
 
-from . import _wav
+from . import _samplefile, _wav
 from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -1077,6 +1077,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         """Append copies of several of another IMF song's samples to an instrument here; return their numbers."""
         return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
+    @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))
     def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
         """Load a WAV file as a new sample of an instrument and return its number within it.
 
@@ -1122,15 +1123,21 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         return self.add_sample(instrument_idx, smp)
 
     def save_sample(self, instrument_idx: int, sample_idx: int, fname: FileTarget, sample_rate: int | None = None,
-                    force_sample_rate: int | None = None) -> None:
-        """Save a sample as a WAV file (at its ``c5speed`` unless ``sample_rate`` is given)."""
+                    force_sample_rate: int | None = None, *, file_format: str | None = None) -> None:
+        """Save a sample as a WAV file (at its ``c5speed`` unless ``sample_rate`` is given).
+
+        ``file_format`` (keyword): ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
+        ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, a type the sample cannot take, or a file object
+        without a name, WAV).
+        """
+        kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
         smp = self.get_sample(instrument_idx, sample_idx)
         if not len(smp.waveform):
             raise ValueError(f"Instrument {instrument_idx} sample {sample_idx} has no waveform data")
         audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, sample_rate or smp.c5speed or 8363)
         if force_sample_rate is not None:
             audio = _wav.resample(audio, force_sample_rate)
-        _wav.write_wav(fname, audio)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
 
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:

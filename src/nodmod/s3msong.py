@@ -9,7 +9,7 @@ import struct
 import sys
 from typing import TYPE_CHECKING, Any, Callable, Iterator, TypeVar
 
-from . import _wav
+from . import _samplefile, _wav
 from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
@@ -56,6 +56,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
     _SAMPLE_WIDTHS: tuple[int, ...] = (1, 2)
     # S3M sample headers can mark a sample stereo (flag 0x02); the other formats' samples are mono.
     _STEREO_SAMPLES = False
+    # S3M and STX sample headers can hold Adlib (OPL2 FM) instruments; the other formats' samples are all PCM.
+    _ADLIB_SAMPLES = False
     _MAX_SAMPLE_NAME = 28
     _MAX_SAMPLE_RATE = 0xFFFFFFFF
     _FIXED_SAMPLE_RATE: int | None = None   # 669: every sample plays at 8363 Hz (WAVs are resampled to it)
@@ -253,7 +255,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         if self._STEREO_SAMPLES:
             return
         for idx, smp in enumerate(self.samples, start=1):
-            if smp.is_stereo and not smp.is_adlib:
+            if smp.is_stereo and not (self._ADLIB_SAMPLES and smp.is_adlib):   # (#318)
                 raise ValueError(f"Sample {idx} is stereo; {self._FORMAT_NAME} samples are mono "
                                  "(mix it down, for example with set_sample_pcm).")
 
@@ -279,7 +281,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         return scratch.get_sample(scratch.load_sample(path, 1))
 
     def _store_sample(self, sample: S3MSample, sample_idx: int | None) -> int:
-        self._check_sample_frames(len(sample.waveform), sample.is_16bit)
+        self._check_sample_frames(_frame_count(sample.waveform, sample.is_16bit, "The sample's waveform"),
+                                  sample.is_16bit)
         idx = self._free_slot(sample_idx)
         self._sample_changed(sample)     # flags follow the new sample's width and loop
         self.samples[idx - 1] = sample
@@ -287,8 +290,10 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         self._on_mutation()
         return idx
 
+    @_samplefile.loads_sample_files(lambda result, args: (result,), stereo=lambda song: song._STEREO_SAMPLES)
     def load_sample(self, fname: FileSource, sample_idx: int | None = None, name: str | None = None) -> int:
-        """Load a WAV file into a sample slot and return its 1-based index.
+        """Load a WAV or 8SVX file (told apart by their header bytes) into a sample slot and return its
+        1-based index. An 8SVX file's name, volume and loop are kept.
 
         ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
         8/16/24/32-bit PCM or 32/64-bit floating-point audio. The WAV's sample rate
@@ -313,6 +318,11 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             audio = _wav.to_width(audio, 2)
         rate = self._FIXED_SAMPLE_RATE or min(audio.rate, self._MAX_SAMPLE_RATE)
         if audio.rate != rate:      # 669 plays every sample at 8363 Hz; STM stores rates up to 65535 Hz
+            if audio.rate > 0:      # checked first: audio at a tiny rate would grow without bound
+                frames = len(audio.samples) // audio.channels
+                resampled = frames * rate // audio.rate
+                self._check_sample_frames(resampled, audio.width == 2 and 2 in self._SAMPLE_WIDTHS)
+                _wav.check_growth(frames, resampled, audio.rate, rate)
             audio = _wav.resample(audio, rate)
         if audio.width == 2 and 2 not in self._SAMPLE_WIDTHS:   # 8-bit formats: rounded to the nearest step
             audio = _wav.WavAudio([min(127, (v + 128) >> 8) for v in audio.samples], 1, 1, audio.rate)
@@ -371,12 +381,16 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         sample.waveform = pcm
         return self._store_sample(sample, sample_idx)
 
-    def save_sample(self, sample_idx: int, fname: FileTarget) -> None:
+    def save_sample(self, sample_idx: int, fname: FileTarget, *, file_format: str | None = None) -> None:
         """Write a sample to a WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz).
 
         A stereo S3M sample gives a stereo WAV, the others a mono one.
         ``fname`` is a path, an ``os.PathLike`` or a binary file object.
+        ``file_format`` (keyword): ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
+        ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, a type the sample cannot take, or a file object
+        without a name, WAV).
         """
+        kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
         smp = self.get_sample(sample_idx)
         if len(smp.waveform) == 0:
             raise ValueError(f"Sample {sample_idx} has no waveform data.")
@@ -396,7 +410,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             pcm[0::2], pcm[1::2] = frames, right
             channels = 2
         rate = smp.c2spd if smp.c2spd > 0 else 8363   # a rate of 0 plays at 8363 Hz
-        _wav.write_wav(fname, _wav.WavAudio(list(pcm), width, channels, rate))
+        audio = _wav.WavAudio(list(pcm), width, channels, rate)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
 
     _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ('c2spd',)
 
@@ -420,8 +435,9 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         """Loop the sample from ``start`` for ``length`` samples (forward; these formats have no other loop). ``length`` 0 turns it off."""
         self._check_loop_ints(start, length)
         smp = self.get_sample(sample_idx)
-        if start < 0 or length < 0 or start + length > len(smp.waveform):
-            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
+        frames = _frame_count(smp.waveform, smp.is_16bit, f"Sample {sample_idx}'s waveform")
+        if start < 0 or length < 0 or start + length > frames:
+            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({frames} samples).")
         smp.repeat_point, smp.repeat_len = (start, length) if length else (0, 0)
         self._sample_changed(smp)
 
@@ -579,6 +595,8 @@ class _S3MSampleHeaders:
     Reads ``sample_type`` (1: signed data, 2: unsigned) and ``instrument_offsets``.
     """
 
+    _ADLIB_SAMPLES = True   # these headers hold Adlib instruments (types 2-7) as well as PCM samples
+
     def _sample_changed(self, sample) -> None:
         # S3M and STX sample headers store flags: the loop, stereo and 16-bit bits of ``flags`` follow the sample, as save() writes them.
         if getattr(sample, 'instrument_type', 1) == 1:
@@ -729,10 +747,13 @@ class _S3MSampleHeaders:
         right = sample.waveform_right
         if not len(sample.waveform) and (right is None or not len(right)):
             return      # an empty stereo sample: its header stores no data
-        if right is None or len(right) != len(sample.waveform):
-            found = 'none' if right is None else f"{len(right)} frames"
+        frames = _frame_count(sample.waveform, sample.is_16bit, f"Sample {sample_idx}'s waveform")
+        found_frames = None if right is None else _frame_count(right, sample.is_16bit,
+                                                               f"Sample {sample_idx}'s waveform_right")
+        if found_frames != frames:
+            found = 'none' if found_frames is None else f"{found_frames} frames"
             raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as waveform "
-                             f"({len(sample.waveform)} frames; found {found}).")
+                             f"({frames} frames; found {found}).")
 
     def _build_instrument_header(self, sample: S3MSample, sample_paragraph: int) -> bytes:
         """Assemble the 80-byte S3M instrument header for one sample slot."""
@@ -753,7 +774,7 @@ class _S3MSampleHeaders:
         elif instrument_type == 1:
             header[13] = (sample_paragraph >> 16) & 0xFF
             struct.pack_into('<H', header, 14, sample_paragraph & 0xFFFF)
-            struct.pack_into('<I', header, 16, len(sample.waveform))
+            struct.pack_into('<I', header, 16, _frame_count(sample.waveform, sample.is_16bit))
             loop_start = sample.repeat_point
             loop_end = sample.repeat_point + sample.repeat_len
             struct.pack_into('<I', header, 20, loop_start)
@@ -793,6 +814,23 @@ class _S3MSampleHeaders:
             waveform.byteswap()
         raw = waveform.tobytes()
         return raw if self.sample_type == 1 else _flip_sign(raw, is_16bit)
+
+
+def _frame_count(data, is_16bit: bool, what: str = "The sample data") -> int:
+    """The number of frames in one channel of a sample's data.
+
+    Bytes (``bytes``, ``bytearray``, ``memoryview``) hold PCM of the sample's width, so 16-bit
+    data has one frame per 2 bytes; a trailing odd byte is refused with ValueError, as on save.
+    Arrays and other sequences have one frame per item.
+    """
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        size = data.nbytes if isinstance(data, memoryview) else len(data)
+        if not is_16bit:
+            return size
+        if size % 2:
+            raise ValueError(f"{what} has {size} bytes; 16-bit data takes 2 bytes a frame.")
+        return size // 2
+    return len(data)
 
 
 def _channel_pcm(data, is_16bit: bool, what: str) -> array.array:

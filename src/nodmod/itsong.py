@@ -10,7 +10,7 @@ import sys
 import warnings
 from typing import Any, Callable, Literal, TypeVar, cast
 
-from . import _wav
+from . import _module_io, _samplefile, _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
 from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
@@ -123,7 +123,7 @@ def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, 
     ones fit, and past that the frames every channel holds.
 
     :return: ``(frames kept, where the stored bytes the sample spans end (past the end of the file when it
-        is cut short), whether some frames kept are silent)``.
+        is cut short), whether some frames kept are silent or the end of the file cuts a block short)``.
     """
     if not compressed:
         kept = _planar_frames_to_load(length, size - data_ptr, width, n_channels, padding)
@@ -143,7 +143,7 @@ def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, 
     stored, length = length, min(length, max(size - data_ptr, 0) * (8 // n_channels))
     end, prefixes, silent = scan(length)
     if not silent or padding.take(silent * width):
-        return length, end, silent > 0
+        return length, end, silent > 0 or end > size     # (a last block the end of the file cuts short)
     kept = prefixes[0]
     silent = scan(kept)[2] if n_channels > 1 else 0
     if silent and not padding.take(silent * width):
@@ -228,7 +228,8 @@ class ITSong(InstrumentMemoryMixin, Song):
     skipped during traversal, as they are when playing.
 
     Loading and saving are supported, including IT 2.14/2.15 compressed and
-    stereo samples (samples are always saved uncompressed). Playback timing
+    stereo samples. Samples are saved uncompressed unless ``save()`` is given
+    ``compress_samples`` (IT214, IT215, or each sample as loaded). Playback timing
     follows Impulse Tracker's rules (see :mod:`nodmod.playback` and
     :meth:`_timing_setup`).
     """
@@ -808,10 +809,13 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.name = name
         return self.add_sample(sample)
 
+    @_samplefile.loads_sample_files(lambda result, args: (result,), stereo=True, its='_load_its')
     def load_sample(self, fname: FileSource, name: str | None = None) -> int:
-        """Load a WAV file as a new sample and return its 1-based index.
+        """Load a WAV, 8SVX or ``.its`` file (told apart by their header bytes) as a new sample and return
+        its 1-based index.
 
-        ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
+        An ``.its`` file keeps every field of its sample header. An 8SVX file gives an 8-bit sample with its
+        name, volume and loop. Otherwise ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
         8/16/24/32-bit PCM or 32/64-bit floating-point audio. The WAV's sample rate
         becomes the sample's C-5 playback rate, so a note ``C-5`` plays it at its
         original pitch. Stereo audio stays stereo; more channels are mixed down to
@@ -871,21 +875,36 @@ class ITSong(InstrumentMemoryMixin, Song):
         sample.c5speed = c5speed
         return self.add_sample(sample)
 
-    def save_sample(self, sample_idx: int, fname: FileTarget) -> None:
+    def save_sample(self, sample_idx: int, fname: FileTarget, *, file_format: str | None = None) -> None:
         """Write a sample to a WAV file at its C-5 playback rate (stereo samples stay stereo).
 
-        ``fname`` is a path, an ``os.PathLike`` or a binary file object.
+        ``fname`` is a path, an ``os.PathLike`` or a binary file object. ``file_format`` (keyword):
+        ``'wav'``, ``'its'`` (an Impulse Tracker sample: its header and data, uncompressed) or
+        ``'8svx'`` (8-bit mono samples); ``None`` picks it from ``fname``'s extension (``.its`` gives
+        ITS; ``.8svx``, ``.iff`` and ``.svx`` 8SVX; any other, a type the sample cannot take, or a file
+        object without a name, WAV). An explicit ``file_format`` the sample cannot take raises ``ValueError``.
         """
+        kind = _samplefile.resolve(fname, file_format, ('wav', 'its', '8svx'), 'save_sample')
+        if kind == 'its':
+            return self._save_its(sample_idx, fname)
         smp = self.get_sample(sample_idx)
         if not len(smp.waveform):
             raise ValueError(f"Sample {sample_idx} has no waveform data"
                              + (" (it is an FM instrument)." if smp.opl_patch is not None else "."))
-        channels = [smp.waveform] + ([smp.waveform_right] if smp.is_stereo and smp.waveform_right is not None else [])
+        channels = [smp.waveform]
+        if smp.is_stereo:       # its channels as save() checks them
+            right = smp.waveform_right
+            if right is None or len(right) != len(smp.waveform):
+                found = 'none' if right is None else f"{len(right)} frames"
+                raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
+                                 f"waveform ({len(smp.waveform)} frames; found {found}).")
+            channels.append(right)
         pcm = array.array(smp.waveform.typecode, [0] * (len(smp.waveform) * len(channels)))
         for offset, channel in enumerate(channels):
             pcm[offset::len(channels)] = channel
         rate = min(smp.c5speed, 0xFFFFFFFF) if smp.c5speed > 0 else 8363   # 0 plays at 8363 Hz
-        _wav.write_wav(fname, _wav.WavAudio(list(pcm), 2 if smp.is_16bit else 1, len(channels), rate))
+        audio = _wav.WavAudio(list(pcm), 2 if smp.is_16bit else 1, len(channels), rate)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
 
     def remove_sample(self, sample_idx: int) -> None:
         """Empty a sample slot. Indices are kept, so notes and instruments still refer to the same slots."""
@@ -932,8 +951,13 @@ class ITSong(InstrumentMemoryMixin, Song):
             # An FM (OPL) instrument: it takes the patch instead of audio.
             if type(source) is not type(target):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
-            target.waveform = array.array(target.waveform.typecode if len(target.waveform) else 'b')
-            target.waveform_right, target.is_stereo = None, False
+            target.__dict__.pop('_pending', None)     # (its old data is not decoded)
+            target.waveform = array.array('b')
+            target.waveform_right, target.is_stereo, target.is_16bit = None, False, source.is_16bit
+            # The data flags its header stores are the OPL sample's own, none of the old data's (#318).
+            target.was_compressed = False
+            data_flags = _SMP_16BIT | _SMP_STEREO | _SMP_COMPRESSED
+            target._flags = target._flags & ~data_flags | source._flags & data_flags
             target.opl_patch = source.opl_patch
             if not keep_tuning:
                 for field in self._SAMPLE_TUNING_FIELDS:
@@ -1141,6 +1165,109 @@ class ITSong(InstrumentMemoryMixin, Song):
                 if smp not in new_index:
                     new_index[smp] = self.copy_sample_from(src, smp)
                 inst.keyboard[note] = (play_note, new_index[smp])
+        return self.add_instrument(inst)
+
+    # ---- .its sample and .iti instrument files (#236) ------------------------------------------------
+
+    def _read_file_blocks(self, data: bytes, instrument: bool, n_samples: int, label: str
+                          ) -> tuple[ITInstrument | None, list[ITSample]]:
+        """Decode an ``.iti`` file (``instrument``: an IMPI block, then ``n_samples`` IMPS headers) or an
+        ``.its`` file (one IMPS header) with the module loader's own readers. Raises ValueError when a
+        header is missing or the data is cut short."""
+        # The readers take a block at offset 0 as none: the file is read 4 bytes in, its data offsets moved with it.
+        shift = 4
+        buf = bytearray(shift) + data
+        first = _INSTRUMENT_SIZE if instrument else 0
+        headers = [first + _SAMPLE_HEADER_SIZE * i for i in range(n_samples)]
+        for at in headers:
+            if data[at:at + 4] != b'IMPS' or at + _SAMPLE_HEADER_SIZE > len(data):
+                raise ValueError(f"{label} is truncated or damaged: sample header {headers.index(at) + 1} is missing.")
+            ptr = struct.unpack_from('<I', data, at + 0x48)[0]
+            struct.pack_into('<I', buf, shift + at + 0x48, min(0xFFFFFFFF, ptr + shift))
+        blob = bytes(buf)
+        saved = (self.__dict__.get('_blocks'), self.load_warnings, self.created_with)
+        self.__dict__['_blocks'], self.load_warnings = [], []
+        self.created_with = max(self.created_with, 0x214)     # (the stereo flag counts from IT 2.14)
+        try:
+            inst = self._load_instrument(blob, shift, False) if instrument else None
+            samples = [self._load_sample(blob, shift + at, i + 1, label) for i, at in enumerate(headers)]
+            problems = self.load_warnings
+        finally:
+            blocks, self.load_warnings, self.created_with = saved
+            if blocks is None:
+                self.__dict__.pop('_blocks', None)
+            else:
+                self.__dict__['_blocks'] = blocks
+        if problems:
+            raise ValueError(f"{label}: {problems[0]}")
+        return inst, samples
+
+    def _load_its(self, data: bytes, name: str | None) -> int:
+        """Load an ``.its`` file's bytes (see :meth:`load_sample`) as a new sample."""
+        if name is not None and len(name) > 25:
+            raise ValueError(f"Sample name {name!r} is longer than 25 characters.")
+        if len(data) < _SAMPLE_HEADER_SIZE:
+            raise ValueError(f"The .its file is truncated: {len(data)} bytes, its header takes {_SAMPLE_HEADER_SIZE}.")
+        _, (sample,) = self._read_file_blocks(data, False, 1, 'The .its file')
+        if name is not None:
+            sample.name = name
+        return self.add_sample(sample)
+
+    def _save_its(self, sample_idx: int, target: FileTarget) -> None:
+        """Write a sample as an ``.its`` file: its 80-byte header, then its data, uncompressed."""
+        smp = self.get_sample(sample_idx)
+        if not smp.has_data:
+            raise ValueError(f"Sample {sample_idx} has no waveform data.")
+        _module_io.write(target, self._encode_sample_header(smp, _SAMPLE_HEADER_SIZE) + self._encode_sample_data(smp))
+
+    def save_instrument(self, instrument_idx: int, target: FileTarget, *, file_format: str | None = None) -> None:
+        """Save an instrument as an Impulse Tracker ``.iti`` file: its header (envelopes, note map, NNA and
+        so on), then the samples its note map names, uncompressed.
+
+        The file numbers those samples 1, 2, ... in the song's order, and its note map follows.
+
+        :param instrument_idx: The instrument, 1-based.
+        :param target: A path, an ``os.PathLike`` or a writable binary file object.
+        :param file_format: ``'iti'`` (the only type, and what ``None`` gives).
+        """
+        _samplefile.resolve(target, file_format, ('iti',), 'save_instrument')
+        inst = self.get_instrument(instrument_idx)
+        used = sorted({s for _, s in inst.keyboard if 0 < s <= len(self.samples)})
+        new_index = {old: new for new, old in enumerate(used, start=1)}
+        stored = copy.copy(inst)
+        stored.keyboard = [(note, new_index.get(s, 0)) for note, s in inst.keyboard]
+        stored._num_samples = len(used)
+        headers, blobs = [], []
+        ptr = _INSTRUMENT_SIZE + _SAMPLE_HEADER_SIZE * len(used)
+        for idx in used:
+            smp = self.samples[idx - 1]
+            blob = self._encode_sample_data(smp)
+            headers.append(self._encode_sample_header(smp, ptr))
+            blobs.append(blob)
+            ptr += len(blob)
+        _module_io.write(target, self._encode_instrument(stored) + b''.join(headers) + b''.join(blobs))
+
+    def load_instrument(self, source: FileSource) -> int:
+        """Load an Impulse Tracker ``.iti`` instrument file (known by its header bytes) as a new instrument
+        and return its 1-based index.
+
+        Its samples become new samples of the song, and its note map is changed to name them.
+        Instrument mode is turned on.
+
+        :param source: A path, an ``os.PathLike`` or a readable binary file object.
+        :raises ValueError: The file is not an ``.iti`` file, or is cut short.
+        """
+        data = _module_io.read(source)
+        file_name = _wav.source_name(source)
+        label = repr(file_name) if file_name else 'The .iti data'
+        if data[:4] != b'IMPI':
+            raise ValueError(f"{label} is not an .iti instrument file.")
+        if len(data) < _INSTRUMENT_SIZE:
+            raise ValueError(f"{label} is truncated: {len(data)} bytes, its header takes {_INSTRUMENT_SIZE}.")
+        inst, samples = self._read_file_blocks(data, True, data[0x1E], label)
+        assert inst is not None
+        new_index = {i: self.add_sample(smp) for i, smp in enumerate(samples, start=1)}
+        inst.keyboard = [(note, new_index.get(s, 0)) for note, s in inst.keyboard]
         return self.add_instrument(inst)
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
@@ -1505,7 +1632,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         compressed, or an OpenMPT OPL patch."""
         if self._stored_opl_patch(smp) is not None:
             out = bytearray(self._encode_sample_header(_without_opl(smp), 0))
-            out[0x12] = smp._flags | _SMP_DATA
+            # The loop bits as for PCM samples (from loop_type and sustain_loop_type); the data bits as stored.
+            loop_bits = _SMP_LOOP | _SMP_SUSTAIN | _SMP_BIDI_LOOP | _SMP_BIDI_SUSTAIN
+            out[0x12] = smp._flags & ~loop_bits | out[0x12] & loop_bits | _SMP_DATA
             out[0x2E] = _CVT_OPL
             struct.pack_into('<I', out, 0x30, _OPL_PATCH_SIZE)
             struct.pack_into('<I', out, 0x48, data_ptr)
@@ -1563,7 +1692,10 @@ class ITSong(InstrumentMemoryMixin, Song):
             # Loaded compressed and not read since: its stored blocks are copied when they decode to it whole.
             data, data_ptr, length, is_16bit, it215, n_channels, stored = pending[1]
             loaded = 'it215' if it215 else 'it214'
-            if (compress in ('preserve', loaded) and length == stored and is_16bit == smp.is_16bit
+            # 'preserve' follows was_compressed and the delta bit of _cvt as they are now (#318).
+            preserved = (compress == 'preserve' and smp.was_compressed
+                         and bool(smp._cvt & _CVT_DELTA) == it215)
+            if ((compress == loaded or preserved) and length == stored and is_16bit == smp.is_16bit
                     and n_channels == (2 if smp.is_stereo else 1)):
                 end = _compressed_extent(data, data_ptr, length, is_16bit, n_channels)
                 if end is not None:
@@ -1581,7 +1713,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         """The channels of a sample's PCM (left then right for stereo), checked for saving."""
         expected = 'h' if smp.is_16bit else 'b'
         channels = [smp.waveform]
-        if smp.is_stereo and len(smp.waveform):
+        if smp.is_stereo and (len(smp.waveform) or (smp.waveform_right is not None and len(smp.waveform_right))):
+            # (an empty stereo sample stores no data; a right channel without a left one is refused)
             if smp.waveform_right is None or len(smp.waveform_right) != len(smp.waveform):
                 raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
             channels.append(smp.waveform_right)
@@ -2126,6 +2259,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         smp.is_stereo = bool(flags & _SMP_STEREO) and self.created_with >= 0x214
         typecode = 'h' if smp.is_16bit else 'b'
         smp.waveform = array.array(typecode)
+        if smp.is_stereo:       # (an empty stereo sample too: an empty right channel, as load_sample gives)
+            smp.waveform_right = array.array(typecode)
         if not (flags & _SMP_DATA) or length == 0:
             return smp
         if cvt == _CVT_OPL:
@@ -2143,6 +2278,10 @@ class ITSong(InstrumentMemoryMixin, Song):
             padding = _Padding(len(data))
         kept, end, silent = _sample_frames(lambda at, n: data[at:at + n], len(data), data_ptr, length, width,
                                            n_channels, compressed, padding)
+        if compressed and min(end, len(data)) > data_ptr:
+            # The stored bytes the blocks span count when they repeat, even where they decode to fewer frames
+            # or to none (a run of empty blocks is read through too).
+            padding.claim(data_ptr, end, max(n_channels * kept * width, min(end, len(data)) - data_ptr))
         if kept < length:
             self.load_warnings.append(_cut_sample_text(f"Sample {sample_idx}", length, kept))
             length = kept
@@ -2154,8 +2293,6 @@ class ITSong(InstrumentMemoryMixin, Song):
             # Decoded when the sample data is first read (see ITSample.waveform).
             smp.was_compressed = True
             self._blocks.append((data_ptr, end))
-            # The stored bytes the blocks span count when they repeat, even where they decode to fewer.
-            padding.claim(data_ptr, end, max(n_channels * length * width, min(end, len(data)) - data_ptr))
             smp._pending = (_decompress_it_sample, (data, data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA),
                                                     n_channels, stored), length)
             return smp

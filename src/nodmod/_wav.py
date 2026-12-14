@@ -25,7 +25,7 @@ import wave
 from dataclasses import dataclass
 from math import gcd
 
-from . import _module_io
+from . import _iff8svx, _module_io
 
 _WAVE_FORMAT_PCM = 0x0001
 _WAVE_FORMAT_IEEE_FLOAT = 0x0003
@@ -111,12 +111,16 @@ def _read_bytes(source) -> bytes:
 
 
 def read_wav(fname) -> WavAudio:
-    """Read a PCM or floating-point WAV file (a path, ``os.PathLike`` or binary file object).
+    """Read a PCM or floating-point WAV file (a path, ``os.PathLike`` or binary file object),
+    or an IFF 8SVX file (8-bit), told apart by their header bytes.
 
     Floating-point data becomes 32-bit integers as ffmpeg converts it, which is
     what pydub did for such files (it handed them to ffmpeg).
     """
     data = _read_bytes(fname)
+    if _iff8svx.is_8svx(data):                 # an IFF 8SVX file, known by its header bytes (#236)
+        from ._samplefile import audio_from_8svx
+        return audio_from_8svx(data, fname)
     found = None if data[:4] == b'RF64' else _pydub_chunks(data)   # pydub read RF64 audio to the end
     fmt: bytes | None
     audio: bytes | None
@@ -208,6 +212,18 @@ def to_width(audio: WavAudio, width: int) -> WavAudio:
     else:
         samples = [v >> -shift for v in audio.samples]
     return WavAudio(samples, width, audio.channels, audio.rate)
+
+
+# The most frames resampling a loaded sample up to a format's rate may make (when it makes more than it reads):
+# 2,000 frames at 1 Hz would otherwise become 16.7 million at 8363 Hz.
+UPSAMPLE_FRAME_LIMIT = 1 << 22
+
+
+def check_growth(frames: int, resampled: int, rate: int, target: int) -> None:
+    """Refuse resampling ``frames`` at ``rate`` Hz to ``resampled`` frames at ``target`` Hz past :data:`UPSAMPLE_FRAME_LIMIT`."""
+    if resampled > max(frames, UPSAMPLE_FRAME_LIMIT):
+        raise ValueError(f"The audio is {frames} frames at {rate} Hz: resampled to {target} Hz it would be "
+                         f"{resampled} frames, past the {UPSAMPLE_FRAME_LIMIT} a loaded sample may grow to.")
 
 
 def resample(audio: WavAudio, rate: int) -> WavAudio:
