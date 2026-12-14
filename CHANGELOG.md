@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- S3M 16-bit sample data given as `bytes`, `bytearray` or `memoryview` counts frames (2 bytes each), not bytes (#314). `save()` wrote the byte count as the sample's length, so a mono sample reloaded with twice its frames (the second half silent) and a cut-short warning; a stereo sample's `waveform_right` given as bytes was refused as a length mismatch (`4 frames vs 8`); `set_sample_loop` accepted loops up to the byte count. 16-bit bytes with an odd trailing byte are refused (`ValueError`) by `set_sample_loop` and `save()` alike.
+
 ## [1.2.8] - 2026-12-14
 
 ### Fixed
