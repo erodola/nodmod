@@ -666,7 +666,7 @@ class SFXSong(_ProTrackerSong):
         for i, p in enumerate(seq):
             if p >= len(self.patterns):   # (in the song, such an order plays no rows, #284)
                 raise ValueError(
-                    f"Order {i} names pattern {p}, which the song does not have (patterns 0-{len(self.patterns) - 1}): "
+                    f"Order {i} names pattern {p}, which the song does not have ({self._patterns_text()}): "
                     "a SoundFX file stores every pattern up to the highest one its orders name, so it would play "
                     "there as a blank pattern. Add the pattern, or change the order.")
         stored = self._stored_patterns()

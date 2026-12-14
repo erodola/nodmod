@@ -861,10 +861,9 @@ class Song(_EffectHelpersMixin, ABC):
         if verbose:
             print("done.")
 
-    # S3M/IT tempo slides (T0x/T1x) change the tempo tick by tick, as in real
-    # playback. The song length ``openmpt123 --info`` reports instead charges
-    # every tick of a row at the tempo reached at the end of the row; False
-    # reproduces that estimate (used by the corpus checks against it).
+    # S3M/IT tempo slides (T0x/T1x) change the tempo tick by tick, as in
+    # playback (True). False times the whole row at the tempo reached at its
+    # end, a length estimate (see ``tempo_slide_per_tick`` in nodmod.playback).
     _SLIDE_TEMPO_PER_TICK = True
 
     def _timing_setup(self) -> TimingSetup:
@@ -1116,6 +1115,11 @@ class Song(_EffectHelpersMixin, ABC):
             raise ValueError(f"Pattern sequence too long ({n_orders}). {self._format_label()} supports up to "
                              f"{self._MAX_ORDERS} orders.")
 
+    def _patterns_text(self, lead: str = 'patterns') -> str:
+        """The song's patterns in a message: "<lead> 0-<last>", or "the song has no patterns" (#303)."""
+        n = len(self.patterns)
+        return f"{lead} 0-{n - 1}" if n else "the song has no patterns"
+
     def _check_new_pattern(self, new_orders: int = 1) -> None:
         """Raise ValueError unless one more pattern, and ``new_orders`` more orders, fit the format."""
         # The new pattern is number len(self.patterns), whatever the file stores: it must be one orders can name.
@@ -1134,7 +1138,7 @@ class Song(_EffectHelpersMixin, ABC):
         """
         self._check_order_count(len(self.pattern_seq) + 1)
         if pattern_idx < 0 or pattern_idx >= len(self.patterns):
-            raise IndexError(f"Invalid pattern index {pattern_idx} (expected 0-{len(self.patterns)-1}).")
+            raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
         if sequence_position is None:
             self.pattern_seq.append(pattern_idx)
             self._sequence_changed()
@@ -1157,7 +1161,7 @@ class Song(_EffectHelpersMixin, ABC):
             if not isinstance(idx, int) or isinstance(idx, bool):
                 raise ValueError(f"Invalid pattern index {idx!r} (expected int).")
             if idx < 0 or idx >= len(self.patterns):
-                raise IndexError(f"Invalid pattern index {idx} (expected 0-{len(self.patterns)-1}).")
+                raise IndexError(f"Invalid pattern index {idx} ({self._patterns_text('expected')}).")
         self._check_order_count(len(seq))
         self.pattern_seq = list(seq)
         self._sequence_changed()
@@ -2100,7 +2104,7 @@ class Song(_EffectHelpersMixin, ABC):
         pattern_idx = self.pattern_seq[sequence_idx]
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Order {sequence_idx} names pattern {pattern_idx}, which the song does not have "
-                             f"(patterns 0-{len(self.patterns) - 1}), so the order plays no rows.")
+                             f"({self._patterns_text()}), so the order plays no rows.")
         return self.patterns[pattern_idx]
 
     def _check_same_format(self, src: 'Song', method: str) -> None:

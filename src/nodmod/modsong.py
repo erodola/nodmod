@@ -756,7 +756,7 @@ class MODSong(_ProTrackerSong):
         for i, x in enumerate(self.pattern_seq):
             if len(self.patterns) <= x < stored_limit:
                 raise ValueError(
-                    f"Order {i} names pattern {x}, which the song does not have (patterns 0-{len(self.patterns) - 1}): "
+                    f"Order {i} names pattern {x}, which the song does not have ({self._patterns_text()}): "
                     f"a {self._FORMAT_NAME} file stores every pattern up to the highest one its orders name, so "
                     "it would play there as a blank pattern. Add the pattern, or change the order.")
 
@@ -1205,6 +1205,9 @@ class MODSong(_ProTrackerSong):
 
         if len(self.pattern_seq) == 0:
             raise ValueError("A MOD song needs at least one order (see add_to_sequence / set_sequence).")
+        if not self.patterns:   # (#303)
+            raise ValueError("A MOD song needs at least one pattern: a MOD file stores pattern 0 at least "
+                             "(see add_pattern).")
         if len(self.pattern_seq) > 128 or len(self.patterns) > 128:
             raise OverflowError(f"Too many patterns (sequence: {len(self.pattern_seq)}, unique: {len(self.patterns)}). MOD supports up to 128.")
         if len(self.patterns) > 64 and self._is_flt8():
