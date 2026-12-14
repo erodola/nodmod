@@ -1449,10 +1449,16 @@ class MDLSong(InstrumentMemoryMixin, Song):
                           *, if_occupied: str = 'replace'):
         """Set the cell's volume: ``command`` ``'volume'`` with 1-255, or None to remove it.
 
-        ``if_occupied`` applies to the cell's volume, as in :meth:`set_volume`.
+        ``if_occupied`` applies to the cell's volume, as in :meth:`set_volume`. Removing the volume does
+        not make a speed, tempo, jump, break, loop or row delay the cell did not play start playing (a cell
+        with a volume plays only one of its two effects): it is dropped, as ``set_note(..., volume=0)``
+        drops it.
         """
         cell = self.get_note_raw(sequence_idx, row, channel)
         if command is None:
+            if cell.volume and cell.effect and cell.effect2:
+                cell.effect, cell.effect2 = _keep_timing(_played_timing(cell.volume, cell.effect, cell.effect2), 0,
+                                                         [cell.effect, cell.effect2], (None, None))
             cell.volume = 0
         elif command not in self.VOLUME_COLUMN_COMMANDS:
             raise ValueError(f"Unknown volume-column command {command!r} "

@@ -34,13 +34,14 @@ from .dbmsong import DBMEnvelope, DBMInstrument, DBMNote, DBMSample, DBMSequence
 from .mdlsong import MDLEnvelope, MDLInstrument, MDLNote, MDLSample, MDLSong
 from .amssong import AMSEnvelope, AMSInstrument, AMSNote, AMSSample, AMSSong
 from .medsong import MEDNote, MEDSample, MEDSequence, MEDSong
+from .medsynth import MEDSynth
 
 __all__ = [
     'AMSEnvelope', 'AMSInstrument', 'AMSNote', 'AMSSample', 'AMSSong', 'as_pcm', 'CellView', 'Composer669Song', 'DBMEnvelope', 'DBMInstrument', 'DBMNote', 'DBMSample',
     'DBMSequence', 'DBMSong', 'decode_effect', 'decode_mod_effect', 'detect_format', 'detect_format_from_bytes', 'DIGISong',
     'EFFECT_CODES', 'EffectInfo', 'EffectView', 'encode_mod_effect', 'EnvelopePoint', 'FARSong', 'floats_to_pcm',
     'format_named_effect', 'IMFEnvelope', 'IMFInstrument', 'IMFNote', 'IMFSample', 'IMFSong', 'Instrument', 'is_speed_effect', 'is_tempo_effect', 'ITEnvelope', 'ITInstrument', 'ITNote',
-    'ITSample', 'ITSong', 'load_song', 'load_song_from_bytes', 'MDLEnvelope', 'MDLInstrument', 'MDLNote', 'MDLSample', 'MDLSong', 'MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'merge_xy', 'MODNote', 'MPTMSequence', 'MPTMSong', 'MODSong', 'MTMSong', 'Note', 'OKTSong', 'Pattern',
+    'ITSample', 'ITSong', 'load_song', 'load_song_from_bytes', 'MDLEnvelope', 'MDLInstrument', 'MDLNote', 'MDLSample', 'MDLSong', 'MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'MEDSynth', 'merge_xy', 'MODNote', 'MPTMSequence', 'MPTMSong', 'MODSong', 'MTMSong', 'Note', 'OKTSong', 'Pattern',
     'pcm_to_floats', 'pcm_to_numpy', 'PlaybackRowView', 'probe_bytes', 'probe_file', 'ProbeResult', 'PTMSong', 'RowView', 'S3MNote',
     'S3MSample', 'S3MSong', 'Sample', 'SampleView', 'SFXSong', 'Song', 'SongDifference', 'SongView', 'split_xy', 'STMSong',
     'STPNote', 'STPSample', 'STPSong', 'STXSong', 'ULTNote', 'ULTSong', 'XMNote', 'XMSample', 'XMSong',

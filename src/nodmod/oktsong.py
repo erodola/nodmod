@@ -260,13 +260,12 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
             raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq) - 1}).")
         self._check_range("row count", n_rows, 1, 128)
         pat = self.patterns[self.pattern_seq[sequence_idx]]
-        if n_rows < pat.n_rows:
+        if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing: the grid is not built)
             for c in range(pat.n_channels):
-                pat.data[c] = pat.data[c][:n_rows]
-        else:
-            for c in range(pat.n_channels):
-                pat.data[c].extend(Note() for _ in range(n_rows - pat.n_rows))
-        if n_rows != pat.n_rows:
+                if n_rows < pat.n_rows:
+                    pat.data[c] = pat.data[c][:n_rows]
+                else:
+                    pat.data[c].extend(Note() for _ in range(n_rows - pat.n_rows))
             pat.n_rows = n_rows
             self._own_pattern(pat)     # a resized placeholder is saved (and played), with its rows
         self._on_mutation()

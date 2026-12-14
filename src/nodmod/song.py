@@ -1027,14 +1027,21 @@ class Song(_EffectHelpersMixin, ABC):
 
         :param sequence_idx: The 0-based sequence index to inspect.
         :param include_loops: False to ignore pattern loops.
-        :return: The number of rows played, row delays and loops included (0 for a pattern
-            players skip, such as one the file does not store).
+        :return: The number of rows played, row delays and loops included. 0 for an order that plays
+            no pattern: one naming a pattern the file does not store, or a placeholder, which playback
+            skips, and a MOD order byte of 0xFF naming no stored pattern, which ends the song.
+        :raises IndexError: ``sequence_idx`` is not a position in ``pattern_seq``.
+        :raises ValueError: An order names a pattern number the format cannot store (as
+            :meth:`get_song_duration` does).
         """
-        pat = self._get_sequence_pattern(sequence_idx)
+        if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
+            raise IndexError(f"Invalid sequence index {sequence_idx} (expected 0-{len(self.pattern_seq)-1}).")
         setup = self._timing_setup()
         pattern_idx = self.pattern_seq[sequence_idx]
-        if pattern_idx >= len(setup.patterns) or setup.patterns[pattern_idx] is None:
-            return 0
+        if (not 0 <= pattern_idx < min(len(self.patterns), len(setup.patterns))
+                or setup.patterns[pattern_idx] is None):
+            return 0  # an order playback skips or ends at, as the timing does
+        pat = self.patterns[pattern_idx]
         setup = dataclasses.replace(setup, orders=[0], patterns=[pat], restart=0)
         if not include_loops:
             commands = setup.commands
@@ -2055,7 +2062,7 @@ class Song(_EffectHelpersMixin, ABC):
         pattern_idx = self.pattern_seq[sequence_idx]
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Order {sequence_idx} names pattern {pattern_idx}, which the song does not have "
-                             f"(patterns 0-{len(self.patterns) - 1}); players skip such orders.")
+                             f"(patterns 0-{len(self.patterns) - 1}), so the order plays no rows.")
         return self.patterns[pattern_idx]
 
     def _check_same_format(self, src: 'Song', method: str) -> None:

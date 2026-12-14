@@ -903,11 +903,9 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
 
 def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
-    from .medsong import MEDSong, tempo_to_bpm
+    from .medsong import MEDSong, tempo_to_bpm, _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_STORED_SLACK, _load_too_large
+    from . import _mmdc
     head = src.head
-    if head[:4] == b'MMDC':          # packed: its pointers are not those of the module it unpacks to
-        return ProbeResult(path, 'med', False, None, (), (
-            "OctaMED modules packed with MMDC are not supported; nodmod loads MMD0 to MMD3.",), {'version': 'MMDC'})
     problem = _med_header_problem(head, src.size)
     if problem:
         return ProbeResult(path, 'med', False, None, (), (f"Not an OctaMED module: {problem}.",), {})
@@ -936,14 +934,31 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                                if order < max(n_blocks, 256))
         metadata['n_subsongs'] = max(1, n_seqs)
     ptrs = src.at(blocks_at, 4 * n_blocks).ljust(4 * n_blocks, b'\x00')
-    head_size = 2 if variant == 'MMD0' else 8
+    old_style = variant in ('MMD0', 'MMDC')      # MMDC: an MMD0 module with packed blocks (headers as stored)
+    head_size = 2 if old_style else 8
     tracks = []
+    stored, cut = 4 * n_blocks, 0          # the bytes the blocks claim (see MEDSong._claim)
+    unpacked = 0                           # MMDC: what the blocks unpack to (see _mmdc.check_size)
     for at in struct.unpack(f'>{n_blocks}I', ptrs):     # the blocks the song loads (see MEDSong._load_blocks)
+        if variant == 'MMDC' and at:
+            sizes = src.at(at, 2)
+            unpacked += sizes[0] * (sizes[1] + 1) * 3 if len(sizes) == 2 else 0
         block = src.at(at, head_size) if at >= 52 else b''
         if len(block) == head_size:
-            n, lines = (block[0], block[1]) if variant == 'MMD0' else struct.unpack_from('>HH', block)
+            n, lines = (block[0], block[1]) if old_style else struct.unpack_from('>HH', block)
             if 1 <= n <= 64 and lines < 4096:
                 tracks.append(n)
+                if variant == 'MMDC':
+                    continue                   # packed: the load bounds what they unpack to (see _mmdc)
+                size = head_size + n * (lines + 1) * (3 if variant == 'MMD0' else 4)
+                held = max(0, min(size, src.size - at))
+                stored, cut = stored + held, cut + size - held
+    if stored > _LOAD_FACTOR * src.size + _LOAD_STORED_SLACK or cut > _LOAD_FACTOR * src.size + _LOAD_CUT_SLACK:
+        return ProbeResult(path, 'med', False, None, (), (_load_too_large(src.size),), metadata)
+    if unpacked > _mmdc.MAX_RATIO * src.size:
+        return ProbeResult(path, 'med', False, None, (), (
+            f"Damaged MMDC module: its blocks unpack to {unpacked} bytes, more than {_mmdc.MAX_RATIO} times the "
+            "file's size.",), metadata)
     songname = ''
     warnings: list[str] = []
     if exp_at:

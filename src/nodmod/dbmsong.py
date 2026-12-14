@@ -2116,6 +2116,9 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         for row in range(pat.n_rows):
             for ch in range(pat.n_channels):
                 cell = pat.data[ch][row]
+                inst = cell.instrument_idx
+                if inst or type(inst) is not int:
+                    self._check_cell_instrument(inst)    # an int: False or 0.0 is refused as True is, on an empty cell too
                 if cell.is_empty():
                     continue
                 where = f"Pattern {p_idx}, row {row}, channel {ch}"
@@ -2123,9 +2126,6 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
                 if cell.period:
                     flags |= 0x01
                     body.append(self._encode_note(cell.period, where))
-                inst = cell.instrument_idx
-                if inst or type(inst) is not int:
-                    self._check_cell_instrument(inst)    # an int: False or 0.0 is refused as True is
                 if inst:
                     flags |= 0x02
                     body.append(inst)

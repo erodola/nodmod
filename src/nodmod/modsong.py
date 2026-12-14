@@ -625,6 +625,9 @@ class MODSong(_ProTrackerSong):
     PERIOD_TABLE = _PERIOD_TABLE
     INV_PERIOD_TABLE = _INV_PERIOD_TABLE
     _SORTED_PERIODS = _SORTED_PERIODS
+    # FLT8 / EXO8: the 128 order bytes as loaded when one is odd (2n + 1 names pattern n, as 2n
+    # does), saved back while the orders they name are unchanged (b'': none odd, or not FLT8).
+    _flt8_order_bytes = b''
 
     def __init__(self) -> None:
         """An empty 4-channel ProTracker module (``M.K.``) with one pattern: it can be saved as it is."""
@@ -840,6 +843,7 @@ class MODSong(_ProTrackerSong):
             print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
 
         self.load_warnings = []
+        self._flt8_order_bytes = b''
         with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
             if len(data) < 1084 and not _stk.looks_like_soundtracker(data):
                 raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
@@ -893,6 +897,9 @@ class MODSong(_ProTrackerSong):
             if flt8:
                 # FLT8 orders name 4-channel halves: 0, 2, 4, ... An order byte from 128 on names
                 # pattern 64 or later, past the 64 such a file can store (see the warning below).
+                # An odd byte 2n + 1 names pattern n, as 2n does; the bytes are kept to save back.
+                if any(x & 1 for x in orders):
+                    self._flt8_order_bytes = bytes(orders)
                 orders = [x // 2 for x in orders]
                 stored_limit = 64
             for p in range(song_length):
@@ -1270,9 +1277,13 @@ class MODSong(_ProTrackerSong):
         orders = list(self.pattern_seq) + tail
         # The file stores the patterns up to the highest one an order names.
         last_pattern = max((x for x in orders if x < stored_limit), default=0)
+        orders += [0] * (128 - len(orders))
         if flt8:
-            orders = [2 * x for x in orders]  # FLT8 orders name 4-channel halves
-        data += bytearray(orders) + bytearray(128 - len(orders))
+            raw = self._flt8_order_bytes
+            # FLT8 orders name 4-channel halves, pattern n as 2n; odd bytes as loaded stay while
+            # the orders are unchanged.
+            orders = list(raw) if raw and [x >> 1 for x in raw] == orders else [2 * x for x in orders]
+        data += bytearray(orders)
         data += tag.encode('latin-1')
 
         # ----------------------------

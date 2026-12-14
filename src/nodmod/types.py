@@ -599,7 +599,7 @@ class Sample:
         Floats in ``[-1.0, 1.0)`` by default (``float32``; values divided by 128
         or 32768), or with ``normalized=False`` the integers as ``int8`` /
         ``int16``. ``right=True`` gives the right channel of a stereo IT
-        sample. To write data back, use the song's ``set_sample_pcm``, which
+        or MED sample. To write data back, use the song's ``set_sample_pcm``, which
         takes NumPy arrays (see :mod:`nodmod.pcm`).
         """
         from .pcm import pcm_to_numpy

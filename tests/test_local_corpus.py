@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import threading
+import warnings
 from pathlib import Path
 
 import pytest
@@ -115,13 +116,21 @@ def _openmpt_tick(bpm: float) -> float:
 
 
 @pytest.mark.parametrize("path", FILES, ids=[str(p.name) for p in FILES])
-def test_corpus_duration_matches_openmpt(path: Path, monkeypatch) -> None:
+def test_corpus_duration_matches_openmpt(path: Path, monkeypatch, tmp_path: Path) -> None:
     """The song length matches ``openmpt123 --info`` (skipped when openmpt123 is not installed).
 
     OpenMPT reports the length with whole-sample ticks at 48 kHz and times
     tempo-slide rows at their final tempo, so both are mimicked here.
+    ``openmpt123`` does not load OctaMED ``MMDC`` files (``MMD0`` modules with
+    packed blocks): they are timed by it as the ``MMD0`` file nodmod saves them as.
     """
-    reference = _openmpt_duration(path)
+    played = path
+    if path.suffix.lower() == ".mmdc" and shutil.which("openmpt123") is not None:
+        played = tmp_path / "unpacked.mmd0"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            played.write_bytes(_load(path).to_bytes())
+    reference = _openmpt_duration(played)
     if reference is None:
         pytest.skip("openmpt123 is not installed")
     monkeypatch.setattr(Song, "get_tick_duration", staticmethod(_openmpt_tick))
