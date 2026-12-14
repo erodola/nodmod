@@ -903,7 +903,7 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
 
 def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
-    from .medsong import MEDSong, tempo_to_bpm
+    from .medsong import MEDSong, tempo_to_bpm, _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_STORED_SLACK, _load_too_large
     head = src.head
     problem = _med_header_problem(head, src.size)
     if problem:
@@ -936,12 +936,18 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     old_style = variant in ('MMD0', 'MMDC')      # MMDC: an MMD0 module with packed blocks (headers as stored)
     head_size = 2 if old_style else 8
     tracks = []
+    stored, cut = 4 * n_blocks, 0          # the bytes the blocks claim (see MEDSong._claim)
     for at in struct.unpack(f'>{n_blocks}I', ptrs):     # the blocks the song loads (see MEDSong._load_blocks)
         block = src.at(at, head_size) if at >= 52 else b''
         if len(block) == head_size:
             n, lines = (block[0], block[1]) if old_style else struct.unpack_from('>HH', block)
             if 1 <= n <= 64 and lines < 4096:
                 tracks.append(n)
+                size = head_size + n * (lines + 1) * (3 if variant == 'MMD0' else 4)
+                held = max(0, min(size, src.size - at))
+                stored, cut = stored + held, cut + size - held
+    if stored > _LOAD_FACTOR * src.size + _LOAD_STORED_SLACK or cut > _LOAD_FACTOR * src.size + _LOAD_CUT_SLACK:
+        return ProbeResult(path, 'med', False, None, (), (_load_too_large(src.size),), metadata)
     songname = ''
     warnings: list[str] = []
     if exp_at:

@@ -1445,7 +1445,11 @@ def _extra_bytes(song: MEDSong) -> list[tuple[int, int, int, int]]:
     (lambda s: s.add_channel(1), [(0, 2, 1, 0x80), (1, 2, 2, 0x10)]),
     (lambda s: s.resize_pattern(0, 5), [(0, 2, 1, 0x80), (1, 2, 2, 0x10)]),
     (lambda s: s.resize_pattern(0, 2), []),
-    (lambda s: s.set_effect(0, 1, 2, '2941'), [(1, 2, 2, 0x10)])])      # a changed command loses its byte
+    (lambda s: s.set_effect(0, 1, 2, '2941'), [(1, 2, 2, 0x10)]),       # a changed command loses its byte
+    (lambda s: s.shift_pattern(0, 1), [(0, 3, 1, 0x80), (1, 3, 2, 0x10)]),
+    (lambda s: s.shift_pattern(0, -2), [(0, 0, 1, 0x80), (1, 0, 2, 0x10)]),
+    (lambda s: (s.shift_pattern(0, 3), s.resize_pattern(0, 6)), [(0, 5, 1, 0x80), (1, 5, 2, 0x10)]),
+    (lambda s: (s.swap_channels(1, 2), s.shift_pattern(0, -1)), [(0, 1, 2, 0x80), (1, 1, 1, 0x10)])])
 def test_command_data_stays_with_its_cells(edit, expected) -> None:
     song = _load(_with_command_data())
     assert _extra_bytes(song) == [(0, 2, 1, 0x80), (1, 2, 2, 0x10)]
@@ -1552,3 +1556,227 @@ def test_a_missing_play_sequence_and_more_than_256_command_pages_save_as_stored(
     song = _load(data)
     assert song.sequences[1].pattern_seq == [] and len(song.patterns[0]._med_pages) == 256
     assert song.to_bytes() == data
+
+
+# v1.2.4 audit fixes (#277, #278, #279) ----------------------------------------------------------------------
+
+def _delta_song(empty_first: bool = False) -> MEDSong:
+    """An MMD3 song whose instrument 1 (2 with ``empty_first``) is delta-coded: ``10, 15, 10, -119``."""
+    delta = struct.pack('>Ih', 4, 0x40) + bytes([10, 5, 0xFB, 0x7F])
+    instruments = [_sample(PCM), delta] if empty_first else [delta]
+    song = _load(_mmd23(3, [(4, 4, {}, [], None)], [(b'', [0], [])], [0], instruments))
+    if empty_first:
+        song.samples[0] = MEDSample()
+    return song
+
+
+def test_delta_coded_samples_stay_delta_coded_when_edited_copied_or_moved() -> None:
+    song = _delta_song()
+    song.samples[0].waveform[0] = 50                              # changed in place: the type stays
+    again = _reload(song)
+    assert again.samples[0].instrument_type == 0x40 and list(again.samples[0].waveform) == [50, 15, 10, -119]
+    song = _delta_song(empty_first=True)
+    song.set_note(0, 0, 0, 2, 'C-5')
+    assert song.remove_unused_samples() == {2: 1}
+    again = _reload(song)
+    assert list(again.samples[0].waveform) == [10, 15, 10, -119]
+    src, dst = _delta_song(empty_first=True), MEDSong()
+    dst.version = 3
+    dst.copy_sample_from(src, 2, 1)
+    assert list(_reload(dst).samples[0].waveform) == [10, 15, 10, -119]
+    new = MEDSong()                                               # a type given delta coding by hand
+    new.samples[0].waveform = array.array('h', [100, -300, 32767, -32768])
+    new.samples[0].instrument_type |= 0x40
+    new.version = 2
+    again = _reload(new)
+    assert again.samples[0].instrument_type == 0x50 and list(again.samples[0].waveform) == [100, -300, 32767, -32768]
+
+
+def test_save_sample_keeps_both_channels_of_a_stereo_sample() -> None:
+    import wave
+    song = MEDSong()
+    for idx, code in ((1, 'b'), (2, 'h')):
+        smp = song.samples[idx - 1]
+        smp.waveform = array.array(code, [1, 2, 3, 4])
+        smp.waveform_right = array.array(code, [-1, -2, -3, -4])
+        buffer = io.BytesIO()
+        song.save_sample(idx, buffer)
+        buffer.seek(0)
+        with wave.open(buffer) as wav:
+            assert (wav.getnchannels(), wav.getsampwidth(), wav.getnframes()) == (2, 1 if code == 'b' else 2, 4)
+            frames = wav.readframes(4)
+        if code == 'h':
+            assert list(struct.unpack('<8h', frames)) == [1, -1, 2, -2, 3, -3, 4, -4]
+        buffer = io.BytesIO()
+        song.save_sample(idx, buffer, force_sample_rate=16574)       # resampled: still two channels
+        buffer.seek(0)
+        with wave.open(buffer) as wav:
+            assert wav.getnchannels() == 2 and wav.getnframes() > 4
+        assert list(song.get_sample_pcm(idx, right=True)) == [-1, -2, -3, -4]
+    with pytest.raises(ValueError, match='mono'):
+        song.samples[2].waveform = array.array('b', [1])
+        song.get_sample_pcm(3, right=True)
+
+
+def test_structures_after_command_data_arrays_lie_at_even_offsets() -> None:
+    song = _load(_with_command_data())
+    song.add_channel(1)
+    song.resize_pattern(0, 7)                                     # 5 tracks x 7 rows: arrays of 35 bytes
+    song.add_pattern(4)
+    data = song.to_bytes()
+    again = _load(data)
+    pat = again.patterns[0]
+    assert pat._med_cx_ptrs[1] == pat._med_cx_ptrs[0] + 35
+    pointers = [at for key, (at, _) in again._regions.items() if key[0] not in ('cx',)]
+    assert all(at % 2 == 0 for at in pointers), sorted(key for key, (at, _) in again._regions.items() if at % 2)
+
+
+def test_track_panning_cut_short_by_the_end_of_the_file_is_stored_whole() -> None:
+    data = bytearray(_pair(2, track_vols=[64, 50, 40, 30], track_pans=[0, -16, 16, 3]))
+    struct.pack_into('>I', data, 52 + 508 + 16, len(data) - 2)     # the panning: the file's last 2 bytes
+    data = bytes(data)
+    song = _load(data)
+    assert len(song._track_pans) == 2 and song.to_bytes() == data
+    song.add_pattern(4)                                           # stored anew
+    again = _reload(song)
+    assert again._track_vols == [64, 50, 40, 30] and again._track_pans == song._track_pans + [0, 0]
+    at, size = again._regions[('trackpans',)]                    # no other structure's bytes read as panning
+    assert size == 4 and not any(at <= other < at + 4 for key, (other, _) in again._regions.items()
+                                 if key != ('trackpans',))
+
+
+def _bomb(n_blocks: int, n_pages: int, tracks: int = 64, lines: int = 4095) -> bytes:
+    """An MMD3 file whose ``n_blocks`` block pointers all name one block header (``tracks`` x ``lines + 1``), cut
+    short by the end of the file, with ``n_pages`` command page pointers naming the file's last byte."""
+    data = bytearray(_mmd23(3, [(1, 1, {}, [], None)], [(b'', [0], [])], [0]))
+    block_at = struct.unpack_from('>I', data, 16)[0]
+    at = len(data)
+    info_at, table_at = at + 8, at + 8 + 36
+    page_at = table_at + 4 + 4 * n_pages + 1
+    data += struct.pack('>HHI', tracks, lines, info_at if n_pages else 0)
+    data += struct.pack('>IIIII', 0, 0, 0, table_at if n_pages else 0, 0) + bytes(16)
+    data += struct.pack('>HH', n_pages, 0) + b''.join(struct.pack('>I', page_at - 1) for _ in range(n_pages))
+    data += bytes(2)
+    struct.pack_into('>H', data, 52 + 504, n_blocks)
+    struct.pack_into('>I', data, 16, len(data))
+    data += b''.join(struct.pack('>I', at) for _ in range(n_blocks))
+    struct.pack_into('>I', data, 4, len(data))
+    assert block_at
+    return bytes(data)
+
+
+@pytest.mark.parametrize('n_blocks, n_pages', [(4, 16), (256, 256), (256, 0), (1, 0)])
+def test_blocks_and_pages_cannot_claim_far_more_than_the_file_holds(n_blocks, n_pages) -> None:
+    import tracemalloc
+    data = _bomb(n_blocks, n_pages)
+    tracemalloc.start()
+    try:
+        with pytest.raises(NotImplementedError, match='claim far more'):
+            _load(data)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1 << 20
+    assert probe_bytes(data).supported is False
+
+
+def test_a_block_cut_short_still_loads() -> None:
+    song = _load(_bomb(1, 3, tracks=16, lines=63))
+    assert song.patterns[0].n_rows == 64 and len(song.patterns[0]._med_pages) == 3
+    assert any('cut short' in text for text in song.load_warnings)
+
+
+def test_play_sequence_jumps_keep_the_rows_of_the_block_before_them() -> None:
+    song = MEDSong()
+    song.version = 2
+    song.resize_pattern(0, 16)
+    song.add_pattern(16)
+    song.samples[0].waveform = array.array('b', [10] * 100)
+    song.set_note(0, 0, 0, 1, 'C-5')
+    song.sequences[0].pattern_seq = [0, 1]
+    song.sequences[0].commands = [(1, 2, struct.pack('>H', 0))]
+    rows = list(song.iter_playback_rows(include_cells=True))
+    assert [(row.pattern_idx, row.row) for row in rows] == [(0, row) for row in range(16)]
+    assert rows[0].cells[0].instrument_idx == 1
+    assert len(list(song.iter_rows(reachable_only=True, resolved=False))) == 16
+    assert len(list(song.iter_rows(reachable_only=True))) == 16
+    assert song.get_used_samples(scope='reachable') == [1]
+    song.sequences[0].pattern_seq = [0, 1, 1]                     # a jump from a first position: a row of its own
+    song.sequences[0].commands = [(0, 2, struct.pack('>H', 2))]
+    rows = list(song.iter_playback_rows(include_cells=True))
+    assert [(row.pattern_idx, row.row) for row in rows] == [(1, row) for row in range(16)]
+    assert rows[0].start_sec > 0 and song.get_song_duration() == rows[-1].end_sec
+
+
+def test_scale_volume_keeps_a_tempo_past_255_bpm_on_the_row_above_whole() -> None:
+    song = MEDSong()
+    song.version = 2
+    song.resize_pattern(0, 16)
+    song.samples[0].waveform = array.array('b', [10] * 100)
+    song.set_note(0, 1, 0, 1, 'C-5')
+    song.set_effect(0, 0, 0, '0F80')                              # 485 BPM: its low byte takes row 1
+    song.set_note(0, 0, 1, 1, 'C-5', '0104')                      # plays from the volume column
+    song.set_note(0, 2, 1, 1, 'C-5')
+    before = song.get_song_duration()
+    notes = song.scale_volume(0.5, channel=0)
+    assert song.get_song_duration() == before and _at(song, 0, 0, 1).effect2 == ''
+    assert any('no free column' in note for note in notes)
+    song.scale_volume(0.5, channel=2)                             # no tempo above: a volume is added
+    assert _at(song, 0, 2, 1).effect == '0C32'
+
+
+def test_command_data_of_pages_past_the_third_follows_its_page() -> None:
+    def song_with(page4: dict) -> MEDSong:
+        cells = {(0, 0): (13, 1, 0x1E, 0x01)}                     # row 0 plays twice
+        pages = [{}, {}, {}, page4, {(0, 0): (0x29, 0x10)}]       # 2910 with its command byte plays an offset
+        cmdext = [bytes(16)] * 5 + [b'\x55' + bytes(15)]
+        return _load(_mmd23(3, [(4, 4, cells, pages, cmdext)], [(b'', [0], [])], [0], [_sample(PCM)]))
+    for page4 in ({}, {(3, 3): (0x0C, 0x10)}):                    # an empty fourth page, or one in use
+        song = song_with(page4)
+        assert song._played_rows(song.patterns[0])[0] == []       # the offset takes the row repeat's place
+        assert song.get_song_duration() == pytest.approx(0.48)
+
+
+def test_scale_tempo_with_command_pages() -> None:
+    song = MEDSong()
+    song.resize_pattern(0, 16)
+    song.set_note(0, 0, 0, 0, '', '0F80', effect2='1D00')        # the break takes the tempo's place
+    assert song.scale_tempo(2.5) == [] and _at(song, 0, 0, 0).effect == '0F80'
+    song = MEDSong()
+    song.resize_pattern(0, 16)
+    song.set_note(0, 0, 0, 0, '', effect2='0F40')
+    song.set_effect(0, 0, 1, '090C')
+    before = song.to_bytes()
+    with pytest.raises(ValueError, match=r'row 1 would play nothing \(it plays speed 12\)'):
+        song.scale_tempo(2)                                       # 0F80 would take row 1's place
+    assert song.to_bytes() == before
+
+
+def test_scale_volume_reads_lowercase_effects() -> None:
+    song = MEDSong()
+    song.set_note(0, 0, 0, 0, '', '0C40', effect2='0A40')
+    cell = _at(song, 0, 0, 0)
+    cell.effect, cell.effect2 = '0c40', '0a40'
+    song.scale_volume(0.5, channel=0)
+    assert (cell.effect, cell.effect2) == ('0C20', '0A20')
+
+
+def test_set_note_clears_what_it_is_given_to_clear_next_to_a_fast_tempo() -> None:
+    for pages in (False, True):
+        song = MEDSong()
+        song.resize_pattern(0, 16)
+        song.set_effect(0, 0, 0, '0F80')
+        song.set_effect(0, 0, 1, '0704')                          # takes the low byte's place: 255 BPM
+        if pages:
+            song.set_note(0, 0, 8, 0, '', effect2='0C10')         # a command page on another row
+        song.set_note(0, 0, 1, 0, '', '')
+        assert _at(song, 0, 0, 1).effect == '' and song._played_rows(song.patterns[0])[0] == [(0, 'T', 485)]
+
+
+def test_helpers_refusing_a_write_of_one_column_name_no_other_column() -> None:
+    song = MEDSong()
+    song.resize_pattern(0, 16)
+    with pytest.raises(ValueError) as error:
+        song.set_tempo(0, 0, 15, 500)
+    message = str(error.value)
+    assert 'other column' not in message and 'free channel' not in message and message.endswith('does not play.')
