@@ -998,7 +998,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     ``sequences`` are the song's play sequences (:class:`MEDSequence`; MMD0 and MMD1 songs
     have one) and ``sections`` the play sequences the song plays, in turn, by index (MMD0 and
     MMD1: ``[0]``). ``pattern_seq`` is the selected play sequence's (see :meth:`select_sequence`);
-    timing plays the sections, whichever is selected.
+    timing plays the sections, whichever is selected. :meth:`add_sequence` (MMD2 and MMD3; ``copy_of``
+    copies the orders and commands) adds a play sequence that plays once a section names it, and
+    :meth:`remove_sequence` renumbers the sections. Play sequence names (MMD2 and MMD3) hold at most 32
+    Latin-1 characters.
     """
 
     _FORMAT_NAME = 'MED'   # in error messages
@@ -1453,38 +1456,22 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             seq.order_list_raw = self._sequence_orders(seq)
         return super().remove_unused_patterns()
 
-    def add_sequence(self, name: str = '', *, copy_of: int | None = None) -> int:
-        """See :meth:`MPTMSong.add_sequence`: a new play sequence (MMD2 and MMD3; ``copy_of`` copies its
-        orders and commands). It plays once a section names it (see ``sections``).
-
-        :raises ValueError: An MMD0 or MMD1 song (they have one play sequence).
-        """
+    def _check_can_add_sequence(self) -> None:
         if self.version < 2:
             raise ValueError(f"MMD{self.version} songs have one play sequence; set version = 2 (MMD2) or 3 "
                              "for more.")
-        idx = super().add_sequence(name, copy_of=copy_of)
-        self.sequences[idx].commands = list(self.sequences[idx].commands)
-        return idx
 
-    def set_sequence_name(self, index: int, name: str) -> None:
-        """Name a play sequence (MMD2 and MMD3; at most 32 Latin-1 characters).
-
-        :raises ValueError: A name other than ``''`` in an MMD0 or MMD1 song (their play sequence has no name).
-        """
+    def _check_can_name_sequence(self, name: str) -> None:
         if self.version < 2 and name:
             raise ValueError(f"MMD{self.version} play sequences have no name; set version = 2 (MMD2) or 3 to "
                              "name them.")
-        super().set_sequence_name(index, name)
 
     def _check_sequence_name(self, name: str) -> None:
         super()._check_sequence_name(name)
         if '\x00' in name:
             raise ValueError(f"Invalid play sequence name {name!r}: OctaMED names hold no NULs.")
 
-    def remove_sequence(self, index: int) -> None:
-        """Delete a play sequence (not the last one); later ones move down by one, and so do the sections
-        naming them. Sections naming it are removed."""
-        super().remove_sequence(index)
+    def _sequence_removed(self, index: int) -> None:
         self.sections = [section if section < index else section - 1 for section in self.sections
                          if section != index] if isinstance(self.sections, list) else self.sections
 
