@@ -880,7 +880,14 @@ class ITSong(InstrumentMemoryMixin, Song):
         if not len(smp.waveform):
             raise ValueError(f"Sample {sample_idx} has no waveform data"
                              + (" (it is an FM instrument)." if smp.opl_patch is not None else "."))
-        channels = [smp.waveform] + ([smp.waveform_right] if smp.is_stereo and smp.waveform_right is not None else [])
+        channels = [smp.waveform]
+        if smp.is_stereo:       # its channels as save() checks them
+            right = smp.waveform_right
+            if right is None or len(right) != len(smp.waveform):
+                found = 'none' if right is None else f"{len(right)} frames"
+                raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
+                                 f"waveform ({len(smp.waveform)} frames; found {found}).")
+            channels.append(right)
         pcm = array.array(smp.waveform.typecode, [0] * (len(smp.waveform) * len(channels)))
         for offset, channel in enumerate(channels):
             pcm[offset::len(channels)] = channel
@@ -932,8 +939,12 @@ class ITSong(InstrumentMemoryMixin, Song):
             # An FM (OPL) instrument: it takes the patch instead of audio.
             if type(source) is not type(target):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
-            target.waveform = array.array(target.waveform.typecode if len(target.waveform) else 'b')
-            target.waveform_right, target.is_stereo = None, False
+            target.__dict__.pop('_pending', None)     # (its old data is not decoded)
+            target.waveform = array.array('b')
+            target.waveform_right, target.is_stereo, target.is_16bit = None, False, False
+            # An OPL sample is mono, 8-bit and uncompressed: none of the old data's flags stay (#318).
+            target.was_compressed = False
+            target._flags &= ~(_SMP_16BIT | _SMP_STEREO | _SMP_COMPRESSED)
             target.opl_patch = source.opl_patch
             if not keep_tuning:
                 for field in self._SAMPLE_TUNING_FIELDS:
@@ -1505,7 +1516,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         compressed, or an OpenMPT OPL patch."""
         if self._stored_opl_patch(smp) is not None:
             out = bytearray(self._encode_sample_header(_without_opl(smp), 0))
-            out[0x12] = smp._flags | _SMP_DATA
+            # (an OPL patch is mono, 8-bit and uncompressed)
+            out[0x12] = smp._flags & ~(_SMP_16BIT | _SMP_STEREO | _SMP_COMPRESSED) | _SMP_DATA
             out[0x2E] = _CVT_OPL
             struct.pack_into('<I', out, 0x30, _OPL_PATCH_SIZE)
             struct.pack_into('<I', out, 0x48, data_ptr)
@@ -1563,7 +1575,10 @@ class ITSong(InstrumentMemoryMixin, Song):
             # Loaded compressed and not read since: its stored blocks are copied when they decode to it whole.
             data, data_ptr, length, is_16bit, it215, n_channels, stored = pending[1]
             loaded = 'it215' if it215 else 'it214'
-            if (compress in ('preserve', loaded) and length == stored and is_16bit == smp.is_16bit
+            # 'preserve' follows was_compressed and the delta bit of _cvt as they are now (#318).
+            preserved = (compress == 'preserve' and smp.was_compressed
+                         and bool(smp._cvt & _CVT_DELTA) == it215)
+            if ((compress == loaded or preserved) and length == stored and is_16bit == smp.is_16bit
                     and n_channels == (2 if smp.is_stereo else 1)):
                 end = _compressed_extent(data, data_ptr, length, is_16bit, n_channels)
                 if end is not None:
@@ -1581,7 +1596,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         """The channels of a sample's PCM (left then right for stereo), checked for saving."""
         expected = 'h' if smp.is_16bit else 'b'
         channels = [smp.waveform]
-        if smp.is_stereo and len(smp.waveform):
+        if smp.is_stereo and (len(smp.waveform) or (smp.waveform_right is not None and len(smp.waveform_right))):
+            # (an empty stereo sample stores no data; a right channel without a left one is refused)
             if smp.waveform_right is None or len(smp.waveform_right) != len(smp.waveform):
                 raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
             channels.append(smp.waveform_right)
@@ -2126,6 +2142,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         smp.is_stereo = bool(flags & _SMP_STEREO) and self.created_with >= 0x214
         typecode = 'h' if smp.is_16bit else 'b'
         smp.waveform = array.array(typecode)
+        if smp.is_stereo:       # (an empty stereo sample too: an empty right channel, as load_sample gives)
+            smp.waveform_right = array.array(typecode)
         if not (flags & _SMP_DATA) or length == 0:
             return smp
         if cvt == _CVT_OPL:
