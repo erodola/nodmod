@@ -495,7 +495,8 @@ class MEDSequence:
     ``pattern_seq`` the blocks played. ``commands`` are the play sequence's commands, as stored:
     ``(position, command, extra bytes)``, where command 1 stops the song at that position of
     ``pattern_seq`` and command 2 jumps from there to the song position its first two extra bytes name.
-    Edit the selected sequence through the song (``pattern_seq``, ``add_to_sequence``, ...).
+    Edit the selected sequence through the song (``pattern_seq``, ``add_to_sequence``, ...). Commands
+    keep their positions when orders are added or removed: edit ``commands`` to move them along.
     """
 
     name: str = ''
@@ -928,8 +929,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 columns.setdefault(ch, {})[row] = note
             n_ch = self._stored_tracks(pat)
             more = self._more_pages(pat, n_ch)
+            extra = self._extra_now(pat, n_ch)
             for ch, column in columns.items():
-                paged = self._paged_timing(pat, column, ch, n_ch, more) \
+                paged = self._paged_timing(pat, column, ch, n_ch, more, extra) \
                     if more or self._has_pages(column.values()) else None
                 for row, note in column.items():
                     names = [name for name in self._EFFECT_COLUMNS if self.get_bpm(getattr(note, name))]
@@ -1515,8 +1517,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         """:meth:`_played_rows` for a block with command pages (see ``_paged_track``)."""
         out: list[list[tuple[int, str, Any]]] = [[] for _ in range(pat.n_rows)]
         delays: dict[int, int] = {}
+        extra = self._extra_now(pat, n_ch)
         for ch in range(n_ch):
-            for row, commands in self._paged_timing(pat, columns.get(ch, {}), ch, n_ch, more).items():
+            for row, commands in self._paged_timing(pat, columns.get(ch, {}), ch, n_ch, more, extra).items():
                 for letter, param in commands:
                     if letter == 'S' and param >> 4 == 0xE:
                         delays[row] = param              # the rightmost one counts
@@ -1526,11 +1529,12 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             out[row].append((n_ch, 'S', param))
         return out
 
-    def _paged_timing(self, pat: Pattern, column: dict[int, Note], ch: int, n_ch: int,
-                      more: list[bytes]) -> dict[int, list[tuple[str, int]]]:
+    def _paged_timing(self, pat: Pattern, column: dict[int, Note], ch: int, n_ch: int, more: list[bytes],
+                      extra: list[bytes | None] | None) -> dict[int, list[tuple[str, int]]]:
         """The timing commands ``(letter, parameter)`` each row of a track of a block with command pages
-        plays (``column``: its cells by row; ``more``: the block's pages past the third)."""
-        played = self._track_played(pat, column, ch, n_ch, more)
+        plays (``column``: its cells by row; ``more``: the block's pages past the third; ``extra``: its
+        command data, see :meth:`_extra_now`)."""
+        played = self._track_played(pat, column, ch, n_ch, more, extra)
         out: dict[int, list[tuple[str, int]]] = {}
         for row, (kind, param) in played.items():
             if kind in (_K_TEMPO, _K_BREAK, _K_JUMP):
@@ -1563,7 +1567,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         n_ch = self._stored_tracks(pat)
         more = self._more_pages(pat, n_ch)
         columns = self._block_columns(pat, n_ch)
-        tracks = [self._track_played(pat, columns[ch], ch, n_ch, more) for ch in range(n_ch)]
+        extra = self._extra_now(pat, n_ch)
+        tracks = [self._track_played(pat, columns[ch], ch, n_ch, more, extra) for ch in range(n_ch)]
         width = max(4, self.n_channels, n_ch)
         for row in range(pat.n_rows - 1, -1, -1):
             kinds = [track.get(row, (_K_NONE, 0))[0] for track in tracks]
@@ -1575,12 +1580,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 return row, free[0]
         return None
 
-    def _track_played(self, pat: Pattern, column: dict[int, Note], ch: int, n_ch: int,
-                      more: list[bytes]) -> dict[int, tuple[int, int]]:
+    def _extra_now(self, pat: Pattern, n_ch: int) -> list[bytes | None] | None:
+        """A block's command data as it is saved (see :meth:`_current_cmdext`), or None for a block without."""
+        return self._current_cmdext(pat, n_ch) if getattr(pat, '_med_cmdext', None) is not None else None
+
+    def _track_played(self, pat: Pattern, column: dict[int, Note], ch: int, n_ch: int, more: list[bytes],
+                      extra: list[bytes | None] | None) -> dict[int, tuple[int, int]]:
         """What each row of a track holds in its command slot, ``row -> (kind, parameter byte)`` (see
-        ``_paged_track``), from its cells (``column``, by row) and the block's pages past the third (``more``)."""
+        ``_paged_track``), from its cells (``column``, by row), the block's pages past the third (``more``)
+        and its command data (``extra``)."""
         n_rows = pat.n_rows
-        extra = self._current_cmdext(pat, n_ch) if getattr(pat, '_med_cmdext', None) is not None else None
         pages: list[dict[int, tuple[int, int, int]]] = []
         for k, name in enumerate(('effect',) + _PAGE_COLUMNS):
             bytes_k = extra[k] if extra is not None and k < len(extra) else None
@@ -1630,10 +1639,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             return
         n_ch = self._stored_tracks(pat)
         more = self._more_pages(pat, n_ch)
-        old = self._paged_timing(pat, dict(enumerate(before)), ch, n_ch, more)
+        extra = self._extra_now(pat, n_ch)
+        old = self._paged_timing(pat, dict(enumerate(before)), ch, n_ch, more, extra)
 
         def changed() -> list[int]:
-            new = self._paged_timing(pat, dict(enumerate(after)), ch, n_ch, more)
+            new = self._paged_timing(pat, dict(enumerate(after)), ch, n_ch, more, self._extra_now(pat, n_ch))
             return [row for row in range(len(after)) if sorted(old.get(row, [])) != sorted(new.get(row, []))]
         for row in changed():
             cell = after[row]
@@ -1642,7 +1652,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             for column in self._EFFECT_COLUMNS:
                 if (row, column) not in kept and self._global_effect_kind(getattr(cell, column)):
                     alone = MEDNote(effect=getattr(cell, column))
-                    if not set(self._paged_timing(pat, {row: alone}, ch, n_ch, []).get(row, [])) <= set(old.get(row, [])):
+                    if not set(self._paged_timing(pat, {row: alone}, ch, n_ch, [], extra).get(row, [])) \
+                            <= set(old.get(row, [])):
                         setattr(cell, column, '')
         rows = changed()
         written = {row for row, _ in kept}
