@@ -33,7 +33,7 @@ import sys
 from typing import Any, Iterable, TypeVar
 
 from ._effect_helpers import _old_pattern_keyword
-from .modsong import _ProTrackerSong, _is_blank
+from .modsong import _ProTrackerSong, _first_played_pattern, _is_blank
 from .playback import TimingSetup, row_cells
 from .song import Song, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
@@ -282,7 +282,8 @@ class MTMSong(_ProTrackerSong):
             return None
 
         def write_keeping_the_rule_off() -> None:
-            pat = self._get_sequence_pattern(0)
+            pat = _first_played_pattern(self)            # where write() puts the tempo (not None: it has one)
+            assert pat is not None
             row0 = [pat.data[ch][0].effect for ch in range(pat.n_channels)]
             write()
             if not self._multitracker_reset():

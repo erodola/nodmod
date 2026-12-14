@@ -21,12 +21,11 @@ _View = TypeVar('_View', bound=type)
 
 def _set_view_state(self, state) -> None:
     """Unpickle a view: its field values in order, or a dict of them (pickled by nodmod 1.2.1 and
-    earlier, whose views had no ``__slots__``). Fields such a dict lacks (added to the view since)
-    take their defaults, and names that are not fields are dropped, as for cells (#255)."""
+    earlier, whose views had no ``__slots__``). Fields such a state lacks (added to the view since:
+    a dict's missing names, the last fields past the values in order) take their defaults, and names
+    that are not fields are dropped, as for cells (#255, #280)."""
     if not isinstance(state, dict):
-        for field, value in zip(fields(self), state):
-            object.__setattr__(self, field.name, value)
-        return
+        state = {field.name: value for field, value in zip(fields(self), state)}
     for field in fields(self):
         if field.name in state:
             value = state[field.name]
