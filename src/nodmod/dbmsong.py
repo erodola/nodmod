@@ -80,6 +80,8 @@ unchanged file saves back byte for byte.
 
 from __future__ import annotations
 
+import dataclasses
+
 import array
 import copy
 import collections
@@ -97,7 +99,7 @@ from ._sequences import _MultiSequenceMixin
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
 from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
                    _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
@@ -1573,6 +1575,8 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
         stored = self._stored_pattern(pat)
         return stored[6:] if stored is not None else self._encode_rows(pat, None)
 
+    _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True)
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the selected song for the playback simulation.
 
@@ -1595,9 +1599,8 @@ class DBMSong(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, 
 
         orders = [ORDER_SKIP if o == _ORDER_SKIP else ORDER_END if o == _ORDER_END else o
                   for o in self._sequence_orders(self._seq())]
-        return TimingSetup(family='it', orders=orders, patterns=patterns, commands=commands,
-                           tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0,
-                           loop_skips_delayed_row=True)
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
+                           tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 
     # Loading --------------------------------------------------------------------------
 

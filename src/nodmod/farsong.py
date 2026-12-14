@@ -30,7 +30,7 @@ from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup, cell_columns, is_blank, row_cells
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, cell_columns, is_blank, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -479,6 +479,8 @@ class FARSong(_ScreamTrackerSong):
                 row += 1
         return rows
 
+    _TIMING_RULES = RULES['s3m']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -503,7 +505,7 @@ class FARSong(_ScreamTrackerSong):
         orders = []
         for order in stored_orders[:n_orders]:     # 255 ends the song; a jump can still go past it
             orders.append(ORDER_END if order == _ORDER_END else ORDER_SKIP if order == _ORDER_SKIP else order)
-        return TimingSetup(family='s3m', orders=orders, patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.initial_speed,
                            tempo=_TEMPO, restart=self._played_restart())
 

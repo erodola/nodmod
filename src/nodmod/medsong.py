@@ -105,7 +105,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence, TypeVar, cast
 from .modsong import _ProTrackerSong, _PAL_CLOCK
 from ._effect_helpers import _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup, cell_columns, simulate as _playback_simulate
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, cell_columns, simulate as _playback_simulate
 from . import _samplefile, _wav
 from . import scaling as _scaling
 from . import _mmdc, medsynth as _medsynth
@@ -1914,7 +1914,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     # Timing --------------------------------------------------------------------------
 
     def _played_rows(self, pat: Pattern) -> list[list[tuple[int, str, Any]]]:
-        """The timing commands of each row of a block, as the ``'it'`` family reads them.
+        """The timing commands of each row of a block, in the IT letters the playback rules read (``e_commands`` off).
 
         ``09xx`` (1-32) sets the speed; ``0F01``-``0FF0`` the tempo, rounded to the whole BPM. A tempo
         past 255 BPM needs the next row of its track for its low byte: on a block's last row, or when
@@ -2372,6 +2372,10 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 return f"{new} would change what row {at} plays ({old}; it would play {now}).{rule}"
         return None
 
+    _TIMING_RULES = dataclasses.replace(RULES['it'], loop_target_reset=False, exclusive_loops=True, jump_during_loop=False,
+                                        loop_cancels_jump=False, reset_loops_on_jump=True,
+                                        loop_skips_delayed_row=True, max_tempo=MAX_TEMPO)
+
     def _timing_setup(self) -> TimingSetup:
         return self._timing()[0]
 
@@ -2471,11 +2475,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                     orders[at] = len(patterns)
                 jumps[id(stand_in)] = (source, min(target, 255), place)
                 patterns.append(stand_in)
-        return TimingSetup(family='it', orders=orders, patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.default_speed,
-                           tempo=self.default_tempo, restart=0,
-                           reset_loops_on_jump=True, loop_skips_delayed_row=True, max_tempo=self.MAX_TEMPO,
-                           loop_rules=(False, True, False, False), tempo_command=_set_tempo,
+                           tempo=self.default_tempo, restart=0, tempo_command=_set_tempo,
                            sequence_positions=positions), stand_ins
 
     def _section_orders(self) -> tuple[list[int], list[int | None], list[tuple[int, int]]]:

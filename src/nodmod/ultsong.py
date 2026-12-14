@@ -42,7 +42,7 @@ from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong, _first_played_pattern
-from .playback import ORDER_SKIP, TimingSetup, cell_columns
+from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns
 from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -893,6 +893,8 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     # Timing --------------------------------------------------------------------------
 
+    _TIMING_RULES = RULES['it']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -924,7 +926,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
             if order == _ORDER_END:
                 break
             orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
-        return TimingSetup(family='it', orders=orders, patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 
     def _track_layout(self, pat: Pattern) -> tuple[list[list[tuple[str, str]]], list[frozenset[int]]]:

@@ -18,7 +18,7 @@ from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _chec
                    _encode_name, _planar_frames_to_load, _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
 
 __all__ = ['S3MSong']
 
@@ -1326,6 +1326,8 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
                 return False, True        # PlayerPRO, Velvet Studio, Impulse Tracker < 1.03
         return True, True
 
+    _TIMING_RULES = RULES['s3m']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (Scream Tracker 3 rules).
 
@@ -1369,13 +1371,12 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         n_stored = self._stored_pattern_count()
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
         return TimingSetup(
-            family='s3m',
+            rules=self._timing_rules(),
             orders=[{0xFE: ORDER_SKIP, 0xFF: ORDER_END}.get(order, order) for order in orders],
             patterns=patterns,
             commands=commands, tick_duration=self.get_tick_duration,
             speed=self.initial_speed,
             tempo=self.initial_tempo,
-            tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
         )
 
     def add_channel(self, count: int = 1) -> None:

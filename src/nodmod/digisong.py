@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import array
 import copy
+import dataclasses
 import struct
 from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from .song import _Padding, _PlaceholderPatterns, _cut_sample_text, _frames_to_load
-from .playback import TimingSetup, cell_columns, row_cells
+from .playback import RULES, TimingSetup, cell_columns, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['DIGISong']
@@ -118,6 +119,8 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
 
     # Timing --------------------------------------------------------------------
 
+    _TIMING_RULES = dataclasses.replace(RULES['mtm'], reset_loops_on_jump=True)
+
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
         """Describe the song for the playback simulation (DigiBooster rules).
 
@@ -142,9 +145,8 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
                     out.append((channel, *parsed))
             return out
 
-        return TimingSetup(family='mtm', orders=list(self.pattern_seq), patterns=patterns,
-                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0,
-                           reset_loops_on_jump=True)
+        return TimingSetup(rules=self._timing_rules(), orders=list(self.pattern_seq), patterns=patterns,
+                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 
     # Loading -------------------------------------------------------------------
 

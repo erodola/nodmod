@@ -23,7 +23,7 @@ from . import _ssb
 from ._sequences import _MultiSequenceMixin, sequence_attribute
 from .itsong import ITSong, _VOLUME_COLUMN
 from .effects import _unnamed_effect_command
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
 from .song import _rebuild_order_list, _user_stacklevel
 from .types import FileSource, FileTarget, Pattern
 
@@ -1101,6 +1101,8 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _ignores_unmapped_cells(self) -> bool:
         return _IGNORE_UNMAPPED_CELL in self._behaviours()
 
+    _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True, max_tempo=MAX_TEMPO)
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation: IT's rules, with OpenMPT's MPTM extensions.
 
@@ -1147,10 +1149,11 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         return dataclasses.replace(
             setup, orders=orders, commands=commands, speed=seq.initial_speed, tempo=seq.initial_tempo,
             restart=seq.restart_position, tick_duration=tick_duration, row_seconds=row_seconds,
-            max_tempo=255 if _TEMPO_CLAMP in bits else self.MAX_TEMPO,
-            loop_rules=(_LOOP_TARGET_RESET in bits, _FT2_PATTERN_LOOP not in bits,
-                        _LOOP_WITH_JUMPS in bits or _LOOP_WITH_JUMPS_OLD in bits, _LOOP_WITH_JUMPS in bits),
-            reset_loops_on_jump=_LOOP_BREAK not in bits, loop_skips_delayed_row=True)
+            rules=dataclasses.replace(
+                setup.rules, max_tempo=255 if _TEMPO_CLAMP in bits else setup.rules.max_tempo,
+                loop_target_reset=_LOOP_TARGET_RESET in bits, exclusive_loops=_FT2_PATTERN_LOOP not in bits,
+                jump_during_loop=_LOOP_WITH_JUMPS in bits or _LOOP_WITH_JUMPS_OLD in bits,
+                loop_cancels_jump=_LOOP_WITH_JUMPS in bits, reset_loops_on_jump=_LOOP_BREAK not in bits))
 
     def _is_xparam(self, effect: str) -> int | None:
         """The parameter of a ``#xx`` (parameter extension) effect, or None for any other effect."""

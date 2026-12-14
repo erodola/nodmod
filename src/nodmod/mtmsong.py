@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import array
 import copy
+import dataclasses
 import functools
 import struct
 import sys
@@ -34,7 +35,7 @@ from typing import Any, Iterable, TypeVar
 
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong, _first_played_pattern, _is_blank
-from .playback import TimingSetup, row_cells
+from .playback import RULES, TimingSetup, row_cells
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
@@ -359,6 +360,8 @@ class MTMSong(_ProTrackerSong):
                      f"out as {written} Fxx commands, so those tempos scaled too")
         return notes
 
+    _TIMING_RULES = dataclasses.replace(RULES['mtm'], reset_loops_on_jump=True)
+
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -383,9 +386,8 @@ class MTMSong(_ProTrackerSong):
                     out.sort()
             return out
 
-        return TimingSetup(family='mtm', orders=list(self.pattern_seq), patterns=self.patterns,
-                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0,
-                           reset_loops_on_jump=True)
+        return TimingSetup(rules=self._timing_rules(), orders=list(self.pattern_seq), patterns=self.patterns,
+                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 
     # Loading -------------------------------------------------------------------
 

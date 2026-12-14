@@ -23,7 +23,7 @@ import struct
 from typing import TypeVar, cast
 
 from .s3msong import _S3MSampleHeaders, _ScreamTrackerSong
-from .playback import cell_columns
+from .playback import RULES, cell_columns
 from .stmsong import _ORDER_END, _ScreamTracker2Song
 from .types import FileSource, FileTarget, Pattern, S3MNote
 
@@ -79,6 +79,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
     """A Scream Tracker Music Interface Kit module (``.stx``). See the module docstring."""
 
     _FORMAT_NAME = 'STX'   # in error messages
+    _TIMING_RULES = RULES['stm']   # Scream Tracker 2's rules (see STMSong._timing_setup)
     _played_rate = _ScreamTrackerSong._played_rate   # STX rates play as S3M ones (1024 Hz floor)
     _S3M_LOOP_RULES = True                 # and STX loops as S3M ones
 

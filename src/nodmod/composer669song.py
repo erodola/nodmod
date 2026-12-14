@@ -33,7 +33,7 @@ from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
-from .playback import ORDER_SKIP, TimingSetup, cell_columns, row_cells
+from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -596,6 +596,8 @@ class Composer669Song(_ScreamTrackerSong):
         write(0, 'A', getattr(pat, '_c669_speed', _DEFAULT_SPEED))
         return rows
 
+    _TIMING_RULES = RULES['s3m']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -618,7 +620,7 @@ class Composer669Song(_ScreamTrackerSong):
                 break
             orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
         return TimingSetup(
-            family='s3m',
+            rules=self._timing_rules(),
             orders=orders,
             patterns=patterns,
             commands=commands,

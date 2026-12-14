@@ -35,7 +35,7 @@ from typing import Any, TypeVar, cast
 
 from . import scaling as _scaling
 from .modsong import _ProTrackerSong
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
 from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
@@ -412,6 +412,8 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     # Timing --------------------------------------------------------------------------
 
+    _TIMING_RULES = RULES['mtm']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -437,7 +439,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
         orders = []
         for order in stored[:n_orders]:     # 255 ends the song; a jump can still go past it
             orders.append(ORDER_END if order == _ORDER_END else ORDER_SKIP if order == _ORDER_SKIP else order)
-        return TimingSetup(family='mtm', orders=orders, patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 
     # Loading -------------------------------------------------------------------------

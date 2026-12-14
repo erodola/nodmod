@@ -79,6 +79,8 @@ orders naming them as patterns past those stored, so they stay unplayed.
 
 from __future__ import annotations
 
+import dataclasses
+
 import array
 import copy
 import functools
@@ -93,7 +95,7 @@ from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import TimingSetup, is_blank
+from .playback import RULES, TimingSetup, is_blank
 from .song import Song, _Padding, _PlaceholderPatterns, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
@@ -1749,6 +1751,8 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     # Timing ---------------------------------------------------------------------------
 
+    _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True)
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -1769,10 +1773,9 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
         patterns = [None if idx in self._missing_patterns else pat for idx, pat in enumerate(self.patterns)]
         tempo = min(0xFFFF / 256, max(32, self.initial_tempo))     # Velvet Studio 2.02: up to 255.996
-        return TimingSetup(family='it', orders=list(self.pattern_seq), patterns=patterns,
+        return TimingSetup(rules=self._timing_rules(), orders=list(self.pattern_seq), patterns=patterns,
                            commands=commands, tick_duration=self.get_tick_duration,
                            speed=min(255, max(1, self.initial_speed)), tempo=tempo,
-                           tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK, loop_skips_delayed_row=True,
                            tempo_command=_tempo_command)
 
     def _played_rows(self, pat: Pattern) -> list[list[tuple[int, str, int]]]:

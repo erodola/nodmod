@@ -29,7 +29,7 @@ from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
 from ._effect_helpers import _effect_helper
-from .playback import TimingSetup, cell_columns, pattern_notes, row_cells
+from .playback import RULES, TimingSetup, cell_columns, pattern_notes, row_cells
 from . import scaling as _scaling
 from .song import _Padding, _cut_sample_text, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
@@ -425,6 +425,8 @@ class SFXSong(_ProTrackerSong):
 
     # Timing --------------------------------------------------------------------------
 
+    _TIMING_RULES = RULES['mtm']
+
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -436,7 +438,7 @@ class SFXSong(_ProTrackerSong):
 
         n_stored = len(self._stored_patterns())
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
-        return TimingSetup(family='mtm', orders=list(self.pattern_seq), patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=list(self.pattern_seq), patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=_SPEED, tempo=self.default_tempo,
                            restart=self._played_restart())
 

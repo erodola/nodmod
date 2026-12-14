@@ -29,7 +29,7 @@ import struct
 from typing import Any, TypeVar
 
 from .modsong import _ProTrackerSong, _encode_name
-from .playback import ORDER_SKIP, TimingSetup, cell_columns, row_cells
+from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import Song, _PlaceholderPatterns
@@ -320,6 +320,8 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
     # Timing --------------------------------------------------------------------------
 
+    _TIMING_RULES = RULES['mtm']
+
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -344,7 +346,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
                     out.append((channel, 'B', int(effect[1:], 16)))
             return out
 
-        return TimingSetup(family='mtm', orders=self._played_orders(), patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=self._played_orders(), patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.initial_speed, tempo=_TEMPO, restart=0)
 
     def _played_orders(self) -> list[int]:

@@ -24,7 +24,7 @@ import copy
 import struct
 from typing import TypeVar, cast
 
-from .playback import ORDER_END, TimingSetup, cell_columns, row_cells, st2_tempo
+from .playback import ORDER_END, RULES, TimingSetup, cell_columns, row_cells, st2_tempo
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _cut_sample_text, _frames_to_load
@@ -225,6 +225,8 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
 
     # Timing --------------------------------------------------------------------
 
+    _TIMING_RULES = RULES['stm']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (Scream Tracker 2 rules).
 
@@ -287,7 +289,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
             return rows[row]
 
         return TimingSetup(
-            family='stm',
+            rules=self._timing_rules(),
             orders=orders,
             patterns=patterns,
             commands=commands,

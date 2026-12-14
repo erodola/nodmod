@@ -22,7 +22,7 @@ from ._openmpt_ext import OpenMPTExtensions
 from ._song_util import _one_based_text
 from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentListMixin
-from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
 from ._it_codec import (
     _WORD32 as _WORD32, _BIT_MASKS as _BIT_MASKS, _compressed_channel_end as _compressed_channel_end,
     _compressed_channel_scan as _compressed_channel_scan, _decompress_it_channel as _decompress_it_channel,
@@ -1922,6 +1922,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
         return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
 
+    _TIMING_RULES = RULES['it']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (Impulse Tracker rules).
 
@@ -1981,13 +1983,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             return out
 
         return TimingSetup(
-            family='it',
+            rules=self._timing_rules(),
             orders=[{0xFE: ORDER_SKIP, 0xFF: ORDER_END}.get(order, order) for order in orders],
             patterns=self.patterns,
             commands=commands, tick_duration=self.get_tick_duration,
             speed=self.initial_speed,
             tempo=self.initial_tempo,
-            tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
         )
 
     def _cell_is_ignored(self, cell: ITNote, channel: int, last_note: list[int | None]) -> bool:

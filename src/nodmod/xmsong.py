@@ -21,7 +21,7 @@ from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentBankMixin
 from . import _module_io, _samplefile, _wav
 from . import scaling as _scaling
-from .playback import TimingSetup, cell_columns
+from .playback import RULES, TimingSetup, cell_columns
 
 __all__ = ['XMSong']
 
@@ -2297,6 +2297,8 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
 
         return self._finalize_used_values(first_use, order)
 
+    _TIMING_RULES = RULES['xm']
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (FastTracker 2 rules).
 
@@ -2326,7 +2328,7 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
 
         tempo = min(max(self.default_tempo, 32), 1000) if self.default_tempo else 125
         orders = list(self.pattern_seq) or ([] if self._empty_order_list_is_empty() else [0])
-        return TimingSetup(family='xm', orders=orders, patterns=self.patterns,
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=self.patterns,
                            commands=commands, tick_duration=self.get_tick_duration, speed=self.default_speed or 6, tempo=tempo,
                            restart=self.song_restart)
 

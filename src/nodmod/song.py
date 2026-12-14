@@ -16,12 +16,12 @@ import subprocess
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable, Iterator, TypeVar
 
 from .effects import EffectInfo, _unnamed_effect_command, decode_effect
 from . import effects as _effects
 from . import playback as _playback
-from .playback import TimingSetup, simulate
+from .playback import TimingRules, TimingSetup, simulate
 from .types import FileSource, FileTarget, Sample   # file types quoted below, so the docs show their names
 from .pcm import _integer_width, as_pcm, pcm_to_floats
 from . import scaling as _scaling
@@ -733,10 +733,23 @@ class Song(_EffectHelpersMixin, ABC):
         if verbose:
             print("done.")
 
-    # S3M/IT tempo slides (T0x/T1x) change the tempo tick by tick, as in
-    # playback (True). False times the whole row at the tempo reached at its
-    # end, a length estimate (see ``tempo_slide_per_tick`` in nodmod.playback).
+    # Tempo slides (T0x/T1x) change the tempo tick by tick, as in playback
+    # (True). False times the whole row at the tempo reached at its end, a
+    # length estimate (see ``TimingRules.tempo_slide_per_tick`` in nodmod.playback).
+    # Every format's timing follows it (see :meth:`_timing_rules`).
     _SLIDE_TEMPO_PER_TICK = True
+
+    # The format's playback rules (a ``nodmod.playback.RULES`` preset or a ``dataclasses.replace``
+    # of one). Every format states its own; :meth:`_timing_setup` passes them on through
+    # :meth:`_timing_rules`, so patching this attribute changes the format's timing.
+    _TIMING_RULES: ClassVar[TimingRules]
+
+    def _timing_rules(self) -> TimingRules:
+        """The format's :attr:`_TIMING_RULES`, with ``tempo_slide_per_tick`` from :attr:`_SLIDE_TEMPO_PER_TICK`."""
+        rules = self._TIMING_RULES
+        if rules.tempo_slide_per_tick != self._SLIDE_TEMPO_PER_TICK:
+            rules = dataclasses.replace(rules, tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK)
+        return rules
 
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation (see :mod:`nodmod.playback`)."""
@@ -952,7 +965,7 @@ class Song(_EffectHelpersMixin, ABC):
         setup = dataclasses.replace(setup, orders=[0], patterns=[pat], restart=0)
         if not include_loops:
             commands = setup.commands
-            letter, sub = ('E', 0x6) if setup.family in ('mod', 'xm', 'mtm') else ('S', 0xB)
+            letter, sub = ('E', 0x6) if setup.rules.e_commands else ('S', 0xB)
             setup.commands = lambda p, row: [cmd for cmd in commands(p, row)
                                              if not (cmd[1] == letter and cmd[2] >> 4 == sub)]
         repeats: list[int] = []

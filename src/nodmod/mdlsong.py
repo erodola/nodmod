@@ -82,6 +82,8 @@ back byte for byte.
 
 from __future__ import annotations
 
+import dataclasses
+
 import array
 import copy
 import functools
@@ -97,7 +99,7 @@ from ._effect_helpers import _effect_helper
 from .effects import format_named_effect
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import TimingSetup
+from .playback import RULES, TimingSetup
 from .song import (Song, _PATTERN_REPEAT_SLACK, _REPEAT_FACTOR, _Padding, _frames_to_load,
                    _user_stacklevel)
 from .song import _decode_padded as _decode_text   # a space-padded text field
@@ -1909,6 +1911,8 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     # Timing ---------------------------------------------------------------------------
 
+    _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True)
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -1928,11 +1932,10 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
                 rows = played[id(pat)] = self._played_rows(pat)
             return rows[row]
 
-        return TimingSetup(family='it', orders=list(self.pattern_seq), patterns=list(self.patterns),
+        return TimingSetup(rules=self._timing_rules(), orders=list(self.pattern_seq), patterns=list(self.patterns),
                            commands=commands, tick_duration=self.get_tick_duration,
                            speed=min(255, max(1, self.initial_speed)), tempo=min(255, max(4, self.initial_tempo)),
-                           restart=self.restart_position, tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
-                           loop_skips_delayed_row=True, tempo_command=_tempo_command)
+                           restart=self.restart_position, tempo_command=_tempo_command)
 
     @staticmethod
     def _played_rows(pat: Pattern) -> list[list[tuple[int, str, int]]]:

@@ -28,6 +28,8 @@ What differs:
 
 from __future__ import annotations
 
+import dataclasses
+
 import copy
 import functools
 import numbers
@@ -41,7 +43,7 @@ from ._effect_helpers import _effect_helper
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
-from .playback import ORDER_SKIP, TimingSetup, is_blank
+from .playback import ORDER_SKIP, RULES, TimingSetup, is_blank
 from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
                    _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
@@ -1179,6 +1181,8 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     # Timing ---------------------------------------------------------------------------
 
+    _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True)
+
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
@@ -1208,10 +1212,9 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             return out
 
         orders = [ORDER_SKIP if order == _ORDER_SKIP else order for order in self._orders_for_save()]
-        return TimingSetup(family='it', orders=orders, patterns=patterns, commands=commands,
+        return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.initial_speed or 6,
-                           tempo=self.initial_tempo, restart=0, tempo_slide_per_tick=self._SLIDE_TEMPO_PER_TICK,
-                           loop_skips_delayed_row=True)
+                           tempo=self.initial_tempo, restart=0)
 
     # Loading --------------------------------------------------------------------------
 

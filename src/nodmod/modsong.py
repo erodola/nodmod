@@ -1,6 +1,9 @@
 """MOD modules (ProTracker's 4 channels, and 1-32 channel variants), and the ProTracker-style base MTM, DIGI, OKT, SFX and STP share."""
 
 from __future__ import annotations
+
+import dataclasses
+
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
@@ -13,7 +16,7 @@ import struct
 import warnings
 from typing import Any, TypeVar
 from . import _samplefile, _wav
-from .playback import ORDER_END, TimingSetup, pattern_notes, row_cells, simulate
+from .playback import ORDER_END, RULES, TimingSetup, pattern_notes, row_cells, simulate
 from .probe import mod_tag_channels
 from . import soundtracker as _stk
 from .scaling import scaled as _scaling_scaled
@@ -1418,6 +1421,8 @@ class MODSong(_ProTrackerSong):
         smp.repeat_point = start_byte
         smp.repeat_len = length_byte
 
+    _TIMING_RULES = RULES['mod']
+
     def _timing_setup(self, vblank: bool | None = None) -> TimingSetup:
         """Describe the song for the playback simulation (ProTracker rules).
 
@@ -1471,8 +1476,11 @@ class MODSong(_ProTrackerSong):
         tempo = self.soundtracker_tempo   # None unless a 15-sample module (stk)
         if tempo is None:
             tempo = 125
-        return TimingSetup(family='mod', orders=self._timing_orders(), patterns=self.patterns,
-                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=tempo, restart=restart, vblank=vblank)
+        rules = self._timing_rules()
+        if rules.vblank != vblank:
+            rules = dataclasses.replace(rules, vblank=vblank)
+        return TimingSetup(rules=rules, orders=self._timing_orders(), patterns=self.patterns,
+                           commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=tempo, restart=restart)
 
     # Tags whose trackers had VBlank timing only (every Fxx plays as a speed).
     _NOISETRACKER_TAGS = frozenset({'N.T.', 'M&K!', 'FEST'})
