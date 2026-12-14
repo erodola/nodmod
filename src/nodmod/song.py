@@ -140,6 +140,28 @@ def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int, padding:
     return frames
 
 
+def _planar_frames_to_load(frames: int, bytes_left: int, width: int, channels: int,
+                           padding: _Padding | None = None) -> int:
+    """``_frames_to_load`` for a sample of ``channels`` stored one after the other, each ``frames`` values of
+    ``width`` bytes (IT and MED stereo samples: the left channel, then the right one).
+
+    A sample the file holds whole, or of up to 0x40000 frames whose zeros fit the ``padding``, keeps its
+    length. Otherwise it keeps the frames the file holds of its first channel, the later channels' missing
+    parts silent, while those zeros fit the ``padding``; past that, only the frames every channel holds.
+    """
+    if channels == 1:
+        return _frames_to_load(frames, bytes_left, width, padding)
+    left = max(bytes_left, 0)
+    size = channels * frames * width
+    if left >= size or (frames <= _MAX_TRUNCATED_SAMPLE_FRAMES and (padding is None or padding.take(size - left))):
+        return frames
+    held = min(frames, -(-left // width))
+    present = sum(max(0, min(held * width, left - ch * frames * width)) for ch in range(channels))
+    if padding is None or padding.take(channels * held * width - present):
+        return held
+    return max(0, min(held, (left - (channels - 1) * frames * width) // width))
+
+
 def _cut_sample_text(what: str, frames: int, kept: int) -> str:
     return (f"{what} claims {frames} frames, but the file ends after {kept}; "
             "only those are loaded.")

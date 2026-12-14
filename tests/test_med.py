@@ -549,7 +549,8 @@ def test_huge_lengths_are_cut_to_the_file() -> None:
     frames = song.samples[1]._frame_count()
     song.add_pattern(4)
     out = song.to_bytes()
-    assert len(out) < len(data) + 200 and _load(out).samples[1]._frame_count() == frames
+    # (the frames the file holds of its left channel, and as many zeros for its right one)
+    assert len(out) < 2 * len(data) and _load(out).samples[1]._frame_count() == frames
 
 
 # Placeholder blocks (an order naming a block the file lacks) ------------------------------------------------

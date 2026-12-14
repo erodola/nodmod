@@ -109,7 +109,7 @@ from . import _mmdc, medsynth as _medsynth
 from .medsynth import MEDSynth
 from .effects import EffectInfo, decode_effect
 from .song import (Song, _InvalidNote, _Padding, _PlaceholderPatterns, _encode_latin1, _frames_to_load, _cut_sample_text,
-                   _user_stacklevel)
+                   _planar_frames_to_load, _user_stacklevel)
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 from .views import CellView, EffectView, SampleView
 
@@ -2855,16 +2855,17 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             # stores its left channel, then its right one.
             width, channels = (2 if kind & TYPE_16BIT else 1), (2 if kind & TYPE_STEREO else 1)
             total = length * channels
-            kept = _frames_to_load(total // width, len(data) - at - _INSTR_HEADER_SIZE, width, padding) * width
+            stored = length // width
+            frames = _planar_frames_to_load(stored, len(data) - at - _INSTR_HEADER_SIZE, width, channels, padding)
             raw = self._region(('instr', slot), at, _INSTR_HEADER_SIZE + total)
-            body = raw[_INSTR_HEADER_SIZE:_INSTR_HEADER_SIZE + kept]
-            if kept < total:
-                self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", total // width, kept // width))
-            elif len(body) < total:
+            if frames < stored:
+                self.load_warnings.append(_cut_sample_text(f"Instrument {slot + 1}", stored, frames))
+            elif len(raw) < _INSTR_HEADER_SIZE + total:
                 self.load_warnings.append(f"Instrument {slot + 1} is cut short by the end of the file; the missing "
                                           "part is silent.")
-            frames = kept // width // channels
-            body = body.ljust(frames * width * channels, b'\x00')[:frames * width * channels]
+            size = frames * width              # (of each channel, read where the file stores it)
+            body = b''.join(raw[_INSTR_HEADER_SIZE + ch * length:_INSTR_HEADER_SIZE + ch * length + size].ljust(
+                size, b'\x00') for ch in range(channels))
             smp._pending = (_decode_pcm, (body, kind & (TYPE_16BIT | TYPE_STEREO | TYPE_DELTA)), frames)
             smp._med_body = body
             smp._med_instr = raw

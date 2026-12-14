@@ -17,7 +17,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import (ORDER_END_MARKER, Song, _Padding, _cut_sample_text, _decode_padded, _encode_latin1, _encode_name,
-                   _frames_to_load, _rebuild_order_list, _user_stacklevel)
+                   _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
@@ -112,12 +112,14 @@ def _compressed_channel_end(data: bytes, pos: int, length: int, is_16bit: bool) 
 
 
 def _decompress_it_sample(data: bytes, pos: int, length: int, is_16bit: bool, it215: bool,
-                          n_channels: int) -> list[array.array]:
-    """Decode the channels of a compressed IT sample (stored one after the other)."""
+                          n_channels: int, stored: int | None = None) -> list[array.array]:
+    """Decode ``length`` frames of each channel of a compressed IT sample, the channels stored one after the
+    other, each ``stored`` frames long (by default ``length``; a sample cut short loads fewer)."""
     channels = []
     for _ in range(n_channels):
-        values, pos = _decompress_it_channel(data, pos, length, is_16bit, it215)
+        values, end = _decompress_it_channel(data, pos, length, is_16bit, it215)
         channels.append(values)
+        pos = end if stored is None or stored == length else _compressed_channel_end(data, pos, stored, is_16bit)
     return channels
 
 
@@ -2108,12 +2110,14 @@ class ITSong(InstrumentMemoryMixin, Song):
             self._blocks.append((data_ptr, min(len(data), data_ptr + _OPL_PATCH_SIZE)))
             return smp
 
+        # A stereo sample stores its left channel, then its right one (each ``stored`` frames).
         n_channels = 2 if smp.is_stereo else 1
+        stored = length
         if flags & _SMP_COMPRESSED:
             # A compressed frame takes at least one bit per channel, which bounds the frames the file can hold.
             kept = min(length, max(len(data) - data_ptr, 0) * (8 // n_channels))
         else:
-            kept = _frames_to_load(length, len(data) - data_ptr, n_channels * (2 if smp.is_16bit else 1), padding)
+            kept = _planar_frames_to_load(length, len(data) - data_ptr, 2 if smp.is_16bit else 1, n_channels, padding)
         if kept < length:
             self.load_warnings.append(_cut_sample_text(f"Sample {sample_idx}", length, kept))
             length = kept
@@ -2124,10 +2128,10 @@ class ITSong(InstrumentMemoryMixin, Song):
             smp.was_compressed = True
             pos = data_ptr
             for _ in range(n_channels):
-                pos = _compressed_channel_end(data, pos, length, smp.is_16bit)
+                pos = _compressed_channel_end(data, pos, stored, smp.is_16bit)
             self._blocks.append((data_ptr, pos))
-            smp._pending = (_decompress_it_sample,
-                            (bytes(data), data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA), n_channels), length)
+            smp._pending = (_decompress_it_sample, (bytes(data), data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA),
+                                                    n_channels, stored), length)
             return smp
         else:
             if not smp.is_16bit and cvt == _CVT_ADPCM:
@@ -2138,13 +2142,13 @@ class ITSong(InstrumentMemoryMixin, Song):
             channel_bytes = length * width
             channels = []
             for ch in range(n_channels):
-                start = data_ptr + ch * channel_bytes
+                start = data_ptr + ch * stored * width
                 chunk = bytes(data[start:start + channel_bytes])
                 if len(chunk) < channel_bytes:
                     self.load_warnings.append(f"Sample {sample_idx} data is truncated; the missing part is silent.")
                     chunk = chunk.ljust(channel_bytes, b'\x00')
                 channels.append(self._decode_pcm(chunk, smp.is_16bit, cvt))
-            self._blocks.append((data_ptr, data_ptr + n_channels * channel_bytes))
+            self._blocks.append((data_ptr, data_ptr + (n_channels - 1) * stored * width + channel_bytes))
 
         smp.waveform = channels[0]
         if smp.is_stereo:

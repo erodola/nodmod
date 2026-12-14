@@ -236,3 +236,103 @@ def test_med_short_instruments_claiming_256_kib_are_padded_within_the_budget(sha
     assert frames <= 5 * len(data) + (1 << 16) + _PADDING_SLACK
     assert max(peak, read_peak) < len(data) + 3 * _PADDING_SLACK   # (before: 15.9 MB, and 32.6 MB read)
     assert song.to_bytes() == data
+
+
+# Stereo samples (IT, MPTM, MED) store their left channel, then their right one ----------------------------------
+
+def _it_stereo(cls, frames: int, n_mono_before: int = 0):
+    """An IT (or MPTM) song: ``n_mono_before`` short mono samples, then a stereo one of ``frames`` frames
+    (left 0x11, right 0x22)."""
+    song = cls()
+    for _ in range(n_mono_before):
+        song.load_sample_from_raw(bytes([0x33]) * 2, 1)
+    smp = nodmod.ITSample()
+    smp.is_stereo = True
+    smp.waveform = array.array('b', bytes([0x11]) * frames)
+    smp.waveform_right = array.array('b', bytes([0x22]) * frames)
+    song.add_sample(smp)
+    return song
+
+
+def _channels(smp) -> tuple[int, int, int, int]:
+    """``(frames, left frames of 0x11, right frames of 0x22, right frames of 0x11)``."""
+    left, right = bytes(smp.waveform), bytes(smp.waveform_right)
+    assert len(left) == len(right) and not left.count(0x22)
+    return len(left), left.count(0x11), right.count(0x22), right.count(0x11)
+
+
+@pytest.mark.parametrize('cls', [nodmod.ITSong, nodmod.MPTMSong])
+def test_it_long_stereo_sample_cut_short_reads_each_channel_where_it_is_stored(cls) -> None:
+    data = _it_stereo(cls, 0x50000).to_bytes()          # longer than 0x40000 frames: what the file holds
+    right = data.find(bytes([0x22]) * 64)
+    # Cut inside the right channel (before: 196608 frames, and the right channel held left audio).
+    smp = load_song(io.BytesIO(data[:right + 0x10000])).samples[-1]
+    assert _channels(smp) == (0x50000, 0x50000, 0x10000, 0)
+    smp = load_song(io.BytesIO(data[:right - 0x20000])).samples[-1]           # cut inside the left channel
+    assert _channels(smp) == (0x30000, 0x30000, 0, 0)
+
+
+@pytest.mark.parametrize('cls', [nodmod.ITSong, nodmod.MPTMSong])
+def test_it_stereo_sample_cut_short_past_the_padding_budget_keeps_its_left_channel(cls) -> None:
+    data = bytearray(_it_stereo(cls, 0x20000, n_mono_before=4).to_bytes())
+    heads = [at for at in range(len(data)) if data[at:at + 4] == b'IMPS']
+    for at in heads[:4]:                                 # 4 mono samples claiming 1 MiB past the end of the file
+        struct.pack_into('<I', data, at + 0x30, 0x40000)
+        struct.pack_into('<I', data, at + 0x48, 0x7FFFFFF0)
+    right = data.find(bytes([0x22]) * 64)
+    # Cut 0x8000 bytes into the left channel (before: 16384 frames, the right channel read from the left one).
+    song = load_song(io.BytesIO(bytes(data[:right - 0x18000])))
+    assert _channels(song.samples[-1]) == (0x8000, 0x8000, 0, 0)
+    assert ("Sample 5 claims 131072 frames, but the file ends after 32768; only those are loaded."
+            in song.load_warnings)
+
+
+def _compressed_constant(value: int, frames: int) -> bytes:
+    """IT 2.14 8-bit compressed blocks of ``frames`` values ``value``: the first value of each block at 9 bits,
+    then 1-bit zero deltas."""
+    out = b''
+    for start in range(0, frames, 0x8000):
+        count = min(0x8000, frames - start)
+        bits = [(value >> k) & 1 for k in range(9)] + [(0x100 >> k) & 1 for k in range(9)] + [0] * (count - 1)
+        block = bytes(sum(bit << j for j, bit in enumerate(bits[k:k + 8])) for k in range(0, len(bits), 8))
+        out += struct.pack('<H', len(block)) + block
+    return out
+
+
+def test_it_compressed_stereo_sample_cut_short_reads_its_right_channel_where_it_is_stored() -> None:
+    from .test_it_load import build_it, sample_header
+    frames = 0x40000
+    left, right = _compressed_constant(0x11, frames), _compressed_constant(0x22, frames)
+    data = build_it(samples=[(sample_header(flags=0x01 | 0x04 | 0x08, cvt=0x01, length=frames), left + right)],
+                    cwt=0x0214)
+    data = data[:len(data) - len(right) + 2000]          # cut inside the right channel's first block
+    smp = load_song(io.BytesIO(data)).samples[0]
+    n, held_left, held_right, left_in_right = _channels(smp)
+    # Compressed, a sample keeps at most 4 frames a byte of the file that follows it when stereo (8 when
+    # mono), here fewer than these 1-bit frames; the right channel is read from its own blocks (before, 98,304
+    # of its frames were the left channel's).
+    assert (n, held_left, left_in_right) == (139520, 139520, 0)
+    assert 0 < held_right < 0x8000
+
+
+def _med_stereo(frames: int) -> bytes:
+    return struct.pack('>Ih', frames, 0x20) + bytes([0x11]) * frames + bytes([0x22]) * frames
+
+
+def test_med_long_stereo_sample_cut_short_reads_each_channel_where_it_is_stored() -> None:
+    data = _mmd0([_med_stereo(0x50000)], [0])
+    right = data.find(bytes([0x22]) * 64)
+    song = _load_med(data[:right + 0x10000])
+    # Before: 196608 frames, and 131072 of the right channel's were the left channel's.
+    assert _channels(song.samples[0]) == (0x50000, 0x50000, 0x10000, 0)
+    assert song.load_warnings == ["Instrument 1 is cut short by the end of the file; the missing part is silent."]
+
+
+def test_med_stereo_sample_cut_short_past_the_padding_budget_keeps_its_left_channel() -> None:
+    mono = struct.pack('>Ih', 0x40000, 0)                # 5 headers claiming 256 KiB each, running past the end
+    data = _mmd0([mono] * 5 + [_med_stereo(0x20000)], [0, 1, 2, 3, 4, 5])
+    right = data.find(bytes([0x22]) * 64)
+    song = _load_med(data[:right - 0x18000])             # cut 0x8000 bytes into the left channel
+    assert _channels(song.samples[5]) == (0x8000, 0x8000, 0, 0)
+    assert song.load_warnings[-1] == ("Instrument 6 claims 131072 frames, but the file ends after 32768; only "
+                                      "those are loaded.")
