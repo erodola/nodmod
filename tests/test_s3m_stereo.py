@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+import nodmod
+
 from nodmod import (Composer669Song, FARSong, ITSong, PTMSong, S3MSong, STMSong, STXSong, ULTSong,
                     load_song_from_bytes, probe_bytes, probe_file)
 
@@ -105,13 +107,22 @@ def test_new_stereo_sample_stores_each_channel_in_the_songs_sample_type(sample_t
     assert back.get_sample(1).waveform_right == right and back.to_bytes() == data
 
 
-def test_stereo_sample_cut_short_raises_as_a_mono_one_does() -> None:
+def test_stereo_sample_cut_short_is_padded_as_a_mono_one_is() -> None:
+    # (#305: it raised "truncated sample data" before)
     data = _as_stereo(_mono_file(1, False))
     at = _sample_data_at(data, _instrument_header_at(data))
-    assert len(load_song_from_bytes(data[:at + 2 * FRAMES]).get_sample(1).waveform_right) == FRAMES  # just fits
+    whole = load_song_from_bytes(data[:at + 2 * FRAMES])     # just fits
+    assert len(whole.get_sample(1).waveform_right) == FRAMES and whole.load_warnings == []
+    left, right = whole.get_sample(1).waveform, whole.get_sample(1).waveform_right
     for end in (at + 2 * FRAMES - 1, at + FRAMES + 1, at + FRAMES, at + 3):   # in the right channel, then the left
-        with pytest.raises(NotImplementedError, match="truncated sample data"):
-            load_song_from_bytes(data[:end])
+        assert nodmod.probe_bytes(data[:end]).supported
+        song = load_song_from_bytes(data[:end])
+        smp = song.get_sample(1)
+        held = end - at       # the bytes of the sample the file holds: the left channel, then the right one
+        assert len(smp.waveform) == len(smp.waveform_right) == FRAMES
+        assert list(smp.waveform) == list(left[:held]) + [0] * max(0, FRAMES - held)
+        assert list(smp.waveform_right) == list(right[:max(0, held - FRAMES)]) + [0] * min(FRAMES, 2 * FRAMES - held)
+        assert song.load_warnings == ["Sample 1 is cut short by the end of the file; the missing part is silent."]
 
 
 def _stereo_wav(path: Path, width: int, left, right, rate: int = 22050) -> None:

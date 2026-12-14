@@ -606,7 +606,7 @@ class Sample:
         data = self.waveform
         if right:
             right_data = getattr(self, 'waveform_right', None)
-            if right_data is None:
+            if right_data is None or not getattr(self, 'is_stereo', True):    # (a mono sample's stale right channel: #310)
                 raise ValueError("This sample is mono; it has no right channel.")
             data = right_data
         return pcm_to_numpy(data, normalized=normalized, dtype=dtype)

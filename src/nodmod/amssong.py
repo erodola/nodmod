@@ -1898,9 +1898,6 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         if verbose:
             print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
         data = self._read_module(fname)
-        problem = ams_header_problem(data)
-        if problem:
-            raise NotImplementedError(f"Not an AMS module: {problem}.")
         try:
             self._load_data(data)
         except (IndexError, struct.error, KeyError, ValueError) as exc:     # a damaged file nodmod's checks missed
@@ -1909,6 +1906,10 @@ class AMSSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             print('done.')
 
     def _load_data(self, data: bytes) -> None:
+        # (the probe loads through here too: both refuse what the header check refuses)
+        problem = ams_header_problem(data)
+        if problem:
+            raise NotImplementedError(f"Not an AMS module: {problem}.")
         self.load_warnings = []
         self._token = _Token()
         self._stored = {}

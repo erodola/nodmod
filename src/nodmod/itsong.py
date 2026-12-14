@@ -8,7 +8,7 @@ import os
 import struct
 import sys
 import warnings
-from typing import Any, Callable, TypeVar, cast
+from typing import Any, Callable, Literal, TypeVar, cast
 
 from . import _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
@@ -16,14 +16,16 @@ from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _cut_sample_text, _decode_padded, _encode_latin1, _encode_name,
-                   _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
+from .song import (ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
+                   _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
+from ._song_util import _one_based_text
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
 from ._it_codec import (
     _WORD32 as _WORD32, _BIT_MASKS as _BIT_MASKS, _compressed_channel_end as _compressed_channel_end,
     _compressed_channel_scan as _compressed_channel_scan, _decompress_it_channel as _decompress_it_channel,
+    _compress_it_channel as _compress_it_channel, _compressed_extent as _compressed_extent,
 )
 
 __all__ = ['ITSong']
@@ -94,6 +96,20 @@ def _encode_volume_column(cmd: str, value: int, table=_VOLUME_COLUMN) -> int:
     raise ValueError(f"Invalid volume-column command {cmd!r}.")
 
 
+def _pattern_spans(read: Callable[[int, int], bytes], size: int, pointers: list[int]) -> list[tuple[int, int]]:
+    """The packed bytes of each pattern the pattern ``pointers`` name that loads its cells (``read(at, n)``:
+    the file's bytes, ``size`` long), as ``(start, end)`` with ``end`` cut at the end of the file. The loader
+    and the probe both use it (see ``_check_pattern_repeats``)."""
+    spans = []
+    for ptr in pointers:
+        if ptr == 0 or ptr + 8 > size:
+            continue
+        packed_len, n_rows = struct.unpack('<HH', read(ptr, 4))
+        if ITSong.MIN_ROWS <= n_rows <= ITSong.MAX_ROWS:
+            spans.append((ptr + 8, min(ptr + 8 + packed_len, size)))
+    return spans
+
+
 def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, length: int, width: int,
                    n_channels: int, compressed: bool, padding: _Padding) -> tuple[int, int, bool]:
     """How many frames of an IT sample's ``length`` load, its channels stored one after the other from
@@ -133,6 +149,18 @@ def _sample_frames(read: Callable[[int, int], bytes], size: int, data_ptr: int, 
     if silent and not padding.take(silent * width):
         kept, silent = min(prefixes), 0
     return kept, end, silent > 0
+
+
+def _compress_mode(value: object) -> str | None:
+    """The sample compression ``save(compress_samples=value)`` asks for: None (uncompressed), ``'it214'``,
+    ``'it215'`` or ``'preserve'``."""
+    if value is False:
+        return None
+    if value is True:
+        return 'it215'
+    if isinstance(value, str) and value in ('it214', 'it215', 'preserve'):
+        return value
+    raise ValueError(f"Invalid compress_samples {value!r} (expected False, True, 'it214', 'it215' or 'preserve').")
 
 
 def _decode_uncompressed(data: bytes, data_ptr: int, stored: int, length: int, is_16bit: bool, n_channels: int,
@@ -463,7 +491,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         if isinstance(instrument_idx, bool):
             raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
         if instrument_idx < 1 or instrument_idx > len(self.instruments):
-            raise IndexError(f"Invalid instrument index {instrument_idx} (expected 1-{len(self.instruments)}).")
+            raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         return self.instruments[instrument_idx - 1]
 
     def list_instruments(self) -> list[ITInstrument]:
@@ -475,7 +503,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         if isinstance(sample_idx, bool):
             raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
         if sample_idx < 1 or sample_idx > len(self.samples):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{len(self.samples)}).")
+            raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(self.samples), 'the song has no samples')}).")
         return self.samples[sample_idx - 1]
 
     def list_samples(self) -> list[ITSample]:
@@ -1300,21 +1328,37 @@ class ITSong(InstrumentMemoryMixin, Song):
     # ------------------------------------------------------------------
     # saving
 
-    def save(self, fname: FileTarget, verbose: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *,
+             compress_samples: bool | Literal['it214', 'it215', 'preserve'] = False) -> None:
         """Save the song as an IT file.
 
-        Samples are written uncompressed (signed PCM). The order list is
-        written as loaded (keeping ``+++`` markers) when ``pattern_seq`` is
-        unchanged, and rebuilt from ``pattern_seq`` otherwise. OpenMPT's
-        extension data after the samples is saved back as loaded; other data
-        nodmod does not model (e.g. ModPlug plugin settings, see
-        ``load_warnings``) is not saved.
+        ``compress_samples`` chooses how sample data is stored:
+
+        - ``False`` (the default): uncompressed signed PCM.
+        - ``True`` or ``'it215'``: every sample with PCM data compressed as IT 2.15 (double delta, the
+          smaller files).
+        - ``'it214'``: every sample with PCM data compressed as IT 2.14 (single delta).
+        - ``'preserve'``: each sample compressed as loaded (:attr:`ITSample.was_compressed`, IT 2.14 or
+          2.15); new samples and those loaded uncompressed stay uncompressed.
+
+        Empty samples and OPL patches are never compressed. A compressed sample whose data has not been
+        read since loading, stored whole, is written as loaded when its compression is kept (``'preserve'``,
+        or the same IT version), without decoding it. Writing compressed samples raises the header's
+        ``created_with`` and ``compatible_with`` to at least 0x0214 (0x0215 with IT 2.15 samples), the
+        versions that decode them. Any other ``compress_samples`` raises ``ValueError``.
+
+        The order list is written as loaded (keeping ``+++`` markers) when
+        ``pattern_seq`` is unchanged, and rebuilt from ``pattern_seq``
+        otherwise. OpenMPT's extension data after the samples is saved back as
+        loaded; other data nodmod does not model (e.g. ModPlug plugin
+        settings, see ``load_warnings``) is not saved.
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
+        compress = _compress_mode(compress_samples)
         if verbose:
             print(f'Saving {self._module_label(fname)}... ', end='', flush=True)
-        self._write_module(fname, self._build_file())
+        self._write_module(fname, self._build_file(compress))
         if verbose:
             print('done.')
 
@@ -1456,8 +1500,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         out[0x226:_INSTRUMENT_SIZE] = bytes(inst._padding).ljust(4, b'\x00')[:4]
         return bytes(out)
 
-    def _encode_sample_header(self, smp: ITSample, data_ptr: int) -> bytes:
-        """Encode a sample header (always describing uncompressed signed PCM, or an OpenMPT OPL patch)."""
+    def _encode_sample_header(self, smp: ITSample, data_ptr: int, codec: str | None = None) -> bytes:
+        """Encode a sample header: signed PCM, uncompressed or (``codec`` ``'it214'`` / ``'it215'``)
+        compressed, or an OpenMPT OPL patch."""
         if self._stored_opl_patch(smp) is not None:
             out = bytearray(self._encode_sample_header(_without_opl(smp), 0))
             out[0x12] = smp._flags | _SMP_DATA
@@ -1465,10 +1510,12 @@ class ITSong(InstrumentMemoryMixin, Song):
             struct.pack_into('<I', out, 0x30, _OPL_PATCH_SIZE)
             struct.pack_into('<I', out, 0x48, data_ptr)
             return bytes(out)
-        frames = len(smp.waveform)
+        frames = smp._frame_count()          # (data not decoded yet stays so)
         flags = 0
         if frames:
             flags |= _SMP_DATA
+            if codec is not None:
+                flags |= _SMP_COMPRESSED
         if smp.is_16bit:
             flags |= _SMP_16BIT
         if smp.is_stereo:
@@ -1486,7 +1533,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         out[4:16] = self._encode_text(smp.filename, 12)
         out[0x11], out[0x12], out[0x13] = smp.global_volume, flags, smp.volume
         out[0x14:0x2E] = self._encode_text(smp.name, 26)
-        out[0x2E] = _CVT_SIGNED
+        out[0x2E] = _CVT_SIGNED | (_CVT_DELTA if frames and codec == 'it215' else 0)
         out[0x2F] = (smp.panning & 0x7F) | (0x80 if smp.use_panning else 0)
         struct.pack_into(
             '<7I', out, 0x30, frames,
@@ -1501,7 +1548,47 @@ class ITSong(InstrumentMemoryMixin, Song):
     def _stored_opl_patch(smp: ITSample) -> bytes | None:
         """The OPL patch of a sample, while it has no PCM, else None."""
         patch = getattr(smp, 'opl_patch', None)
-        return patch if patch is not None and not len(smp.waveform) else None
+        return patch if patch is not None and not smp._frame_count() else None
+
+    @staticmethod
+    def _encode_sample_blob(smp: ITSample, compress: str | None) -> tuple[bytes, str | None]:
+        """Encode a sample's data for the ``compress`` mode of :meth:`save` (None: uncompressed).
+
+        :return: ``(the bytes, 'it214' / 'it215' when they are compressed, else None)``.
+        """
+        if compress is None or ITSong._stored_opl_patch(smp) is not None or not smp._frame_count():
+            return ITSong._encode_sample_data(smp), None
+        pending = smp.__dict__.get('_pending')
+        if pending is not None and pending[0] is _decompress_it_sample:
+            # Loaded compressed and not read since: its stored blocks are copied when they decode to it whole.
+            data, data_ptr, length, is_16bit, it215, n_channels, stored = pending[1]
+            loaded = 'it215' if it215 else 'it214'
+            if (compress in ('preserve', loaded) and length == stored and is_16bit == smp.is_16bit
+                    and n_channels == (2 if smp.is_stereo else 1)):
+                end = _compressed_extent(data, data_ptr, length, is_16bit, n_channels)
+                if end is not None:
+                    return bytes(data[data_ptr:end]), loaded
+        if compress == 'preserve':
+            if not smp.was_compressed:
+                return ITSong._encode_sample_data(smp), None
+            compress = 'it215' if smp._cvt & _CVT_DELTA else 'it214'
+        channels = ITSong._sample_channels(smp)
+        it215 = compress == 'it215'
+        return b''.join(_compress_it_channel(pcm, smp.is_16bit, it215) for pcm in channels), compress
+
+    @staticmethod
+    def _sample_channels(smp: ITSample) -> list[array.array]:
+        """The channels of a sample's PCM (left then right for stereo), checked for saving."""
+        expected = 'h' if smp.is_16bit else 'b'
+        channels = [smp.waveform]
+        if smp.is_stereo and len(smp.waveform):
+            if smp.waveform_right is None or len(smp.waveform_right) != len(smp.waveform):
+                raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
+            channels.append(smp.waveform_right)
+        for pcm in channels:
+            if pcm.typecode != expected:
+                raise ValueError(f"IT {'16' if smp.is_16bit else '8'}-bit samples need array('{expected}') data.")
+        return channels
 
     @staticmethod
     def _encode_sample_data(smp: ITSample) -> bytes:
@@ -1510,15 +1597,8 @@ class ITSong(InstrumentMemoryMixin, Song):
         if patch is not None:
             return patch
         expected = 'h' if smp.is_16bit else 'b'
-        channels = [smp.waveform]
-        if smp.is_stereo and len(smp.waveform):
-            if smp.waveform_right is None or len(smp.waveform_right) != len(smp.waveform):
-                raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
-            channels.append(smp.waveform_right)
         out = bytearray()
-        for pcm in channels:
-            if pcm.typecode != expected:
-                raise ValueError(f"IT {'16' if smp.is_16bit else '8'}-bit samples need array('{expected}') data.")
+        for pcm in ITSong._sample_channels(smp):
             if sys.byteorder == 'little':
                 out += pcm.tobytes()          # already in the stored byte order
             else:
@@ -1527,8 +1607,8 @@ class ITSong(InstrumentMemoryMixin, Song):
                 out += chunk.tobytes()
         return bytes(out)
 
-    def _build_file(self) -> bytes:
-        """Serialize the whole song into IT file bytes."""
+    def _build_file(self, compress: str | None = None) -> bytes:
+        """Serialize the whole song into IT file bytes (``compress``: see :func:`_compress_mode`)."""
         orders = self._build_order_list_for_save()
         n_ins, n_smp, n_pat = len(self.instruments), len(self.samples), len(self.patterns)
         # Readers find OpenMPT's extension data after the last sample or pattern data: a song with neither
@@ -1555,6 +1635,10 @@ class ITSong(InstrumentMemoryMixin, Song):
         compatible_with = self.compatible_with
         if self.instruments:                 # written in the IT 2.x layout, which needs 0x200
             compatible_with = max(compatible_with, 0x200)
+        blobs = [self._encode_sample_blob(smp, compress) for smp in self.samples]
+        codecs = {codec for _, codec in blobs}
+        version = 0x215 if 'it215' in codecs else 0x214 if 'it214' in codecs else 0
+        created_with, compatible_with = max(created_with, version), max(compatible_with, version)
 
         extras = bytearray()
         if special & 0x02:
@@ -1599,15 +1683,14 @@ class ITSong(InstrumentMemoryMixin, Song):
             body += self._encode_instrument(inst)
             pos += _INSTRUMENT_SIZE
 
-        sample_data = [self._encode_sample_data(smp) for smp in self.samples]
         sample_ptrs = []
         data_pos = pos + _SAMPLE_HEADER_SIZE * n_smp
-        for smp, blob in zip(self.samples, sample_data):
+        for smp, (blob, codec) in zip(self.samples, blobs):
             sample_ptrs.append(pos)
-            body += self._encode_sample_header(smp, data_pos)
+            body += self._encode_sample_header(smp, data_pos, codec)
             pos += _SAMPLE_HEADER_SIZE
             data_pos += len(blob)
-        for blob in sample_data:
+        for blob, _ in blobs:
             body += blob
             pos += len(blob)
 
@@ -1857,6 +1940,7 @@ class ITSong(InstrumentMemoryMixin, Song):
 
         # Order entries may refer to patterns that are not stored. They stay in pattern_seq
         # and are skipped during traversal, as they are when playing.
+        _check_pattern_repeats(_pattern_spans(lambda at, n: data[at:at + n], len(data), pattern_offsets), len(data))
         decoded = [self._load_pattern_cells(data, ptr, idx) for idx, ptr in enumerate(pattern_offsets)]
         # The channel count is not stored: use the highest channel with notes, or the
         # number of channel names if that is larger.
@@ -2070,7 +2154,8 @@ class ITSong(InstrumentMemoryMixin, Song):
             # Decoded when the sample data is first read (see ITSample.waveform).
             smp.was_compressed = True
             self._blocks.append((data_ptr, end))
-            padding.claim(data_ptr, end, n_channels * length * width)
+            # The stored bytes the blocks span count when they repeat, even where they decode to fewer.
+            padding.claim(data_ptr, end, max(n_channels * length * width, min(end, len(data)) - data_ptr))
             smp._pending = (_decompress_it_sample, (data, data_ptr, length, smp.is_16bit, bool(cvt & _CVT_DELTA),
                                                     n_channels, stored), length)
             return smp

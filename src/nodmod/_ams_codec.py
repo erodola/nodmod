@@ -48,7 +48,12 @@ def _unrun(src: bytes, n: int, mark: int) -> bytes:
 
 
 def _unpack(src: bytes, n: int, mark: int) -> bytes:
-    """``n`` bytes of sample data from Velvet Studio's packed form (silent where the packed data ends)."""
+    """``n`` bytes of sample data from Velvet Studio's packed form.
+
+    Where the packed data ends before ``n`` bytes, the bytes past those it gives keep the bits the bit planes
+    spread into them, without the delta step (they are not silent); with no packed data at all, the ``n``
+    bytes are 0.
+    """
     temp = _unrun(src, n, mark)
     used = len(temp)
     if not used:

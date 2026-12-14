@@ -33,6 +33,7 @@ from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, S
 from ._song_util import (
     ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
     _MAX_TRUNCATED_SAMPLE_FRAMES as _MAX_TRUNCATED_SAMPLE_FRAMES, _PADDING_SLACK as _PADDING_SLACK,
+    _PATTERN_REPEAT_SLACK as _PATTERN_REPEAT_SLACK, _check_pattern_repeats as _check_pattern_repeats,
     _Padding as _Padding, _REPEAT_FACTOR as _REPEAT_FACTOR, _REPEAT_SLACK as _REPEAT_SLACK,
     _cut_sample_text as _cut_sample_text, _decode_padded as _decode_padded, _encode_latin1 as _encode_latin1,
     _encode_name as _encode_name, _frames_to_load as _frames_to_load, _parse_effect as _parse_effect,
@@ -568,10 +569,11 @@ class Song(_EffectHelpersMixin, ABC):
     def to_bytes(self, **kwargs) -> bytes:
         """Return the module as :meth:`save` would write it, without a file.
 
-        Keyword arguments go to ``save()``: ``verbose``, and ``validate_samples``
-        in every format whose ``save()`` takes it (all but XM, IT and MPTM, whose
-        ``save()`` takes ``verbose`` only: there any ``validate_samples`` raises
-        ``TypeError``). The bytes are those a file save writes.
+        Keyword arguments go to ``save()``: ``verbose``, ``validate_samples``
+        in every format whose ``save()`` takes it (all but XM, IT and MPTM:
+        there any ``validate_samples`` raises ``TypeError``), and
+        ``compress_samples`` in IT and MPTM (see ``ITSong.save()``). The
+        bytes are those a file save writes.
         """
         buffer = io.BytesIO()
         self.save(buffer, **kwargs)
@@ -965,8 +967,12 @@ class Song(_EffectHelpersMixin, ABC):
                             where: str = '') -> None:
         """Raise ValueError naming the first order (of ``orders``, default ``pattern_seq``) outside 0-``top``,
         the patterns the format's orders name (#291). ``held`` is the rule in the message (default:
-        "<format> orders name patterns 0-<top>"); ``where`` a prefix, such as the sequence."""
+        "<format> orders name patterns 0-<top>"); ``where`` a prefix, such as the sequence. An order that is not
+        an int (``True``, ``1.5``, ``'x'``, ``None``) raises TypeError (#311)."""
         for i, x in enumerate(self.pattern_seq if orders is None else orders):
+            if isinstance(x, bool) or not isinstance(x, numbers.Integral):
+                raise TypeError(f"{where}{'order' if where else 'Order'} {i} is {x!r}, which cannot be saved: "
+                                f"an order names a pattern by its index, an int.")
             if not 0 <= x <= top:
                 raise ValueError(f"{where}{'order' if where else 'Order'} {i} names pattern {x}, which cannot be saved: "
                                  f"{held or f'{self._format_label()} orders name patterns 0-{top}'}.")
@@ -1580,7 +1586,7 @@ class Song(_EffectHelpersMixin, ABC):
         data = sample.waveform
         if right:
             right_data = getattr(sample, 'waveform_right', None)
-            if right_data is None:
+            if right_data is None or not getattr(sample, 'is_stereo', True):    # (a mono sample's stale right channel: #310)
                 raise ValueError("This sample is mono; it has no right channel.")
             data = right_data
         return pcm_to_floats(data) if normalized else array.array(data.typecode, data)

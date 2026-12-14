@@ -2310,3 +2310,173 @@ def test_a_page_given_commands_takes_no_command_data_it_did_not_play(missing) ->
     song.set_effect(0, 0, 0, '2910', column='effect2')           # page 0's cell, over its array's byte
     assert song.get_song_duration() == pytest.approx(0.6) and _reload(song).get_song_duration() == pytest.approx(0.6)
     assert _reload(song).patterns[0]._med_cmdext[1] == _Z
+
+
+# Load memory: pointer arrays of entries that load nothing, and structures probe and load count alike (#306, #311)
+
+def _refused(data: bytes) -> tuple[bool, bool]:
+    """Whether loading, and probing, refuse ``data`` for claiming far more than its size."""
+    try:
+        _load(data)
+        loads = True
+    except NotImplementedError as error:
+        assert 'claim far more' in str(error), error
+        loads = False
+    return not loads, not probe_bytes(data).supported
+
+
+def _with_blocks(base: bytes, pointers: list[int], *, pad: int = 0, extra: bytes = b'') -> tuple[bytearray, int]:
+    """``base`` with ``extra`` (then ``pad`` zeros) appended, and a new block array of ``pointers`` (-1: the
+    start of ``extra``); returns the file and where ``extra`` starts."""
+    data = bytearray(base) + bytes(len(base) & 1)
+    extra_at = len(data)
+    data += extra + bytes(pad)
+    array_at = len(data)
+    data += struct.pack(f'>{len(pointers)}I', *[extra_at if at == -1 else at for at in pointers])
+    struct.pack_into('>I', data, 16, array_at)
+    struct.pack_into('>H', data, struct.unpack_from('>I', data, 8)[0] + 504, len(pointers))
+    return data, extra_at
+
+
+def _small(version: int) -> bytes:
+    if version > 1:
+        return _mmd23(version, [(4, 4, {}, [], None)], [(b'', [0], [])], [0], [_sample(PCM)])
+    return _mmd(1, [(4, 4, {})], [0], [_sample(PCM)])
+
+
+@pytest.mark.parametrize('version', [1, 2, 3])
+def test_null_block_pointers_in_the_file_are_bounded(version) -> None:
+    # #311: 0 pointers the file holds load into empty blocks, as those past its end do; both count against
+    # _LOAD_CUT_ENTRIES (before, only those past the end of the file did: 32,767 null pointers took 28 MB).
+    base = _small(version)
+    first = struct.unpack_from('>I', base, struct.unpack_from('>I', base, 16)[0])[0]
+    for count, refused in ((100, False), (1100, True)):
+        data, _ = _with_blocks(base, [first] + [0] * count)
+        assert _refused(bytes(data)) == (refused, refused), count
+    song = _load(bytes(_with_blocks(base, [first] + [0] * 100)[0]))     # (a few null pointers still load)
+    assert len(song.patterns) == 101 and _load(song.to_bytes()).patterns[0].n_rows == 4
+    # (a block whose header holds no playable size counts too: it loads as an empty block)
+    data, _ = _with_blocks(base, [-1] * 1100, extra=bytes(8))
+    assert _refused(bytes(data)) == (True, True)
+
+
+def test_null_play_sequence_and_block_pointers_sharing_one_zero_buffer_are_refused() -> None:
+    # #311: the audit's file: 32,767 null block pointers and 65,535 null play sequence pointers in one 256 KiB
+    # buffer of zeros (before: probed as supported, and 28 MB to load).
+    base = bytearray(_mmd23(2, [(4, 4, {}, [], None)], [(b'', [0], [])], [0], [_sample(PCM)]))
+    zeros = len(base)
+    base += bytes(4 * 0xFFFF)
+    song_at = struct.unpack_from('>I', base, 8)[0]
+    struct.pack_into('>I', base, 16, zeros)
+    struct.pack_into('>H', base, song_at + 504, 0x7FFF)
+    struct.pack_into('>I', base, song_at + 508, zeros)
+    struct.pack_into('>H', base, song_at + 522, 0xFFFF)
+    assert _refused(bytes(base)) == (True, True)
+    struct.pack_into('>H', base, song_at + 504, 1)
+    for n_seqs, refused in ((1000, False), (1100, True)):
+        struct.pack_into('>H', base, song_at + 522, n_seqs)
+        assert _refused(bytes(base)) == (refused, refused), n_seqs
+
+
+def _block_info(name_at: int = 0, name_len: int = 0, table: int = 0, ext: int = 0) -> bytes:
+    return struct.pack('>IIIII', 0, name_at, name_len, table, ext) + bytes(16)
+
+
+@pytest.mark.parametrize('version', [1, 2, 3])
+def test_probe_counts_block_names_as_load_does(version) -> None:
+    # #306: blocks whose info names one large region are refused by load once they claim more than 4 times the
+    # file and 64 KiB; the probe now counts block info too (it accepted these).
+    for n, refused in ((2, False), (12, True)):
+        # A 1-track, 1-row block whose info names (nearly) the whole file as its name.
+        data, extra_at = _with_blocks(_small(version), [0] * n, pad=32768,
+                                      extra=_block_info(52, 0x7FFFFFFF) + struct.pack('>HHI', 1, 0, 0) + bytes(4))
+        struct.pack_into('>I', data, extra_at + 36 + 4, extra_at)
+        struct.pack_into(f'>{n}I', data, struct.unpack_from('>I', data, 16)[0], *[extra_at + 36] * n)
+        assert _refused(bytes(data)) == (refused, refused), n
+
+
+@pytest.mark.parametrize('version', [1, 2, 3])
+def test_probe_counts_command_pages_and_data_as_load_does(version) -> None:
+    # #306: a 4-track, 64-row block with 64 command pages and 65 command data arrays, all naming one region.
+    pages, cells = 64, 4 * 64
+    for n, refused in ((1, False), (3, True)):
+        head = struct.pack('>HHI', 4, 63, 0) + bytes(4 * cells)
+        tables = 36 + 4 + 4 * pages + 4 * (pages + 1)
+        data, extra_at = _with_blocks(_small(version), [0] * n, pad=2 * cells, extra=head + bytes(tables))
+        info_at = extra_at + len(head)
+        table, ext, region = info_at + 36, info_at + 40 + 4 * pages, extra_at + len(head) + tables
+        data[info_at:info_at + 36] = _block_info(table=table, ext=ext)
+        struct.pack_into('>HH', data, table, pages, 0)
+        struct.pack_into(f'>{pages}I', data, table + 4, *[region] * pages)
+        struct.pack_into(f'>{pages + 1}I', data, ext, *[region] * (pages + 1))
+        struct.pack_into('>I', data, extra_at + 4, info_at)
+        struct.pack_into(f'>{n}I', data, struct.unpack_from('>I', data, 16)[0], *[extra_at] * n)
+        assert _refused(bytes(data)) == (refused, refused), n
+
+
+@pytest.mark.parametrize('commands', [False, True])
+def test_probe_counts_play_sequences_as_load_does(commands) -> None:
+    # #306: play sequences that repeat onto one long one, or onto one whose command table runs to the end of the
+    # file, are refused by load past the budget; the probe counts their orders and command tables too.
+    base = bytearray(_mmd23(2, [(4, 4, {}, [], None)], [(b'', [0], [])], [0], [_sample(PCM)]))
+    base += bytes(len(base) & 1)
+    seq_at = len(base)
+    base += bytes(32) + struct.pack('>IIH', seq_at + 42 if commands else 0, 0, 0 if commands else 0xFFFF)
+    base += bytes(32768)
+    song_at = struct.unpack_from('>I', base, 8)[0]
+    for n, refused in ((2, False), (12, True)):
+        data = base + struct.pack(f'>{n}I', *[seq_at] * n)
+        struct.pack_into('>I', data, song_at + 508, len(base))
+        struct.pack_into('>H', data, song_at + 522, n)
+        assert _refused(bytes(data)) == (refused, refused), n
+
+
+def test_an_odd_loop_from_loops_in_words_survives_longer_data() -> None:
+    # #308: a loop loaded from loops in words, cut to its sample (an odd length ending at its end), was saved in
+    # words once the sample got longer data: it reloaded as (64, 66), or (64, 64) once copied to another song.
+    src = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM + b'\x01')], entries=[(32, 33, 64, 0)]))
+    smp = src.samples[0]
+    assert (smp.repeat_point, smp.repeat_len) == (64, 65)
+    smp.waveform = array.array('b', bytes(len(smp.waveform) + 100))
+    back = _load(src.to_bytes())
+    assert (back.samples[0].repeat_point, back.samples[0].repeat_len) == (64, 65)
+    dst = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp={'iext': [_ext()[:6]]}))
+    dst.copy_sample_from(src, 1, 2)
+    again = _load(dst.to_bytes())
+    assert (again.samples[1].repeat_point, again.samples[1].repeat_len) == (64, 65)
+    # (with its data, the loop keeps loops in words: still cut to the sample's end)
+    plain = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM + b'\x01')], entries=[(32, 33, 64, 0)]))
+    assert plain._ext_size == 0 and _load(plain.to_bytes())._ext_size == 0
+    other = _load(_mmd(1, [(4, 4, {})], [0], [_sample(PCM)], exp={'iext': [_ext()[:6]]}))
+    other.copy_sample_from(plain, 1, 2)
+    assert _load(other.to_bytes())._ext_size == 6
+
+
+def test_probe_reads_overlapping_play_sequences_once(monkeypatch, tmp_path) -> None:
+    # Play sequences 4 bytes apart in one region, all naming one command table: the probe read 64 KiB per
+    # sequence (30,000 of them: 1.97 GB from a 373 KB file). It reads each byte of the file at most once.
+    from nodmod import _module_io
+    data = bytearray(_mmd23(2, [(4, 4, {}, [], None)], [(b'', [0], [])], [0], [_sample(PCM)]))
+    data += bytes(-len(data) % 4)
+    commands = len(data)
+    data += b'\xff\xff\x00\x00' + bytes(70000)
+    region = len(data)
+    n = 3000
+    data += struct.pack('>I', commands) * (n + 11)
+    table = len(data)
+    data += b''.join(struct.pack('>I', region + 4 * k) for k in range(n))
+    song_at = struct.unpack_from('>I', data, 8)[0]
+    struct.pack_into('>I', data, song_at + 508, table)
+    struct.pack_into('>H', data, song_at + 522, n)
+    path = tmp_path / 'seq.mmd2'
+    path.write_bytes(bytes(data))
+    read = [0]
+    at = _module_io.Peek.at
+
+    def counting(self, offset, length):
+        out = at(self, offset, length)
+        read[0] += len(out)
+        return out
+    monkeypatch.setattr(_module_io.Peek, 'at', counting)
+    assert probe_file(str(path)).supported
+    assert read[0] < 2 * len(data)                  # (before: 3,000 reads of 64 KiB, 1,500 times the file)

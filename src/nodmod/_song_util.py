@@ -6,7 +6,7 @@ import os
 import sys
 import warnings
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -160,6 +160,31 @@ class _Padding:
         return True
 
 
+# The packed pattern bytes one load may decode again (see _check_pattern_repeats): this many times the
+# file's size, plus this many bytes.
+_PATTERN_REPEAT_SLACK = 1 << 16
+
+
+def _check_pattern_repeats(spans: Iterable[tuple[int, int]], size: int) -> None:
+    """Check the packed patterns of a file of ``size`` bytes, each stored at ``start:end`` (cut at the end of
+    the file). Pattern pointers that repeat or overlap decode the same stored bytes again, each pattern into
+    cells of its own, and a stored cell takes at least one byte: the bytes read again count, up to
+    ``_REPEAT_FACTOR`` (4) times the file's size plus ``_PATTERN_REPEAT_SLACK`` (64 KiB) in all.
+
+    :raises NotImplementedError: Past that.
+    """
+    reads = _Padding(size)
+    reads.repeat_left = _REPEAT_FACTOR * size + _PATTERN_REPEAT_SLACK
+    try:
+        for start, end in spans:
+            reads.claim(start, end, min(end, size) - start)
+    except NotImplementedError:
+        raise NotImplementedError(
+            f"Damaged module: its pattern pointers read the same packed pattern data again (pointers that "
+            f"repeat or overlap), more than {_REPEAT_FACTOR} times the file's {size} bytes plus 64 KiB in all."
+        ) from None
+
+
 def _frames_to_load(frames: int, bytes_left: int, bytes_per_frame: int, padding: _Padding | None = None) -> int:
     """How many of a sample's ``frames`` are loaded when ``bytes_left`` bytes of the file follow its start.
 
@@ -198,6 +223,12 @@ def _planar_frames_to_load(frames: int, bytes_left: int, width: int, channels: i
     if padding is None or padding.take(channels * held * width - present):
         return held
     return max(0, min(held, (left - (channels - 1) * frames * width) // width))
+
+
+def _one_based_text(n: int, empty: str) -> str:
+    """A 1-based index range in a message: "expected 1-<n>", or ``empty`` (such as "the song has no
+    instruments") when there is nothing to name (#305)."""
+    return f"expected 1-{n}" if n else empty
 
 
 def _cut_sample_text(what: str, frames: int, kept: int) -> str:

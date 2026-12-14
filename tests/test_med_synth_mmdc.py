@@ -226,18 +226,24 @@ def _shared_hybrid(n_slots: int, size: int) -> bytes:
 @pytest.mark.parametrize('waveforms', [False, True])
 def test_diff_reads_a_sound_shared_by_many_slots_once(monkeypatch, waveforms) -> None:
     # #301: slots naming one instrument share its bytes; diff reads its sound once and keeps none of it.
-    a = _load(_shared_hybrid(63, 1 << 16))
+    a = _load(_shared_hybrid(16, 1 << 16))   # (63 slots are refused: see test_load_memory)
     b = a.copy()
     reads = []
     loaded_synth = medsynth.loaded_synth
-    monkeypatch.setattr(medsynth, 'loaded_synth', lambda smp: reads.append(1) or loaded_synth(smp))
+
+    def counting(smp):
+        out = loaded_synth(smp)
+        if out is not None:            # (the slots past the song's: no sound)
+            reads.append(1)
+        return out
+    monkeypatch.setattr(medsynth, 'loaded_synth', counting)
     tracemalloc.start()
     try:
         assert a.diff(b, waveforms=waveforms) == []
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert len(reads) == 2 and peak < 2 ** 20                     # (one per song; not 63 copies of 64 KiB each)
+    assert len(reads) == 2 and peak < 2 ** 20                     # (one per song; not 16 copies of 64 KiB each)
     assert not any('_synth' in smp.__dict__ for song in (a, b) for smp in song.samples)
     b.samples[5].synth.volume_speed = 9
     assert [d.field for d in a.diff(b, waveforms=waveforms)] == ['synths[5].volume_speed']

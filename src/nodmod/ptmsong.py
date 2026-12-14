@@ -497,7 +497,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
         self.samples = [_new_sample() for _ in range(self.MAX_SAMPLES)]
         self._n_sample_headers = n_samples
         padding = _Padding(len(data))
-        bodies: dict[tuple[int, int], bytes] = {}
+        bodies: dict[tuple[int, int, int], bytes] = {}
         for idx in range(n_samples):
             at = _HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE
             header = bytes(data[at:at + _SAMPLE_HEADER_SIZE])
@@ -523,9 +523,10 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
                                               "the missing part is silent.")
                 # Headers naming the same data share its bytes (each sample decodes its own waveform), within
                 # the load's budget for data read again (see _Padding).
-                body = bodies.get((offset, length))
+                body = bodies.get((offset, length, width))      # (a cut-short tail is silent per width)
                 if body is None:
-                    body = bodies[offset, length] = _silent_tail(bytes(data[offset:offset + length]), length, width)
+                    body = bodies[offset, length, width] = _silent_tail(bytes(data[offset:offset + length]),
+                                                                        length, width)
                 padding.claim(offset, offset + length, len(body))
                 # Decoded when first read (see Sample.waveform): scans and saves do not read it.
                 smp._pending = (_decode_sample, (body, smp.is_16bit), len(body) // width)
@@ -697,6 +698,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
             print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
+        self._refuse_stereo_samples()   # (#304)
         n_orders, orders = self._orders_for_save()
         n_patterns = max(1, self._stored_pattern_count())
         if n_patterns > self.MAX_PATTERNS:

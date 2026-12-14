@@ -7,15 +7,15 @@ import array
 import os
 import struct
 import sys
-from typing import TYPE_CHECKING, Any, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Iterator, TypeVar
 
 from . import _wav
 from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _decode_padded, _encode_name,
-                   _rebuild_order_list)
+from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_pattern_repeats, _cut_sample_text, _decode_padded,
+                   _encode_name, _planar_frames_to_load, _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
@@ -48,7 +48,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
     """
 
     _FORMAT_NAME = 'S3M'   # in error messages
-    _MAX_ORDERS = 256       # order-list entries the format stores
+    _MAX_ORDERS = 256       # order-list entries the format stores (S3M: the end marker follows fewer than 256)
     _MAX_SPEED = 255        # Axx
     _VOLUMES: type[_scaling._Volumes] = _scaling._S3MVolumes
     # What a sample header stores: S3M (and STX) samples are 8- or 16-bit, with 28-character
@@ -248,6 +248,15 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             target.c2spd = target.c2spd or 8363
             self._sample_changed(target)    # its loop / 16-bit flags, now that it is a sample
 
+    def _refuse_stereo_samples(self) -> None:
+        """Raise ValueError naming the first stereo sample, in a format whose samples are mono (on save)."""
+        if self._STEREO_SAMPLES:
+            return
+        for idx, smp in enumerate(self.samples, start=1):
+            if smp.is_stereo and not smp.is_adlib:
+                raise ValueError(f"Sample {idx} is stereo; {self._FORMAT_NAME} samples are mono "
+                                 "(mix it down, for example with set_sample_pcm).")
+
     def _check_replacement_sample(self, new: S3MSample, keep_tuning: bool) -> None:
         if new.is_stereo and not self._STEREO_SAMPLES:
             raise ValueError(f"{self._FORMAT_NAME} samples are mono; mix the sample down first "
@@ -373,13 +382,16 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             raise ValueError(f"Sample {sample_idx} has no waveform data.")
         width = 2 if smp.is_16bit else 1
         typecode = 'h' if smp.is_16bit else 'b'
-        pcm = array.array(typecode, smp.waveform)   # refuses values out of range
+        pcm = _channel_pcm(smp.waveform, smp.is_16bit, f"Sample {sample_idx}'s waveform")
         channels = 1
-        if smp.is_stereo and smp.waveform_right is not None:
-            right = array.array(typecode, smp.waveform_right)
-            if len(right) != len(pcm):
+        if smp.is_stereo:       # its channels as save() checks them (#310)
+            right_data = smp.waveform_right
+            right = None if right_data is None else _channel_pcm(right_data, smp.is_16bit,
+                                                                 f"Sample {sample_idx}'s waveform_right")
+            if right is None or len(right) != len(pcm):
+                found = 'none' if right is None else f"{len(right)} frames"
                 raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
-                                 f"waveform ({len(pcm)} frames; found {len(right)} frames).")
+                                 f"waveform ({len(pcm)} frames; found {found}).")
             frames, pcm = pcm, array.array(typecode, bytes(2 * width * len(pcm)))
             pcm[0::2], pcm[1::2] = frames, right
             channels = 2
@@ -634,40 +646,56 @@ class _S3MSampleHeaders:
                 )
 
             # ``length`` counts frames per channel: a stereo sample stores its left channel, then its right one.
-            byte_length = length_units * (2 if sample.is_16bit else 1)
-            sample.waveform = self._decode_sample_waveform(data, sample.sample_offset, byte_length, sample.is_16bit)
-            if sample.is_stereo and len(sample.waveform):
+            # A sample the end of the file cuts short keeps its length while the zeros for the missing part fit
+            # the load's budget, and otherwise the frames the file holds (see _planar_frames_to_load; #305).
+            width, channels = (2 if sample.is_16bit else 1), (2 if sample.is_stereo else 1)
+            offset = sample.sample_offset
+            frames = length_units if offset else 0
+            kept = _planar_frames_to_load(frames, len(data) - offset, width, channels, padding) if frames else 0
+            sample.waveform = self._decode_sample_waveform(data, offset, kept * width, sample.is_16bit)
+            if sample.is_stereo:    # (an empty stereo sample too: an empty right channel; #310)
                 sample.waveform_right = self._decode_sample_waveform(
-                    data, sample.sample_offset + byte_length, byte_length, sample.is_16bit)
-            if sample.sample_offset and byte_length:   # data other samples read too counts (see _Padding)
-                stored = byte_length * (2 if sample.is_stereo else 1)    # (stereo: both channels, one after the other)
-                padding.claim(sample.sample_offset, sample.sample_offset + stored, stored)
+                    data, offset + frames * width, kept * width, sample.is_16bit)
+            if kept:   # data other samples read too counts (see _Padding)
+                stored = frames * width * channels      # (stereo: both channels, one after the other)
+                padding.claim(offset, offset + stored, kept * width * channels)
+            if kept < frames:
+                self.load_warnings.append(_cut_sample_text(f"Sample {inst_idx}", frames, kept))
+            elif frames and offset + frames * width * channels > len(data):
+                self.load_warnings.append(f"Sample {inst_idx} is cut short by the end of the file; the missing "
+                                          "part is silent.")
 
             sample.repeat_point = loop_start
             if sample.flags & 0x01 and loop_end > loop_start:
                 sample.repeat_len = loop_end - loop_start
             else:
                 sample.repeat_len = 0
+            if kept < frames and sample.repeat_point + sample.repeat_len > kept:   # a loop past the frames kept
+                sample.repeat_len = max(0, kept - sample.repeat_point)
+                if sample.repeat_len < 2:
+                    sample.repeat_point = sample.repeat_len = 0
+                self._sample_changed(sample)
 
             self.samples[inst_idx - 1] = sample
 
         self._update_n_actual_samples()
 
     def _decode_sample_waveform(self, data: bytes, offset: int, byte_length: int, is_16bit: bool):
-        """Decode signed or unsigned S3M PCM sample data into an array object."""
+        """Decode signed or unsigned S3M PCM sample data into an array object (the part past the end of the
+        file silent)."""
         if offset == 0 or byte_length == 0:
             return array.array('h' if is_16bit else 'b')
-        if offset + byte_length > len(data):
-            raise NotImplementedError("Invalid S3M sample data pointer (truncated sample data).")
         raw = data[offset:offset + byte_length]
-        if is_16bit and byte_length % 2 != 0:
-            raise NotImplementedError("Invalid S3M 16-bit sample length.")
+        if is_16bit and len(raw) % 2:
+            raw = raw[:-1]      # (a frame the end of the file cuts in two is silent)
         if self.sample_type != 1:
             raw = _flip_sign(raw, is_16bit)  # unsigned -> signed
         waveform = array.array('h' if is_16bit else 'b')
         waveform.frombytes(raw)
         if is_16bit and sys.byteorder != 'little':
             waveform.byteswap()
+        if len(raw) < byte_length:
+            waveform.frombytes(bytes(byte_length - len(raw)))
         return waveform
 
     # Why a format of these headers has no stereo samples (STX), in load errors.
@@ -693,12 +721,14 @@ class _S3MSampleHeaders:
 
     def _check_stereo_for_save(self, sample: S3MSample, sample_idx: int) -> None:
         """Raise ValueError if a stereo sample cannot be saved: the format has none, or its channels differ in length."""
-        if not sample.is_stereo or sample.is_adlib or not len(sample.waveform):
+        if not sample.is_stereo or sample.is_adlib:
             return
-        if not self._STEREO_SAMPLES:
+        if not self._STEREO_SAMPLES:     # an empty sample too: its header would carry the stereo flag (#310)
             raise ValueError(f"Sample {sample_idx} is stereo; {self._FORMAT_NAME} samples are mono "
                              "(mix it down, for example with set_sample_pcm).")
         right = sample.waveform_right
+        if not len(sample.waveform) and (right is None or not len(right)):
+            return      # an empty stereo sample: its header stores no data
         if right is None or len(right) != len(sample.waveform):
             found = 'none' if right is None else f"{len(right)} frames"
             raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as waveform "
@@ -747,44 +777,85 @@ class _S3MSampleHeaders:
         header[48:76] = self._encode_text(sample.name, 28)
         return bytes(header)
 
-    def _encode_sample_data(self, sample: S3MSample) -> bytes:
+    def _encode_sample_data(self, sample: S3MSample, sample_idx: int = 0) -> bytes:
         """Encode an in-memory waveform into S3M PCM bytes (a stereo sample: the left channel, then the right one)."""
         if len(sample.waveform) == 0:
             return b''
-        raw = self._encode_channel(sample.waveform, sample.is_16bit)
+        raw = self._encode_channel(sample.waveform, sample.is_16bit, f"Sample {sample_idx}'s waveform")
         if sample.is_stereo and sample.waveform_right is not None:
-            raw += self._encode_channel(sample.waveform_right, sample.is_16bit)
+            raw += self._encode_channel(sample.waveform_right, sample.is_16bit, f"Sample {sample_idx}'s waveform_right")
         return raw
 
-    def _encode_channel(self, data, is_16bit: bool) -> bytes:
+    def _encode_channel(self, data, is_16bit: bool, what: str = "The sample data") -> bytes:
         """Encode one channel of PCM data in the song's ``sample_type`` (1: signed, 2: unsigned)."""
-        typecode = 'h' if is_16bit else 'b'
-        if isinstance(data, array.array) and data.typecode == typecode:
-            # Fast path: the data is already signed 8/16-bit (any other sequence is clipped below).
-            waveform = array.array(typecode, data)
-            if is_16bit and sys.byteorder != 'little':
-                waveform.byteswap()
-            raw = waveform.tobytes()
-            return raw if self.sample_type == 1 else _flip_sign(raw, is_16bit)
-        if is_16bit:
-            if self.sample_type == 1:
-                waveform = array.array('h', (int(value) for value in data))
-                if sys.byteorder != 'little':
-                    waveform.byteswap()
-                return waveform.tobytes()
-            unsigned_waveform = array.array('H', (max(0, min(65535, int(value) + 32768)) for value in data))
-            if sys.byteorder != 'little':
-                unsigned_waveform.byteswap()
-            return unsigned_waveform.tobytes()
+        waveform = _channel_pcm(data, is_16bit, what)
+        if is_16bit and sys.byteorder != 'little':
+            waveform.byteswap()
+        raw = waveform.tobytes()
+        return raw if self.sample_type == 1 else _flip_sign(raw, is_16bit)
 
-        if self.sample_type == 1:
-            waveform = array.array('b', (max(-128, min(127, int(value))) for value in data))
-            return waveform.tobytes()
-        unsigned_waveform = array.array('B', (max(0, min(255, int(value) + 128)) for value in data))
-        return unsigned_waveform.tobytes()
+
+def _channel_pcm(data, is_16bit: bool, what: str) -> array.array:
+    """One channel of a sample's data as a new signed ``array('b')`` (8-bit) or ``array('h')`` (16-bit).
+
+    Bytes are signed little-endian PCM of the sample's width; other sequences of numbers are clamped to
+    the width's range. An ``array('b')`` in a 16-bit sample, or an ``array('h')`` in an 8-bit one, is
+    refused: its values are of the other width (#310).
+    """
+    typecode, low, high = ('h', -32768, 32767) if is_16bit else ('b', -128, 127)
+    if isinstance(data, array.array):
+        if data.typecode == typecode:
+            return array.array(typecode, data)
+        if data.typecode in ('b', 'h'):
+            raise ValueError(f"{what} is array({data.typecode!r}), but the sample is "
+                             f"{'16' if is_16bit else '8'}-bit (is_16bit={is_16bit}); "
+                             f"its data needs array({typecode!r}).")
+    elif isinstance(data, (bytes, bytearray, memoryview)):
+        raw = bytes(data)
+        if is_16bit and len(raw) % 2:
+            raise ValueError(f"{what} has {len(raw)} bytes; 16-bit data takes 2 bytes a frame.")
+        pcm = array.array(typecode)
+        pcm.frombytes(raw)
+        if is_16bit and sys.byteorder != 'little':
+            pcm.byteswap()
+        return pcm
+    return array.array(typecode, (max(low, min(high, int(value))) for value in data))
 
 
 _S3MSongT = TypeVar('_S3MSongT', bound='S3MSong')   # copy() returns the song's own class
+
+
+def _pattern_spans(read: Callable[[int, int], bytes], size: int,
+                   offsets: list[int]) -> Iterator[tuple[int, int]]:
+    """The packed bytes of each pattern stored at ``offsets`` (0: none), as ``(start, end)``: from past its
+    2-byte length (which trackers write inconsistently) to where its 64 rows end, or the end of the file
+    (``read(at, n)``: the file's bytes, ``size`` long). The loader and the probe both use it (see
+    ``_check_pattern_repeats``).
+
+    Given one at a time, so that the check stops at the first pattern past its budget, and scanned once for
+    each offset: an offset that repeats gives its span again without reading it.
+    """
+    seen: dict[int, tuple[int, int]] = {}
+    for offset in offsets:
+        if not offset or offset + 2 > size:
+            continue
+        span = seen.get(offset)
+        if span is None:
+            pos = start = offset + 2
+            row = 0
+            while row < 64 and pos < size:
+                chunk = read(pos, min(size - pos, 0x4000))
+                i, n = 0, len(chunk)
+                while row < 64 and i < n:
+                    what = chunk[i]
+                    i += 1
+                    if what == 0:
+                        row += 1
+                    else:      # a cell: note and instrument, volume, command and info, as its flags say
+                        i += 2 * bool(what & 0x20) + bool(what & 0x40) + 2 * bool(what & 0x80)
+                pos += i
+            span = seen[offset] = (start, min(pos, size))
+        yield span
 
 
 class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
@@ -992,7 +1063,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         for sample_idx in range(1, instrument_count + 1):
             sample = self.samples[sample_idx - 1]
             self._validate_sample_for_save(sample, sample_idx)
-            sample_bytes = self._encode_sample_data(sample)
+            sample_bytes = self._encode_sample_data(sample, sample_idx)
             if sample_bytes:
                 self._align16(payload)
                 sample_paragraphs[sample_idx] = len(payload) >> 4
@@ -1373,15 +1444,18 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
 
     def _load_patterns(self, data: bytes, fname: str) -> None:
         """Load all packed S3M patterns from the file image into in-memory patterns."""
+        for pat_idx, pat_offset in enumerate(self.pattern_offsets):
+            if pat_offset and pat_offset + 2 > len(data):
+                raise NotImplementedError(
+                    f"Invalid S3M pattern pointer for pattern {pat_idx} in {os.path.basename(fname)}."
+                )
+        _check_pattern_repeats(_pattern_spans(lambda at, n: data[at:at + n], len(data), self.pattern_offsets),
+                               len(data))
         self.patterns = []
         for pat_idx, pat_offset in enumerate(self.pattern_offsets):
             if pat_offset == 0:
                 self.patterns.append(Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, {}))  # empty
                 continue
-            if pat_offset + 2 > len(data):
-                raise NotImplementedError(
-                    f"Invalid S3M pattern pointer for pattern {pat_idx} in {os.path.basename(fname)}."
-                )
             # The pattern starts with its packed length, which trackers write
             # inconsistently (with or without the two length bytes, or wrong).
             # Like Scream Tracker, ignore it and read until 64 rows end.
@@ -1451,10 +1525,13 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
     def _build_order_list_for_save(self) -> list[int]:
         """Build the raw order list to serialize, preserving explicit S3M markers when possible."""
         order_list = _rebuild_order_list(self.order_list_raw, self.pattern_seq)
-        if ORDER_END_MARKER not in order_list:
-            order_list.append(ORDER_END_MARKER)
         if len(order_list) > 256:
-            raise ValueError(f"Pattern sequence too long ({len(order_list)}). S3M supports up to 256 orders.")
+            n_orders, markers = len(self.pattern_seq), len(order_list) - len(self.pattern_seq)
+            kept = (f"; with the {markers} +++ / --- marker{'s' if markers > 1 else ''} kept from the file, "
+                    f"{len(order_list)} entries") if markers > 0 else ''
+            raise ValueError(f"Pattern sequence too long ({n_orders}{kept}). S3M supports up to 256 orders.")
+        if ORDER_END_MARKER not in order_list and len(order_list) < 256:   # (256 orders fill the list: no end marker; #305)
+            order_list.append(ORDER_END_MARKER)
         return order_list
 
     def _instrument_count_for_save(self) -> int:

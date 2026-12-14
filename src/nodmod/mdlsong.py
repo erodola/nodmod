@@ -98,7 +98,8 @@ from .effects import format_named_effect
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import TimingSetup
-from .song import Song, _Padding, _frames_to_load, _user_stacklevel
+from .song import (Song, _PATTERN_REPEAT_SLACK, _REPEAT_FACTOR, _Padding, _frames_to_load,
+                   _user_stacklevel)
 from .song import _decode_padded as _decode_text   # a space-padded text field
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
@@ -2073,7 +2074,7 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         message = first.get(b'ME')
         self.message = (message.split(b'\x00', 1)[0].decode('latin-1').replace('\r', '\n')
                         if message is not None else '')
-        self._read_patterns(first.get(b'PA'), first.get(b'TR'), first.get(b'PN'))
+        self._read_patterns(first.get(b'PA'), first.get(b'TR'), first.get(b'PN'), len(data))
         self._read_info_channels(info)
         for kind in _ENV_KINDS:
             self._read_envelopes(kind, first.get(_ENV_TAGS[kind]))
@@ -2119,7 +2120,15 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         self._raw['IN names'] = written
         self._raw['IN tail'] = bytes(info[at + 8 * written:])
 
-    def _read_patterns(self, pa: bytes | None, tr: bytes | None, pn: bytes | None) -> None:
+    def _read_patterns(self, pa: bytes | None, tr: bytes | None, pn: bytes | None, size: int) -> None:
+        """Read the patterns and tracks of a file of ``size`` bytes.
+
+        Patterns name their tracks by number, and many may name one: each naming makes a note of its own for
+        every cell the track gives, so the notes count, up to ``_REPEAT_FACTOR`` (4) times the file's size plus
+        ``_PATTERN_REPEAT_SLACK`` (64 Ki) in all (a 10-byte track can give 256 notes).
+
+        :raises NotImplementedError: Past that.
+        """
         tracks = [b'']
         if tr is not None and len(tr) >= 2:
             count = struct.unpack_from('<H', tr)[0]
@@ -2150,6 +2159,7 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             self._raw['PA tail'] = pa[pos:]
         self._n_channels = n_channels = max(1, n_channels)
         decoded: dict[tuple[int, int], dict] = {}
+        notes_left = _REPEAT_FACTOR * size + _PATTERN_REPEAT_SLACK
         self.patterns = []
         self.pattern_names = []
         for p_idx, (n_rows, refs, header) in enumerate(records):
@@ -2162,6 +2172,11 @@ class MDLSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
                     cells = decoded[(ref, n_rows)] = _decode_track(tracks[ref], n_rows)
                 if cells:
                     keys[ch] = cells
+                    notes_left -= len(cells)
+            if notes_left < 0:
+                raise NotImplementedError(
+                    f"Damaged module: its patterns name tracks that give more than {_REPEAT_FACTOR} times the "
+                    f"file's {size} bytes plus {_PATTERN_REPEAT_SLACK} notes in all.")
             grid = {ch: {row: MDLNote(key[1], key[0], key[3], key[4], key[2]) for row, key in cells.items()}
                     for ch, cells in keys.items()}
             pat = Pattern._from_cells(n_rows, n_channels, MDLNote, grid)
