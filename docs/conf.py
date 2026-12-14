@@ -141,15 +141,16 @@ def _split_parts(cls) -> list:
     return [cls, *(base for base in cls.__bases__ if _SPLIT_MIXIN.fullmatch(base.__name__))]
 
 
-def _source_order(owner, name: str) -> int:
-    """Where ``owner`` defines ``name`` in its module's source (as autodoc's ``bysource`` order reads it)."""
+def _source_order(owner, name: str) -> int | None:
+    """Where ``owner`` defines ``name`` in its module's source (as autodoc's ``bysource`` order reads it), or
+    None."""
     from sphinx.pycode import ModuleAnalyzer
     try:
         analyzer = ModuleAnalyzer.for_module(owner.__module__)
         analyzer.analyze()
     except Exception:
-        return 0
-    return analyzer.tagorder.get(f'{owner.__qualname__}.{name}', len(analyzer.tagorder))
+        return None
+    return analyzer.tagorder.get(f'{owner.__qualname__}.{name}')
 
 
 def _sort_split_members(sort_members):
@@ -166,9 +167,8 @@ def _sort_split_members(sort_members):
         def key(entry):
             name = entry[0].name
             owner = next((c for c in cls.__mro__ if name in vars(c)), None)
-            if owner not in parts:
-                return (1, 0, 0)
-            return (0, parts.index(owner), _source_order(owner, name))
+            at = _source_order(owner, name) if owner in parts else None
+            return (1, 0, 0) if at is None else (0, parts.index(owner), at)
         return sorted(documenters, key=key)
     return sort
 

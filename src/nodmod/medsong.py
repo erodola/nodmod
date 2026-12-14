@@ -114,6 +114,12 @@ from .song import (Song, _InvalidNote, _Padding, _PlaceholderPatterns, _frames_t
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 from .views import CellView, EffectView, SampleView
 
+# Imported here before the loader and writer moved into their mixin modules; still importable from here.
+from . import _mmdc  # noqa: F401
+from ._effect_helpers import _timing_kind  # noqa: F401
+from .playback import cell_columns, ORDER_END, ORDER_SKIP, simulate as _playback_simulate, TimingSetup  # noqa: F401
+from .song import _cut_sample_text, _encode_latin1, _user_stacklevel  # noqa: F401
+
 __all__ = ['MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'MEDSynth', 'med_header_problem']
 
 _HEADER_SIZE = 52
@@ -1060,7 +1066,7 @@ def _loaded_body(smp: Sample) -> bytes | None:
 if TYPE_CHECKING:
     class _MEDSongBase(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         """What the mixins of :class:`MEDSong` see of it when type checked: its other bases, and the types of
-        the attributes ``__init__`` declares that the loader sets."""
+        the attributes ``__init__`` declares."""
         _regions: dict[tuple, tuple[int, int]]
         _order_count: int | None
         _loaded_version: int | None
@@ -1068,8 +1074,10 @@ if TYPE_CHECKING:
         _pcmd_raw: dict[int, tuple[list, bytes]]
         _pseq_ptrs: Sequence[int]
         _loaded_play: tuple
+        _exp_extra: dict[str, bytes]
         _mmdinfo: list[bytes]
         _track_pans: list[int]
+        _unplayable: list[int]
 else:
     _MEDSongBase = object
 

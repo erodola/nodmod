@@ -21,6 +21,12 @@ from . import _module_io, _samplefile, _wav
 from . import scaling as _scaling
 from .playback import RULES, TimingSetup
 
+# Imported here before the loader and writer moved into their mixin modules; still importable from here.
+from ._openmpt_ext import OpenMPTExtensions  # noqa: F401
+from .effects import _UNNAMED_EFFECT_BASE  # noqa: F401
+from .playback import cell_columns  # noqa: F401
+from .song import _cut_sample_text, _frames_to_load, _Padding, _user_stacklevel  # noqa: F401
+
 __all__ = ['XMSong']
 
 
