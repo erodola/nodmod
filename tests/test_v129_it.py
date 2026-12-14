@@ -3,7 +3,8 @@
 - Compressed samples whose blocks decode to no frame still count the stored bytes they span (#317).
 - A compressed sample whose last block the end of the file cuts short is warned about (#314).
 - ``compress_samples='preserve'`` follows ``was_compressed`` for samples not read since loading (#318).
-- An OPL patch replacing a sample takes none of the old data's 16-bit, stereo or compressed flags (#318).
+- An OPL patch replacing a sample takes none of the old data's 16-bit, stereo or compressed flags (#318); a
+  loaded OPL sample keeps the flags it was stored with.
 - Stereo samples: an empty one loads with an empty right channel; ``save_sample`` and ``save`` refuse a right
   channel that is missing, of another length, or present without a left one (#318).
 """
@@ -176,14 +177,22 @@ def test_opl_patch_replacing_a_compressed_16_bit_stereo_sample_drops_their_flags
     assert not (back.is_16bit or back.is_stereo)
 
 
-def test_opl_header_never_stores_the_16_bit_stereo_or_compressed_flags() -> None:
+def test_opl_patch_replacing_a_sample_takes_the_flags_it_was_stored_with() -> None:
+    # OpenMPT stores OPL samples with the compressed flag set (0x09): they save as loaded, and a replacement
+    # keeps it too.
     song = ITSong()
-    smp = ITSample()
-    smp.opl_patch = bytes(12)
-    smp._flags = 0x0E
-    song.add_sample(smp)
-    out = song.to_bytes()
-    assert out[_imps(out)[0] + 0x12] & 0x0F == 0x01
+    song.load_sample_from_raw(bytes(100), 2)
+    opl = ITSample()
+    opl.opl_patch = bytes(range(12))
+    opl._flags = 0x09
+    song.add_sample(opl)
+    data = song.to_bytes()
+    assert data[_imps(data)[1] + 0x12] == 0x09
+    loaded = _load(ITSong, data)
+    assert loaded.to_bytes() == data
+    loaded.replace_sample(1, loaded.samples[1])
+    out = loaded.to_bytes()
+    assert out[_imps(out)[0] + 0x12] == 0x09 and not loaded.samples[0].is_16bit
 
 
 # Stereo guards (#318) --------------------------------------------------------------------------------------------

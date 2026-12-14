@@ -941,10 +941,11 @@ class ITSong(InstrumentMemoryMixin, Song):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
             target.__dict__.pop('_pending', None)     # (its old data is not decoded)
             target.waveform = array.array('b')
-            target.waveform_right, target.is_stereo, target.is_16bit = None, False, False
-            # An OPL sample is mono, 8-bit and uncompressed: none of the old data's flags stay (#318).
+            target.waveform_right, target.is_stereo, target.is_16bit = None, False, source.is_16bit
+            # The data flags its header stores are the OPL sample's own, none of the old data's (#318).
             target.was_compressed = False
-            target._flags &= ~(_SMP_16BIT | _SMP_STEREO | _SMP_COMPRESSED)
+            data_flags = _SMP_16BIT | _SMP_STEREO | _SMP_COMPRESSED
+            target._flags = target._flags & ~data_flags | source._flags & data_flags
             target.opl_patch = source.opl_patch
             if not keep_tuning:
                 for field in self._SAMPLE_TUNING_FIELDS:
@@ -1516,8 +1517,7 @@ class ITSong(InstrumentMemoryMixin, Song):
         compressed, or an OpenMPT OPL patch."""
         if self._stored_opl_patch(smp) is not None:
             out = bytearray(self._encode_sample_header(_without_opl(smp), 0))
-            # (an OPL patch is mono, 8-bit and uncompressed)
-            out[0x12] = smp._flags & ~(_SMP_16BIT | _SMP_STEREO | _SMP_COMPRESSED) | _SMP_DATA
+            out[0x12] = smp._flags | _SMP_DATA
             out[0x2E] = _CVT_OPL
             struct.pack_into('<I', out, 0x30, _OPL_PATCH_SIZE)
             struct.pack_into('<I', out, 0x48, data_ptr)
