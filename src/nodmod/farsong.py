@@ -771,6 +771,7 @@ class FARSong(_ScreamTrackerSong):
             print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
+        self._refuse_stereo_samples()   # (#304)
         n_orders, orders = self._orders_for_save()
         if not 0 <= self._speed <= 255:
             raise ValueError(f"Invalid FAR speed {self._speed} (1-255).")

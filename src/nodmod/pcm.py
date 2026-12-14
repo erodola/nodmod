@@ -91,7 +91,8 @@ def _numpy_to_pcm(data, sample_width: int | None) -> array.array:
     np = sys.modules['numpy']
     if data.ndim != 1:
         raise ValueError(f"Sample data must be one-dimensional (got shape {data.shape}); "
-                         "a stereo IT sample takes each channel separately.")
+                         "sample data is one channel (mono); stereo samples hold their channels "
+                         "separately, waveform and waveform_right.")
     width = _integer_width(data)
     if width is not None:
         if sample_width is not None and sample_width != width:

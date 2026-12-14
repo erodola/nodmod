@@ -547,6 +547,7 @@ class STMSong(_ScreamTracker2Song):
             print(f'Saving to {self._module_label(fname)}... ', end='', flush=True)
         if validate_samples:
             self.validate_samples()
+        self._refuse_stereo_samples()   # (#304)
         orders = self._orders_for_save()
         n_patterns = self._stored_pattern_count()
         if n_patterns > self.MAX_PATTERNS:
