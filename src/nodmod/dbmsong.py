@@ -82,7 +82,6 @@ from __future__ import annotations
 
 import array
 import copy
-import dataclasses
 import collections
 import contextvars
 import functools
@@ -1646,9 +1645,6 @@ class DBMSong(_MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
         """Return the samples the song's notes play: those of the instruments they use that exist."""
         used = self.get_used_instruments(scope=scope, order=order, resolved=resolved)
         return [idx for idx in used if 1 <= idx <= len(self.instruments)]
-
-    def _sequence_fields(self, seq: DBMSequence) -> dict:
-        return dataclasses.asdict(seq) | {'order_list_raw': self._sequence_orders(seq)}
 
     # Timing ---------------------------------------------------------------------------
 
