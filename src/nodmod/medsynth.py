@@ -113,9 +113,11 @@ class MEDSynth:
     _DIFF_DATA = frozenset({'waveforms', 'sample'})
 
     def _fields(self) -> tuple:
-        waveforms = self.waveforms
-        return (_values(self.volume_table), _values(self.waveform_table), self.volume_speed, self.waveform_speed,
-                [_values(w) for w in waveforms] if isinstance(waveforms, list) else waveforms, _values(self.sample))
+        """What ``==`` compares: the fields as ``Song.diff`` sees them (see :meth:`_diff_view`), so that data
+        given as bytes compares by the signed values the file stores."""
+        view = self._diff_view()
+        return (view.volume_table, view.waveform_table, view.volume_speed, view.waveform_speed, view.waveforms,
+                view.sample)
 
     def _diff_view(self) -> MEDSynth:
         """The sound as ``Song.diff`` compares it: its data as stored (``array('b')``; tables as lists), so that

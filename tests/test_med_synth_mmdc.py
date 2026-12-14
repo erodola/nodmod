@@ -9,7 +9,7 @@ import warnings
 
 import pytest
 
-from nodmod import MEDSample, MEDSong, MEDSynth, detect_format_from_bytes, load_song_from_bytes, probe_bytes
+from nodmod import MEDSample, MEDSong, MEDSynth, detect_format_from_bytes, load_song_from_bytes, medsynth, probe_bytes
 from nodmod.medsong import med_header_problem
 
 from .test_med import _block, _load, _mmd, _reload, _sample
@@ -211,6 +211,47 @@ def test_diff_reports_the_sound_field_by_field() -> None:
     b.samples[1].synth.waveforms[0][3] = 5
     fields = {d.field for d in a.diff(b)}
     assert fields == {'synths[0].waveform_speed', 'synths[1].waveforms[0][3]'}
+
+
+def _shared_hybrid(n_slots: int, size: int) -> bytes:
+    """An MMD0 file whose ``n_slots`` slots all name one hybrid instrument (of a ``size``-byte sample)."""
+    data = bytearray(_mmd(0, [(4, 4, {(0, 0): (13, 1, 0, 0)})], [0],
+                          [_synth(sample=bytes(k & 0x7F for k in range(size)), waves=[bytes(16)])]
+                          + [None] * (n_slots - 1), entries=[(0, 0, 64, 0)] * n_slots))
+    table = struct.unpack_from('>I', data, 24)[0]
+    struct.pack_into(f'>{n_slots}I', data, table, *[struct.unpack_from('>I', data, table)[0]] * n_slots)
+    return bytes(data)
+
+
+@pytest.mark.parametrize('waveforms', [False, True])
+def test_diff_reads_a_sound_shared_by_many_slots_once(monkeypatch, waveforms) -> None:
+    # #301: slots naming one instrument share its bytes; diff reads its sound once and keeps none of it.
+    a = _load(_shared_hybrid(63, 1 << 16))
+    b = a.copy()
+    reads = []
+    loaded_synth = medsynth.loaded_synth
+    monkeypatch.setattr(medsynth, 'loaded_synth', lambda smp: reads.append(1) or loaded_synth(smp))
+    tracemalloc.start()
+    try:
+        assert a.diff(b, waveforms=waveforms) == []
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(reads) == 2 and peak < 2 ** 20                     # (one per song; not 63 copies of 64 KiB each)
+    assert not any('_synth' in smp.__dict__ for song in (a, b) for smp in song.samples)
+    b.samples[5].synth.volume_speed = 9
+    assert [d.field for d in a.diff(b, waveforms=waveforms)] == ['synths[5].volume_speed']
+
+
+def test_sounds_compare_equal_as_diff_compares_them() -> None:
+    # #301: bytes hold the values the file stores, read as signed 8-bit values.
+    a, b = _load(_song_with_synths()), _load(_song_with_synths())
+    a.samples[1].synth.sample = array.array('b', [-1, -2])
+    b.samples[1].synth.sample = b'\xff\xfe'
+    assert a.samples[1].synth == b.samples[1].synth and a.diff(b) == []
+    assert _load(a.to_bytes()).to_bytes() == _load(b.to_bytes()).to_bytes()
+    b.samples[1].synth.sample = [255, 254]                         # not 8-bit values: refused when saved
+    assert a.samples[1].synth != b.samples[1].synth and a.diff(b) != []
 
 
 def test_hybrid_loops_follow_the_sample_checks() -> None:

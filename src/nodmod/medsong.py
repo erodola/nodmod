@@ -1672,12 +1672,31 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def _diff_fields(self) -> dict:
         fields = super()._diff_fields()
         # Instruments kept as stored differ by their stored bytes (the part the end of the file cut off as the
-        # zeros a new file stores); synthetic and hybrid ones by their sound.
-        synths = [smp.synth for smp in self.samples]
+        # zeros a new file stores); synthetic and hybrid ones by their sound. A sound not read yet is read once
+        # for all the slots sharing its stored bytes, and not kept (see MEDSample.synth).
+        read: dict[tuple, Any] = {}
+
+        def key(smp: MEDSample) -> tuple:
+            raw = smp.__dict__['_med_opaque']
+            return id(raw), getattr(smp, '_med_capped', False), getattr(smp, '_med_extent', 0)
+
+        def sound(smp: MEDSample) -> MEDSynth | None:
+            if smp._frame_count() or '_synth' in smp.__dict__ or smp.__dict__.get('_med_opaque') is None:
+                return smp.synth
+            at = ('synth',) + key(smp)
+            if at not in read:
+                read[at] = _medsynth.loaded_synth(smp)
+            return read[at]
 
         def stored(smp: MEDSample) -> bytes:
-            raw = smp.__dict__['_med_opaque']
-            return raw if getattr(smp, '_med_capped', False) else raw.ljust(getattr(smp, '_med_extent', 0), b'\x00')
+            at = ('stored',) + key(smp)
+            if at not in read:
+                raw = smp.__dict__['_med_opaque']
+                read[at] = raw if getattr(smp, '_med_capped', False) else raw.ljust(getattr(smp, '_med_extent', 0),
+                                                                                   b'\x00')
+            return read[at]
+
+        synths = [sound(smp) for smp in self.samples]
 
         fields['opaque_instruments'] = [stored(smp) if smp.is_opaque and synth is None else None
                                         for smp, synth in zip(self.samples, synths)]
