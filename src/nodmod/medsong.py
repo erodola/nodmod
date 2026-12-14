@@ -160,14 +160,15 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # 0, or a block whose header holds no playable size), so that a small file listing tens of thousands of them is
 # refused. A block, play sequence or play sequence command table whose stored bytes overlap those of one loaded
 # before (pointers that repeat, or point into another's bytes) loads into objects of its own all the same: on
-# top of its bytes, it claims the memory they take: _LOAD_OBJECT bytes for the block or play sequence (a
-# block's cells claim their bytes alone) and _LOAD_COMMAND for each command of the table, so that a small file
-# naming one small block or play sequence tens of thousands of times is refused.
+# top of its bytes, it claims the memory they take: _LOAD_OBJECT bytes for the block or play sequence,
+# _LOAD_CELL for each cell of the block (its notes, once its grid is built) and _LOAD_COMMAND for each command
+# of the table, so that a small file naming one block or play sequence many times is refused.
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
 _LOAD_CUT_ENTRIES = 1024
 _LOAD_OBJECT = 512
+_LOAD_CELL = 128
 _LOAD_COMMAND = 64
 _UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
 _CLAIMED = frozenset({'blockarr', 'block', 'binfo', 'hlmask', 'bname', 'ptable', 'page', 'cxtable', 'cx', 'pseqarr',
@@ -2768,7 +2769,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 body = self._unpack_block(data, idx, at, size)
             else:
                 body = self._region(('block', idx), at, head + size)[head:]
-            self._claim_repeat('block', *self._regions[('block', idx)], _LOAD_OBJECT)
+            self._claim_repeat('block', *self._regions[('block', idx)], _LOAD_OBJECT + _LOAD_CELL * tracks * rows)
             cut = len(body) < size
             if cut:
                 self.load_warnings.append(f"Block {idx} is cut short by the end of the file; its missing rows are "

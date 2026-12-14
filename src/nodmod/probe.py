@@ -1072,8 +1072,9 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
 
 def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
-    from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CUT_ENTRIES, _LOAD_FACTOR, _LOAD_OBJECT, _LOAD_STORED_SLACK,
-                          _PSEQ_HEAD, _entries_empty, _entries_held, _load_too_large, _instruments_problem)
+    from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CELL, _LOAD_CUT_ENTRIES, _LOAD_FACTOR, _LOAD_OBJECT,
+                          _LOAD_STORED_SLACK, _PSEQ_HEAD, _entries_empty, _entries_held, _load_too_large,
+                          _instruments_problem)
     from . import _mmdc
     from ._song_util import _Padding
     head = src.head
@@ -1158,6 +1159,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                 return too_large
             continue
         tracks.append(n)
+        memory = _LOAD_OBJECT + _LOAD_CELL * n * (lines + 1)    # (a block read again: see MEDSong._claim_repeat)
         if variant == 'MMDC':
             # Packed: what the block's packed bytes take (see MEDSong._unpack_block).
             if at not in packed:
@@ -1169,12 +1171,12 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                     f"Damaged MMDC module: block {idx}'s packed data is cut short by the end of the file.",),
                     metadata)
             stored += packed[at] or 0
-            stored += _LOAD_OBJECT if repeats.claim(at, at + (packed[at] or 0), 0) else 0
+            stored += memory if repeats.claim(at, at + (packed[at] or 0), 0) else 0
             continue
         size = head_size + n * (lines + 1) * (3 if variant == 'MMD0' else 4)
         held = max(0, min(size, src.size - at))
         stored, cut = stored + held, cut + size - held
-        stored += _LOAD_OBJECT if repeats.claim(at, at + size, 0) else 0     # (see MEDSong._claim_repeat)
+        stored += memory if repeats.claim(at, at + size, 0) else 0
         info = 0 if old_style else struct.unpack_from('>I', block, 4)[0]
         if info:
             # MMD1-MMD3: the block info, its highlight mask, name, command pages and command data.
