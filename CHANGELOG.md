@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-14
+
 ### Fixed
 - DBM, MPTM and MED `save()` / `to_bytes()` treat orders as the other formats do since #311 (#314). An order that is not an int (`True`, `1.5`, `'x'`, `None`) raises `TypeError` naming the order, where these formats raised `ValueError`. NumPy ints save, where these formats refused them.
 - S3M 16-bit sample data given as `bytes`, `bytearray` or `memoryview` counts frames (2 bytes each), not bytes (#314). `save()` wrote the byte count as the sample's length, so a mono sample reloaded with twice its frames (the second half silent) and a cut-short warning; a stereo sample's `waveform_right` given as bytes was refused as a length mismatch (`4 frames vs 8`); `set_sample_loop` and `validate_samples` accepted loops up to the byte count; `iter_samples` reported the byte count as the sample's `length`; `replace_sample` checked the byte count against the format's limit. 16-bit bytes with an odd trailing byte are refused (`ValueError`) by `set_sample_loop` and `save()` alike.
