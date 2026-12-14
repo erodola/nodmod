@@ -1006,7 +1006,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         """Set the tempo: ``0Fxx`` with the tempo value (3-240) that plays nearest to ``bpm`` in the song's
         tempo mode (see :meth:`tempo_to_bpm`; the command plays it rounded to the whole BPM).
 
-        A tempo past 255 BPM takes the next row of its track for its low byte (see :meth:`_played_rows`):
+        A tempo past 255 BPM takes the next row of its track for its low byte (see ``_played_rows``):
         the effect helpers raise ``ValueError`` rather than write one where it would play at 255 BPM (on a
         block's last row, or above a command that takes that place), or write a command that would make one
         play at 255 BPM or that it would keep from playing."""
@@ -1092,7 +1092,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         those on the pages past the third are kept as stored (a note says so).
 
         A tempo is scaled from the tempo it plays at (a ``0Fxx`` past 255 BPM that plays at 255, see
-        :meth:`_played_rows`, from 255). A tempo that does not play (another command of its cell takes its
+        ``_played_rows``, from 255). A tempo that does not play (another command of its cell takes its
         place, such as a break on a command page or a later tempo of the cell) is left as it is. ``factor`` 1
         changes nothing.
 
@@ -1418,7 +1418,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def clear_channel_notes(self, channel: int) -> None:
         """See :meth:`Song.clear_channel_notes`. A cell's command that takes the low byte's place of a
-        tempo past 255 BPM on the row above stays too (see :meth:`_played_rows`): without it, that tempo
+        tempo past 255 BPM on the row above stays too (see ``_played_rows``): without it, that tempo
         would play whole."""
         self._check_channel(channel)
         volhex = bool(self.flags & FLAG_VOLHEX)
@@ -1577,7 +1577,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         clears it unless it is a speed, tempo, jump, break, loop or row delay. Such a command that did
         not play (a command of another column kept it from playing) is cleared when the call would
         make it start playing. The effects given are written as they are: one below a tempo past 255 BPM
-        can make that tempo play at 255 BPM (see :meth:`_played_rows`; the effect helpers refuse such a
+        can make that tempo play at 255 BPM (see ``_played_rows``; the effect helpers refuse such a
         write)."""
         given = {'effect': effect, 'effect2': effect2, 'effect3': effect3, 'effect4': effect4}
         values = {column: None if value is None else self._canonical_effect(value) for column, value in given.items()}
@@ -1863,7 +1863,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def _played_paged_rows(self, pat: Pattern, columns: dict[int, dict[int, Note]], more: list[tuple[int, bytes]],
                            n_ch: int) -> list[list[tuple[int, str, Any]]]:
-        """:meth:`_played_rows` for a block with command pages (see ``_paged_track``)."""
+        """``_played_rows`` for a block with command pages (see ``_paged_track``)."""
         out: list[list[tuple[int, str, Any]]] = [[] for _ in range(pat.n_rows)]
         delays: dict[int, int] = {}
         extra = self._extra_now(pat, n_ch)
@@ -2304,7 +2304,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def timestamp(self) -> list[list[tuple[float, int, int]]]:
         """See :meth:`Song.timestamp`. A row of a play sequence's jump that no block holds (left out of
-        :meth:`iter_playback_rows`) is a stretch of its own here, so that the last row ends with the song
+        :meth:`~nodmod.Song.iter_playback_rows`) is a stretch of its own here, so that the last row ends with the song
         (:meth:`get_song_duration`, ``get_song_info()['duration_seconds']``)."""
         timestamps: list[list[tuple[float, int, int]]] = []
         last_order = None
@@ -2317,7 +2317,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return timestamps
 
     def _timing(self) -> tuple[TimingSetup, dict[int, int | None]]:
-        """Describe the song for the playback simulation (see :meth:`_played_rows` for the commands).
+        """Describe the song for the playback simulation (see ``_played_rows`` for the commands).
 
         Loops are per channel; a loop does not start while another channel's loop runs; a jump
         or break is not taken on a row whose loop jumps back; jumping to another order ends the
@@ -2969,7 +2969,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         the tracks' panning and the volumes of tracks past 16 are dropped with a
         warning.
 
-        :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
+        :param fname: Complete file path, or a writable binary file object (see also :meth:`~nodmod.Song.to_bytes`).
         :param verbose: True to print progress messages (default: quiet).
         :param validate_samples: When True, fail early if any sample loop
             metadata is out of bounds (see :meth:`validate_samples`).

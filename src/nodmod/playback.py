@@ -48,7 +48,7 @@ class TimingSetup:
     """What :func:`simulate` needs to know about a song.
 
     :param family: ``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'stm'`` or ``'mtm'``: whose rules apply
-        (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks, for MTM and DigiBooster).
+        (``'mtm'`` is ProTracker's without its break-on-delayed-row and ``Bxx``-after-``Dxx`` quirks, for MTM, DigiBooster, OKT, SoundFX, PTM and STP).
         For ``'stm'`` the commands are the file's, converted to how they play
         (see ``STMSong._timing_setup``): ``A`` (speed in the high nibble, tick
         length from the whole byte), ``B`` (position jump) and ``C`` (break,
@@ -85,8 +85,8 @@ class TimingSetup:
         choose it; the other formats (OKT, SFX and PTM among the ``'mtm'`` ones) do not.
     :param loop_skips_delayed_row: A pattern loop jumping back from a row with a row delay
         continues one row after the loop start, as in FastTracker 2 and ProTracker (always
-        in ``'mod'``, ``'xm'`` and ``'mtm'``). IMF, DBM, MDL, AMS, MED and MPTM do this too,
-        although they otherwise play with IT's rules; IT, ULT, ``'s3m'`` and ``'stm'`` do not.
+        in ``'mod'``, ``'xm'`` and ``'mtm'``). IMF, DBM, MDL, AMS, MED and MPTM do this too;
+        IT, ULT, ``'s3m'`` and ``'stm'`` do not.
     :param max_tempo: The highest tempo a ``T`` command sets or slides to (default 255;
         MPTM's ``#`` parameter extension reaches 1000). The tempo can also be fractional.
     :param loop_rules: Pattern-loop rules, for formats whose files choose them

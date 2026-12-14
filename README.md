@@ -51,7 +51,7 @@ Each format's details (limits, effects, timing rules, what is kept as stored) ar
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, and XM, IT, MPTM, IMF, DBM, MDL and AMS instruments and their envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
-- Import and export WAV samples at their original pitch (every format; IT and MED keep stereo), and replace a sample's audio in place (`replace_sample`)
+- Import and export WAV samples at their original pitch (every format; IT keeps stereo both ways, MED on export), and replace a sample's audio in place (`replace_sample`)
 - Read and write sample data as integers or normalized floats, the same way in every format, with NumPy arrays or without NumPy (`get_sample_pcm`, `set_sample_pcm`, `sample.to_numpy()`)
 - Remove unused patterns, instruments and samples, renumbering everything that refers to them
 - Compare two songs field by field and cell by cell (`diff`)
