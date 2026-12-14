@@ -1630,7 +1630,9 @@ class ITSong(InstrumentMemoryMixin, Song):
         compressed, or an OpenMPT OPL patch."""
         if self._stored_opl_patch(smp) is not None:
             out = bytearray(self._encode_sample_header(_without_opl(smp), 0))
-            out[0x12] = smp._flags | _SMP_DATA
+            # The loop bits as for PCM samples (from loop_type and sustain_loop_type); the data bits as stored.
+            loop_bits = _SMP_LOOP | _SMP_SUSTAIN | _SMP_BIDI_LOOP | _SMP_BIDI_SUSTAIN
+            out[0x12] = smp._flags & ~loop_bits | out[0x12] & loop_bits | _SMP_DATA
             out[0x2E] = _CVT_OPL
             struct.pack_into('<I', out, 0x30, _OPL_PATCH_SIZE)
             struct.pack_into('<I', out, 0x48, data_ptr)
