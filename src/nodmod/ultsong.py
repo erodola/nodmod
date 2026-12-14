@@ -43,9 +43,10 @@ from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong, _first_played_pattern
 from .playback import ORDER_SKIP, TimingSetup, cell_columns
+from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
-from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample
 from .views import CellView
 
 __all__ = ['ULTNote', 'ULTSong']
@@ -417,7 +418,7 @@ class _ULTVolumes(_scaling._Volumes):
 _ULTSongT = TypeVar('_ULTSongT', bound='ULTSong')   # copy() returns the song's own class
 
 
-class ULTSong(_ScreamTrackerSong):
+class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
     """An UltraTracker module (``.ult``). See the module docstring for how it differs from S3M."""
 
     _FORMAT_NAME = 'ULT'   # in error messages
@@ -912,36 +913,7 @@ class ULTSong(_ScreamTrackerSong):
         ``length`` 0 (or ``loop_type='none'``) turns the loop off. The loop plays
         until the note is released (a sustain loop).
         """
-        kind = normalize_loop_type(loop_type)
-        smp = self.get_sample(sample_idx)
-        self._check_loop_ints(start, length)
-        if start < 0 or length < 0 or start + length > len(smp.waveform):
-            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
-        if kind == Sample.LOOP_NONE or length == 0:
-            smp.repeat_point, smp.repeat_len, smp.loop_type = 0, 0, Sample.LOOP_NONE
-        else:
-            smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
-        self._sample_changed(smp)
-
-    def get_sample_loop_type(self, sample_idx: int) -> str:
-        """``'none'``, ``'forward'`` or ``'pingpong'``: how the sample's loop plays."""
-        smp = self.get_sample(sample_idx)
-        if smp.repeat_len <= 0:
-            return 'none'
-        return 'pingpong' if self._loop_type(smp) == Sample.LOOP_PINGPONG else 'forward'
-
-    @staticmethod
-    def _loop_type(smp) -> int:
-        if smp.repeat_len <= 0:
-            return Sample.LOOP_NONE
-        kind = getattr(smp, 'loop_type', Sample.LOOP_FORWARD)
-        return Sample.LOOP_PINGPONG if kind == Sample.LOOP_PINGPONG else Sample.LOOP_FORWARD
-
-    def _sample_changed(self, sample) -> None:
-        if sample.repeat_len <= 0:
-            sample.loop_type = Sample.LOOP_NONE
-        elif getattr(sample, 'loop_type', Sample.LOOP_NONE) == Sample.LOOP_NONE:
-            sample.loop_type = Sample.LOOP_FORWARD
+        super().set_sample_loop(sample_idx, start, length, loop_type)
 
     # Timing --------------------------------------------------------------------------
 

@@ -486,32 +486,6 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             audio = _wav.resample(audio, force_sample_rate)
         _wav.write_wav(fname, audio)
 
-    def get_used_samples(
-        self,
-        *,
-        scope: str = "sequence",
-        order: str = "sorted",
-        resolved: bool = True,
-    ) -> list[int]:
-        """Return MOD sample indices referenced under sequence or reachable scope.
-
-        Definitions:
-
-        - raw sample: the 4+4-bit sample number stored in a MOD cell (`00..31`)
-        - effective sample: channel-memory resolved sample used when a note period
-          is present with raw sample `00`
-
-        By default (`resolved=True`), MOD sample-memory semantics are applied:
-        note rows with raw `00` inherit the channel's most recently latched sample,
-        including across pattern boundaries in sequence/reachable traversal order.
-        If no sample has been latched yet in that channel, effective sample is `0`.
-
-        `resolved=False` returns legacy raw-cell behavior.
-        """
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
-
-
     '''
     -------------------------------------
     PATTERNS

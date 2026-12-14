@@ -36,10 +36,11 @@ from typing import Any, TypeVar, cast
 from . import scaling as _scaling
 from .modsong import _ProTrackerSong
 from .playback import ORDER_END, ORDER_SKIP, TimingSetup, row_cells
+from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
-from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample, Sample, normalize_loop_type
+from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample, Sample
 
 __all__ = ['PTMSong']
 
@@ -225,7 +226,7 @@ class _PTMVolumes(_scaling._S3MVolumes):
 _PTMSongT = TypeVar('_PTMSongT', bound='PTMSong')   # copy() returns the song's own class
 
 
-class PTMSong(_ScreamTrackerSong):
+class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
     """A PolyTracker module (``.ptm``). See the module docstring for how it differs from S3M."""
 
     _FORMAT_NAME = 'PTM'   # in error messages
@@ -408,43 +409,6 @@ class PTMSong(_ScreamTrackerSong):
     def _played_rate(self, smp: S3MSample, sample_idx: int) -> int:
         """The rate ``C-4`` plays a sample at (a rate of 0 as 8363 Hz)."""
         return self._stored_rate(smp, sample_idx) or 8363
-
-    def set_sample_loop(self, sample_idx: int, start: int, length: int, loop_type: int | str = 'forward') -> None:
-        """Loop the sample from ``start`` for ``length`` samples. ``loop_type``: ``'forward'`` or ``'pingpong'``.
-
-        ``length`` 0 (or ``loop_type='none'``) turns the loop off.
-        """
-        kind = normalize_loop_type(loop_type)
-        smp = self.get_sample(sample_idx)
-        self._check_loop_ints(start, length)
-        if start < 0 or length < 0 or start + length > len(smp.waveform):
-            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
-        if kind == Sample.LOOP_NONE or length == 0:
-            smp.repeat_point, smp.repeat_len, smp.loop_type = 0, 0, Sample.LOOP_NONE
-        else:
-            smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
-        self._sample_changed(smp)
-
-    def get_sample_loop_type(self, sample_idx: int) -> str:
-        """``'none'``, ``'forward'`` or ``'pingpong'``: how the sample's loop plays."""
-        smp = self.get_sample(sample_idx)
-        if smp.repeat_len <= 0:
-            return 'none'
-        return 'pingpong' if self._loop_type(smp) == Sample.LOOP_PINGPONG else 'forward'
-
-    @staticmethod
-    def _loop_type(smp) -> int:
-        """The loop type a sample plays with: forward for samples from formats without one."""
-        if smp.repeat_len <= 0:
-            return Sample.LOOP_NONE
-        kind = getattr(smp, 'loop_type', Sample.LOOP_FORWARD)
-        return Sample.LOOP_PINGPONG if kind == Sample.LOOP_PINGPONG else Sample.LOOP_FORWARD
-
-    def _sample_changed(self, sample) -> None:
-        if sample.repeat_len <= 0:
-            sample.loop_type = Sample.LOOP_NONE
-        elif getattr(sample, 'loop_type', Sample.LOOP_NONE) == Sample.LOOP_NONE:
-            sample.loop_type = Sample.LOOP_FORWARD
 
     # Timing --------------------------------------------------------------------------
 

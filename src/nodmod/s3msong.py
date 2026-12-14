@@ -105,23 +105,6 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         """Create a new empty S3M pattern using S3M note objects (its grid is built when first used)."""
         return Pattern._from_cells(self.ROWS, self.n_channels, S3MNote, {})
 
-    def get_used_samples(
-        self,
-        *,
-        scope: str = "sequence",
-        order: str = "sorted",
-        resolved: bool = True,
-    ) -> list[int]:
-        """Return sample (instrument) indices used under sequence or reachable scope.
-
-        With ``resolved=True`` (default), note cells without an instrument count
-        the instrument recalled from channel memory (see
-        ``nodmod.instrument_memory``). ``resolved=False`` only counts instrument
-        numbers stored in cells.
-        """
-        self._validate_used_resource_args(scope, order)
-        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
-
     def add_pattern(self, n_rows: int = ROWS) -> int:
         """Append a new 64-row pattern and add it to the order list."""
         if n_rows != self.ROWS:

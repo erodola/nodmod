@@ -5,16 +5,18 @@ sample slots that notes name by number, and patterns whose channels all have
 the same rows. :class:`_SampleBankMixin` holds what they share; a format sets
 ``_SAMPLE_CLASS`` and ``_NOTE_CLASS``, gives its slot count as ``_bank_size``
 and overrides the hooks below where it differs (S3M: Adlib instruments are
-not free slots and take no PCM data).
+not free slots and take no PCM data). :class:`_LoopTypeSamples` adds the
+forward and ping-pong loop types of PTM and ULT.
 """
 from __future__ import annotations
 
 import copy
 from typing import TYPE_CHECKING, Any, Callable, cast
 
+from .types import Sample, normalize_loop_type
+
 if TYPE_CHECKING:
     from .song import Song
-    from .types import Sample
     _Host = Song   # type checkers see the mixin as the song it is mixed into
 else:
     _Host = object
@@ -30,6 +32,8 @@ class _SampleBankMixin(_Host):
 
     if TYPE_CHECKING:
         samples: list[Any]   # for type checkers only: the slots (_SAMPLE_CLASS instances), set up by the format
+
+        def _memory_used_instruments(self, scope: str, resolved: bool) -> list[int]: ...   # InstrumentMemoryMixin
 
     @property
     def _bank_size(self) -> int:
@@ -130,6 +134,23 @@ class _SampleBankMixin(_Host):
     def _update_n_actual_samples(self) -> None:
         """Refresh the cached count of slots holding sample data."""
         self.n_actual_samples = sum(1 for sample in self.samples if sample.length > 0)   # (data not decoded yet too)
+
+    def get_used_samples(
+        self,
+        *,
+        scope: str = "sequence",
+        order: str = "sorted",
+        resolved: bool = True,
+    ) -> list[int]:
+        """Return sample (instrument) indices used under sequence or reachable scope.
+
+        With ``resolved=True`` (default), note cells without an instrument count
+        the instrument recalled from channel memory (see
+        ``nodmod.instrument_memory``). ``resolved=False`` only counts instrument
+        numbers stored in cells.
+        """
+        self._validate_used_resource_args(scope, order)
+        return self._finalize_used_values(self._memory_used_instruments(scope, resolved), order)
 
     # -- copying between songs --------------------------------------------
 
@@ -274,3 +295,45 @@ class _SampleBankMixin(_Host):
         elif pat.n_channels > n_channels:
             pat.data = pat.data[:n_channels]
         pat.n_channels = n_channels
+
+
+class _LoopTypeSamples(_Host):
+    """Loop types for the S3M-family formats that store one with each sample (PTM and ULT): forward or
+    ping-pong. Mixed in before ``_ScreamTrackerSong``."""
+
+    def set_sample_loop(self, sample_idx: int, start: int, length: int, loop_type: int | str = 'forward') -> None:
+        """Loop the sample from ``start`` for ``length`` samples. ``loop_type``: ``'forward'`` or ``'pingpong'``.
+
+        ``length`` 0 (or ``loop_type='none'``) turns the loop off.
+        """
+        kind = normalize_loop_type(loop_type)
+        smp: Any = self.get_sample(sample_idx)   # (an S3MSample with the format's loop_type)
+        self._check_loop_ints(start, length)
+        if start < 0 or length < 0 or start + length > len(smp.waveform):
+            raise ValueError(f"Loop {start}+{length} does not fit sample {sample_idx} ({len(smp.waveform)} samples).")
+        if kind == Sample.LOOP_NONE or length == 0:
+            smp.repeat_point, smp.repeat_len, smp.loop_type = 0, 0, Sample.LOOP_NONE
+        else:
+            smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
+        self._sample_changed(smp)
+
+    def get_sample_loop_type(self, sample_idx: int) -> str:
+        """``'none'``, ``'forward'`` or ``'pingpong'``: how the sample's loop plays."""
+        smp = self.get_sample(sample_idx)
+        if smp.repeat_len <= 0:
+            return 'none'
+        return 'pingpong' if self._loop_type(smp) == Sample.LOOP_PINGPONG else 'forward'
+
+    @staticmethod
+    def _loop_type(smp) -> int:
+        """The loop type a sample plays with: forward for samples from formats without one."""
+        if smp.repeat_len <= 0:
+            return Sample.LOOP_NONE
+        kind = getattr(smp, 'loop_type', Sample.LOOP_FORWARD)
+        return Sample.LOOP_PINGPONG if kind == Sample.LOOP_PINGPONG else Sample.LOOP_FORWARD
+
+    def _sample_changed(self, sample) -> None:
+        if sample.repeat_len <= 0:
+            sample.loop_type = Sample.LOOP_NONE
+        elif getattr(sample, 'loop_type', Sample.LOOP_NONE) == Sample.LOOP_NONE:
+            sample.loop_type = Sample.LOOP_FORWARD
