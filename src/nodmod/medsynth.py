@@ -9,15 +9,20 @@ such an instrument (big-endian) as:
 - an instrument header: a 32-bit length (272, the size of what follows up to
   the waveform offsets) and a 16-bit type, -1 (synthetic) or -2 (hybrid);
 - a byte of default decay (the instrument's decay, as OctaMED keeps it), 3
-  reserved bytes, the hybrid sample's loop in words (start, length: 16 bits
-  each; the song's sample entry holds the loop that plays), the tables'
-  lengths (16 bits each, 0-128), their speeds (a byte each) and the waveform
-  count (16 bits, 0-64);
+  reserved bytes, a copy of the hybrid sample's loop in words (start, length:
+  16 bits each), the tables' lengths (16 bits each, 0-128), their speeds (a
+  byte each) and the waveform count (16 bits, 0-64);
 - the volume table and the waveform table, 128 bytes each;
 - one 32-bit offset per waveform, from the start of the instrument;
 - the waveforms: a synthetic one is its length in words (16 bits) and its
   signed 8-bit values; a hybrid instrument's first one is its sample, an
   instrument header of its own (the length in bytes, type 0) and its values.
+
+A hybrid instrument's loop is read as a sample's is: from the song's sample
+entry (in words), and from the instrument extension when the file has one
+(with 6 bytes or more, its loop flag says whether the sample loops; with 18
+bytes or more, it holds the loop in bytes). Saving writes the loop to all of
+them, and to the copy in the instrument.
 """
 
 from __future__ import annotations
@@ -79,13 +84,18 @@ class MEDSynth:
 
     def __init__(self, *, volume_table=(), waveform_table=(), volume_speed: int = 0, waveform_speed: int = 0,
                  waveforms=(), sample=None) -> None:
-        """Create a synthetic sound (a hybrid one with a ``sample``); all fields as in the class docstring."""
+        """Create a synthetic sound (a hybrid one with a ``sample``); all fields as in the class docstring.
+
+        The other fields are checked when the sound is set on a :class:`MEDSample` and when it is saved.
+
+        :raises ValueError: A waveform or the sample holds a value that is not a signed 8-bit integer.
+        """
         self.volume_table: list[int] = list(volume_table)
         self.waveform_table: list[int] = list(waveform_table)
         self.volume_speed = volume_speed
         self.waveform_speed = waveform_speed
-        self.waveforms: list[array.array] = [array.array('b', w) for w in waveforms]
-        self.sample: array.array | None = None if sample is None else array.array('b', sample)
+        self.waveforms: list[array.array] = [_signed_array(w, f"synth waveform {k}") for k, w in enumerate(waveforms)]
+        self.sample: array.array | None = None if sample is None else _signed_array(sample, "hybrid sample")
         # As stored: the header's length field, default decay, reserved bytes, the hybrid loop in words, and the
         # tables' 128 bytes (what lies past their lengths stays).
         self._kept: tuple = (272, 0, bytes(3), (0, 0), bytes(_TABLE), bytes(_TABLE))
@@ -148,16 +158,21 @@ def _check_byte(value: Any, what: str) -> None:
         raise ValueError(f"{what} {value} out of range (0-255).")
 
 
+def _signed_array(data: Any, what: str) -> array.array:
+    """``data`` as signed 8-bit values (``array('b')``)."""
+    try:
+        return array.array('b', data)
+    except (OverflowError, TypeError) as exc:
+        raise ValueError(f"{what}: 8-bit values are integers from -128 to 127 ({exc}).") from None
+
+
 def _signed_bytes(data: Any, what: str) -> bytes:
     """``data`` as stored: signed 8-bit values."""
     if isinstance(data, array.array):
         if data.typecode != 'b':
             raise ValueError(f"{what} is 8-bit: array('b'), not array({data.typecode!r}).")
         return data.tobytes()
-    try:
-        return array.array('b', data).tobytes()
-    except (OverflowError, TypeError) as exc:
-        raise ValueError(f"{what}: 8-bit values are integers from -128 to 127 ({exc}).") from None
+    return _signed_array(data, what).tobytes()
 
 
 # Reading and writing ---------------------------------------------------------------------------

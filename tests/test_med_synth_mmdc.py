@@ -409,3 +409,72 @@ def test_a_hybrid_cut_short_by_the_end_of_the_file_reads_with_silence() -> None:
     assert any('cut short' in w for w in song.load_warnings)
     assert song.samples[0].synth.sample.tobytes() == HYBRID_PCM[:-10] + bytes(10)
     assert song.to_bytes() == data
+
+
+# v1.2.5 audit ---------------------------------------------------------------------------------------------
+
+def test_a_waveform_past_the_end_of_the_file_keeps_the_instrument_only_in_place() -> None:
+    bad = bytearray(_synth())
+    struct.pack_into('>I', bad, 278 + 4, 0x7FE8)           # the second waveform: past the end of the file
+    data = _mmd(1, [(4, 4, {})], [0], [_sample(HYBRID_PCM), bytes(bad)], entries=[(0, 0, 64, 0)] * 2)
+    song = _load(data)
+    assert song.samples[1].synth is None and song.to_bytes() == data          # kept while saved in place
+    song.samples[2].waveform = array.array('b', bytes(range(128)) * 300)       # stored anew: bytes follow it
+    with pytest.warns(UserWarning, match=r'drops instrument\(s\) 2 \(cut short by the end of the file, or naming'):
+        back = _load(song.to_bytes())
+    # (Kept, its offset would name the next instrument's bytes, read as its own.)
+    assert back.samples[1].synth is None and back.samples[1].instrument_type == 0
+    assert ('instr', 1) not in back._regions
+
+
+@pytest.mark.parametrize('fields', [{'sample': [300]}, {'waveforms': [[200, 0]]}, {'waveforms': [[1.5, 0]]},
+                                    {'sample': [-129]}])
+def test_the_constructor_refuses_values_that_are_not_signed_bytes(fields) -> None:
+    with pytest.raises(ValueError, match='8-bit values are integers from -128 to 127'):
+        MEDSynth(**fields)
+
+
+def test_mmdc_blocks_that_cannot_be_played_are_dropped_and_the_warning_says_so() -> None:
+    playable = _block(0, 4, 4, CELLS)
+    data = _mmdc([], [1], packed=[bytes([0, 3]), playable[:2] + _pack(playable[2:])])
+    song = _load(data)
+    warning = [w for w in song.load_warnings if w.startswith('Block 0 ')]
+    assert warning == ["Block 0 (0 tracks, 4 rows) cannot be played; saving drops it (an MMDC file is saved anew, "
+                       "unpacked)."]
+    with pytest.warns(UserWarning, match=r'block\(s\) 0 \(too large to play\)'):
+        song.to_bytes()
+
+
+def test_a_hybrid_loop_is_read_as_a_sample_loop_is() -> None:
+    # The instrument extension's loop flag (6 bytes or more) says whether the hybrid's sample loops.
+    pcm = bytes(range(0, 200))
+    for flags, loop in ((0, (0, 0)), (1, (20, 40))):
+        data = _mmd(1, [(4, 4, {})], [0], [_synth(sample=pcm, waves=[], loop=(10, 20))], entries=[(10, 20, 64, 0)],
+                    exp={'iext': [struct.pack('>BBBbBB', 0, 0, 0, 0, 0, flags)]})
+        song = _load(data)
+        assert (song.samples[0].repeat_point, song.samples[0].repeat_len) == loop
+        assert song.to_bytes() == data
+
+
+def test_a_shrunk_hybrid_sample_keeps_its_loop_as_a_shrunk_sample_does() -> None:
+    song = _load(_song_with_synths())
+    plain, hybrid = song.samples[2], song.samples[1]
+    plain.repeat_point, plain.repeat_len = hybrid.repeat_point, hybrid.repeat_len
+    plain.waveform = array.array('b', bytes(30))
+    hybrid.synth.sample = array.array('b', bytes(30))
+    assert (plain.repeat_point, plain.repeat_len) == (hybrid.repeat_point, hybrid.repeat_len) == (20, 40)
+    with pytest.raises(ValueError, match='Loop end 60 exceeds sample length 30'):
+        hybrid.validate_loop()
+    back = _reload(song)
+    assert (back.samples[1].repeat_point, back.samples[1].repeat_len) == \
+        (back.samples[2].repeat_point, back.samples[2].repeat_len) == (20, 10)     # clamped as saved
+
+
+def test_an_instrument_kept_as_stored_and_cut_short_reloads_equal_once_stored_anew() -> None:
+    packed = struct.pack('>Ih', 400, 0x80) + bytes(range(100))   # a packed sample, cut short by the file
+    data = _mmd(0, [(4, 4, {})], [0], [packed])
+    song = _load(data)
+    assert song.samples[0].is_opaque
+    song.add_pattern(4)                                                  # stored anew: the missing part as zeros
+    back = _load(song.to_bytes())
+    assert len(back.samples[0]._med_opaque) == 406 and back.diff(song) == []

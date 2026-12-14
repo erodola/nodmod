@@ -1588,9 +1588,15 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
 
     def _diff_fields(self) -> dict:
         fields = super()._diff_fields()
-        # Instruments kept as stored differ by their stored bytes; synthetic and hybrid ones by their sound.
+        # Instruments kept as stored differ by their stored bytes (the part the end of the file cut off as the
+        # zeros a new file stores); synthetic and hybrid ones by their sound.
         synths = [smp.synth for smp in self.samples]
-        fields['opaque_instruments'] = [smp.__dict__.get('_med_opaque') if smp.is_opaque and synth is None else None
+
+        def stored(smp: MEDSample) -> bytes:
+            raw = smp.__dict__['_med_opaque']
+            return raw if getattr(smp, '_med_capped', False) else raw.ljust(getattr(smp, '_med_extent', 0), b'\x00')
+
+        fields['opaque_instruments'] = [stored(smp) if smp.is_opaque and synth is None else None
                                         for smp, synth in zip(self.samples, synths)]
         fields['synths'] = synths
 
@@ -2309,8 +2315,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._load_samples(data, struct.unpack_from('>I', data, 24)[0])
         extra = data[51] if struct.unpack_from('>I', data, 32)[0] else 0
         if extra or self._exp_pointer('nextmod'):
-            self.load_warnings.append(f"The file holds {max(extra, 1)} more song(s); nodmod loads the first. The "
-                                      "others are kept while the file is saved in place.")
+            kept = "Saving drops them (an MMDC file is saved anew, unpacked)" if self._mmdc else \
+                "The others are kept while the file is saved in place"
+            self.load_warnings.append(f"The file holds {max(extra, 1)} more song(s); nodmod loads the first. {kept}.")
 
     def _load_play_sequences(self, n_sections: int) -> None:
         """MMD2/MMD3: the play sequences, the sections and the tracks' volumes and panning."""
@@ -2466,8 +2473,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 tracks, lines, info = struct.unpack_from('>HHI', data, at)
             rows = lines + 1
             if not 1 <= tracks <= _MAX_LOADED_TRACKS or rows > _MAX_LOADED_ROWS:
-                self.load_warnings.append(f"Block {idx} ({tracks} tracks, {rows} rows) cannot be played; it is kept "
-                                          "as stored while the file is saved in place.")
+                kept = "saving drops it (an MMDC file is saved anew, unpacked)" if self._mmdc else \
+                    "it is kept as stored while the file is saved in place"
+                self.load_warnings.append(f"Block {idx} ({tracks} tracks, {rows} rows) cannot be played; {kept}.")
                 self._unplayable.append(idx)
                 continue
             size = tracks * rows * width
@@ -2678,12 +2686,14 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             return frames
         # The part the end of the file cuts off is kept as zeros; but a damaged length cannot claim
         # gigabytes: past 256 KiB, only what the file holds is kept, and the instrument is kept only
-        # while the file is saved in place (its stored length claims more).
-        full = self._instrument_extent(at, length, kind)
+        # while the file is saved in place (its stored length claims more). So is a synthetic or hybrid
+        # instrument with a waveform past the end of the file: stored anew elsewhere, its offset would
+        # name other bytes.
+        full, outside = self._instrument_extent(at, length, kind)
         extent = _frames_to_load(full, len(data) - at, 1)
         smp._med_opaque = self._region(('instr', slot), at, extent)
         smp._med_extent = extent
-        smp._med_capped = extent < full
+        smp._med_capped = extent < full or outside
         smp._med_instr = smp._med_opaque
         if kind in (TYPE_SYNTH, TYPE_HYBRID) and _medsynth.readable(smp):
             if len(smp._med_opaque) < extent:
@@ -2695,28 +2705,33 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self.load_warnings.append(f"Instrument {slot + 1} is {what}: it is kept as stored (no waveform).")
         return 0
 
-    def _instrument_extent(self, at: int, length: int, kind: int) -> int:
-        """How many bytes an instrument nodmod keeps as stored takes (its header, tables and waveforms)."""
+    def _instrument_extent(self, at: int, length: int, kind: int) -> tuple[int, bool]:
+        """How many bytes an instrument nodmod keeps as stored takes (its header, tables and waveforms), and
+        whether a synthetic or hybrid one names a waveform past the end of the file."""
         data = self._image
         if kind >= 0:
-            return _INSTR_HEADER_SIZE + length * (2 if kind & 0x20 else 1)
+            return _INSTR_HEADER_SIZE + length * (2 if kind & 0x20 else 1), False
         if not self._pointer_ok(at, _SYNTH_HEADER_SIZE):
-            return _SYNTH_HEADER_SIZE
+            return _SYNTH_HEADER_SIZE, False
         count = struct.unpack_from('>H', data, at + 20)[0]
         count = count if count <= 64 else 0
         end = _SYNTH_HEADER_SIZE + 4 * count
         if not self._pointer_ok(at, end):
-            return end
+            return end, False
+        outside = False
         for k, offset in enumerate(struct.unpack_from(f'>{count}I', data, at + _SYNTH_HEADER_SIZE)):
             where = at + offset
             hybrid_sample = kind == TYPE_HYBRID and k == 0       # an instrument header; else a waveform's length
-            if offset < _SYNTH_HEADER_SIZE or not self._pointer_ok(where, 6 if hybrid_sample else 2):
+            if offset < _SYNTH_HEADER_SIZE:
+                continue
+            if not self._pointer_ok(where, 6 if hybrid_sample else 2):
+                outside = True
                 continue
             if hybrid_sample:
                 end = max(end, offset + _INSTR_HEADER_SIZE + struct.unpack_from('>I', data, where)[0])
             else:
                 end = max(end, offset + 2 + 2 * struct.unpack_from('>H', data, where)[0])
-        return end
+        return end, outside
 
     def _stored_loop(self, entry: bytes, ext: bytes, length: int) -> tuple[int, int]:
         """``(repeat_point, repeat_len)`` a sample plays from its stored entry and extension (``(0, 0)``: none).
@@ -2999,7 +3014,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         if unplayable:
             dropped.append(f"block(s) {', '.join(unplayable)} (too large to play)")
         if capped:
-            dropped.append(f"instrument(s) {', '.join(capped)} (cut short by the end of the file)")
+            dropped.append(f"instrument(s) {', '.join(capped)} (cut short by the end of the file, or naming data "
+                           "past it)")
         if (self._ext_count and self._ext_size > _MAX_ENTRY_SIZE) or (
                 self._info_count and self._info_size > _MAX_ENTRY_SIZE):
             dropped.append(f"the instrument extension bytes past {_MAX_ENTRY_SIZE} per instrument")
