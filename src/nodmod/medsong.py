@@ -1087,7 +1087,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def scale_tempo(self, factor: float) -> list[str]:
         """Play the whole song ``factor`` times as fast: the header's tempo value and every ``0Fxx`` tempo
         become the values that play nearest to their tempo times ``factor`` (see :meth:`tempo_to_bpm`).
-        Speeds are not changed. Tempos on command pages are scaled too.
+        Speeds are not changed. Tempos on the first three command pages (``effect2``-``effect4``) are scaled too;
+        those on the pages past the third are kept as stored (a note says so).
 
         A tempo is scaled from the tempo it plays at (a ``0Fxx`` past 255 BPM that plays at 255, see
         :meth:`_played_rows`, from 255). A tempo that does not play (another command of its cell takes its
@@ -1106,6 +1107,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         before = self.get_song_duration()
         errors: list[str] = []
         edits: list[tuple[Pattern, int, int, str, str]] = []
+        kept = 0                    # tempos that play from command pages past the third (not scaled)
         commands = [min(_command_bpm(value, self.flags, self.flags2), self.MAX_TEMPO) for value in range(3, 241)]
         low, high = min(commands), max(commands)
         for p_idx, pat in enumerate(self.patterns):
@@ -1115,11 +1117,22 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             n_ch = self._stored_tracks(pat)
             more = self._more_pages(pat, n_ch)
             extra = self._extra_now(pat, n_ch)
-            for ch, column in columns.items():
+            for ch in sorted(set(columns) | set(range(n_ch) if more else ())):
+                column = columns.get(ch, {})
+                # Rows with a tempo on a page past the third: that one plays (two of a kind: the later page's),
+                # kept as stored; the tempos of the cell's own columns do not play.
+                later = {row for row in range(pat.n_rows) for _, data in more if ch < n_ch
+                         and data[2 * (row * n_ch + ch)] == 0x0F and 0 < data[2 * (row * n_ch + ch) + 1] <= 0xF0}
+                if not column and not later:
+                    continue
                 paged = self._paged_timing(pat, column, ch, n_ch, more, extra) \
                     if more or self._has_pages(column.values()) else None
+                kept += sum(1 for row in later if paged is not None and any(letter == 'T' for letter, _ in
+                                                                            paged.get(row, [])))
                 for row, note in column.items():
                     names = [name for name in self._EFFECT_COLUMNS if self.get_bpm(getattr(note, name))]
+                    if row in later:
+                        continue
                     for name in names:
                         effect = getattr(note, name)
                         if paged is None:
@@ -1192,6 +1205,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         self._on_mutation()
         after = self.get_song_duration()
         notes = []
+        if kept:
+            notes.append(f"{kept} tempo(s) on command pages past the third are kept as stored (not scaled)")
         if before and after and abs(before / after / factor - 1) > 0.01:
             notes.append(f"the song now lasts {after:.1f} s (it lasted {before:.1f} s): {before / after:.3g} times "
                          f"as fast, not {factor:g}; MED tempo values are steps")
@@ -1914,8 +1929,72 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         return None
 
     def _extra_now(self, pat: Pattern, n_ch: int) -> list[bytes | None] | None:
-        """A block's command data as it is saved (see :meth:`_current_cmdext`), or None for a block without."""
-        return self._current_cmdext(pat, n_ch) if getattr(pat, '_med_cmdext', None) is not None else None
+        """A block's command data as it plays, page by page: the block's array first, then the array of each
+        command page (None: none), or None for a block without command data.
+
+        Players read the arrays one after the other from the first (see :meth:`_current_cmdext`, which gives
+        them as saved), one for each page the block stores: a page the block does not store (its pointer is 0)
+        takes none. A block without the first array has no command data."""
+        if getattr(pat, '_med_cmdext', None) is None:
+            return None
+        stream = self._current_cmdext(pat, n_ch)
+        if not stream or stream[0] is None:
+            return None
+        missing = self._missing_pages(pat, n_ch)
+        if not missing:
+            return stream
+        out: list[bytes | None] = [stream[0]]
+        at = 1
+        for k in range(len(stream) - 1):
+            if k in missing:
+                out.append(None)
+            else:
+                out.append(stream[at] if at < len(stream) else None)
+                at += 1
+        return out
+
+    def _same_pages(self, pat: Pattern, tracks: int) -> bool:
+        """Whether a block keeps its command pages and command data as loaded (its rows and tracks as loaded;
+        MMD1 to MMD3 store the same bytes)."""
+        stored = getattr(pat, '_med_raw', None)
+        return stored is not None and stored[0] == pat.n_rows and stored[1] == tracks \
+            and getattr(pat, '_med_width', (0,))[0] == self._layout()[0]
+
+    def _missing_pages(self, pat: Pattern, tracks: int) -> set[int]:
+        """The command pages a block loaded without (pointers of 0) that it still lacks when saved: those past
+        the third, and the first three while no cell of theirs holds a command (see :meth:`_encode_pages`)."""
+        pages = getattr(pat, '_med_pages', None)
+        if not pages or all(page is not None for page in pages) or not self._same_pages(pat, tracks):
+            return set()
+        missing = {k for k, page in enumerate(pages) if page is None}
+        columns = None
+        for k in sorted(missing):
+            if k >= len(_PAGE_COLUMNS):
+                break
+            columns = self._block_columns(pat, tracks) if columns is None else columns
+            if any(self._stores_command(getattr(cell, _PAGE_COLUMNS[k])) for column in columns
+                   for cell in column.values()):
+                missing.discard(k)
+        return missing
+
+    def _stores_command(self, effect: str) -> bool:
+        """Whether a command page stores something for a cell's effect (``0000`` and none store zeros)."""
+        if not effect:
+            return False
+        try:
+            return _effect_bytes(self._canonical_effect(effect)) != (0, 0)
+        except ValueError:
+            return True                      # (refused when saved)
+
+    def _cx_owners(self, pat: Pattern) -> list[int | None]:
+        """For each command data array a block loaded with, the page that read it (-1: the block's own cells),
+        or None: they are read one after the other, one for each page the file stores (see :meth:`_extra_now`)."""
+        loaded: list = getattr(pat, '_med_cmdext', None) or []
+        if not loaded or loaded[0] is None:
+            return [None] * len(loaded)
+        owners: list[int | None] = [-1]
+        owners += [k for k, page in enumerate(getattr(pat, '_med_pages', None) or ()) if page is not None]
+        return (owners + [None] * len(loaded))[:len(loaded)]
 
     def _track_played(self, pat: Pattern, column: dict[int, Note], ch: int, n_ch: int, more: list[tuple[int, bytes]],
                       extra: list[bytes | None] | None) -> dict[int, tuple[int, int]]:
@@ -3384,9 +3463,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         mask = getattr(pat, '_med_hlmask', None)
         name = getattr(pat, '_med_name', None)
         # Command pages and command data store the same bytes in MMD1 to MMD3: kept across those versions.
-        same_pages = stored is not None and stored[0] == pat.n_rows and stored[1] == tracks \
-            and getattr(pat, '_med_width', (0,))[0] == self._layout()[0]
-        pages, cmdext = self._encode_pages(pat, idx, tracks, same_pages)
+        pages, cmdext = self._encode_pages(pat, idx, tracks, self._same_pages(pat, tracks))
         if info_raw is None and not pages and cmdext is None:
             return
         page_ptrs = list(getattr(pat, '_med_page_ptrs', ()) or ())
@@ -3502,7 +3579,9 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                             raise ValueError(f"Pattern {idx}, row {row}, channel {ch}: {exc}") from None
                         out[2 * (row * tracks + ch):2 * (row * tracks + ch) + 2] = bytes([command, param])
             blob = bytes(out)
-            pages.append(None if stored is None and not any(blob) and k >= used else blob)
+            # A page loaded without (a pointer of 0) stays so while empty: players read the command data of the
+            # pages after it from the next array (see _extra_now).
+            pages.append(None if stored is None and not any(blob) and (k >= used or k < len(loaded_pages)) else blob)
         while pages and pages[-1] is None and len(pages) > len(getattr(pat, '_med_page_ptrs', ()) or ()):
             pages.pop()
         if getattr(pat, '_med_cmdext', None) is None:
@@ -3510,13 +3589,17 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 return pages, [bytes(size) for _ in range(1 + len(pages))]     # (a new block of such a song)
             return pages, None
         current = self._current_cmdext(pat, tracks)
-        return pages, [current[k] if k < len(current) else bytes(size) for k in range(1 + len(pages))]
+        fill = bytes(size) if current and current[0] is not None else None     # (none for a block without data)
+        return pages, [current[k] if k < len(current) else fill for k in range(1 + len(pages))]
 
     def _current_cmdext(self, pat: Pattern, tracks: int) -> list[bytes | None]:
-        """A block's command data (see ``_load_block_info``; None: an array the file lacks) for its cells as they
-        are now: a cell keeps its extra byte while it keeps its command on that page, also once moved to
+        """A block's command data as saved (see ``_load_block_info``; None: an array the file lacks), for its
+        cells as they are now: the arrays one after the other, as players read them (see :meth:`_extra_now`). A
+        cell keeps its extra byte while it keeps its command on the page that reads it, also once moved to
         another channel (``swap_channels``, ``remove_channel``) or its block resized; other cells' bytes are 0.
-        The data of pages past the third stays as stored while the block keeps its size, as those pages do."""
+        The data of pages past the third stays as stored while the block keeps its size, as those pages do. A
+        block loaded without its first array has no command data (the others stay as stored, while it keeps its
+        size)."""
         loaded: list[bytes | None] = list(getattr(pat, '_med_cmdext', None) or ())
         raw = getattr(pat, '_med_raw', None)
         chmap = getattr(pat, '_med_chmap', None)
@@ -3525,6 +3608,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         same_size = raw is not None and (rows, tracks) == raw[:2]
         if same_size and chmap is None and rowmap is None and pat._stored_cells() is not None:
             return loaded                       # nothing changed
+        if loaded and loaded[0] is None:
+            return loaded if same_size else [None] * len(loaded)
         size = rows * tracks
         old_rows, old_tracks = raw[:2] if raw is not None else (0, 0)
         if chmap is None:
@@ -3533,16 +3618,18 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             rowmap = list(range(min(rows, old_rows)))
         columns = self._block_columns(pat, tracks)
         pages: list = list(getattr(pat, '_med_pages', ()) or ())
+        owners = self._cx_owners(pat)
         out: list[bytes | None] = []
         for k, data in enumerate(loaded):
+            owner = owners[k]
             if data is None:
                 out.append(None if same_size else bytes(size))
                 continue
-            if k > len(_PAGE_COLUMNS):
+            if owner is None or owner >= len(_PAGE_COLUMNS):     # (read by no page, or by one past the third)
                 out.append(self._moved(pat, data, 1) if same_size else bytes(size))
                 continue
-            page = pages[k - 1] if k and k - 1 < len(pages) else None
-            name = _ALL_COLUMNS[k]
+            page = pages[owner] if owner >= 0 else None
+            name = _ALL_COLUMNS[owner + 1]
             new = bytearray(size)
             for ch in range(tracks):
                 origin = chmap[ch] if ch < len(chmap) else None
@@ -3555,7 +3642,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                     at = source * old_tracks + origin
                     if not data[at]:
                         continue
-                    if k == 0:
+                    if owner < 0:
                         was = _cell_model(*_decode_cell(raw[2], at * 4, 1))[2] if raw is not None else ''
                     else:
                         was = f"{page[2 * at]:02X}{page[2 * at + 1]:02X}" if page else ''
@@ -3564,7 +3651,16 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                     if (getattr(cell, name, '') if cell is not None else '').upper() == was:
                         new[row * tracks + ch] = data[at]
             out.append(bytes(new))
-        return out
+        # Saved, each page the block stores reads the next array: a page loaded without one that now holds
+        # commands (or every page, once the block is resized) moves the arrays of the pages after it along.
+        missing = self._missing_pages(pat, tracks)
+        reads: list[int | None] = [-1]
+        reads += [k for k in range(len(loaded) - 1) if k not in missing]
+        reads = (reads + [None] * len(out))[:len(out)]
+        if reads == owners:
+            return out
+        by_page = {owner: data for owner, data in zip(owners, out) if owner is not None}
+        return [by_page.get(page, bytes(size)) if page is not None else None for page in reads]
 
     def _encode_block(self, pat: Pattern, p_idx: int, tracks: int) -> bytes:
         """A block's cells, as stored: unchanged cells keep their bytes."""

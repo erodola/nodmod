@@ -2102,3 +2102,76 @@ def test_orders_naming_blocks_far_past_the_file_are_saved_as_stored() -> None:
     assert song.to_bytes() == data
     song.resize_pattern(0, 9)                                     # stored anew
     assert _reload(song).sequences[0].order_list_raw == [0, 300, 0]
+
+
+# v1.2.5 audit follow-ups (#288) ---------------------------------------------------------------------------
+
+def test_a_sample_cut_short_by_the_end_of_its_file_copied_mid_file_is_stored_whole() -> None:
+    src = MEDSong()
+    src.version = 3
+    src.get_sample(1).waveform = array.array('b', [10, 20, 30, 40, 50, 60, 70, 80, 90, 100])
+    cut = _load(src.to_bytes()[:-4])                              # 12 bytes at the end of the file, claiming 16
+    dst = MEDSong()
+    dst.version = 3
+    dst.get_sample(1).waveform = array.array('b', [1, 2, 3, 4, 5, 6])          # 12 bytes, mid-file
+    dst.get_sample(2).waveform = array.array('b', [99, 98, 97, 96, 95, 94])
+    dst = _load(dst.to_bytes())
+    dst.copy_sample_from(cut, 1, 1)
+    back = _load(dst.to_bytes())
+    assert list(back.samples[0].waveform) == [10, 20, 30, 40, 50, 60, 0, 0, 0, 0]
+    assert list(back.samples[1].waveform) == [99, 98, 97, 96, 95, 94]
+    data = dst.to_bytes()                                         # into the last slot: in place
+    dst = _load(data)
+    dst.copy_sample_from(cut, 1, 2)
+    out = dst.to_bytes()
+    assert len(out) == len(data) and list(_load(out).samples[1].waveform) == [10, 20, 30, 40, 50, 60, 0, 0, 0, 0]
+
+
+def test_scale_tempo_leaves_tempos_a_page_past_the_third_takes_the_place_of() -> None:
+    pages = [{}, {}, {}, {(0, 0): (0x0F, 0x20)}]                  # 121 BPM, over the cell's 0F30 (182 BPM)
+    data = _mmd23(3, [(4, 8, {(0, 0): (13, 1, 0x0F, 0x30)}, pages, None)], [(b'', [0], [])], [0], [_sample(PCM)])
+    song = _load(data)
+    before = song.get_song_duration()
+    notes = song.scale_tempo(1.25)
+    assert _at(song, 0, 0, 0).effect == '0F30' and song.get_song_duration() == before
+    assert notes[0] == "1 tempo(s) on command pages past the third are kept as stored (not scaled)"
+
+
+def _cx_song(pages: list[dict], cmdext: list, missing: tuple = ()) -> bytes:
+    """A block of 4 tracks and 4 rows: row 0 plays twice (``1E01``), unless a ``2910`` with a command byte on
+    a page takes its place (an offset). ``missing``: pages whose pointer is 0."""
+    data = bytearray(_mmd23(3, [(4, 4, {(0, 0): (13, 1, 0x1E, 0x01)}, pages, cmdext)], [(b'', [0], [])], [0],
+                            [_sample(PCM)]))
+    table = _load(bytes(data))._regions[('ptable', 0)][0]
+    for k in missing:
+        struct.pack_into('>I', data, table + 4 + 4 * k, 0)
+    return bytes(data)
+
+
+_Z, _V, _P29 = bytes(16), b'\x55' + bytes(15), {(0, 0): (0x29, 0x10)}
+
+
+@pytest.mark.parametrize('pages, cmdext, missing, seconds', [
+    ([{}, _P29], [_Z, _V, _Z], (0,), 0.48),                       # the page after a missing one reads the next array
+    ([{}, _P29], [_Z, _Z, _V], (0,), 0.6),
+    ([{}, {}, {}, {}, _P29], [_Z, _Z, _Z, _Z, _V, _Z], (3,), 0.48),
+    ([{}, {}, {}, {}, _P29], [_Z, _Z, _Z, _Z, _V, _Z], (1,), 0.48),
+    ([{}, _P29], [None, _V, _V], (), 0.6),                         # no first array: no command data
+])
+def test_command_data_is_read_one_array_for_each_page_the_block_stores(pages, cmdext, missing, seconds) -> None:
+    # (durations checked against openmpt123)
+    data = _cx_song(pages, cmdext, missing)
+    song = _load(data)
+    assert song.get_song_duration() == pytest.approx(seconds)
+    assert song.to_bytes() == data
+    song.set_note(0, 2, 2, 1, 'C-4')                              # in place: the missing page stays so
+    assert _reload(song).get_song_duration() == pytest.approx(seconds)
+    song.samples[1].waveform = array.array('b', bytes(300))      # stored anew
+    back = _reload(song)
+    assert back.get_song_duration() == pytest.approx(seconds) and back.diff(song) == []
+    if missing and missing[0] < 3:                                # a command on the missing page: it is stored
+        song.set_effect(0, 3, 3, '0C20', column=('effect2', 'effect3', 'effect4')[missing[0]])
+        assert song.get_song_duration() == pytest.approx(seconds)
+        back = _reload(song)
+        assert back.patterns[0]._med_pages[missing[0]] is not None
+        assert back.get_song_duration() == pytest.approx(seconds)
