@@ -201,6 +201,16 @@ def med_sequences() -> None:
     song.version = 2
     song.sequences.append(seq)
     assert_type(song.copy(), MyMED)
+    assert_type(song.was_packed, bool)
+    synth = nodmod.MEDSynth(volume_table=[64, 0xFF], waveform_table=[0, 0xFF], volume_speed=1,
+                            waveforms=[[0, 64, 127, 64, 0, -64, -128, -64]])
+    assert_type(synth.volume_table, "list[int]")
+    assert_type(synth.waveforms, "list[array.array]")
+    assert_type(synth.sample, "array.array | None")
+    assert_type(synth.is_hybrid, bool)
+    assert_type(nodmod.MEDSample().synth, "nodmod.MEDSynth | None")
+    sample = nodmod.MEDSample()
+    sample.synth = synth
 
 
 def subclass_copies(song: Song) -> None:

@@ -23,6 +23,6 @@ Format notes: `MED in Supported formats <../formats.html#med>`__ (what the forma
    :members:
 
 The function below is importable from ``nodmod.medsong`` (``from nodmod.medsong import tempo_to_bpm``);
-it is not in ``nodmod.__all__``. :meth:`MEDSong.tempo_to_bpm` gives the same for a song's own tempo mode.
+it is not in ``nodmod.__all__``. :meth:`~nodmod.MEDSong.tempo_to_bpm` gives the same for a song's own tempo mode.
 
 .. autofunction:: nodmod.medsong.tempo_to_bpm

@@ -51,7 +51,7 @@ Each format's details (limits, effects, timing rules, what is kept as stored) ar
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, and XM, IT, MPTM, IMF, DBM, MDL and AMS instruments and their envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
-- Import and export WAV samples at their original pitch (every format; IT keeps stereo), and replace a sample's audio in place (`replace_sample`)
+- Import and export WAV samples at their original pitch (every format; IT and MED keep stereo), and replace a sample's audio in place (`replace_sample`)
 - Read and write sample data as integers or normalized floats, the same way in every format, with NumPy arrays or without NumPy (`get_sample_pcm`, `set_sample_pcm`, `sample.to_numpy()`)
 - Remove unused patterns, instruments and samples, renumbering everything that refers to them
 - Compare two songs field by field and cell by cell (`diff`)
@@ -186,7 +186,7 @@ The [usage guide](https://erodola.github.io/nodmod/usage.html#indices-and-coordi
 
 ## Core Model
 
-Every format's class (the Class column above) derives from `Song`, which holds the calls shared by all formats. A song has `patterns` (`Pattern`, a grid of cells per channel) and an order list (`pattern_seq`); cells are `Note` objects or a format's own (`XMNote`, `S3MNote`, `ITNote`, `STPNote`, `ULTNote`, `IMFNote`, `DBMNote`, `MDLNote`, `AMSNote`, `MEDNote`); samples are `Sample` objects or a format's own (`XMSample`, `S3MSample`, `ITSample`, ...); the instrument formats have `Instrument` (XM), `ITInstrument` and `ITEnvelope` (IT and MPTM), and `IMFInstrument`, `DBMInstrument`, `MDLInstrument` and `AMSInstrument` with their envelopes; MPTM, DBM and MED keep their order lists as `MPTMSequence`, `DBMSequence` and `MEDSequence`. The API is intentionally close to tracker structure rather than trying to hide it behind a higher-level composition DSL. The [API reference](https://erodola.github.io/nodmod/api/index.html) documents every class and function.
+Every format's class (the Class column above) derives from `Song`, which holds the calls shared by all formats. A song has `patterns` (`Pattern`, a grid of cells per channel) and an order list (`pattern_seq`); cells are `Note` objects or a format's own (`XMNote`, `S3MNote`, `ITNote`, `STPNote`, `ULTNote`, `IMFNote`, `DBMNote`, `MDLNote`, `AMSNote`, `MEDNote`); samples are `Sample` objects or a format's own (`XMSample`, `S3MSample`, `ITSample`, ...); the instrument formats have `Instrument` (XM), `ITInstrument` and `ITEnvelope` (IT and MPTM), and `IMFInstrument`, `DBMInstrument`, `MDLInstrument` and `AMSInstrument` with their envelopes; MPTM, DBM and MED keep their order lists as `MPTMSequence`, `DBMSequence` and `MEDSequence`; an OctaMED synthetic or hybrid instrument's sound is a `MEDSynth`. The API is intentionally close to tracker structure rather than trying to hide it behind a higher-level composition DSL. The [API reference](https://erodola.github.io/nodmod/api/index.html) documents every class and function.
 
 ## Inspection & Views
 
