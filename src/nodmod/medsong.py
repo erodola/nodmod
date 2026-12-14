@@ -1209,6 +1209,11 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def _patterns_renumbered(self, mapping: dict[int, int]) -> None:
         super()._patterns_renumbered(mapping)
         self._unplayable = [mapping[idx] for idx in getattr(self, '_unplayable', ()) if idx in mapping]
+        # A file has as many tracks as its widest block: with the widest blocks gone, the first block left
+        # stores the song's channels.
+        stored = [pat for pat in self.patterns if self._pattern_is_stored(pat)]
+        if stored and max(self._stored_tracks(pat) for pat in stored) < self.n_channels:
+            stored[0]._med_tracks = self.n_channels
 
     def set_n_channels(self, n: int) -> None:
         """Add or remove channels at the end so the song has ``n`` (MMD0: 1-16; later: 1-64)."""

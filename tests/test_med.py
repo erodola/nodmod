@@ -1508,3 +1508,16 @@ def test_scale_volume_adds_volumes_on_free_command_pages() -> None:
     old.set_note(0, 0, 0, 1, 'C-5', '0A12')
     old.set_note(0, 1, 0, 1, 'C-5')
     assert any('no free column' in note for note in old.scale_volume(0.5, channel=0))   # MMD0: no pages
+
+
+@pytest.mark.parametrize('version', [1, 3])
+def test_removing_the_widest_block_keeps_the_song_s_channels(version) -> None:
+    if version == 1:
+        data = _mmd(1, [(4, 8, {(0, 0): (13, 1, 0, 0)}), (8, 8, {})], [0])
+    else:
+        data = _mmd23(3, [(4, 8, {(0, 0): (13, 1, 0, 0)}, [], None), (8, 8, {}, [], None)], [(b'', [0], [])], [0])
+    song = _load(data)
+    assert song.n_channels == 8
+    assert song.remove_unused_patterns() == {0: 0}
+    again = _reload(song)
+    assert again.n_channels == 8 and again.diff(song) == []
