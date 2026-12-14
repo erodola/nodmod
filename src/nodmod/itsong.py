@@ -1534,6 +1534,48 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                     raise ValueError(f"Sample {idx}: {what} {start}+{length} does not fit the sample "
                                      f"({frames} frames).")
 
+    _LOOP_FIELDS = (('repeat_point', 'repeat_len', 'loop_type'),
+                    ('sustain_loop_start', 'sustain_loop_len', 'sustain_loop_type'))
+
+    def sanitize_samples(self, *, mode: str = "coerce") -> None:
+        """Make every sample's loop and sustain loop ones :meth:`validate_samples` accepts, keeping how they
+        play.
+
+        Negative values become 0 and a loop running past the end is shortened to
+        end there; an empty loop, or one starting past the end, is turned off
+        (it would not play). Loops already off, and OPL instruments, are left as they are.
+        """
+        if mode != "coerce":
+            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
+        changed = False
+        for smp in self.samples:
+            if self._stored_opl_patch(smp) is not None:
+                continue
+            frames = smp._frame_count()          # (data not decoded yet stays so)
+            for start_field, len_field, type_field in self._LOOP_FIELDS:
+                kind = getattr(smp, type_field)
+                if kind == Sample.LOOP_NONE:
+                    continue
+                old = (getattr(smp, start_field), getattr(smp, len_field), kind)
+                start, length = max(0, old[0]), max(0, old[1])
+                length = min(length, frames - start) if start < frames else 0
+                if length <= 0:
+                    start, length, kind = 0, 0, Sample.LOOP_NONE
+                if (start, length, kind) != old:
+                    setattr(smp, start_field, start)
+                    setattr(smp, len_field, length)
+                    setattr(smp, type_field, kind)
+                    changed = True
+        if changed:
+            self._on_mutation()
+
+    def get_sample_loop_type(self, sample_idx: int) -> str:
+        """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays (its sustain loop aside)."""
+        smp = self.get_sample(sample_idx)
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+            return 'none'
+        return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
+
     def _build_order_list_for_save(self) -> list[int]:
         """Return the raw order list to write, ending with the 0xFF terminator."""
         self._check_saved_orders(0xFD, "IT orders name patterns 0-253 (254 and 255 are +++ and ---)")

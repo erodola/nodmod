@@ -1501,6 +1501,11 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         """Return the list of instruments in order."""
         return self.instruments
 
+    def list_samples(self) -> list[XMSample]:
+        """Return every instrument's samples as one flat list, in :meth:`iter_samples` order (a new list:
+        changing it changes no instrument)."""
+        return self._all_samples()
+
     @_inst_idx_keyword
     def get_instrument(self, instrument_idx: int) -> Instrument:
         """Return the instrument at the given 1-based index."""
@@ -1577,6 +1582,15 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
         """Remove the instrument's panning envelope (no points, disabled)."""
         inst = self.get_instrument(instrument_idx)
         inst.set_panning_envelope([], enabled=False, sustain_enabled=False, loop_enabled=False)
+
+    def clear_envelope(self, instrument_idx: int, kind: str) -> None:
+        """Remove an instrument envelope (no points, disabled): ``kind`` is ``'volume'`` or ``'panning'``."""
+        if kind == 'volume':
+            self.clear_volume_envelope(instrument_idx)
+        elif kind == 'panning':
+            self.clear_panning_envelope(instrument_idx)
+        else:
+            raise ValueError(f"Invalid envelope kind {kind!r} (expected 'volume' or 'panning').")
 
     @_inst_idx_keyword
     def set_sample_for_note(self, instrument_idx: int, note: str | int, sample_idx: int) -> None:
@@ -1712,6 +1726,38 @@ class XMSong(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
                     self.validate_sample_loop(instrument_idx, sample_idx)
                 except ValueError as exc:
                     raise ValueError(f"Instrument {instrument_idx} sample {sample_idx}: {exc}") from exc
+
+    def sanitize_samples(self, *, mode: str = "coerce") -> None:
+        """Make every sample's loop one :meth:`validate_sample_loop` accepts, keeping how it plays.
+
+        Negative values become 0 and a loop running past the end is shortened to
+        end there; an empty loop, or one starting past the end, is turned off
+        (it would not play). Loops already off are left as they are.
+        """
+        if mode != "coerce":
+            raise ValueError(f"Invalid sanitize mode {mode!r} (expected 'coerce').")
+        changed = False
+        for smp in self._all_samples():
+            if smp.loop_type == Sample.LOOP_NONE:
+                continue
+            frames = smp._frame_count()          # (data not decoded yet stays so)
+            start, length = max(0, smp.repeat_point), max(0, smp.repeat_len)
+            length = min(length, frames - start) if start < frames else 0
+            kind = smp.loop_type if length > 0 else Sample.LOOP_NONE
+            if length <= 0:
+                start = length = 0
+            if (start, length, kind) != (smp.repeat_point, smp.repeat_len, smp.loop_type):
+                smp.repeat_point, smp.repeat_len, smp.loop_type = start, length, kind
+                changed = True
+        if changed:
+            self._on_mutation()
+
+    def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
+        """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
+        smp = self.get_sample(instrument_idx, sample_idx)
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+            return 'none'
+        return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
 
     @_inst_idx_keyword
     def validate_instrument(self, instrument_idx: int) -> None:

@@ -62,7 +62,7 @@ Each format's details (limits, effects, timing rules, what is kept as stored) ar
 - Export human-readable ASCII dumps for inspection
 - Compute playback timing: played rows, row timestamps, and song durations, following each tracker's rules
 - Render modules to WAV through external tools when available
-- Validate/sanitize sample-loop metadata before strict saves (`validate_samples`, `sanitize_samples`, `save(..., validate_samples=True)`), in every format but XM, IT and MPTM (`Sample.validate_loop` / `sanitize_loop` work everywhere)
+- Validate/sanitize sample-loop metadata before strict saves (`validate_samples`, `sanitize_samples`, `save(..., validate_samples=True)`), in every format (`Sample.validate_loop` / `sanitize_loop` work everywhere)
 
 ## Installation
 

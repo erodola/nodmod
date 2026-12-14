@@ -945,6 +945,11 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     # Samples --------------------------------------------------------------------------
 
+    def list_samples(self) -> list[IMFSample]:
+        """Return every instrument's samples as one flat list, in :meth:`iter_samples` order (a new list:
+        changing it changes no instrument)."""
+        return self._all_samples()
+
     def get_sample(self, instrument_idx: int, sample_idx: int) -> IMFSample:
         """Return sample ``sample_idx`` (1-based) of an instrument."""
         inst = self.get_instrument(instrument_idx)
