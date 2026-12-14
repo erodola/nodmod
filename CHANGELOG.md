@@ -4,8 +4,6 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Changed
-- Documentation (#281): the README counts the 320 OctaMED files checked against openmpt123 (80 each of `MMD0` to `MMD3`), names MED among the formats storing 16-bit sample data and `to_numpy(right=True)` for stereo MED samples; `docs/formats.md` names `PlaybackRowView.sequence_idx`. The typing smoke test covers `MEDSequence` and `MEDSong.copy()` in a subclass.
 ### Fixed
 - `get_effective_row_count` returns 0 for an order that plays no pattern, as its docstring says (#271): an order naming a pattern the song does not have raised `IndexError` in every format (a MOD order byte of 128 and up naming no stored pattern, an order of an XM, IT, MPTM, DBM, MDL or AMS file naming a missing pattern, or one set in `pattern_seq`). It now follows the timing: 0 for an order playback skips (a missing pattern or a placeholder) and for a played MOD `0xFF` naming no stored pattern, which ends the song since 1.2.4 (#263). A sequence index out of range still raises `IndexError`, and the editing calls' `IndexError` for such an order says it plays no rows (it said players skip it, which a played `0xFF` does not).
 - MOD `FLT8` / `EXO8`: an untouched save keeps odd order bytes (#272). Orders name 4-channel halves, pattern n as 2n, and an odd byte 2n + 1 plays pattern n too; it was saved as the even byte below it (orders `0, 0xFF, 2` saved as `0, 254, 2`), so the file changed. The order bytes are now saved as loaded while the orders they name are unchanged, past the song length too; edited orders are saved as even bytes, as before. Durations are unchanged (checked against openmpt123 on crafted files).
@@ -16,6 +14,9 @@ All notable changes to this project will be documented in this file.
 - OKT `resize_pattern` to the row count a pattern has no longer builds a loaded pattern's grid (#280), as in the other formats.
 - MDL `set_volume_column(..., None)` no longer makes a speed, tempo, jump, break, loop or row delay the cell did not play start playing (#280): a cell with a volume plays only one of its two effects, so removing the volume of `('E61', 'G08')` with volume 40 started the loop (7.68 s became 7.80 s). The command is dropped, as `set_note(..., volume=0)` drops it since 1.2.3 (#252).
 - Views unpickled from field values in order that lack the last fields (added to the view since) take their defaults (#280), as views pickled as a dict do since 1.2.4 (#255); those fields were left unset.
+
+### Changed
+- Documentation (#281): the README counts the 320 OctaMED files checked against openmpt123 (80 each of `MMD0` to `MMD3`), names MED among the formats storing 16-bit sample data and `to_numpy(right=True)` for stereo MED samples; `docs/formats.md` names `PlaybackRowView.sequence_idx`. The typing smoke test covers `MEDSequence` and `MEDSong.copy()` in a subclass.
 
 ## [1.2.4] - 2026-12-14
 
