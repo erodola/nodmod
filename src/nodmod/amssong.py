@@ -89,6 +89,7 @@ import warnings
 from typing import Any, Iterator, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
+from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .instrument_memory import InstrumentMemoryMixin
@@ -312,18 +313,6 @@ def _decode_stored(stored: _Stored) -> list[array.array]:
     if stored.wide and sys.byteorder == 'big':
         out.byteswap()
     return [out]
-
-
-def _encode_pcm(waveform: array.array) -> bytes:
-    if waveform.typecode == 'h':
-        if sys.byteorder == 'little':
-            return waveform.tobytes()     # already in the stored byte order
-        pcm = array.array('h', waveform)
-        pcm.byteswap()
-        return pcm.tobytes()
-    if waveform.typecode == 'b':
-        return waveform.tobytes()
-    return array.array('b', waveform).tobytes()
 
 
 # How a cell plays ------------------------------------------------------------------------------------
@@ -2724,7 +2713,7 @@ class AMSSong(InstrumentMemoryMixin, Song):
         wide = wave.typecode == 'h' if len(wave) else bool(smp.is_16bit)
         header = getattr(smp, '_ams_header', None)
         pack = header[4] if not len(wave) and header is not None and header[0] is self._token and not header[3] else 0
-        return _encode_pcm(wave), len(wave), pack, wide
+        return le_pcm_bytes(wave), len(wave), pack, wide
 
     def _shares_data(self, smp: AMSSample, source: AMSSample, kept: dict) -> bool:
         mine, theirs = kept[id(smp)], kept[id(source)]

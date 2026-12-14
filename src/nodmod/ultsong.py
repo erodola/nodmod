@@ -35,10 +35,10 @@ import copy
 import functools
 import numbers
 import struct
-import sys
 from typing import TypeVar, cast
 
 from . import _wav
+from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong, _first_played_pattern
@@ -142,23 +142,6 @@ def _read_track(data: bytes, pos: int):
                 cells[row] = cell
             row += 1
     return cells, frozenset(starts), min(pos, end)
-
-
-def _decode_pcm(raw: bytes, wide: bool) -> array.array:
-    """Signed 8-bit, or signed 16-bit little-endian, sample data."""
-    if not wide:
-        return array.array('b', raw)
-    pcm = array.array('h', raw[:len(raw) & ~1])
-    if sys.byteorder == 'big':
-        pcm.byteswap()
-    return pcm
-
-
-def _encode_pcm(waveform, wide: bool) -> bytes:
-    pcm = array.array('h' if wide else 'b', waveform)
-    if wide and sys.byteorder == 'big':
-        pcm.byteswap()
-    return pcm.tobytes()
 
 
 # How a cell's two effects play. The timing plays each cell with one effect column and a
@@ -1122,7 +1105,7 @@ class ULTSong(_ScreamTrackerSong):
                 self.load_warnings.append(f"Sample {idx + 1} is cut short by the end of the file; "
                                           "the missing part is silent.")
                 body += bytes(kept * width - len(body))
-            smp.waveform = _decode_pcm(body, wide)
+            smp.waveform = pcm_from_le(body, wide)
             if wide:
                 loop_start, loop_end = loop_start // 2, loop_end // 2
             loop_end = min(loop_end, kept)
@@ -1218,7 +1201,7 @@ class ULTSong(_ScreamTrackerSong):
         has_data = len(smp.waveform) > 0
         if has_data and smp.is_16bit != (getattr(smp.waveform, 'typecode', 'b') == 'h'):
             raise ValueError(f"Sample {idx}: is_16bit does not match its waveform's sample width.")
-        body = _encode_pcm(smp.waveform, smp.is_16bit) if has_data else b''   # plain PCM: the stored bytes
+        body = le_pcm_bytes(smp.waveform, smp.is_16bit) if has_data else b''   # plain PCM: the stored bytes
         if raw is not None and len(raw) == size and getattr(smp, '_ult_fields', None) == self._sample_fields(smp):
             return raw, body
         header = bytearray(raw[:size] if raw is not None else bytes(size)).ljust(size, b'\x00')

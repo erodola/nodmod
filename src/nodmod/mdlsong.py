@@ -91,6 +91,7 @@ import warnings
 from typing import Any, Iterator, Mapping, NamedTuple, TypeVar, cast
 
 from . import _wav
+from ._pcm_codec import le_pcm_bytes
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .effects import format_named_effect
@@ -292,18 +293,6 @@ def _decode_bank_data(data: bytes, frames: int, wide: bool, packed: bool) -> lis
     out = array.array('b', data[:frames])
     out.extend(bytes(frames - len(out)))
     return [out]
-
-
-def _encode_pcm(waveform: array.array) -> bytes:
-    if waveform.typecode == 'h':
-        if sys.byteorder == 'little':
-            return waveform.tobytes()     # already in the stored byte order
-        pcm = array.array('h', waveform)
-        pcm.byteswap()
-        return pcm.tobytes()
-    if waveform.typecode == 'b':
-        return waveform.tobytes()
-    return array.array('b', waveform).tobytes()
 
 
 class _BankEntry(NamedTuple):
@@ -2956,7 +2945,7 @@ class MDLSong(InstrumentMemoryMixin, Song):
         if len(wave) and smp.is_16bit != (wave.typecode == 'h'):
             raise ValueError(f"{where}: is_16bit does not match its waveform's sample width.")
         width = 2 if smp.is_16bit else 1
-        data = _encode_pcm(wave) if len(wave) else b''
+        data = le_pcm_bytes(wave) if len(wave) else b''
         name, filename, rate, wide, loop_type, start, length = smp._bank_fields()
         if self._v0:
             self._check_range(f"{where} rate", rate, 0, 0xFFFF)

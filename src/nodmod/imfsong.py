@@ -28,14 +28,13 @@ What differs:
 
 from __future__ import annotations
 
-import array
 import copy
 import functools
 import struct
-import sys
 from typing import Any, Iterable, Iterator, TypeVar, cast
 
 from . import _wav
+from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
@@ -179,21 +178,6 @@ def _read_pattern(data: bytes, pos: int, n_channels: int):
     keys = {ch: {r: tuple(cell) for r, cell in rows.items() if tuple(cell) != _EMPTY_CELL}
             for ch, rows in cells.items() if ch < n_channels}
     return bytes(data[pos:end]), n_rows, {ch: rows for ch, rows in keys.items() if rows}, min(end, len(data))
-
-
-def _decode_pcm(raw: bytes, wide: bool) -> array.array:
-    out = array.array('h' if wide else 'b')
-    out.frombytes(raw[:len(raw) - len(raw) % 2] if wide else raw)
-    if wide and sys.byteorder == 'big':
-        out.byteswap()
-    return out
-
-
-def _encode_pcm(waveform, wide: bool) -> bytes:
-    data = array.array('h' if wide else 'b', waveform)
-    if wide and sys.byteorder == 'big':
-        data.byteswap()
-    return data.tobytes()
 
 
 # How a cell's two effects play. The timing plays each cell with one effect column and a
@@ -1542,7 +1526,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         if len(body) < kept * width:
             self.load_warnings.append(f"{what} is cut short by the end of the file; the missing part is silent.")
             body += bytes(kept * width - len(body))
-        smp.waveform = _decode_pcm(body, wide)
+        smp.waveform = pcm_from_le(body, wide)
         extra = bytes(data[pos + frames * width:pos + length]) if kept == frames else b''
         whole = kept == frames and pos + length <= len(data)   # the file holds every byte the header claims
         pos += length
@@ -1713,7 +1697,7 @@ class IMFSong(InstrumentMemoryMixin, _PlaceholderPatterns):
         has_data = len(smp.waveform) > 0
         if has_data and smp.is_16bit != (smp.waveform.typecode == 'h'):
             raise ValueError(f"{where}: is_16bit does not match its waveform's sample width.")
-        body = _encode_pcm(smp.waveform, smp.is_16bit) if has_data else b''
+        body = le_pcm_bytes(smp.waveform, smp.is_16bit) if has_data else b''
         stored = getattr(smp, '_imf_raw', None)
         if stored is not None and stored[1] == smp._fields():
             return stored[0] + body + stored[2]
