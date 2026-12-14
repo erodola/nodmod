@@ -1720,9 +1720,6 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
         src._check_sample_idx(src_sample_idx, 'source ')
         idx = super().copy_sample_from(src, src_sample_idx, self._free_slot() if dst_sample_idx is None
                                        else dst_sample_idx)
-        if src is not self:              # what the other file stores says nothing of this one's slot
-            for name in ('_med_fields', '_med_slot'):
-                self.samples[idx - 1].__dict__.pop(name, None)
         return idx
 
     def save_sample(self, sample_idx: int, fname: FileTarget, period: str | None = "C-5",
@@ -2827,7 +2824,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             smp.repeat_point, smp.repeat_len = loop
             smp._med_loop = loop
             smp._med_fields = self._sample_fields(smp)
-            smp._med_slot = slot
+            smp._med_slot, smp._med_image = slot, self._image
 
     def _load_instrument(self, smp: MEDSample, slot: int, at: int, padding: _Padding) -> int:
         """Read one instrument into ``smp``; return its sample length (0 for one kept as stored). ``padding``:
@@ -3717,10 +3714,18 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
                 return slot + 1
         return count
 
+    def _owns(self, smp: MEDSample, slot: int) -> bool:
+        """Whether ``smp`` is the sample this song's file stores in ``slot``: loaded there from the bytes the song
+        holds (by this song or a copy of it). Its stored bytes and fields then are the slot's; any other sample
+        (moved to another slot, put there with ``set_sample`` or ``samples[i] = ...``, or loaded by another
+        song) is written whole."""
+        stored = smp.__dict__
+        return stored.get('_med_slot') == slot and stored.get('_med_image', self._image) is self._image
+
     def _fields_set(self, smp: MEDSample, slot: int) -> bool:
         """Whether a sample without data has settings of its own to store (MIDI, hold, decay, ...): edited
         since loaded, or set in a new one."""
-        if getattr(smp, '_med_slot', None) == slot:
+        if self._owns(smp, slot):
             return self._sample_changes(slot) != {}
         return any((smp.midi_channel, smp.midi_preset, smp.hold, smp.decay, smp.finetune, smp.default_pitch,
                     smp.transpose))
@@ -3749,7 +3754,7 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
             # instrument, or cut short by the end of the file there too (else what follows would be read as
             # theirs). Copied or moved to a slot the file did not store: a new file (an instrument capped at
             # load is dropped from it, with a warning: see _rebuild).
-            if loaded is None or not (getattr(smp, '_med_slot', None) == slot or loaded[0] + loaded[1] == len(self._image)
+            if loaded is None or not (self._owns(smp, slot) or loaded[0] + loaded[1] == len(self._image)
                                       or raw == full):
                 add(('instr', slot), len(full), lambda place, inplace: full)
                 return
@@ -3789,8 +3794,8 @@ class MEDSong(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
     def _sample_changes(self, slot: int) -> dict[str, Any]:
         """The fields of a slot that differ from what the file stores (all of them for a new sample)."""
         smp = self.samples[slot]
-        # (a sample moved to another slot, e.g. by remove_unused_samples, is written whole)
-        loaded = getattr(smp, '_med_fields', None) if getattr(smp, '_med_slot', None) == slot else None
+        # (a sample moved to another slot, e.g. by remove_unused_samples, or from another song, is written whole)
+        loaded = getattr(smp, '_med_fields', None) if self._owns(smp, slot) else None
         now = self._sample_fields(smp)
         if loaded == now:
             return {}

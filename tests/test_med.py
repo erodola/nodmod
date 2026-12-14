@@ -2127,6 +2127,90 @@ def test_a_sample_cut_short_by_the_end_of_its_file_copied_mid_file_is_stored_who
     assert len(out) == len(data) and list(_load(out).samples[1].waveform) == [10, 20, 30, 40, 50, 60, 0, 0, 0, 0]
 
 
+def _put_set_sample(song: MEDSong, slot: int, smp: MEDSample) -> None:
+    song.set_sample(slot + 1, smp)
+
+
+def _put_item(song: MEDSong, slot: int, smp: MEDSample) -> None:
+    song.samples[slot] = smp
+
+
+def _put_slice(song: MEDSong, slot: int, smp: MEDSample) -> None:
+    song.samples[slot:slot + 1] = [smp]
+
+
+def _put_insert(song: MEDSong, slot: int, smp: MEDSample) -> None:
+    song.samples.insert(slot, smp)
+    del song.samples[slot + 1]
+
+
+_PUT = pytest.mark.parametrize('put', [_put_set_sample, _put_item, _put_slice, _put_insert])
+
+
+@_PUT
+def test_a_sample_of_another_song_put_in_a_slot_of_the_same_number_is_stored_whole(put) -> None:
+    src = MEDSong()
+    src.version = 3
+    src.get_sample(1).waveform = array.array('b', [10, 20, 30, 40, 50, 60, 70, 80, 90, 100])
+    cut = _load(src.to_bytes()[:-4])                              # 12 bytes at the end of the file, claiming 16
+    dst = MEDSong()
+    dst.version = 3
+    dst.get_sample(1).waveform = array.array('b', [1, 2, 3, 4, 5, 6])          # 12 bytes, mid-file
+    dst.get_sample(2).waveform = array.array('b', [99, 98, 97, 96, 95, 94])
+    dst = _load(dst.to_bytes())
+    put(dst, 0, cut.samples[0])
+    back = _load(dst.to_bytes())
+    assert list(back.samples[0].waveform) == [10, 20, 30, 40, 50, 60, 0, 0, 0, 0]
+    assert list(back.samples[1].waveform) == [99, 98, 97, 96, 95, 94]
+
+
+def _two_songs() -> tuple[MEDSong, MEDSong]:
+    a = MEDSong()
+    a.get_sample(1).waveform = array.array('b', [1, 2, 3, 4])
+    a.samples[0].volume, a.samples[0].name, a.samples[0].hold = 40, 'from A', 3
+    b = MEDSong()
+    b.get_sample(1).waveform = array.array('b', [9, 9, 9, 9])
+    b.samples[0].volume, b.samples[0].name = 64, 'bbbbbb'
+    return _load(a.to_bytes()), _load(b.to_bytes())
+
+
+@_PUT
+def test_a_sample_of_another_song_put_in_a_slot_of_the_same_number_keeps_its_settings(put) -> None:
+    a, b = _two_songs()
+    data = a.to_bytes()
+    put(b, 0, a.samples[0])                    # the same object, in both songs
+    back = _load(b.to_bytes())
+    smp = back.samples[0]
+    assert (smp.volume, smp.name, smp.hold, list(smp.waveform)) == (40, 'from A', 3, [1, 2, 3, 4])
+    assert back.diff(b) == []
+    assert a.to_bytes() == data                # still its own in A
+
+
+def test_one_sample_in_two_slots_is_stored_whole_in_each() -> None:
+    a, b = _two_songs()
+    b.samples[0] = b.samples[1] = a.samples[0]
+    back = _load(b.to_bytes())
+    for smp in back.samples[:2]:
+        assert (smp.volume, smp.name, smp.hold, list(smp.waveform)) == (40, 'from A', 3, [1, 2, 3, 4])
+
+
+def test_a_copy_of_the_song_or_its_sample_keeps_the_stored_bytes() -> None:
+    import copy
+    import pickle
+    a, _ = _two_songs()
+    a.samples[0].waveform = array.array('b', [1, 2, 3, 5])     # in place: the rest keeps its stored bytes
+    a.samples[0].volume = 41
+    data = a.to_bytes()
+    assert len(data) == len(_two_songs()[0].to_bytes())
+    for song in (a.copy(), copy.deepcopy(a), pickle.loads(pickle.dumps(a))):
+        assert song.to_bytes() == data
+    a.samples[0] = copy.deepcopy(a.samples[0])
+    assert a.to_bytes() == data
+    clone = a.copy()
+    clone.samples[0] = a.samples[0]            # loaded from the same bytes: the same stored slot
+    assert clone.to_bytes() == data
+
+
 def test_scale_tempo_leaves_tempos_a_page_past_the_third_takes_the_place_of() -> None:
     pages = [{}, {}, {}, {(0, 0): (0x0F, 0x20)}]                  # 121 BPM, over the cell's 0F30 (182 BPM)
     data = _mmd23(3, [(4, 8, {(0, 0): (13, 1, 0x0F, 0x30)}, pages, None)], [(b'', [0], [])], [0], [_sample(PCM)])
