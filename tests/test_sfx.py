@@ -1,11 +1,12 @@
 """SoundFX modules (#150): load, edit, save and time them as OpenMPT plays them."""
 from __future__ import annotations
 
+import io
 import struct
 
 import pytest
 
-from nodmod import SFXSong, decode_effect, detect_format, format_named_effect, load_song, probe_file
+from nodmod import MODSong, SFXSong, decode_effect, detect_format, format_named_effect, load_song, probe_file
 from nodmod.sfxsong import sfx_header_problem
 
 
@@ -365,3 +366,30 @@ def test_restart_position_calls_match_mod() -> None:
     assert song.get_restart_position() == song.get_restart_position(raw=True) == song.restart_position == 2
     song.set_restart_position(None)
     assert song.get_restart_position() == 0
+
+
+def _soundtracker_shaped_sfx() -> bytes:
+    """A SoundFX file whose header also passes the 15-sample Soundtracker plausibility checks."""
+    samples = {i: (_sample_header(f'sample {i}'.encode(), oneshot=0x100, loop_words=1), bytes(range(256)) * 4)
+               for i in range(4)}
+    samples.update({i: (_sample_header(volume=0), b'') for i in range(4, 15)})
+    return _build(samples=samples, cells={(0, 0, 0): _cell(428, 1)}, orders=(0, 1))
+
+
+@pytest.mark.parametrize('signature', [b'SONG', b'\x00ONG', b'XXXX'])
+def test_mod_load_refuses_a_soundfx_file_as_a_soundtracker_module(tmp_path, signature) -> None:
+    # #331: MODSong.load took a SoundFX file (its signature damaged or not) for a 15-sample Soundtracker
+    # module; probe_file and load_song do not either, whatever its name.
+    data = _soundtracker_shaped_sfx()
+    data = data[:60] + signature + data[64:]
+    song = MODSong()
+    with pytest.raises(NotImplementedError, match="SoundFX"):
+        song.load(io.BytesIO(data), filename='easylife.sfx')
+    for name in ('song.mod', 'song', 'song.stk', 'song.sfx'):
+        path = _write(tmp_path, data, name)
+        if signature == b'SONG':
+            assert type(load_song(path)) is SFXSong
+            continue
+        assert detect_format(path) != 'mod' or not probe_file(path).supported
+        with pytest.raises((NotImplementedError, ValueError)):
+            load_song(path)
