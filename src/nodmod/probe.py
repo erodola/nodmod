@@ -1180,7 +1180,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
     from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CELL, _LOAD_CUT_ENTRIES, _LOAD_FACTOR, _LOAD_OBJECT,
                           _LOAD_STORED_SLACK, _PSEQ_HEAD, _entries_empty, _entries_held, _load_too_large,
-                          _instruments_problem, _grids_claim, _grids_too_large, _grids_too_large_text,
+                          _instruments_problem, _grids_too_large, _grids_too_large_text,
                           _patterns_loaded)
     from . import _mmdc
     from ._song_util import _Padding
@@ -1257,6 +1257,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     packed: dict[int, int | None] = {}     # MMDC: the bytes each block takes, packed (by offset)
     repeats = _Padding(src.size)           # the stored bytes the blocks read (see MEDSong._claim_repeat)
     blocks: list[tuple[int, int]] = []     # each block's tracks and rows (see MEDSong._claim_grids)
+    earning: list[int] = []                # the bytes each stores that no block before it does (likewise)
     for idx, at in enumerate(block_ptrs):    # (as MEDSong._load_blocks loads them)
         if variant == 'MMDC' and at:
             sizes = src.at(at, 2)
@@ -1284,12 +1285,16 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                     f"Damaged MMDC module: block {idx}'s packed data is cut short by the end of the file.",),
                     metadata)
             stored += packed[at] or 0
-            stored += memory if repeats.claim(at, at + (packed[at] or 0), 0) else 0
+            repeated = repeats.claim(at, at + (packed[at] or 0), 0)
+            stored += memory if repeated else 0
+            earning.append(0 if repeated else packed[at] or 0)
             continue
         size = head_size + n * (lines + 1) * (3 if variant == 'MMD0' else 4)
         held = max(0, min(size, src.size - at))
         stored, cut = stored + held, cut + size - held
-        stored += memory if repeats.claim(at, at + size, 0) else 0
+        repeated = repeats.claim(at, at + size, 0)
+        stored += memory if repeated else 0
+        earning.append(0 if repeated else held)
         info = 0 if old_style else struct.unpack_from('>I', block, 4)[0]
         if info:
             # MMD1-MMD3: the block info, its highlight mask, name, command pages and command data.
@@ -1299,7 +1304,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             stored, cut = stored + infos[key][0], cut + infos[key][1]
         if _med_past_budget(stored, cut, src.size):
             return too_large
-    if _grids_too_large(src.size, _grids_claim(blocks, _patterns_loaded(n_blocks, orders))):
+    if _grids_too_large(src.size, blocks, _patterns_loaded(n_blocks, orders), lambda: earning):
         return ProbeResult(path, 'med', False, None, (), (_grids_too_large_text(src.size),), metadata)
     if exp_at:
         # The MMDInfo chain (see MEDSong._load_exp): each entry's 12-byte header and data, cut at the end of
@@ -1412,9 +1417,9 @@ class _BlockReader:
 def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit: int) -> tuple[int, list[int]]:
     """The bytes loading MMD2/MMD3 play sequences claims: each one's head and orders, and its command table,
     and the memory of those whose bytes overlap another's (see ``MEDSong._load_play_sequences`` and
-    ``medsong._LOAD_OBJECT``); counted until past ``limit``. And the highest block the sequences counted name
+    ``medsong._LOAD_SEQUENCE``); counted until past ``limit``. And the highest block the sequences counted name
     (entries from 0x8000 left out), as a list (empty if none)."""
-    from .medsong import _LOAD_COMMAND, _LOAD_OBJECT, _PSEQ_HEAD, _SEQ_SKIP
+    from .medsong import _LOAD_COMMAND, _LOAD_SEQUENCE, _PSEQ_HEAD, _SEQ_SKIP
     from ._song_util import _Padding
     size = src.size
     reader = _BlockReader(src)
@@ -1435,7 +1440,7 @@ def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit:
             top = [max(top + named)] if top or named else top
         held, commands_at = heads[at]
         total += held
-        total += _LOAD_OBJECT if seqs.claim(at, at + held, 0) else 0
+        total += _LOAD_SEQUENCE if seqs.claim(at, at + held, 0) else 0
         if commands_at and _med_pointer_ok(commands_at, size, 4):
             if commands_at not in spans:
                 spans[commands_at] = _med_command_span(reader, commands_at)

@@ -783,6 +783,92 @@ def test_med_placeholders_for_orders_past_the_blocks_claim_their_grids(version, 
         assert len(song.patterns) == top + 1
 
 
+def _dense_cells(tracks: int, rows: int) -> dict:
+    """Every cell of a block holding a note, an instrument and a command, varying from cell to cell."""
+    return {(row, ch): (1 + (row * 7 + ch) % 60, 1 + (row + ch) % 31, (1, 3, 4, 0xC)[ch % 4], (row * ch) & 0xFF)
+            for row in range(rows) for ch in range(tracks)}
+
+
+def _dense_med(fmt: str, n: int, tracks: int = 64, rows: int = 256, tail: list | None = None) -> bytes:
+    """A file of ``n`` dense blocks (see ``_dense_cells``), then the blocks ``tail`` (``[(tracks, rows)]``, empty)."""
+    from .test_med import PCM, _block, _mmd, _mmd23, _sample
+    from .test_med_synth_mmdc import _mmdc, _pack
+    cells = _dense_cells(tracks, rows)
+    tail = tail or []
+    if fmt in ('MMD2', 'MMD3'):
+        blocks = [(tracks, rows, cells, [], None)] * n + [(t, r, {}, [], None) for t, r in tail]
+        return _mmd23(int(fmt[3]), blocks, [(b'', [0], [])], [0], [_sample(PCM)])
+    if fmt == 'MMDC':
+        packed = [blob[:2] + _pack(blob[2:]) for blob in
+                  [_block(0, tracks, rows, cells)] * n + [_block(0, t, r, {}) for t, r in tail]]
+        return _mmdc([], [0], packed=packed)
+    return _mmd(int(fmt[3]), [(tracks, rows, cells)] * n + [(t, r, {}) for t, r in tail], [0])
+
+
+@pytest.mark.parametrize('fmt', ['MMD0', 'MMD1', 'MMD2', 'MMD3', 'MMDC'])
+def test_med_dense_full_width_blocks_pay_for_their_grids(fmt: str, monkeypatch) -> None:
+    # #326: each 64-track cell claims 128 bytes once its grid is built and stores 3 or 4, so dense full-width
+    # files claimed about 32 to 43 times their size, against 4 times plus 96 MiB: those of more than about
+    # 3.6 MB of blocks (2.6 MB in MMD0) were refused. Each block now earns 40 bytes for each byte it stores, up
+    # to its own claim (medsong._GRID_EARN). With no slack, 4 such blocks (a 66 to 263 KB file) load, as a 10 MB
+    # file does with it.
+    from nodmod import medsong
+    monkeypatch.setattr(medsong, '_LOAD_GRID_SLACK', 0)
+    data = _dense_med(fmt, 4)
+    song = _load_med(data)
+    assert nodmod.probe_bytes(data).supported
+    assert len(song.patterns) == 4 and song.patterns[3].n_channels == 64 and song.patterns[3].data[63][255].period
+
+
+@pytest.mark.parametrize('fmt', ['MMD1', 'MMD3'])
+@pytest.mark.parametrize('n, null, loads', [(8, 0, True), (40, 0, False), (0, 1, False)])
+def test_med_dense_block_earns_no_more_than_its_own_grid(fmt: str, n: int, null: int, loads: bool,
+                                                         monkeypatch) -> None:
+    # #326: what a block's stored bytes earn pays for its own grid only. One dense 64-track, 256-row block earns
+    # more than its grid claims from MMD1 on (160 bytes for its 4 stored for a cell, against 128): that surplus
+    # (about 520 KB) does not pay for the grids of empty 1-track blocks next to it (about 13.8 KB each, at the
+    # song's width) or of a placeholder (530 KB). With no slack, only 4 times the file's size (262 KB) does.
+    from nodmod import medsong
+    monkeypatch.setattr(medsong, '_LOAD_GRID_SLACK', 0)
+    data = bytearray(_dense_med(fmt, 1, tail=[(1, 1)] * n))
+    if null:
+        data, _ = _with_null_blocks(data, null)
+    assert len(data) < 66 << 10
+    song, _ = _peak(lambda: _load_med(bytes(data)))
+    assert isinstance(song, MEDSong) == loads == nodmod.probe_bytes(bytes(data)).supported, (fmt, n, null, song)
+    if not loads:
+        assert 'claim far more memory' in str(song)
+
+
+def _with_null_blocks(data: bytearray, null: int) -> tuple[bytearray, int]:
+    """``data`` with ``null`` block pointers of 0 (placeholders) after its blocks: the block array moved to
+    its end."""
+    song_at = struct.unpack_from('>I', data, 8)[0]
+    n_blocks = struct.unpack_from('>H', data, song_at + 504)[0]
+    array_at = struct.unpack_from('>I', data, 16)[0]
+    pointers = data[array_at:array_at + 4 * n_blocks]
+    data += bytes(len(data) & 1)
+    moved = len(data)
+    data += pointers + bytes(4 * null)
+    struct.pack_into('>I', data, 16, moved)
+    struct.pack_into('>H', data, song_at + 504, n_blocks + null)
+    struct.pack_into('>I', data, 4, len(data))
+    return data, moved
+
+
+def test_med_blocks_repeating_a_dense_one_earn_nothing(monkeypatch) -> None:
+    # #326: a block whose stored bytes overlap those of a block before it earns nothing for its grid.
+    from nodmod import medsong
+    monkeypatch.setattr(medsong, '_LOAD_GRID_SLACK', 0)
+    monkeypatch.setattr(medsong, '_LOAD_STORED_SLACK', 1 << 30)      # (repeats past the stored budget)
+    data = bytearray(_dense_med('MMD1', 2, rows=64))
+    assert isinstance(_load_med(bytes(data)), MEDSong)       # (two copies: each earns its own grid)
+    array_at = struct.unpack_from('>I', data, 16)[0]
+    data[array_at + 4:array_at + 8] = data[array_at:array_at + 4]     # both pointers naming the first copy
+    assert isinstance(_peak(lambda: _load_med(bytes(data)))[0], NotImplementedError)
+    assert not nodmod.probe_bytes(bytes(data)).supported
+
+
 @pytest.mark.parametrize('n_blocks, loads', [(1024, True), (1025, False)])
 def test_med_blocks_listed_past_the_pointers_the_file_holds_are_bounded(n_blocks: int, loads: bool) -> None:
     from .test_med import _mmd

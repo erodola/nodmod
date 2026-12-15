@@ -6,16 +6,16 @@ import array
 import struct
 import sys
 
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from . import _mmdc, medsynth as _medsynth
 from .song import _cut_sample_text, _frames_to_load, _Padding, _planar_frames_to_load
 from .types import FileSource, Pattern
 from .medsong import (
     _BLOCK_INFO_SIZE, _cell_model, _CLAIMED, _command_table, _decode_cell, _decode_pcm, _entries_empty, _entries_held,
-    _ENTRY_SIZE, _EXP_POINTERS, _EXP_SIZE, _EXT_LOOP, _grids_claim, _grids_too_large, _grids_too_large_text,
+    _ENTRY_SIZE, _EXP_POINTERS, _EXP_SIZE, _EXT_LOOP, _grids_too_large, _grids_too_large_text,
     _HEADER_SIZE, _INSTR_HEADER_SIZE, _instrument_extent, _is_pcm_type, _LOAD_CELL, _LOAD_COMMAND, _LOAD_CUT_ENTRIES,
-    _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_OBJECT, _LOAD_STORED_SLACK, _load_too_large, _MAX_LOADED_ROWS,
+    _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_OBJECT, _LOAD_SEQUENCE, _LOAD_STORED_SLACK, _load_too_large, _MAX_LOADED_ROWS,
     _MAX_LOADED_TRACKS, _MAX_ORDERS, _MEDSongBase, _NO_BLOCK, _NOTATION_SIZE, _note_tables, _PAGE_COLUMNS,
     _patterns_loaded, _PLAIN_TYPES, _PSEQ_HEAD, _RGB_SIZE, _SEQ_SKIP, _silent_tail, _SLOTS, _SONG_SIZE, _UINT32,
     med_header_problem, MEDNote, MEDSample, MEDSequence, TYPE_16BIT, TYPE_DELTA, TYPE_HYBRID, TYPE_PACKED, TYPE_STEREO,
@@ -132,7 +132,7 @@ class _MEDLoaderMixin(_MEDSongBase):
             self._pseq_raw[k] = raw
             seq.name = raw[:32].split(b'\x00', 1)[0].decode('latin-1')
             count = (len(raw) - _PSEQ_HEAD) // 2
-            self._claim_repeat('pseq', at, len(raw), _LOAD_OBJECT)
+            self._claim_repeat('pseq', at, len(raw), _LOAD_SEQUENCE)
             if count < length:
                 self.load_warnings.append(f"Play sequence {k} is cut short by the end of the file.")
             seq.order_list_raw = list(struct.unpack_from(f'>{count}H', raw, _PSEQ_HEAD))
@@ -388,16 +388,30 @@ class _MEDLoaderMixin(_MEDSongBase):
         ``_LOAD_GRID_SLACK``."""
         if getattr(self, '_claimed', None) is None:
             return
-        blocks = []
+        blocks, places = [], []
         for at in self._block_ptrs:          # (the blocks _load_blocks loads)
             if not at or not self._pointer_ok(at, head):
                 continue
             tracks, lines = (data[at], data[at + 1]) if self.version == 0 else struct.unpack_from('>HH', data, at)
             if 1 <= tracks <= _MAX_LOADED_TRACKS and lines < _MAX_LOADED_ROWS:
                 blocks.append((tracks, lines + 1))
+                places.append(at)
         n_patterns = _patterns_loaded(len(self._block_ptrs),
                                       (order for seq in self.sequences for order in seq.pattern_seq))
-        if _grids_too_large(len(data), _grids_claim(blocks, n_patterns)):
+
+        def stored() -> Iterator[int]:
+            # Each block's header and cells (MMDC: its packed bytes), cut at the end of the file; nothing for one
+            # whose bytes overlap those of a block before it.
+            seen = _Padding(len(data))
+            for at, (tracks, rows) in zip(places, blocks):
+                size = tracks * rows * (3 if self.version == 0 else 4)
+                if self._mmdc:
+                    packed = _mmdc.packed_size(data[at + 2:at + 2 + 2 * size], size)
+                    held = 0 if packed is None else 2 + packed
+                else:
+                    held = min(head + size, len(data) - at)
+                yield 0 if seen.claim(at, at + held, 0) else held
+        if _grids_too_large(len(data), blocks, n_patterns, stored):
             raise NotImplementedError(_grids_too_large_text(len(data)))
 
     def _unpack_block(self, data: bytes, idx: int, at: int, size: int) -> bytes:

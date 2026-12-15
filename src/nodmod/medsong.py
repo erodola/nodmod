@@ -164,26 +164,34 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # 0, or a block whose header holds no playable size), so that a small file listing tens of thousands of them is
 # refused. A block, play sequence or play sequence command table whose stored bytes overlap those of one loaded
 # before (pointers that repeat, or point into another's bytes) loads into objects of its own all the same: on
-# top of its bytes, it claims the memory they take: _LOAD_OBJECT bytes for the block or play sequence,
-# _LOAD_CELL for each cell of the block (its notes, once its grid is built) and _LOAD_COMMAND for each command
-# of the table, so that a small file naming one block or play sequence many times is refused.
+# top of its bytes, it claims the memory they take: _LOAD_OBJECT bytes for the block (one whose grid is not
+# built yet takes 600 to 1,250 bytes, and a few hundred more for a note), _LOAD_SEQUENCE for the play sequence,
+# _LOAD_CELL for each cell of the block (its notes, once its grid is built) and _LOAD_COMMAND for each command of
+# the table, so that a small file naming one block or play sequence many times is refused.
 # Every block, and every placeholder standing for one the file lacks (see _PlaceholderPatterns), loads into a
 # pattern whose grid is as wide as the song's widest block once built: each claims _GRID_OBJECT bytes, and for
-# each of the song's channels _GRID_COLUMN bytes and _GRID_CELL for each of its rows, at most 4 times the file's
-# bytes and _LOAD_GRID_SLACK (96 MiB) in all, so that a small file of tens of thousands of distinct tiny blocks
-# next to one wide block, or of a thousand placeholders next to one, is refused (see _grids_claim). The
-# slack lets a file of 2,000 small blocks load, at 4 channels and 64 rows each (67 MB claimed).
+# each of the song's channels _GRID_COLUMN bytes and _GRID_CELL for each of its rows (see _grids_claim). They
+# may claim at most 4 times the file's bytes and _LOAD_GRID_SLACK (96 MiB), and on top of that what the blocks'
+# stored bytes earn: _GRID_EARN (40) bytes for each byte a block stores that no block before it does (its header
+# and cells; an MMDC block's packed bytes), up to its own claim (see _grids_too_large). A full-width cell claims
+# 128 bytes and stores 3 (MMD0) or 4, about 43 or 32 times as many: with the 4 times the file's bytes, 40 lets
+# a block that stores every cell pay for its own grid, however large the file, while the slack covers sparse
+# and narrow blocks and placeholders: a small file of tens of thousands of distinct tiny blocks next to one wide
+# block, or of a thousand placeholders next to one, is refused, and a file of 2,000 small blocks loads, at 4
+# channels and 64 rows each (67 MB claimed).
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
 _LOAD_CUT_ENTRIES = 1024
-_LOAD_OBJECT = 512
+_LOAD_OBJECT = 1536
+_LOAD_SEQUENCE = 512
 _LOAD_CELL = 128
 _LOAD_COMMAND = 64
 _LOAD_GRID_SLACK = 96 << 20
 _GRID_OBJECT = 1536                 # a pattern and the cells stored for it, before its grid is built
 _GRID_COLUMN = 64                   # a channel's list of cells
 _GRID_CELL = 128                    # a cell's note
+_GRID_EARN = 40                     # what each byte a block stores earns for the grids
 _DEFAULT_CHANNELS = 4               # a song's channels when it has no block
 _DEFAULT_ROWS = 64                  # a placeholder block's rows
 _UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
@@ -247,14 +255,27 @@ def _grids_claim(blocks: list[tuple[int, int]], n_patterns: int) -> int:
     return (_GRID_OBJECT + _GRID_COLUMN * width) * n_patterns + _GRID_CELL * width * rows
 
 
-def _grids_too_large(size: int, claimed: int) -> bool:
-    return claimed > _LOAD_FACTOR * size + _LOAD_GRID_SLACK
+def _grids_too_large(size: int, blocks: list[tuple[int, int]], n_patterns: int,
+                     stored: Callable[[], Iterable[int]]) -> bool:
+    """Whether the ``n_patterns`` patterns of a load of a file of ``size`` bytes claim more memory than it
+    allows (see ``_LOAD_GRID_SLACK``). ``blocks`` as for ``_grids_claim``; ``stored()``: for each of them, the
+    bytes it stores that no block before it does (0 for one whose bytes overlap those of a block before it),
+    asked for only when the patterns claim more than the slack allows."""
+    claimed = _grids_claim(blocks, n_patterns)
+    budget = _LOAD_FACTOR * size + _LOAD_GRID_SLACK
+    if claimed <= budget:
+        return False
+    width = max((tracks for tracks, _ in blocks), default=_DEFAULT_CHANNELS)
+    earned = sum(min(_GRID_EARN * held, _GRID_OBJECT + _GRID_COLUMN * width + _GRID_CELL * width * rows)
+                 for (_, rows), held in zip(blocks, stored()))
+    return claimed > budget + earned
 
 
 def _grids_too_large_text(size: int) -> str:
     return (f"Not a valid OctaMED module: its blocks claim far more memory than the file's {size} bytes allow once "
             f"loaded (each block's grid as wide as the song's widest block, and placeholders for the blocks the "
-            f"file lacks): more than {_LOAD_FACTOR} times its size plus {_LOAD_GRID_SLACK >> 20} MiB.")
+            f"file lacks): more than {_LOAD_FACTOR} times its size plus {_LOAD_GRID_SLACK >> 20} MiB, and "
+            f"{_GRID_EARN} bytes for each byte its blocks store.")
 
 
 def _instrument_extent(read: Callable[[int, int], bytes], size: int, at: int, length: int,

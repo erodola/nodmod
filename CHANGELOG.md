@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- MED: large files of dense full-width blocks load (#326). Each 64-track cell claims 128 bytes once its grid is built (#321) and stores 3 or 4, so such files claimed 32 to 43 times their size, against a budget of 4 times their size plus 96 MiB: files of more than about 3.6 MB of blocks (2.6 MB in `MMD0`) were refused. Each block now also earns 40 bytes for each byte it stores (its header and cells; an `MMDC` block's packed bytes) that no block before it stores, up to its own claim, in `load()` and `probe_file` alike. A 10.5 MB `MMD1` file of 160 dense 64-track, 256-row blocks loads, peaking at 434 MB (41 times its size), and a 10.1 MB `MMD0` one of 205 such blocks at 553 MB (55 times); both were refused. What a dense block earns past its own claim pays for no other block, so a file of one dense block next to many empty ones or placeholders gets no more than its own blocks earn; blocks naming the stored bytes of one before them earn nothing, and the #314, #317, #321 and #323 files stay refused.
+- MED: a block whose stored bytes overlap those of one loaded before claims 1,536 bytes for its object, on top of 128 for each cell (#326). It claimed 512, but a block not yet built takes about 1.1 to 1.7 KB (`MMD0` to `MMD3`, with a note): 60 pointers to one 1-track, 1-row block, in a 1.3 KB file, now reach the budget; 40 still load, and so do files of 2,000 distinct small blocks.
 ## [1.3.0] - 2026-12-14
 
 ### Fixed

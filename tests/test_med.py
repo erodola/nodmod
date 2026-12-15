@@ -2411,16 +2411,17 @@ def test_null_play_sequence_and_block_pointers_sharing_one_zero_buffer_are_refus
 def test_pointers_to_one_small_block_claim_the_memory_each_block_takes(version) -> None:
     # #314: each block whose bytes another block read already claims the memory its object takes
     # (medsong._LOAD_OBJECT), not only its bytes: 32,767 pointers to one 5-byte MMD0 block claimed 163 KB of a
-    # 132 KB file's budget and took 39 MB to load.
+    # 132 KB file's budget and took 39 MB to load. #326: the object claimed 512 bytes, but a block not yet built
+    # takes about 1.1 to 1.7 KB; it now claims 1,536, and 60 pointers to that block (a 1.3 KB file) are refused.
     base = bytearray(_small(max(version, 1)))
     if version == 0:
         base[:4] = b'MMD0'
     block = b'\x01\x00' + bytes(3) if version == 0 else struct.pack('>HHI', 1, 0, 0) + bytes(4)
-    for count, refused in ((60, False), (1000, True)):
+    for count, refused in ((40, False), (60, True), (1000, True)):
         data, _ = _with_blocks(bytes(base), [-1] * count, extra=block)
         assert _refused(bytes(data)) == (refused, refused), count
-    song = _load(bytes(_with_blocks(bytes(base), [-1] * 60, extra=block)[0]))
-    assert len(song.patterns) == 60 and song.patterns[59].n_rows == 1
+    song = _load(bytes(_with_blocks(bytes(base), [-1] * 40, extra=block)[0]))
+    assert len(song.patterns) == 40 and song.patterns[39].n_rows == 1
 
 
 def test_overlapping_play_sequences_claim_the_memory_each_takes() -> None:
