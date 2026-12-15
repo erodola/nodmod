@@ -44,7 +44,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, RULES, TimingSetup, is_blank
-from .song import (Song, _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load,
+from .song import (_check_cell_index, Song, _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load,
                    _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
@@ -700,6 +700,8 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> IMFNote:
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:

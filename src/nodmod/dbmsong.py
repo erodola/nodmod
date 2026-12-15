@@ -100,7 +100,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
-from .song import (Song, _PlaceholderPatterns)
+from .song import (_check_cell_index, Song, _PlaceholderPatterns)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -970,9 +970,8 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> DBMNote:
         pat = self._get_sequence_pattern(sequence_idx)
-        for what, value in (("channel", channel), ("row", row)):
-            if not _is_int(value):
-                raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:

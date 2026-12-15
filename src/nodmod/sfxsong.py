@@ -611,7 +611,8 @@ class SFXSong(_ProTrackerSong):
                     raise ValueError(f"Sample {idx} is {length} bytes long: an unlooped SoundFX sample is a whole "
                                      "number of words, at most 131070 bytes.")
                 loop_start, loop_words, oneshot = 0, 1, length // 2
-        finetune = header[2] if header is not None and header[2] & 0x0F == smp.finetune & 0x0F else smp.finetune & 0x0F
+        _check_field(f"Sample {idx} finetune", smp.finetune, 0, 15)   # the low nibble: -8..-1 are 8-15
+        finetune = header[2] if header is not None and header[2] & 0x0F == smp.finetune else smp.finetune
         volume = (header[3] if header is not None and min(header[3], 64) == smp.volume
                   else _saved_volume(f"Sample {idx}", smp.volume))
         packed = name_raw[:22].ljust(22, b'\x00') + struct.pack('>HBBHH', oneshot, finetune, volume,

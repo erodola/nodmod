@@ -7,7 +7,7 @@ import dataclasses
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
-from .song import Song, _InvalidNote, _Padding, _check_field, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
+from .song import _check_cell_index, Song, _InvalidNote, _Padding, _check_field, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Sample, Pattern, Note
 import array
 import contextlib
@@ -591,6 +591,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         Use this accessor when byte-level fidelity is required.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
 

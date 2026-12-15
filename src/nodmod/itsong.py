@@ -16,7 +16,7 @@ from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
+from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
 from ._song_util import _check_field, _check_fields, _one_based_text
@@ -414,6 +414,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         instrument recalled from channel memory for note cells without one.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -1682,7 +1684,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         out = bytearray(_INSTRUMENT_SIZE)
         out[0:4] = b'IMPI'
         out[4:16] = self._encode_text(inst.filename, 12)
-        if not 0 <= inst.panning <= 64:
+        if not 0 <= inst.panning <= 64 and inst.panning != inst.__dict__.get('_stored_panning'):
             number = next((i for i, x in enumerate(self.instruments, start=1) if x is inst), 0)
             _check_field(f"Instrument {number} panning", inst.panning, 0, 64)
         dfp = (inst.panning & 0x7F) | (0 if inst.use_panning else 0x80)
@@ -1718,7 +1720,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             ('sustain loop start', smp.sustain_loop_start, 0, 0xFFFFFFFF),
             ('sustain loop end', smp.sustain_loop_start + smp.sustain_loop_len, 0, 0xFFFFFFFF),
             ('C5 speed', smp.c5speed, 0, 0xFFFFFFFF),
-            ('global volume', smp.global_volume, 0, 0xFF), ('volume', smp.volume, 0, 0xFF), ('panning', smp.panning, 0, 64),
+            ('global volume', smp.global_volume, 0, 0xFF), ('volume', smp.volume, 0, 0xFF), ('panning', smp.panning, 0, 127 if smp.panning == smp.__dict__.get('_stored_panning') else 64),
             ('vibrato speed', smp.vibrato_speed, 0, 0xFF), ('vibrato depth', smp.vibrato_depth, 0, 0xFF),
             ('vibrato rate', smp.vibrato_rate, 0, 0xFF), ('vibrato type', smp.vibrato_type, 0, 0xFF)))
         if self._stored_opl_patch(smp) is not None:
@@ -2299,6 +2301,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
          inst.random_volume, inst.random_panning, inst._tracker_version,
          inst._num_samples) = struct.unpack_from('<BBBHbBBBBBHB', raw, 0x11)
         inst.panning = dfp & 0x7F
+        if inst.panning > 64:
+            inst._stored_panning = inst.panning   # past 64: saved again as stored while unchanged
         inst.use_panning = not (dfp & 0x80)
         ifc, ifr, inst.midi_channel, inst.midi_program = raw[0x3A:0x3E]
         inst.filter_cutoff = ifc & 0x7F
@@ -2333,6 +2337,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             )
             length = _MAX_SAMPLE_LENGTH
         smp.panning = dfp & 0x7F
+        if smp.panning > 64:
+            smp._stored_panning = smp.panning     # past 64: saved again as stored while unchanged
         smp.use_panning = bool(dfp & 0x80)
         smp._flags = flags
         smp._cvt = cvt

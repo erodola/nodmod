@@ -94,7 +94,7 @@ from ._effect_helpers import _effect_helper
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import RULES, TimingSetup, is_blank
-from .song import Song, _Padding, _PlaceholderPatterns
+from .song import _check_cell_index, Song, _Padding, _PlaceholderPatterns
 from .types import FileSource, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
 from ._ams_codec import (
@@ -1111,9 +1111,8 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> AMSNote:
         pat = self._get_sequence_pattern(sequence_idx)
-        for what, value in (("channel", channel), ("row", row)):
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:

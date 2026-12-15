@@ -79,6 +79,18 @@ _INT_ARGUMENT_METHODS: tuple[str, ...] = (
 _NOT_GIVEN = object()
 
 
+def _check_index(what: str, value: object) -> None:
+    """TypeError for an index that is a bool or not an int (numpy ints pass); callers skip it for an ``int``."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+
+
+def _check_cell_index(row: object, channel: object) -> None:
+    """:func:`_check_index` for a cell's row and channel."""
+    _check_index('row', row)
+    _check_index('channel', channel)
+
+
 def _checking_int_arguments(func: Callable[..., Any]) -> Callable[..., Any]:
     """``func`` raising TypeError, before it runs, for a bool or non-int given to one of its
     :data:`_INT_ARGUMENTS` (numpy ints pass)."""
@@ -1014,6 +1026,8 @@ class Song(_EffectHelpersMixin, ABC):
         :raises ValueError: An order names a pattern number the format cannot store (as
             :meth:`get_song_duration` does).
         """
+        if sequence_idx.__class__ is not int:
+            _check_index('sequence', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         setup = self._timing_setup()
@@ -1140,6 +1154,8 @@ class Song(_EffectHelpersMixin, ABC):
         :return: None.
         """
 
+        if sequence_idx.__class__ is not int:
+            _check_index('sequence', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
@@ -1158,6 +1174,8 @@ class Song(_EffectHelpersMixin, ABC):
 
         :param sequence_idx: The 0-based sequence index to remove.
         """
+        if sequence_idx.__class__ is not int:
+            _check_index('sequence', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
@@ -1184,6 +1202,8 @@ class Song(_EffectHelpersMixin, ABC):
 
         :param sequence_idx: The 0-based sequence index to keep.
         """
+        if sequence_idx.__class__ is not int:
+            _check_index('sequence', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
@@ -1199,6 +1219,8 @@ class Song(_EffectHelpersMixin, ABC):
         :param after: If True, insert after; if False, insert before.
         :return: The new 0-based pattern pool index.
         """
+        if sequence_idx.__class__ is not int:
+            _check_index('sequence', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pat = self._get_sequence_pattern(sequence_idx)
@@ -1218,6 +1240,8 @@ class Song(_EffectHelpersMixin, ABC):
         :param sequence_idx: The 0-based sequence index to duplicate.
         :return: The new 0-based pattern pool index.
         """
+        if sequence_idx.__class__ is not int:
+            _check_index('sequence', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pat = self._get_sequence_pattern(sequence_idx)
@@ -1353,6 +1377,8 @@ class Song(_EffectHelpersMixin, ABC):
         if effect is not None:
             effect = self._canonical_effect(effect)
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
         if row < 0 or row >= pat.n_rows:
@@ -1378,6 +1404,8 @@ class Song(_EffectHelpersMixin, ABC):
         :param row: The 0-based row index to clear.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
         if row < 0 or row >= pat.n_rows:
@@ -1395,6 +1423,7 @@ class Song(_EffectHelpersMixin, ABC):
         :param row: The 0-based row index to clear.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        _check_index('row', row)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         for channel in range(pat.n_channels):
@@ -1416,6 +1445,8 @@ class Song(_EffectHelpersMixin, ABC):
         """
         src_pat = self._get_sequence_pattern(src_sequence_idx)
         dst_pat = self._get_sequence_pattern(dst_sequence_idx)
+        _check_index('source row', src_row)
+        _check_index('destination row', dst_row)
         if src_row < 0 or src_row >= src_pat.n_rows:
             raise IndexError(f"Invalid source row index {src_row} (expected 0-{src_pat.n_rows-1}).")
         if dst_row < 0 or dst_row >= dst_pat.n_rows:
@@ -1460,6 +1491,8 @@ class Song(_EffectHelpersMixin, ABC):
         """
         src_pat = self._get_sequence_pattern(src_sequence_idx)
         dst_pat = self._get_sequence_pattern(dst_sequence_idx)
+        _check_index('source channel', src_channel)
+        _check_index('destination channel', dst_channel)
         if src_channel < 0 or src_channel >= src_pat.n_channels:
             raise IndexError(f"Invalid source channel index {src_channel} (expected 0-{src_pat.n_channels-1}).")
         if dst_channel < 0 or dst_channel >= dst_pat.n_channels:
@@ -1507,9 +1540,10 @@ class Song(_EffectHelpersMixin, ABC):
         if sequence_idx is None:
             targets = list(range(len(self.patterns)))
         else:
-            positions = [sequence_idx] if isinstance(sequence_idx, int) else list(sequence_idx)
+            single = isinstance(sequence_idx, (str, bytes)) or not hasattr(sequence_idx, '__iter__')
+            positions: list[Any] = [sequence_idx] if single else list(sequence_idx)   # type: ignore[arg-type]
             for pos in positions:
-                self._get_sequence_pattern(pos)  # raises IndexError for a bad position
+                self._get_sequence_pattern(pos)  # TypeError for a non-int, IndexError for a bad position
             targets = list(dict.fromkeys(self.pattern_seq[pos] for pos in positions))  # each pattern once
         wanted_channels = None if channels is None else set(channels)
         wanted_rows = None if rows is None else set(rows)
@@ -1983,6 +2017,8 @@ class Song(_EffectHelpersMixin, ABC):
                 return
         effect = self._canonical_effect(effect)
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
         if row < 0 or row >= pat.n_rows:
@@ -2066,6 +2102,8 @@ class Song(_EffectHelpersMixin, ABC):
         :param sequence_idx: 0-based index into ``pattern_seq``.
         :return: The concrete pattern object referenced by that sequence entry.
         """
+        if sequence_idx.__class__ is not int:
+            _check_index('sequence', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pattern_idx = self.pattern_seq[sequence_idx]
