@@ -137,6 +137,11 @@ _ENV_KINDS = ('volume', 'panning', 'pitch')
 
 # The file's chunks ----------------------------------------------------------------------------
 
+# The most chunks a module nodmod loads holds (corpus files: at most 10). Each chunk is kept to save back,
+# so a file of many empty chunks would take far more memory and time than its size.
+MAX_CHUNKS = 1024
+
+
 def _read_chunks(data: bytes) -> tuple[list[tuple[bytes, int, bytes]], bytes]:
     """``[(tag, stored length, payload)]`` and the bytes after the last chunk header (fewer than 6).
 
@@ -153,20 +158,21 @@ def _read_chunks(data: bytes) -> tuple[list[tuple[bytes, int, bytes]], bytes]:
     return chunks, bytes(data[pos:]) if pos < size else b''
 
 
-def _first_chunk(data: bytes, tag: bytes) -> bytes | None:
-    for chunk_tag, _, payload in _read_chunks(data)[0]:
-        if chunk_tag == tag:
-            return payload
-    return None
-
-
 def mdl_header_problem(data: bytes) -> str | None:
     """Why ``data`` is not a Digitrakker module (None if it is)."""
     if len(data) < 5 or data[:4] != _MAGIC:
         return "no 'DMDL' signature"
     if data[4] >= 0x20:
         return f"version byte {data[4]:#04x} (Digitrakker files are 0x00-0x1F)"
-    info = _first_chunk(data, b'IN')
+    info, pos, count = None, 5, 0
+    while pos + 6 <= len(data):                 # (the chunks as _read_chunks reads them; no payload copied)
+        count += 1
+        if count > MAX_CHUNKS:
+            return f"more than {MAX_CHUNKS} chunks"
+        length = struct.unpack_from('<I', data, pos + 2)[0]
+        if info is None and data[pos:pos + 2] == b'IN':
+            info = bytes(data[pos + 6:pos + 6 + length])
+        pos += 6 + length
     if info is None:
         return "no IN (song information) chunk"
     if len(info) < _INFO_SIZE:

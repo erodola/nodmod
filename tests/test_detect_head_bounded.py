@@ -384,3 +384,94 @@ def test_probe_file_reads_on_a_stream_that_cannot_seek_back() -> None:
     assert detect_format(_NoSeekBack(data), filename='x.669') == '669'
     assert probe_file(_NoSeekBack(data), filename='x.669') == probe_file(io.BytesIO(data), filename='x.669')
     assert type(nodmod.load_song(_NoSeekBack(data), filename='x.669')) is nodmod.Composer669Song
+
+
+def test_a_stream_that_cannot_seek_is_read_to_its_end_once() -> None:
+    # Audit 2: reading such a stream to its end held 4 times its size (the parts, the buffer, a copy of it
+    # and the joined head); now about once (one buffer that becomes the module's bytes).
+    data = bytes(29) + b'\x10' + bytes(14) + b'SCRM' + bytes(30 << 20)
+    result, peak = _peak(lambda: probe_file(_Pipe(data)))
+    assert result.detected_format == 's3m' and peak < 1.5 * len(data)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_STORED) as archive:
+        archive.writestr('a.s3m', data)
+    stored = buffer.getvalue()
+    del buffer
+    found, peak = _peak(lambda: detect_format(_Pipe(stored)))
+    assert found == 's3m' and peak < 1.5 * len(stored)
+
+
+def _many_chunks(name: str, n_bytes: int = 8 << 20) -> bytes:
+    if name == 'dbm':
+        data = b'DBM0\x02\x00\x00\x00' + b'INFO' + struct.pack('>I', 10) + struct.pack('>5H', 1, 1, 1, 1, 4)
+    else:
+        data = b'DMDL\x11' + b'IN' + struct.pack('<I', 91) + bytes(91)
+    return data + bytes(n_bytes - len(data))          # then empty chunks (a zero tag, a zero length)
+
+
+@pytest.mark.parametrize('name', ['dbm', 'mdl'])
+def test_files_of_many_empty_chunks_are_refused_alike_and_quickly(name) -> None:
+    # Audit 2: every chunk was kept (about 100 bytes for each 6-8 file bytes): an 8 MB file of empty chunks
+    # took 181 MB (DBM) or 251 MB (MDL) and seconds to load or probe, and detection from bytes 108-143 MB.
+    data = _many_chunks(name)
+    found, peak = _peak(lambda: nodmod.detect_format_from_bytes(data))
+    assert found == name and peak < 2_000_000
+    found, peak = _peak(lambda: detect_format(io.BytesIO(data)))
+    assert found == name and peak < 2_000_000
+    result, peak = _peak(lambda: nodmod.probe_bytes(data))
+    assert not result.supported and 'more than 1024 chunks' in result.errors[0] and peak < 2_000_000
+    with pytest.raises(NotImplementedError, match='more than 1024 chunks'):
+        nodmod.load_song_from_bytes(data)
+    header, first = (8, 26) if name == 'dbm' else (6, 102)        # (the song information chunk ends at ``first``)
+    check = (nodmod.dbmsong.dbm_header_problem if name == 'dbm' else nodmod.mdlsong.mdl_header_problem)
+    assert check(_many_chunks(name, first + 1023 * header)) is None                     # 1,024 chunks
+    assert 'more than 1024' in check(_many_chunks(name, first + 1024 * header))          # 1,025
+    assert 'more than 1024' not in str(nodmod.probe_bytes(_many_chunks(name, first + 1023 * header)).errors)
+
+
+class _Window(io.RawIOBase):
+    """Says it can seek, but goes back at most ``window`` bytes from the furthest byte it read."""
+
+    def __init__(self, data: bytes, window: int) -> None:
+        self._data, self._pos, self._furthest, self._window = data, 0, 0, window
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        target = offset if whence == io.SEEK_SET else (self._pos + offset if whence == io.SEEK_CUR
+                                                       else len(self._data) + offset)
+        if target < self._furthest - self._window:
+            raise OSError("too far back")
+        self._pos = target
+        self._furthest = max(self._furthest, target)
+        return target
+
+    def readinto(self, buffer) -> int:
+        part = self._data[self._pos:self._pos + len(buffer)]
+        buffer[:len(part)] = part
+        self._pos += len(part)
+        self._furthest = max(self._furthest, self._pos)
+        return len(part)
+
+
+def test_a_stream_that_goes_back_only_a_little_is_read_in_order() -> None:
+    # Audit 2: it passed the one-byte check, seeked to its end and could not come back (OSError).
+    data = _c669(60) + bytes(60 * 1536) + bytes(1000)
+    assert detect_format(_Window(data, 4096), filename='x.669') == '669'
+    assert probe_file(_Window(data, 4096), filename='x.669') == probe_file(io.BytesIO(data), filename='x.669')
+
+
+def test_read_forward_after_end_gives_the_bytes_kept() -> None:
+    from nodmod import _module_io
+    data = bytes(range(256)) * 1024
+    with _module_io.Peek(_Pipe(data), _HEAD) as src:
+        assert src.end(4, keep=False) == (len(data), data[-4:])
+        assert src.read_forward(len(data) - 100, 50) == data[-100:-50]
+        assert src.read_forward(10, 5) == data[10:15]

@@ -147,13 +147,26 @@ def _read_chunks(data: bytes) -> tuple[list[tuple[bytes, int, bytes]], bytes]:
     return chunks, bytes(data[pos:]) if pos < len(data) else b''
 
 
+# The most chunks a module nodmod loads holds (corpus files: at most 11). Each chunk is kept to save back,
+# so a file of many empty chunks would take far more memory and time than its size.
+MAX_CHUNKS = 1024
+
+
 def dbm_header_problem(data: bytes) -> str | None:
     """Why ``data`` is not a DigiBooster Pro module nodmod loads (None if it is)."""
     if len(data) < 8 or data[:4] != _MAGIC:
         return "no 'DBM0' signature"
     if data[4] > 3:
         return f"tracker version {data[4]} (expected 0-3)"
-    info = next((payload for tag, _, payload in _read_chunks(data)[0] if tag == b'INFO'), None)
+    info, pos, count = None, 8, 0
+    while pos + 8 <= len(data):                 # (the chunks as _read_chunks reads them; no payload copied)
+        count += 1
+        if count > MAX_CHUNKS:
+            return f"more than {MAX_CHUNKS} chunks"
+        length = struct.unpack_from('>I', data, pos + 4)[0]
+        if info is None and data[pos:pos + 4] == b'INFO':
+            info = bytes(data[pos + 8:pos + 8 + length])
+        pos += 8 + length
     if info is None or len(info) < 10:
         return "no INFO chunk"
     n_instruments, _, _, _, n_channels = struct.unpack_from('>5H', info)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import importlib
+import io
 import os
 import struct
 from dataclasses import dataclass
@@ -219,8 +220,9 @@ def _dbm_info_in(data: bytes) -> bool:
 
 
 def _detect_format_from_data(path: str, data: bytes) -> str | None:
-    """:func:`detect_format` for the bytes of a whole module."""
-    return _detect(path, _module_io.Peek.of(data))
+    """:func:`detect_format` for the bytes of a whole module: as for a file object of them, from their head."""
+    with _module_io.Peek(io.BytesIO(data), _HEAD_SIZE) as src:
+        return _detect(path, src)
 
 
 def _detect(path: str, src: _module_io.Peek, keep: bool = True) -> str | None:
@@ -444,6 +446,9 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
         a container that cannot be read (damaged, or cut short where detection
         reads) and for a zip archive that does not hold one module (a ``.docx``,
         a ``.jar``...).
+    :raises OSError: A file object that seeks to its end and then cannot seek back to where it
+        was (the bytes between are lost to it; one that cannot go back to the module's start at
+        all is read in order instead).
     """
     limit = _containers.check_limit(max_uncompressed_size)
     try:
@@ -461,9 +466,9 @@ def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: 
     """:func:`detect_format` for a module held in memory (``filename``, ``decompress`` and
     ``max_uncompressed_size``: as there)."""
     limit = _containers.check_limit(max_uncompressed_size)
-    src = _module_io.Peek.of(_module_io.as_payload(data))
-    try:
-        with _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress) as inner:
+    try:            # (read as a file object of the bytes is: from their head, #333 audit)
+        with _module_io.Peek(io.BytesIO(_module_io.as_payload(data)), _HEAD_SIZE) as src, \
+                _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress, keep=False) as inner:
             return _detect(inner.name, inner.src, keep=False)
     except _containers.ContainerError:
         return None
@@ -541,10 +546,12 @@ def _stk_pattern_problem(src: _module_io.Peek) -> str | None:
     return None
 
 
-def _probe_xm(path: str, data: bytes) -> ProbeResult:
+def _probe_xm(path: str, src: _module_io.Peek) -> ProbeResult:
+    from ._xm_load import xm_header_problem, xm_pattern_problem
     warnings: list[str] = []
     errors: list[str] = []
     metadata: dict[str, object] = {}
+    data = src.head
 
     if len(data) < 80:
         errors.append(f"XM header is truncated ({len(data)} bytes, expected at least 80).")
@@ -553,6 +560,12 @@ def _probe_xm(path: str, data: bytes) -> ProbeResult:
     if not data.startswith(b'Extended Module: '):
         errors.append("Missing XM signature 'Extended Module: '.")
         return ProbeResult(path, 'xm', False, None, tuple(warnings), tuple(errors), metadata)
+
+    # What load refuses (the header, then the 9-byte pattern headers, read where they are).
+    problem = xm_header_problem(data, src.size) or xm_pattern_problem(
+        src.at, 60 + struct.unpack_from('<I', data, 60)[0], struct.unpack_from('<H', data, 70)[0], src.size)
+    if problem:
+        return ProbeResult(path, 'xm', False, None, (), (problem,), {})
 
     tracker_name = data[38:58].rstrip(b'\x00').decode('latin-1', errors='replace')
     metadata['tracker_name'] = tracker_name
@@ -1131,6 +1144,7 @@ def _dbm_sample_repeats(src: _module_io.Peek, places: dict[bytes, tuple[int, int
 
 
 def _probe_dbm(path: str, src: _module_io.Peek) -> ProbeResult:
+    from . import dbmsong
     from .dbmsong import DBMSong, dbm_header_problem
     problem = dbm_header_problem(src.head)
     if problem and not src.complete and not _dbm_info_in(src.head):
@@ -1140,8 +1154,12 @@ def _probe_dbm(path: str, src: _module_io.Peek) -> ProbeResult:
     # The first NAME, INFO and SONG chunks (the chunks as dbmsong._read_chunks reads them; the others are skipped).
     chunks: dict[bytes, bytes] = {}
     places: dict[bytes, tuple[int, int]] = {}    # the first INST and SMPL chunks: where, and how long (as cut)
-    pos = 8
+    pos, count = 8, 0
     while pos + 8 <= src.size:
+        count += 1
+        if count > dbmsong.MAX_CHUNKS:       # (as dbm_header_problem finds on the whole file)
+            return ProbeResult(path, 'dbm', False, None, (), (f"Not a DigiBooster Pro module: more than "
+                                                              f"{dbmsong.MAX_CHUNKS} chunks.",), {})
         header = src.at(pos, 8)
         tag, length = header[:4], struct.unpack_from('>I', header, 4)[0]
         if tag in (b'NAME', b'INFO', b'SONG') and tag not in chunks:
@@ -1562,6 +1580,9 @@ def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool 
         supported and still fail to load.
     :return: A :class:`ProbeResult`. Its ``path`` is the path as given
         (``os.fspath``), or for a file object the name above ('' if none).
+    :raises OSError: A file object that seeks to its end and then cannot seek back to where it
+        was (the bytes between are lost to it; one that cannot go back to the module's start at
+        all is read in order instead).
     """
     limit = _containers.check_limit(max_uncompressed_size)
     source: FileSource

@@ -48,7 +48,7 @@ class FormatSpec:
 # In the order the extension fallback of detection tries them.
 FORMATS: tuple[FormatSpec, ...] = (
     FormatSpec('mod', 'modsong', 'MODSong', ('.mod', '.stk', '.m15'), '_probe_mod', 'head'),
-    FormatSpec('xm', 'xmsong', 'XMSong', ('.xm',), '_probe_xm', 'head'),
+    FormatSpec('xm', 'xmsong', 'XMSong', ('.xm',), '_probe_xm', 'seeking'),
     FormatSpec('s3m', 's3msong', 'S3MSong', ('.s3m',), '_probe_s3m', 'seeking'),
     FormatSpec('it', 'itsong', 'ITSong', ('.it',), '_probe_it', 'seeking'),
     FormatSpec('mptm', 'mptmsong', 'MPTMSong', ('.mptm',), '_probe_mptm', 'seeking'),
