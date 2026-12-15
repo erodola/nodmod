@@ -32,7 +32,7 @@ from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import Song, _PlaceholderPatterns
+from .song import Song, _PlaceholderPatterns, _saved_volume
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['OKTSong']
@@ -573,7 +573,8 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
                 raise ValueError(f"Sample {idx} loop does not fit an Oktalyzer header (at most 131070 bytes).")
         else:
             loop_start = loop_length = 0
-        volume = header[3] if header is not None and min(header[3], 64) == smp.volume else max(0, min(64, smp.volume))
+        volume = (header[3] if header is not None and min(header[3], 64) == smp.volume
+                  else _saved_volume(f"Sample {idx}", smp.volume))
         sample_type = getattr(smp, 'sample_type', 2)
         if not 0 <= sample_type <= 0xFFFF:
             raise ValueError(f"Sample {idx} type {sample_type} (Oktalyzer: 0-2).")

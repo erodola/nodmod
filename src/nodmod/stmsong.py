@@ -27,7 +27,7 @@ from typing import TypeVar, cast
 from .playback import ORDER_END, RULES, TimingSetup, cell_columns, row_cells, st2_tempo
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _check_fields, _cut_sample_text, _frames_to_load
+from .song import Song, _Padding, _check_fields, _cut_sample_text, _saved_volume, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['STMSong']
@@ -622,6 +622,6 @@ class STMSong(_ScreamTracker2Song):
         return (self._encode_text(smp.name, 12)
                 + bytes([getattr(smp, '_stm_zero', 0), getattr(smp, '_stm_disk', 0)])
                 + struct.pack('<4H', offset_para, length, loop_start, loop_end)
-                + bytes([max(0, min(64, smp.volume)), getattr(smp, '_stm_reserved', 0)])
+                + bytes([_saved_volume(self._sample_label(smp), smp.volume), getattr(smp, '_stm_reserved', 0)])
                 + struct.pack('<H', smp.c2spd)
                 + getattr(smp, '_stm_reserved3', bytes(6))[:6].ljust(6, b'\x00'))

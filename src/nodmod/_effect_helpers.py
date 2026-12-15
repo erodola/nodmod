@@ -14,6 +14,7 @@ import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
+from ._song_util import _user_stacklevel
 from .effects import _DECIMAL_PATTERN_BREAK, _FINE_SLIDES_IN_COMMAND, EFFECT_CODES, format_named_effect
 
 if TYPE_CHECKING:
@@ -90,7 +91,7 @@ def _sequence_idx_keyword(name: str, kwargs: dict) -> None:
             f"{name}(pattern=...) is deprecated; use sequence_idx=... "
             "(it is an order-list position, not a pattern index).",
             DeprecationWarning,
-            stacklevel=3,
+            stacklevel=_user_stacklevel(),
         )
         kwargs['sequence_idx'] = kwargs.pop('pattern')
 
@@ -118,7 +119,7 @@ def _renamed_keywords(**renames: str) -> Callable[[Callable[_P, _R]], Callable[_
                         if new in kwargs:
                             raise TypeError(f"{name}() got both {old!r} and {new!r}.")
                         warnings.warn(f"{name}({old}=...) is deprecated; use {new}=... instead.",
-                                      DeprecationWarning, stacklevel=2)
+                                      DeprecationWarning, stacklevel=_user_stacklevel())
                         kwargs[new] = kwargs.pop(old)
             return method(*args, **kwargs)
         return wrapper

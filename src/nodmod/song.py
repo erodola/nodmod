@@ -8,6 +8,8 @@ Format-specific implementations are in modsong.py, xmsong.py, etc.
 import array
 import copy
 import dataclasses
+import functools
+import inspect
 import io
 import numbers
 import os
@@ -34,7 +36,7 @@ from ._song_util import (
     ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
     _MAX_TRUNCATED_SAMPLE_FRAMES as _MAX_TRUNCATED_SAMPLE_FRAMES, _PADDING_SLACK as _PADDING_SLACK,
     _PATTERN_REPEAT_SLACK as _PATTERN_REPEAT_SLACK, _check_pattern_repeats as _check_pattern_repeats,
-    _check_field as _check_field, _check_fields as _check_fields,
+    _check_field as _check_field, _check_fields as _check_fields, _saved_volume as _saved_volume,
     _Padding as _Padding, _REPEAT_FACTOR as _REPEAT_FACTOR, _REPEAT_SLACK as _REPEAT_SLACK,
     _cut_sample_text as _cut_sample_text, _decode_padded as _decode_padded, _encode_latin1 as _encode_latin1,
     _encode_name as _encode_name, _frames_to_load as _frames_to_load, _parse_effect as _parse_effect,
@@ -57,6 +59,45 @@ class _InvalidNote(ValueError, KeyError):
 
 
 _SongT = TypeVar('_SongT', bound='Song')   # copy() returns the song's own class
+
+
+# The int arguments of the channel and pattern methods, by parameter name, with the text that names them
+# when a call gives a bool or a non-int (``None`` passes where it is the parameter's default).
+_INT_ARGUMENTS: dict[str, str] = {
+    'channel': 'channel index', 'ch1': 'channel index', 'ch2': 'channel index',
+    'count': 'channel count', 'n': 'channel count', 'n_rows': 'row count', 'delta_rows': 'row shift',
+    'sequence_idx': 'sequence index', 'sequence_position': 'sequence index', 'pattern_idx': 'pattern index',
+}
+_INT_ARGUMENT_METHODS: tuple[str, ...] = (
+    'clear_channel', 'remove_channel', 'clear_channel_notes', 'mute_channel', 'swap_channels', 'add_channel',
+    'set_n_channels', 'set_channel_enabled', 'is_channel_enabled', 'set_channel_name', 'set_default_channel_panning',
+    'get_default_channel_panning', 'set_default_channel_volume', 'set_channel_chorus', 'set_channel_reverb',
+    'is_split_channel', 'scale_volume', 'add_pattern', 'resize_pattern', 'clear_pattern', 'remove_pattern',
+    'insert_pattern', 'duplicate_pattern', 'remove_patterns_after', 'keep_pattern', 'shift_pattern',
+    'add_to_sequence',
+)
+_NOT_GIVEN = object()
+
+
+def _checking_int_arguments(func: Callable[..., Any]) -> Callable[..., Any]:
+    """``func`` raising TypeError, before it runs, for a bool or non-int given to one of its
+    :data:`_INT_ARGUMENTS` (numpy ints pass)."""
+    params = list(inspect.signature(func).parameters.values())[1:]
+    checked = [(i, p.name, _INT_ARGUMENTS[p.name], p.default is None) for i, p in enumerate(params)
+               if p.name in _INT_ARGUMENTS]
+
+    @functools.wraps(func)
+    def method(self, *args, **kwargs):
+        for i, name, what, none_ok in checked:
+            value = args[i] if i < len(args) else kwargs.get(name, _NOT_GIVEN)
+            if value is _NOT_GIVEN or (value is None and none_ok):
+                continue
+            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+                raise TypeError(f"Invalid {what} {value!r} (expected an int).")
+        return func(self, *args, **kwargs)
+
+    method._checks_int_arguments = True   # type: ignore[attr-defined]
+    return method
 
 
 class Song(_EffectHelpersMixin, ABC):
@@ -118,6 +159,19 @@ class Song(_EffectHelpersMixin, ABC):
                              resolved: bool = True) -> list[int]: ...
         def set_n_channels(self, n: int) -> None: ...
         def validate_samples(self) -> None: ...
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Make every format's channel and pattern methods refuse a bool or non-int index or count with a
+        TypeError before they change anything (see :data:`_INT_ARGUMENTS`)."""
+        super().__init_subclass__(**kwargs)
+        for name in _INT_ARGUMENT_METHODS:
+            # Wrapped where it is defined (a format class or a mixin), so no class gains a method it lacked.
+            owner = next((klass for klass in cls.__mro__ if name in vars(klass)), None)
+            if owner is None or owner is object:
+                continue
+            func = vars(owner)[name]
+            if callable(func) and not getattr(func, '_checks_int_arguments', False):
+                setattr(owner, name, _checking_int_arguments(func))
 
     def __init__(self):
         """Initialize shared song metadata, pattern storage, and sequence state."""
@@ -2084,7 +2138,7 @@ class Song(_EffectHelpersMixin, ABC):
             "mute_channel() removes the channel's notes; it is deprecated in favour of "
             "clear_channel_notes() (or set_channel_enabled(channel, False) for a reversible mute).",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         self.clear_channel_notes(channel)
 

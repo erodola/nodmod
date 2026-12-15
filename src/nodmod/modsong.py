@@ -1270,7 +1270,7 @@ class MODSong(_ProTrackerSong):
             data += n_words.to_bytes(2, byteorder='big', signed=False)
 
             where = f"Sample {s + 1}"
-            _check_field(f"{where} finetune", smp.finetune, 0, 0xFF)
+            _check_field(f"{where} finetune", smp.finetune, 0, 15)   # the low nibble: -8..-1 are 8-15
             _check_field(f"{where} volume", min(smp.volume, 64), 0, 64)   # past 64: saved as 64, with a warning
             _check_field(f"{where} loop start", smp.repeat_point, 0, 0xFFFF if stk else 0x1FFFF)
             _check_field(f"{where} loop length", smp.repeat_len, 0, 0x1FFFF)

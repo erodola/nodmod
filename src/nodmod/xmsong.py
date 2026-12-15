@@ -401,6 +401,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         _check_field(f"{where} finetune", sample.finetune, -0x80, 0xFF)
         _check_field(f"{where} panning", sample.panning, 0, 0xFF)
         _check_field(f"{where} relative note", sample.relative_note, -0x80, 0xFF)
+        _check_field(f"{where} loop type", sample.loop_type, 0, 3)
         data = bytearray()
         # Calculate sample length in bytes (data not decoded yet stays so)
         sample_len_bytes = sample.length * (2 if sample.is_16bit else 1)

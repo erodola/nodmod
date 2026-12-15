@@ -31,7 +31,7 @@ from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cel
 from ._effect_helpers import _effect_helper
 from .playback import RULES, TimingSetup, cell_columns, pattern_notes, row_cells
 from . import scaling as _scaling
-from .song import _Padding, _check_field, _cut_sample_text, _frames_to_load
+from .song import _Padding, _check_field, _cut_sample_text, _saved_volume, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['SFXSong']
@@ -612,7 +612,8 @@ class SFXSong(_ProTrackerSong):
                                      "number of words, at most 131070 bytes.")
                 loop_start, loop_words, oneshot = 0, 1, length // 2
         finetune = header[2] if header is not None and header[2] & 0x0F == smp.finetune & 0x0F else smp.finetune & 0x0F
-        volume = header[3] if header is not None and min(header[3], 64) == smp.volume else max(0, min(64, smp.volume))
+        volume = (header[3] if header is not None and min(header[3], 64) == smp.volume
+                  else _saved_volume(f"Sample {idx}", smp.volume))
         packed = name_raw[:22].ljust(22, b'\x00') + struct.pack('>HBBHH', oneshot, finetune, volume,
                                                                  loop_start, loop_words)
         return length, packed, body

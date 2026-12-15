@@ -36,7 +36,7 @@ from typing import Any, Iterable, TypeVar
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong, _first_played_pattern, _is_blank
 from .playback import RULES, TimingSetup, row_cells
-from .song import Song, _Padding, _check_fields, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
+from .song import Song, _Padding, _check_fields, _cut_sample_text, _saved_volume, _encode_latin1, _encode_name, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['MTMSong']
@@ -622,7 +622,7 @@ class MTMSong(_ProTrackerSong):
             finetune = _signed_finetune(smp.finetune & 0x0F)
         attribute = getattr(smp, '_mtm_attribute', 0) & ~0x01 | int(wide)
         return (_encode_name(smp.name, 22)
-                + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, max(0, min(64, smp.volume)), attribute))
+                + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, _saved_volume(self._sample_label(smp), smp.volume), attribute))
 
     def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
         """Save the song as a MultiTracker module.
