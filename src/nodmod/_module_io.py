@@ -167,6 +167,12 @@ def read(source: FileSource) -> bytes:
         return handle.read()
 
 
+# How many of a module's last bytes ``Peek.end(keep=False)`` keeps (the MPTM data an IT file's last 4 bytes
+# point to: at most 22 KB from the end in the corpus), and how much it reads at a time.
+END_WINDOW = 1 << 18
+_STREAM_CHUNK = 1 << 20
+
+
 class Peek:
     """A module's bytes, read from a path or a file object only as far as they are needed (#199).
 
@@ -193,6 +199,7 @@ class Peek:
     _origin: int | None
     _stream: io.IOBase | mmap.mmap | None  # where the bytes past ``head`` are read from (None: all are read)
     _size: int | None
+    _dropped: tuple[int, bytes] | None    # read to the end without keeping it: (offset, the bytes kept)
 
     def __init__(self, source: FileSource, head_size: int) -> None:
         if is_reader(source):
@@ -202,7 +209,7 @@ class Peek:
             self._file = reader = open(os.fspath(source), 'rb')
         self._source = reader
         self._origin = tell(reader)              # any file object that can seek is put back (#254)
-        self._stream = self._size = None
+        self._stream = self._size = self._dropped = None
         try:
             stream = _sized_reader(reader)
             if self._origin is None or stream is None:
@@ -221,7 +228,7 @@ class Peek:
         peek = cls.__new__(cls)
         peek.head = data
         peek._file = peek._source = peek._stream = None
-        peek._origin = peek._size = None
+        peek._origin = peek._size = peek._dropped = None
         return peek
 
     def __enter__(self) -> Peek:
@@ -264,9 +271,32 @@ class Peek:
             self._size = self._seek_end(self._stream)
         return self.size if self._size is not None else None
 
+    def end(self, length: int, keep: bool = True) -> tuple[int, bytes]:
+        """The module's size and its last ``length`` bytes.
+
+        With ``keep`` False, a stream whose size cannot be found by seeking (one that can only seek
+        forward) is read to its end without keeping what it holds past the head, but its last
+        ``END_WINDOW`` bytes: :meth:`at` then gives only bytes from these or the head (``b''``
+        elsewhere), and :meth:`whole` cannot be called. Detection asks for this (#333).
+        """
+        if not keep and self._stream is not None and self._dropped is None and self.known_size is None:
+            stream, size, tail = self._stream, len(self.head), bytearray(self.head[-END_WINDOW:])
+            while part := as_read_bytes(stream.read(_STREAM_CHUNK), stream):
+                size += len(part)
+                tail += part
+                del tail[:-END_WINDOW]
+            self._dropped, self._size = (size - len(tail), bytes(tail)), size
+        size = self.size
+        return size, self.at(max(0, size - length), min(length, size))
+
     def at(self, offset: int, length: int) -> bytes:
         """The ``length`` bytes at ``offset`` (fewer past the end of the module)."""
         end = offset + length
+        if self._dropped is not None and end > len(self.head):
+            start, tail = self._dropped
+            end = min(end, start + len(tail))
+            return tail[offset - start:end - start] if offset >= start else (
+                self.head[offset:end] if end <= len(self.head) else b'')
         if end > len(self.head):
             end = min(end, self.size)          # (which reads the rest of a stream that cannot seek)
         if end <= len(self.head) or self._stream is None or self._origin is None:
@@ -279,6 +309,8 @@ class Peek:
 
     def whole(self) -> bytes:
         """Every byte of the module."""
+        if self._dropped is not None:
+            raise RuntimeError("The module was read to its end without keeping it (end(keep=False)).")
         if self._stream is not None and self.size > len(self.head):
             self.head += self.at(len(self.head), self.size - len(self.head))
         self._stream = None
