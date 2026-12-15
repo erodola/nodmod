@@ -1632,22 +1632,36 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
                       sample_idx: int | None, number: int | None) -> int:
         inst = self.get_instrument(instrument_idx)
         targets = inst.samples if sample_idx is None else [inst.samples[self._local_sample(inst, sample_idx)]]
-        nodes = _envelope.validate_nodes(points, fmt='MDL', kind=kind, values=(0, 63), max_points=_ENV_POINTS,
-                                         first_tick=(0, 0), max_step=255)
-        env = MDLEnvelope()
-        env.nodes = nodes
-        n = max(1, len(nodes))  # an envelope without points may still name point 0
-        if sustain is not None:
-            env.sustain, env.sustain_point = True, _envelope.point_index(sustain, n, "sustain")
-        if loop is not None:
-            first, last = _envelope.point_range(loop, n, "loop")
-            env.loop, env.loop_start, env.loop_end = True, first, last
-        stored = self._store_envelope(kind, env, number)
+        points = list(points)
+        table = self._envelope_table(kind)
+        named = {getattr(smp, f"{kind}_envelope") for smp in targets} if number is None else {number}
+        old = table.get(next(iter(named))) if len(named) == 1 and _envelope._is_int(next(iter(named))) else None
+        if (old is not None and old.nodes and _envelope.same_points(points, old.nodes)
+                and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
+            stored = next(iter(named))  # the values the table has: keep it as it is
+        else:
+            stored = self._store_envelope(kind, self._new_envelope(kind, points, sustain, loop), number)
         for smp in targets:
             setattr(smp, f"{kind}_envelope", stored)
             setattr(smp, f"{kind}_envelope_enabled", bool(enabled))
         self._on_mutation()
         return stored
+
+    @staticmethod
+    def _new_envelope(kind: str, points: list, sustain, loop) -> MDLEnvelope:
+        nodes = _envelope.validate_nodes(points, fmt='MDL', kind=kind, values=(0, 63), max_points=_ENV_POINTS,
+                                         first_tick=(0, 0), max_step=255)
+        _envelope.refuse_marks_without_points(nodes, sustain, loop)
+        env = MDLEnvelope()
+        env.nodes = nodes
+        n = len(nodes)
+        if sustain is not None:
+            env.sustain, env.sustain_point = True, _envelope.point_index(sustain, n, "sustain")
+        if loop is not None:
+            first, last = _envelope.point_range(loop, n, "loop")
+            env.loop, env.loop_start, env.loop_end = True, first, last
+        return env
 
     def set_volume_envelope(self, instrument_idx: int, points, *, sustain: int | None = None,
                             loop: tuple[int, int] | None = None, enabled: bool = True,

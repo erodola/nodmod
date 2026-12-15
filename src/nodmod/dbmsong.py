@@ -1312,8 +1312,16 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, sustain2, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
+        points = list(points)
+        old = getattr(inst, f"{kind}_envelope")
+        if (old is not None and old.nodes and _envelope.same_points(points, old.nodes)
+                and bool(enabled) == old.enabled
+                and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
+                and _envelope.same_mark(sustain2, old.sustain2, old.sustain2_point)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
+            return  # the values it has: keep the envelope as it is
         nodes = _envelope.validate_nodes(points, fmt='DBM', kind=kind, values=self._envelope_range(kind),
-                                         min_points=1, max_points=_ENV_POINTS, max_tick=0xFFFF)
+                                         min_points=1, max_points=_ENV_POINTS, max_tick=0xFFFF, equal_ticks=True)
         env = DBMEnvelope()
         env.enabled, env.nodes = bool(enabled), nodes
         n = len(nodes)

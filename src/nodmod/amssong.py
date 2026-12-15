@@ -136,6 +136,15 @@ class _Token:
         return self
 
 
+def _same_curves(curves: object, stored: list[int], n_points: int) -> bool:
+    """Whether a ``curves`` argument (None: all lines) names the curves of an envelope of ``n_points`` points."""
+    expected = (list(stored) + [0] * n_points)[:n_points]
+    if curves is None:
+        return expected == [0] * n_points
+    return (isinstance(curves, (list, tuple)) and all(_envelope._is_int(c) for c in curves)
+            and list(curves) == expected)
+
+
 def _version_text(version: int) -> str:
     return f"{version >> 8}.{version & 0xFF:02d}"
 
@@ -1463,9 +1472,16 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
                       break_loop: bool, curves) -> None:
         inst = self.get_instrument(instrument_idx)
         self._refuse_v1("envelopes")
+        points = list(points)
+        old = getattr(inst, f"{kind}_envelope")
+        if (old.nodes and _envelope.same_points(points, old.nodes) and bool(enabled) == old.enabled
+                and bool(break_loop) == old.break_loop and _same_curves(curves, old.curves, len(old.nodes))
+                and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
+            return  # the values it has: keep the envelope as it is
         nodes = _envelope.validate_nodes(points, fmt='AMS', kind=kind, values=(0, _ENV_TOP[kind]),
                                          max_points=self.MAX_ENVELOPE_POINTS, min_enabled=2, enabled=enabled,
-                                         first_tick=(0, 511), max_step=511)
+                                         first_tick=(0, 511), max_step=511, equal_ticks=True)
         _envelope.refuse_marks_without_points(nodes, sustain, loop)
         if curves is None:
             curves = [0] * len(nodes)

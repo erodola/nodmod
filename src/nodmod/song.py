@@ -87,6 +87,7 @@ class Song(_EffectHelpersMixin, ABC):
     # AMS and MED cells four (``effect`` to ``effect4``).
     _EFFECT_COLUMNS: tuple[str, ...] = ('effect',)
     _SAMPLE_FILE_VOLUME_MAX: int | None = 64   # a sample's full volume, for 8SVX files (#236); None: no volume
+    _SAMPLE_LOOP_ABOVE: int | None = None      # a loop is on above this length; None: by the sample's family
     _SAMPLE_FILE_LOOP_WORDS = False   # loops stored in words: an 8SVX file's loop is word-aligned on load
     _MIN_TEMPO_COMMAND = 32   # the lowest tempo a tempo command sets (ULT: 48; its F20-F2F set the speed)
     # What save(verbose=True) prints first: 'Saving to <file>... ' before the file is built, or as set

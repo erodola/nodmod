@@ -890,8 +890,15 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
+        points = list(points)
+        old = getattr(inst, f"{kind}_envelope")
+        if (old.nodes and _envelope.same_points(points, old.nodes) and bool(enabled) == old.enabled
+                and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
+            return  # the values it has: keep the envelope as it is
         nodes = _envelope.validate_nodes(points, fmt='IMF', kind=kind, values=(0, self._ENVELOPE_TOP[kind]),
-                                         max_points=16, min_enabled=2, enabled=enabled, max_tick=0xFFFF)
+                                         max_points=16, min_enabled=2, enabled=enabled, max_tick=0xFFFF,
+                                         equal_ticks=True)
         _envelope.refuse_marks_without_points(nodes, sustain, loop)
         env = IMFEnvelope()
         env.enabled, env.nodes = bool(enabled), nodes

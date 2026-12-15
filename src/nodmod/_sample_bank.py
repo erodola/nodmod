@@ -86,10 +86,10 @@ class _SampleBankMixin(_Host):
 
     def get_sample_loop_type(self, sample_idx: int) -> str:
         """``'none'`` or ``'forward'``: how a sample's loop plays (formats with ping-pong loops can also give
-        ``'pingpong'``). A loop is on when its length is above 0 in the S3M family, above 1 frame in MED,
-        and above 2 frames (1 word) in the ProTracker family."""
+        ``'pingpong'``). A loop is on when its length is above 0 in the S3M family and DigiBooster, above
+        1 frame in MED, and above 2 frames (1 word) in the rest of the ProTracker family."""
         smp = self.get_sample(sample_idx)
-        return 'forward' if _samplefile._loop_of(smp)[1] > 0 else 'none'
+        return 'forward' if _samplefile._loop_of(smp, self._SAMPLE_LOOP_ABOVE)[1] > 0 else 'none'
 
     def set_sample(self, sample_idx: int, sample: Sample) -> None:
         """Put ``sample`` in a slot (1-based), replacing what was there.
