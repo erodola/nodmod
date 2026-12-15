@@ -530,7 +530,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         self._check_int_index("channel", channel)
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         if self.version < 3:
             raise ValueError(f"Version {self.version} ULT files store no channel panning (version 3 and later do).")
         self.channel_panning[channel] = panning >> 4
@@ -557,7 +557,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
     def _cell(self, sequence_idx: int, channel: int, row: int) -> ULTNote:
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -634,14 +634,14 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-255, with ``Cxx``."""
-        self._check_range("volume", volume, 0, 255)
+        volume = self._check_range("volume", volume, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
     def set_sample_offset(self, sequence_idx: int, channel: int, row: int, offset: int,
                           *, if_occupied: str = 'replace'):
         """Start the note's sample at ``offset * 1024`` samples (``9xx``; 0-255)."""
-        self._check_range("sample offset", offset, 0, 255)
+        offset = self._check_range("sample offset", offset, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'sample_offset', offset, if_occupied=if_occupied)
 
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
@@ -772,20 +772,20 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
         """Set the rate in Hz the note ``C-4`` plays the sample at (1-65535; version 4 files store it)."""
-        self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
+        c2spd = self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
         if self.version < 4 and c2spd != 8363:
             raise ValueError(f"Version {self.version} ULT files play every sample at 8363 Hz (version 4 stores rates).")
         super().set_sample_rate(sample_idx, c2spd)
 
     def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:
         """Set the sample's finetune, in 32768ths of a semitone (-32768 to 32767)."""
-        self._check_range("finetune", finetune, -32768, 32767)
+        finetune = self._check_range("finetune", finetune, -32768, 32767)
         self.get_sample(sample_idx).finetune = finetune
         self._on_mutation()
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set the volume notes start with when they use this sample, 0-255."""
-        self._check_range("sample volume", volume, 0, 255)
+        volume = self._check_range("sample volume", volume, 0, 255)
         self.get_sample(sample_idx).volume = volume
 
     def load_sample_from_raw(self, raw, sample_width: int, c2spd: int = 8363, name: str = "",
@@ -1183,7 +1183,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         self._check_range(f"Sample {idx} volume", smp.volume, 0, 255)
         header[60], header[61] = smp.volume, flags
         finetune = getattr(smp, 'finetune', 0)
-        self._check_range(f"Sample {idx} finetune", finetune, -32768, 32767)
+        finetune = self._check_range(f"Sample {idx} finetune", finetune, -32768, 32767)
         if self.version >= 4:
             if not 0 <= smp.c2spd <= 0xFFFF:
                 raise ValueError(f"Sample {idx}: rate {smp.c2spd} Hz (ULT stores 0-65535).")

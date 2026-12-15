@@ -134,7 +134,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         """
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -175,7 +175,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             raise ValueError(f"Invalid {self._FORMAT_NAME} volume {volume} (expected 0-64, or -1 for none).")
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -210,7 +210,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         self.get_note_raw(sequence_idx, row, channel).volume = volume
         self._on_mutation()
 
@@ -366,7 +366,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             if sample_width in (1, 2):
                 raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit (sample_width=1).")
             raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
-        self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
+        c2spd = self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
         self._check_sample_name(name)
         typecode, peak = ('b', 127) if sample_width == 1 else ('h', 32767)
         if isinstance(raw, (list, tuple)):
@@ -432,7 +432,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set the volume notes start with when they use this sample, 0-64."""
-        self._check_range("sample volume", volume, 0, 64)
+        volume = self._check_range("sample volume", volume, 0, 64)
         self.get_sample(sample_idx).volume = volume
 
     def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
@@ -447,7 +447,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
 
     def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
         """Set the rate in Hz the note ``C-4`` plays the sample at (S3M's "C2 speed"); it tunes the sample."""
-        self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
+        c2spd = self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
         self.get_sample(sample_idx).c2spd = c2spd
         self._on_mutation()
 
@@ -1471,13 +1471,13 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         if panning is None:
             self.default_panning[raw] &= ~0x20 & 0xFF
         else:
-            self._check_range("channel panning", panning, 0, 64)
+            panning = self._check_range("channel panning", panning, 0, 64)
             self.default_panning[raw] = 0x20 | round(panning * 15 / 64)
         self.default_pan_flag = 252
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
         self._on_mutation()
 
@@ -1485,7 +1485,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo in BPM (33-255, Scream Tracker 3's range) the song starts with."""
-        self._check_range("tempo", bpm, 33, 255)
+        bpm = self._check_range("tempo", bpm, 33, 255)
         self.initial_tempo = bpm
         self._on_mutation()
 

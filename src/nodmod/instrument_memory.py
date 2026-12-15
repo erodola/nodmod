@@ -24,6 +24,7 @@ nodmod mutator calls. Code that edits ``pattern.data`` directly should call
 """
 from __future__ import annotations
 
+import operator
 import copy
 from typing import TYPE_CHECKING, Iterator, Sequence
 
@@ -247,7 +248,11 @@ class InstrumentMemoryMixin(_Host):
         if not resolved:
             return raw_note
         overrides, _ = self._memory_sequence()
-        return self._memory_view_note(raw_note, overrides.get((sequence_idx, row, channel)))
+        try:
+            override = overrides.get((sequence_idx, row, channel))
+        except TypeError:       # 0-d numpy arrays (get_note_raw took them): looked up by the ints they hold
+            override = overrides.get((operator.index(sequence_idx), operator.index(row), operator.index(channel)))
+        return self._memory_view_note(raw_note, override)
 
     def iter_cells(self, *, sequence_only: bool = True, resolved: bool = True):
         """Yield immutable cell snapshots.

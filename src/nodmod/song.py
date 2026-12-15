@@ -13,6 +13,7 @@ import functools
 import inspect
 import io
 import numbers
+import operator
 import os
 import shutil
 import subprocess
@@ -35,7 +36,7 @@ from ._effect_helpers import _EffectHelpersMixin, _renamed_keywords  # noqa: F40
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView  # noqa: F401
 # The module helpers, in _song_util: the format modules (and tests) import them from here.
 from ._song_util import (
-    ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
+    _index as _index, ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
     _MAX_TRUNCATED_SAMPLE_FRAMES as _MAX_TRUNCATED_SAMPLE_FRAMES, _PADDING_SLACK as _PADDING_SLACK,
     _PATTERN_REPEAT_SLACK as _PATTERN_REPEAT_SLACK, _check_pattern_repeats as _check_pattern_repeats,
     _check_field as _check_field, _check_fields as _check_fields, _saved_volume as _saved_volume,
@@ -83,14 +84,12 @@ _NOT_GIVEN = object()
 
 def _check_index(what: str, value: object) -> None:
     """TypeError for an index that is a bool or not an int (numpy ints pass); callers skip it for an ``int``."""
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-        raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+    _index(f'{what} index', value)
 
 
-def _check_cell_index(row: object, channel: object) -> None:
-    """:func:`_check_index` for a cell's row and channel."""
-    _check_index('row', row)
-    _check_index('channel', channel)
+def _check_cell_index(row: Any, channel: Any) -> tuple[int, int]:
+    """A cell's row and channel as ints (see :func:`_index`); TypeError for a bool or a non-int."""
+    return _index('row index', row), _index('channel index', channel)
 
 
 def _checking_int_arguments(func: Callable[..., Any]) -> Callable[..., Any] | None:
@@ -109,31 +108,46 @@ def _checking_int_arguments(func: Callable[..., Any]) -> Callable[..., Any] | No
     @functools.wraps(func)
     def method(self, *args, **kwargs):
         for i, name, what, none_ok in checked:
-            value = args[i] if i < len(args) else kwargs.get(name, _NOT_GIVEN)
+            positional = i < len(args)
+            value = args[i] if positional else kwargs.get(name, _NOT_GIVEN)
             if value.__class__ is int or value is _NOT_GIVEN or (value is None and none_ok):
                 continue
-            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-                raise TypeError(f"Invalid {what} {value!r} (expected an int).")
+            value = _index(what, value)
+            if positional:
+                args = (*args[:i], value, *args[i + 1:])
+            else:
+                kwargs[name] = value
         return _call_with_ints(func, self, args, kwargs)
 
     method._checks_int_arguments = True   # type: ignore[attr-defined]
     return method
 
 
-def _numpy_int(value: object) -> bool:
-    return value.__class__ is not int and isinstance(value, numbers.Integral) and not isinstance(value, bool)
+def _numpy_int(value: Any) -> bool:
+    """Whether ``value`` stands for an int without being one: a numpy integer, a 0-d integer array."""
+    if value.__class__ is int or isinstance(value, (bool, str, float, bytes, list, tuple, dict)) or value is None:
+        return False
+    if isinstance(value, numbers.Integral):
+        return True
+    if getattr(value, 'ndim', None) == 0:
+        try:
+            operator.index(value)
+        except TypeError:
+            return False
+        return True
+    return False
 
 
 def _call_with_ints(func: Callable[..., Any], self: Any, args: tuple, kwargs: dict) -> Any:
     """``func(self, *args, **kwargs)``, each numpy (non-``int`` ``numbers.Integral``) argument passed as an ``int``."""
     for a in args:
         if a.__class__ is not int and _numpy_int(a):
-            args = tuple(int(a) if _numpy_int(a) else a for a in args)
+            args = tuple(operator.index(a) if _numpy_int(a) else a for a in args)
             break
     if kwargs:
         for name, value in kwargs.items():
             if value.__class__ is not int and _numpy_int(value):
-                kwargs[name] = int(value)
+                kwargs[name] = operator.index(value)
     return func(self, *args, **kwargs)
 
 
@@ -515,9 +529,8 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
         """
         if 'effect2' not in self._EFFECT_COLUMNS:
             raise NotImplementedError(f"{self._format_label()} cells have one effect column (use set_effect).")
-        for what, value in (("channel", channel), ("row", row)):
-            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-                raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         effect = self._canonical_effect(effect)
         setattr(self.get_note_raw(sequence_idx, row, channel), 'effect2', effect)   # a cell with an effect2 column
         self._on_mutation()
@@ -599,10 +612,14 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
     def _check_cell_instrument(self, instrument_idx: int) -> int:
         """Raise ValueError if a cell cannot hold this sample/instrument number; return it as an ``int``
         (a numpy integer is taken)."""
-        if instrument_idx.__class__ is not int:
-            if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, numbers.Integral):
-                raise TypeError(f"A {self._CELL_INSTRUMENT_KIND} number must be an int (got {instrument_idx!r}).")
-            instrument_idx = int(instrument_idx)
+        if instrument_idx.__class__ is not int:     # a numpy integer or 0-d integer array stands for its int
+            try:
+                if isinstance(instrument_idx, bool):
+                    raise TypeError
+                instrument_idx = operator.index(instrument_idx)
+            except TypeError:
+                raise TypeError(f"A {self._CELL_INSTRUMENT_KIND} number must be an int "
+                                f"(got {instrument_idx!r}).") from None
         if not 0 <= instrument_idx <= self._CELL_INSTRUMENT_MAX:
             raise ValueError(f"Invalid {self._CELL_INSTRUMENT_KIND} number {instrument_idx} "
                              f"(expected 1-{self._CELL_INSTRUMENT_MAX}, or 0 for none).")
@@ -631,7 +648,7 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
         effect = self._canonical_effect(effect)
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
         if row < 0 or row >= pat.n_rows:
@@ -715,8 +732,15 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
         :param sequence_idx: 0-based index into ``pattern_seq``.
         :return: The concrete pattern object referenced by that sequence entry.
         """
-        if sequence_idx.__class__ is not int:
-            _check_index('sequence', sequence_idx)
+        if sequence_idx.__class__ is int and sequence_idx >= 0:
+            try:                    # the common case, checked by the list lookups themselves
+                pattern_idx = self.pattern_seq[sequence_idx]
+                if pattern_idx >= 0:
+                    return self.patterns[pattern_idx]
+            except IndexError:
+                pass
+        else:
+            sequence_idx = _index('sequence index', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pattern_idx = self.pattern_seq[sequence_idx]

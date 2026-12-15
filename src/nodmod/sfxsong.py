@@ -32,7 +32,7 @@ from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cel
 from ._effect_helpers import _effect_helper
 from .playback import RULES, TimingSetup, cell_columns, pattern_notes, row_cells
 from . import scaling as _scaling
-from .song import _Padding, _check_field, _cut_sample_text, _saved_volume, _frames_to_load
+from .song import _Padding, _check_field, _cut_sample_text, _index, _saved_volume, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['SFXSong']
@@ -285,8 +285,7 @@ class SFXSong(_ProTrackerSong):
 
         ``if_occupied`` applies to the whole cell, which ``'brk'`` fills.
         """
-        if isinstance(row_target, bool) or not isinstance(row_target, (int, numbers.Integral)):
-            raise TypeError(f"Invalid pattern break row {row_target!r} (expected an int).")
+        row_target = _index('pattern break row', row_target)
         if row_target != 0:
             raise ValueError(f"Invalid pattern break row {row_target!r}: a SoundFX break always goes to row 0.")
         current = self.get_note_raw(sequence_idx, row, channel)
@@ -328,7 +327,7 @@ class SFXSong(_ProTrackerSong):
         ``raw`` is accepted for the MOD signature: SoundFX stores the order itself.
         """
         position = 0 if position is None else position
-        self._check_range("restart position", position, 0, 255)
+        position = self._check_range("restart position", position, 0, 255)
         self._restart_raw = position
         self._on_mutation()
 

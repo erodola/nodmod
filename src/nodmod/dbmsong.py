@@ -972,7 +972,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
     def _cell(self, sequence_idx: int, channel: int, row: int) -> DBMNote:
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -1191,13 +1191,13 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, with ``Cxx``."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
     def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Release the note (like a key-off note) after ``ticks`` ticks (``Kxx``)."""
-        self._check_range("key-off tick", ticks, 0, 255)
+        ticks = self._check_range("key-off tick", ticks, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks, if_occupied=if_occupied)
 
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
@@ -1300,7 +1300,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def set_instrument_panning(self, instrument_idx: int, panning: int) -> None:
         """Set the panning every note of an instrument starts at: -128 (left) to 128 (right), 0 = centre."""
-        self._check_range("instrument panning", panning, -128, 128)
+        panning = self._check_range("instrument panning", panning, -128, 128)
         self.get_instrument(instrument_idx).panning = panning
 
     def _signed_panning(self) -> bool:
@@ -1442,7 +1442,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (DBM: 1 or 2).")
-        self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
+        rate = self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
         self._check_text(name, _INST_NAME, 'Sample name')
         smp = DBMSample()
         self._set_pcm(smp, raw, sample_width)
@@ -1507,12 +1507,12 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set a sample's default volume, 0-64."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         self.get_sample(sample_idx).volume = volume
 
     def set_sample_rate(self, sample_idx: int, rate: int) -> None:
         """Set a sample's rate (Hz): ``C-5`` plays it at ``rate * 8303 / 8363``."""
-        self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
+        rate = self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
         self.get_sample(sample_idx).rate = rate
 
     def get_sample_rate(self, sample_idx: int) -> int:

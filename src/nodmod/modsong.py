@@ -593,7 +593,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         """
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
 

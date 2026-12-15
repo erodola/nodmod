@@ -180,7 +180,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
 
     def set_default_speed(self, speed: int) -> None:
         """Set the ticks per row the song starts with (1-15), keeping the tick-length digit."""
-        self._check_range("speed", speed, 1, 15)
+        speed = self._check_range("speed", speed, 1, 15)
         self.tempo_byte = self._stored_speed_byte(speed << 4 | (self._initial_speed_byte() & 0x0F))
 
     def set_default_tempo(self, bpm) -> None:
@@ -190,7 +190,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     @_effect_helper
     def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Set the speed in ticks per row (1-15) with ``Ax0``, which plays at about 125 BPM."""
-        self._check_range("ticks per row", ticks, 1, 15)
+        ticks = self._check_range("ticks per row", ticks, 1, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'speed', self._stored_speed_byte(ticks << 4),
                                         if_occupied=if_occupied)
 

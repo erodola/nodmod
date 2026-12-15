@@ -9,6 +9,7 @@ import struct
 from typing import Any, cast
 
 from ._effect_helpers import _timing_kind
+from ._song_util import _index
 from .playback import ORDER_END, ORDER_SKIP, simulate as _playback_simulate, TimingSetup
 from .types import Note, Pattern
 from .medsong import (
@@ -323,6 +324,9 @@ class _MEDTimingMixin(_MEDSongBase):
                             if_occupied: str = 'replace') -> int | None:
         """Write the named effect as the base method does, also checking the rows next to the cell: see
         :meth:`_track_conflict`."""
+        if sequence_idx.__class__ is not int or channel.__class__ is not int or row.__class__ is not int:
+            sequence_idx, channel = _index('sequence index', sequence_idx), _index('channel index', channel)
+            row = _index('row index', row)
         token = _HELPER_ROW.set((self, sequence_idx, row))
         try:
             return super()._write_named_effect(sequence_idx, channel, row, name, value, if_occupied=if_occupied)

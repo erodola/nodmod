@@ -2,11 +2,12 @@
 truncated-sample lengths and fixed-width text fields."""
 import bisect
 import functools
+import operator
 import os
 import sys
 import warnings
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -293,3 +294,16 @@ def _encode_latin1(text: str, what: str = 'Name') -> bytes:
         warnings.warn(f"{what} {text!r} has characters module files cannot store; they are saved as '?'.",
                       UserWarning, stacklevel=_user_stacklevel())
     return raw
+
+
+def _index(what: str, value: Any) -> int:
+    """``value`` as an ``int``: an int, or an object standing for one (``__index__``: numpy integers and 0-d
+    integer arrays); TypeError (``Invalid {what} ...``) for a bool or anything else."""
+    if value.__class__ is int:
+        return value
+    if isinstance(value, bool):         # (numpy bools have no ``__index__``)
+        raise TypeError(f"Invalid {what} {value!r} (expected an int).")
+    try:
+        return operator.index(value)
+    except TypeError:
+        raise TypeError(f"Invalid {what} {value!r} (expected an int).") from None

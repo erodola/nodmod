@@ -11,10 +11,21 @@ This module contains all the data classes used across different tracker formats:
 
 import array
 import copy
+import operator
 import os
 from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Protocol, TypeAlias, Union
 
 from .views import CellView
+
+
+def _plain_int(value: Any) -> Any:
+    """``value`` as an ``int`` when it stands for one (a numpy integer, a 0-d integer array); else unchanged."""
+    if value.__class__ is int or isinstance(value, bool) or not hasattr(type(value), '__index__'):
+        return value
+    try:
+        return operator.index(value)
+    except TypeError:
+        return value
 
 __all__ = [
     'Pattern', 'Sample', 'XMSample', 'S3MSample', 'ITSample', 'EnvelopePoint', 'Instrument',
@@ -1052,7 +1063,7 @@ class Instrument:
             if v < 1 or v > n_samples:
                 raise IndexError(f"Invalid sample index {v} (expected 1-{n_samples}).")
         # Store as the internal 0-based sample_map representation.
-        self.sample_map = [v - 1 for v in map96]
+        self.sample_map = [_plain_int(v) - 1 for v in map96]
 
     def get_sample_map(self) -> list[int]:
         """
@@ -1102,10 +1113,10 @@ class Instrument:
         norm: list[EnvelopePoint] = []
         for p in points:
             if isinstance(p, EnvelopePoint):
-                norm.append(EnvelopePoint(p.frame, p.value))
+                norm.append(EnvelopePoint(_plain_int(p.frame), _plain_int(p.value)))
             else:
                 frame, value = p
-                norm.append(EnvelopePoint(frame, value))
+                norm.append(EnvelopePoint(_plain_int(frame), _plain_int(value)))
         return norm
 
     def set_volume_envelope(
@@ -1135,9 +1146,9 @@ class Instrument:
         self.volume_envelope = self._normalize_envelope_points(points)
         if isinstance(sustain, bool):  # True would silently mean point 1
             raise TypeError(f"sustain takes a point index, not {sustain!r}.")
-        self.volume_sustain_point = sustain if sustain is not None else 0
+        self.volume_sustain_point = _plain_int(sustain) if sustain is not None else 0
         if loop is not None:
-            self.volume_loop_start, self.volume_loop_end = loop
+            self.volume_loop_start, self.volume_loop_end = (_plain_int(i) for i in loop)
         else:
             self.volume_loop_start = 0
             self.volume_loop_end = 0
@@ -1148,7 +1159,7 @@ class Instrument:
             loop_enabled = loop is not None
 
         if raw_type is not None:
-            self.volume_type = raw_type
+            self.volume_type = _plain_int(raw_type)
         else:
             self.volume_type = 0
             if enabled and self.volume_envelope:
@@ -1185,9 +1196,9 @@ class Instrument:
         self.panning_envelope = self._normalize_envelope_points(points)
         if isinstance(sustain, bool):  # True would silently mean point 1
             raise TypeError(f"sustain takes a point index, not {sustain!r}.")
-        self.panning_sustain_point = sustain if sustain is not None else 0
+        self.panning_sustain_point = _plain_int(sustain) if sustain is not None else 0
         if loop is not None:
-            self.panning_loop_start, self.panning_loop_end = loop
+            self.panning_loop_start, self.panning_loop_end = (_plain_int(i) for i in loop)
         else:
             self.panning_loop_start = 0
             self.panning_loop_end = 0
@@ -1198,7 +1209,7 @@ class Instrument:
             loop_enabled = loop is not None
 
         if raw_type is not None:
-            self.panning_type = raw_type
+            self.panning_type = _plain_int(raw_type)
         else:
             self.panning_type = 0
             if enabled and self.panning_envelope:

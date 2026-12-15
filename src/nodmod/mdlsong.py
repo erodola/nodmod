@@ -896,19 +896,19 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
         self._on_mutation()
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo (4-255 BPM) the song starts with."""
-        self._check_range("tempo", bpm, 4, 255)
+        bpm = self._check_range("tempo", bpm, 4, 255)
         self.initial_tempo = bpm
         self._on_mutation()
 
     def set_default_global_volume(self, volume: int) -> None:
         """Set the global volume (0-255) the song starts with."""
-        self._check_range("global volume", volume, 0, 255)
+        volume = self._check_range("global volume", volume, 0, 255)
         self.global_volume = volume
 
     @staticmethod
@@ -952,7 +952,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set the order-list position the song restarts at (0-254; None: 0)."""
         position = 0 if position is None else position
-        self._check_range("restart position", position, 0, self.MAX_ORDERS - 1)
+        position = self._check_range("restart position", position, 0, self.MAX_ORDERS - 1)
         self.restart_position = position
         self._on_mutation()
 
@@ -1015,7 +1015,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def set_default_channel_panning(self, channel: int, panning: int) -> None:
         """Set a channel's panning at the start of the song: 0 (left) to 127 (right), 64 = centre."""
         self._check_channel(channel)
-        self._check_range("channel panning", panning, 0, 127)
+        panning = self._check_range("channel panning", panning, 0, 127)
         self.channel_panning[channel] = panning
 
     def get_default_channel_panning(self, channel: int) -> int:
@@ -1083,7 +1083,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def _cell(self, sequence_idx: int, channel: int, row: int) -> MDLNote:
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if not 0 <= row < pat.n_rows:
             raise IndexError(f"Invalid row index {row!r} (expected 0-{pat.n_rows - 1}).")
         if not 0 <= channel < pat.n_channels:
@@ -1154,7 +1154,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         effects = [None if text is None else self._column_effect(text, second)
                    for second, text in ((False, effect), (True, effect2))]
         if volume is not None:
-            self._check_range("volume", volume, 0, 255)
+            volume = self._check_range("volume", volume, 0, 255)
         cur = self._cell(sequence_idx, channel, row)
         given = (effects[0], effects[1])
         for idx, current in enumerate((cur.effect, cur.effect2)):
@@ -1289,7 +1289,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         a volume plays only one of its two effects: a volume that would keep the cell's speed, tempo, jump,
         break, loop or row delay from playing raises ``ValueError``.
         """
-        self._check_range("volume", volume, 1, 255)
+        volume = self._check_range("volume", volume, 1, 255)
         cell = self.get_note_raw(sequence_idx, row, channel)
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         if cell.volume and cell.volume != volume and if_occupied not in ('replace',):
@@ -1329,28 +1329,28 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     @_effect_helper
     def set_panning(self, sequence_idx: int, channel: int, row: int, panning: int, *, if_occupied: str = 'replace'):
         """Set the channel panning, 0 (left) to 255 (right): ``8xx`` with 0-127 (the value halved)."""
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'panning', panning >> 1, if_occupied)
 
     @_effect_helper
     def set_global_volume(self, sequence_idx: int, channel: int, row: int, volume: int,
                           *, if_occupied: str = 'replace'):
         """Set the global volume, 0-255 (``Cxx``)."""
-        self._check_range("global volume", volume, 0, 255)
+        volume = self._check_range("global volume", volume, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'global_volume', volume, if_occupied)
 
     @_effect_helper
     def set_global_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int,
                                 *, if_occupied: str = 'replace'):
         """Slide the global volume up (positive, ``EAx``) or down (negative, ``EBx``), -15..15."""
-        self._check_range("global volume slide", slide, -15, 15)
+        slide = self._check_range("global volume slide", slide, -15, 15)
         name = 'global_volume_slide_up' if slide >= 0 else 'global_volume_slide_down'
         return self._write_named_effect(sequence_idx, channel, row, name, abs(slide), if_occupied)
 
     @_effect_helper
     def set_panning_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
         """Slide the panning right (positive, ``E2x``) or left (negative, ``E1x``), -15..15."""
-        self._check_range("panning slide", slide, -15, 15)
+        slide = self._check_range("panning slide", slide, -15, 15)
         name = 'panning_slide_right' if slide >= 0 else 'panning_slide_left'
         return self._write_named_effect(sequence_idx, channel, row, name, abs(slide), if_occupied)
 
@@ -1360,7 +1360,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
         Digitrakker's slides are four times finer: ``slide`` is written times 4.
         """
-        self._check_range("volume slide", slide, -15, 15)
+        slide = self._check_range("volume slide", slide, -15, 15)
         name = 'volume_slide_up' if slide >= 0 else 'volume_slide_down'
         return self._write_named_effect(sequence_idx, channel, row, name, abs(slide) * 4, if_occupied)
 
@@ -1377,7 +1377,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         An offset that would keep the second column's speed, tempo, jump, break, loop or row delay from playing
         raises ``ValueError``.
         """
-        self._check_range("sample offset", offset, 0, 0xFFF)
+        offset = self._check_range("sample offset", offset, 0, 0xFFF)
         cell = self.get_note_raw(sequence_idx, row, channel)
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         low = offset & 0xFF
@@ -1623,7 +1623,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def _store_envelope(self, kind: str, env: MDLEnvelope, number: int | None) -> int:
         table = self._envelope_table(kind)
         if number is not None:
-            self._check_range("envelope number", number, 0, _MAX_ENVELOPES - 1)
+            number = self._check_range("envelope number", number, 0, _MAX_ENVELOPES - 1)
             table[number] = env
             return number
         for existing, other in sorted(table.items()):
@@ -1849,7 +1849,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         if volume is None:
             smp.use_volume = False
         else:
-            self._check_range("volume", volume, 0, 255)
+            volume = self._check_range("volume", volume, 0, 255)
             smp.volume, smp.use_volume = volume, True
         self._on_mutation()
 
@@ -1859,13 +1859,13 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         if panning is None:
             smp.use_panning = False
         else:
-            self._check_range("panning", panning, 0, 127)
+            panning = self._check_range("panning", panning, 0, 127)
             smp.panning, smp.use_panning = panning, True
         self._on_mutation()
 
     def set_sample_fadeout(self, instrument_idx: int, sample_idx: int, fadeout: int) -> None:
         """Set how fast a released note of the sample fades out, 0-65535 (0: no fade)."""
-        self._check_range("fadeout", fadeout, 0, 0xFFFF)
+        fadeout = self._check_range("fadeout", fadeout, 0, 0xFFFF)
         self.get_sample(instrument_idx, sample_idx).fadeout = fadeout
         self._on_mutation()
 
@@ -1873,8 +1873,8 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
                            waveform: int = 0) -> None:
         """Set a sample's automatic vibrato: speed, depth and sweep 0-255, waveform 0 (sine), 1 (ramp down) or 2 (square)."""
         for what, value in (("vibrato speed", speed), ("vibrato depth", depth), ("vibrato sweep", sweep)):
-            self._check_range(what, value, 0, 255)
-        self._check_range("vibrato waveform", waveform, 0, 2)
+            value = self._check_range(what, value, 0, 255)
+        waveform = self._check_range("vibrato waveform", waveform, 0, 2)
         smp = self.get_sample(instrument_idx, sample_idx)
         smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_sweep, smp.vibrato_type = speed, depth, sweep, waveform
         self._on_mutation()

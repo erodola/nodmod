@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 from . import scaling as _scaling
 from ._effect_helpers import _renamed_keywords
 from ._song_util import ORDER_END_MARKER, ORDER_SKIP_MARKER
-from .song import _check_cell_index, _check_index
+from .song import _check_cell_index, _check_index, _index
 from ._song_base import _SongBase
 
 if TYPE_CHECKING:
@@ -105,13 +105,17 @@ class _SongEditMixin(_SongBase):
         """
         if not isinstance(seq, list):
             raise ValueError("Pattern sequence must be a list of integers.")
+        orders = []
         for idx in seq:
-            if not isinstance(idx, (int, numbers.Integral)) or isinstance(idx, bool):
-                raise ValueError(f"Invalid pattern index {idx!r} (expected int).")
-            if idx < 0 or idx >= len(self.patterns):
+            try:
+                order = _index('pattern index', idx)    # numpy integers and 0-d arrays: stored as ints
+            except TypeError:
+                raise ValueError(f"Invalid pattern index {idx!r} (expected int).") from None
+            if order < 0 or order >= len(self.patterns):
                 raise IndexError(f"Invalid pattern index {idx} ({self._patterns_text('expected')}).")
+            orders.append(order)
         self._check_order_count(len(seq))
-        self.pattern_seq = list(seq)
+        self.pattern_seq = orders
         self._sequence_changed()
         self._on_mutation()
 
@@ -125,7 +129,7 @@ class _SongEditMixin(_SongBase):
         """
 
         if sequence_idx.__class__ is not int:
-            _check_index('sequence', sequence_idx)
+            sequence_idx = _index('sequence index', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
@@ -145,7 +149,7 @@ class _SongEditMixin(_SongBase):
         :param sequence_idx: The 0-based sequence index to remove.
         """
         if sequence_idx.__class__ is not int:
-            _check_index('sequence', sequence_idx)
+            sequence_idx = _index('sequence index', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
@@ -173,7 +177,7 @@ class _SongEditMixin(_SongBase):
         :param sequence_idx: The 0-based sequence index to keep.
         """
         if sequence_idx.__class__ is not int:
-            _check_index('sequence', sequence_idx)
+            sequence_idx = _index('sequence index', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
 
@@ -190,7 +194,7 @@ class _SongEditMixin(_SongBase):
         :return: The new 0-based pattern pool index.
         """
         if sequence_idx.__class__ is not int:
-            _check_index('sequence', sequence_idx)
+            sequence_idx = _index('sequence index', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pat = self._get_sequence_pattern(sequence_idx)
@@ -211,7 +215,7 @@ class _SongEditMixin(_SongBase):
         :return: The new 0-based pattern pool index.
         """
         if sequence_idx.__class__ is not int:
-            _check_index('sequence', sequence_idx)
+            sequence_idx = _index('sequence index', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         pat = self._get_sequence_pattern(sequence_idx)
@@ -348,7 +352,7 @@ class _SongEditMixin(_SongBase):
             effect = self._canonical_effect(effect)
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
         if row < 0 or row >= pat.n_rows:
@@ -375,7 +379,7 @@ class _SongEditMixin(_SongBase):
         """
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if channel < 0 or channel >= pat.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels-1}).")
         if row < 0 or row >= pat.n_rows:
@@ -515,9 +519,11 @@ class _SongEditMixin(_SongBase):
             for pos in positions:
                 self._get_sequence_pattern(pos)  # TypeError for a non-int, IndexError for a bad position
             targets = list(dict.fromkeys(self.pattern_seq[pos] for pos in positions))  # each pattern once
-        wanted_channels = None if channels is None else set(channels)
-        wanted_rows = None if rows is None else set(rows)
-        wanted_instruments = None if instruments is None else set(instruments)
+        # each element an int, as sequence_idx's: a bool or float would match the channel (row, instrument) it equals
+        wanted_channels = None if channels is None else {_index('channel index', c) for c in channels}
+        wanted_rows = None if rows is None else (set(rows) if isinstance(rows, range)
+                                                 else {_index('row index', r) for r in rows})
+        wanted_instruments = None if instruments is None else {_index('instrument number', i) for i in instruments}
         lowest, highest = self._note_index_bounds()
         lowest_text = f"{Song.PERIOD_SEQ[lowest % 12]}{lowest // 12}"
         highest_text = f"{Song.PERIOD_SEQ[highest % 12]}{highest // 12}"

@@ -38,6 +38,7 @@ def validate_nodes(points: Iterable, *, fmt: str, kind: str, values: tuple[int, 
             raise ValueError(f"Invalid {kind} envelope value {value!r} (expected {lo}-{hi}).")
         if not _is_int(tick):
             raise ValueError(f"Invalid envelope tick {tick!r} (expected an int).")
+        tick, value = int(tick), int(value)     # numpy integers: stored, and stepped, as ints
         if nodes:
             prev = nodes[-1][0]
             if tick < prev or (tick == prev and not equal_ticks):

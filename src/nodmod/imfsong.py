@@ -534,12 +534,12 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo (32-255 BPM) the song starts with."""
-        self._check_range("tempo", bpm, 32, 255)
+        bpm = self._check_range("tempo", bpm, 32, 255)
         self.initial_tempo = bpm
 
     @staticmethod
@@ -557,7 +557,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def set_amplification(self, amplification: int) -> None:
         """Set the mixing amplification, 4-127 (Imago Orpheus's default: 48)."""
-        self._check_range("amplification", amplification, 4, 127)
+        amplification = self._check_range("amplification", amplification, 4, 127)
         self.amplification = amplification
 
     # Channels -------------------------------------------------------------------------
@@ -631,7 +631,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def set_default_channel_panning(self, channel: int, panning: int) -> None:
         """Set a channel's panning at the start of the song: 0 (left) to 255 (right), 128 = centre."""
         self._check_channel(channel)
-        self._check_range("channel panning", panning, 0, 255)
+        panning = self._check_range("channel panning", panning, 0, 255)
         self.channel_panning[channel] = panning
 
     def get_default_channel_panning(self, channel: int) -> int:
@@ -648,13 +648,13 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def set_channel_chorus(self, channel: int, level: int) -> None:
         """Set a channel's chorus level, 0-255 (Imago Orpheus's; stored but not played)."""
         self._check_channel(channel)
-        self._check_range("chorus level", level, 0, 255)
+        level = self._check_range("chorus level", level, 0, 255)
         self.channel_chorus[channel] = level
 
     def set_channel_reverb(self, channel: int, level: int) -> None:
         """Set a channel's reverb level, 0-255 (Imago Orpheus's; stored but not played)."""
         self._check_channel(channel)
-        self._check_range("reverb level", level, 0, 255)
+        level = self._check_range("reverb level", level, 0, 255)
         self.channel_reverb[channel] = level
 
     # Patterns and cells ---------------------------------------------------------------
@@ -701,7 +701,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> IMFNote:
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -759,13 +759,13 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, with ``Cxx``."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
     def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Release the note (like a key-off note) after ``ticks`` ticks (``Qxx``)."""
-        self._check_range("key-off tick", ticks, 0, 255)
+        ticks = self._check_range("key-off tick", ticks, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks, if_occupied=if_occupied)
 
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
@@ -841,7 +841,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def set_instrument_fadeout(self, instrument_idx: int, fadeout: int) -> None:
         """Set how fast a released note fades out, 0-4095 (0: no fade)."""
-        self._check_range("fadeout", fadeout, 0, 0xFFF)
+        fadeout = self._check_range("fadeout", fadeout, 0, 0xFFF)
         self.get_instrument(instrument_idx).fadeout = fadeout
 
     def _map_index(self, note: str | int) -> int:
@@ -1025,7 +1025,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (IMF: 1 or 2).")
-        self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
+        c5speed = self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
         self._check_text(name, 12, 'Sample name')
         smp = IMFSample()
         smp.name = name
@@ -1072,7 +1072,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def set_sample_volume(self, instrument_idx: int, sample_idx: int, volume: int) -> None:
         """Set a sample's default volume, 0-64."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         self.get_sample(instrument_idx, sample_idx).volume = volume
 
     def set_sample_panning(self, instrument_idx: int, sample_idx: int, panning: int | None) -> None:
@@ -1081,12 +1081,12 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         if panning is None:
             smp.use_panning = False
             return
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         smp.panning, smp.use_panning = panning, True
 
     def set_sample_rate(self, instrument_idx: int, sample_idx: int, c5speed: int) -> None:
         """Set the rate (Hz) at which ``C-5`` plays a sample."""
-        self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
+        c5speed = self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
         self.get_sample(instrument_idx, sample_idx).c5speed = c5speed
 
     def get_sample_rate(self, instrument_idx: int, sample_idx: int) -> int:

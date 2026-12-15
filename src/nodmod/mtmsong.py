@@ -195,7 +195,7 @@ class MTMSong(_ProTrackerSong):
         """Set a channel's starting panning, 0 (left) to 255 (right), stored in 16 steps (``channel_panning``)."""
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         self.channel_panning[channel] = panning >> 4
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
@@ -231,7 +231,7 @@ class MTMSong(_ProTrackerSong):
         MTM files store one row count for all patterns; MultiTracker itself
         writes 64, but other counts play as stored.
         """
-        self._check_range("rows per pattern", n_rows, 1, 64)
+        n_rows = self._check_range("rows per pattern", n_rows, 1, 64)
         for pat in self.patterns:
             for column in pat.data:
                 del column[n_rows:]

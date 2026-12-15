@@ -79,7 +79,7 @@ class _MDLWriterMixin(_MDLSongBase):
                                     ("speed", self.initial_speed, 0, 255),
                                     ("tempo", self.initial_tempo, 0, 255),
                                     ("restart position", self.restart_position, 0, 0xFFFF)):
-            self._check_range(what, value, lo, hi)
+            value = self._check_range(what, value, lo, hi)
         base = _padded(stored or b'', _INFO_SIZE)
         out = bytearray()
         out += self._put_text(base[:32] if stored else None, self.songname, 32, 'Song name')
@@ -275,15 +275,15 @@ class _MDLWriterMixin(_MDLSongBase):
         data = le_pcm_bytes(wave) if len(wave) else b''
         name, filename, rate, wide, loop_type, start, length = smp._bank_fields()
         if self._v0:
-            self._check_range(f"{where} rate", rate, 0, 0xFFFF)
+            rate = self._check_range(f"{where} rate", rate, 0, 0xFFFF)
         else:
-            self._check_range(f"{where} rate", rate, 0, 0xFFFFFFFF)
+            rate = self._check_range(f"{where} rate", rate, 0, 0xFFFFFFFF)
         if loop_type == Sample.LOOP_NONE:
             loop = (0, 0)
         else:
             loop = (start * width, length * width)
-            self._check_range(f"{where} loop start", start, 0, 0xFFFFFFFF // width)
-            self._check_range(f"{where} loop length", length, 0, 0xFFFFFFFF // width)
+            start = self._check_range(f"{where} loop start", start, 0, 0xFFFFFFFF // width)
+            length = self._check_range(f"{where} loop length", length, 0, 0xFFFFFFFF // width)
         base = old.header if old is not None else None
         header_size = 57 if self._v0 else 59
         record = bytearray([number])
@@ -292,7 +292,7 @@ class _MDLWriterMixin(_MDLSongBase):
         record += struct.pack('<H' if self._v0 else '<I', rate)
         record += struct.pack('<3I', len(data), *loop)
         volume = smp.volume if self._v0 else (old.volume if old is not None else 0)
-        self._check_range(f"{where} volume", volume, 0, 255)
+        volume = self._check_range(f"{where} volume", volume, 0, 255)
         flags = (base[header_size - 1] & 0xF0) if base and len(base) == header_size else 0
         flags |= (1 if smp.is_16bit else 0) | (2 if loop_type == Sample.LOOP_PINGPONG else 0)
         record += bytes([volume, flags])
@@ -337,7 +337,7 @@ class _MDLWriterMixin(_MDLSongBase):
                                 ("volume envelope", smp.volume_envelope, 63),
                                 ("panning envelope", smp.panning_envelope, 63),
                                 ("pitch envelope", smp.pitch_envelope, 63)):
-            self._check_range(f"{where} {what}", value, 0, hi)
+            value = self._check_range(f"{where} {what}", value, 0, hi)
         stored = getattr(smp, '_mdl_range', None) or bytes(_RANGE_SIZE)
         out = bytearray(stored)
         out[0], out[1], out[2] = number, smp.last_note, smp.volume
