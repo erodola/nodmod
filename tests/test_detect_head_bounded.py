@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import bz2
 import gzip
 import io
+import lzma
+import random
 import struct
 import tracemalloc
+import zipfile
 
 import pytest
 
@@ -288,3 +292,95 @@ def test_probe_and_load_read_a_stream_that_cannot_seek_as_far_as_they_need(tmp_p
     packed = gzip.compress(data)
     assert detect_format(_Pipe(packed)) == '669' and probe_file(_Pipe(packed)).supported
     assert type(nodmod.load_song(_Pipe(packed))) is nodmod.Composer669Song
+
+
+def _info_at_the_head_end(name: str, body: int = 40_000_000) -> bytes:
+    """A DigiBooster Pro or Digitrakker module whose song information chunk header ends within the last
+    bytes of the first 64 KiB (its payload runs past them), then a ``body``-byte chunk."""
+    if name == 'dbm':
+        start = b'DBM0\x02\x00\x00\x00'
+        name_chunk = b'NAME' + struct.pack('>I', 65524 - 16) + bytes(65524 - 16)
+        info = b'INFO' + struct.pack('>I', 210) + struct.pack('>5H', 1, 1, 1, 1, 4) + bytes(200)
+        return start + name_chunk + info + b'SONG' + struct.pack('>I', body) + bytes(body)
+    start = b'DMDL\x10'
+    me = b'ME' + struct.pack('<I', 65526 - 11) + bytes(65526 - 11)
+    return start + me + b'IN' + struct.pack('<I', 91) + bytes(91) + b'PA' + struct.pack('<I', body) + bytes(body)
+
+
+@pytest.mark.parametrize('name', ['dbm', 'mdl'])
+def test_info_chunk_past_the_head_of_a_compressed_module_is_read_on_to_its_end_only(name) -> None:
+    # #333 audit: the payload read past the head decompressed (or read) the whole module: 88 MB.
+    packed = gzip.compress(_info_at_the_head_end(name), compresslevel=1)
+    found, peak = _peak(lambda: detect_format(io.BytesIO(packed)))
+    assert found == name and peak < 3_000_000
+    found, peak = _peak(lambda: detect_format(gzip.GzipFile(fileobj=_Pipe(packed))))    # (only seeks forward)
+    assert found == name and peak < 3_000_000
+    found, peak = _peak(lambda: detect_format(_Pipe(packed)))
+    assert found == name and peak < 3_000_000
+
+
+def test_compressed_mptm_in_a_pipe_is_streamed_not_held() -> None:
+    # #333 audit: the pipe's compressed bytes were all kept (and joined over and over).
+    data = bytearray(_impm(10_000_000, 1000))
+    data[100:-2000] = random.Random(1).randbytes(len(data) - 2100)     # (compressed, still about 10 MB)
+    for packer, most in ((lambda raw: gzip.compress(raw, compresslevel=1), 4_000_000),
+                         (lambda raw: lzma.compress(raw, preset=0), 6_000_000)):    # (xz: its own dictionary)
+        packed = packer(bytes(data))
+        assert len(packed) > 9_000_000
+        found, peak = _peak(lambda: detect_format(_Pipe(packed)))
+        assert found == 'mptm' and peak < most
+    assert detect_format(_Pipe(bz2.compress(_impm(1_000_000, 1000)))) == 'mptm'
+    data = bytearray(_impm(3_000_000, 2_000_000))
+    data[100:-2_000_100] = random.Random(2).randbytes(len(data) - 2_000_200)
+    packed = gzip.compress(bytes(data), compresslevel=1)
+    assert len(packed) > 1_000_000
+    assert detect_format(io.BytesIO(packed)) == 'mptm'      # (read again from the start)
+    assert detect_format(_Pipe(packed)) == "it"             # (a pipe cannot be: not looked for)
+    assert probe_file(_Pipe(packed)).detected_format == 'mptm'   # (probe_file keeps what it reads)
+
+
+def test_zip_in_a_pipe_is_read_to_its_end() -> None:
+    data = _impm(3_000_000, 1000)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('x.mptm', data)
+    stream = _Pipe(buffer.getvalue())
+    assert detect_format(stream) == 'mptm' and stream.read() == b''
+
+
+class _NoSeekBack(io.RawIOBase):
+    """Says it can seek, and seeks to its end, but not back."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data, self._pos = data, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        target = offset if whence == io.SEEK_SET else (self._pos + offset if whence == io.SEEK_CUR
+                                                       else len(self._data) + offset)
+        if target < self._pos:
+            raise OSError("cannot seek back")
+        self._pos = target
+        return target
+
+    def readinto(self, buffer) -> int:
+        part = self._data[self._pos:self._pos + len(buffer)]
+        buffer[:len(part)] = part
+        self._pos += len(part)
+        return len(part)
+
+
+def test_probe_file_reads_on_a_stream_that_cannot_seek_back() -> None:
+    # #333 audit: probe_file raised OSError (it could seek to its end, but not back).
+    data = _c669(60) + bytes(60 * 1536) + bytes(1000)
+    assert detect_format(_NoSeekBack(data), filename='x.669') == '669'
+    assert probe_file(_NoSeekBack(data), filename='x.669') == probe_file(io.BytesIO(data), filename='x.669')
+    assert type(nodmod.load_song(_NoSeekBack(data), filename='x.669')) is nodmod.Composer669Song

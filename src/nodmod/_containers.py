@@ -35,6 +35,7 @@ __all__: list[str] = []
 DEFAULT_LIMIT = 64 * 1024 * 1024
 _Reader = Union[io.BufferedIOBase, IO[bytes]]      # a decompressing file
 _CHUNK = 1 << 20
+_READ_ON = 1 << 16          # InnerPeek.at decompresses on for a range ending this far past what it holds
 
 # The first bytes of each container (gzip: deflate method 8; bzip2: a block-size digit and either a
 # first block or the end of an empty stream), so that a module is not taken for one.
@@ -140,17 +141,21 @@ class Unwrapped:
 
 @contextlib.contextmanager
 def unwrap(src: _module_io.Peek, name: str, limit: int, decompress: bool = True,
-           head_size: int = 1 << 16) -> Iterator[Unwrapped]:
+           head_size: int = 1 << 16, keep: bool = True) -> Iterator[Unwrapped]:
     """The module in ``src``: what it holds if it is a container (one layer) and ``decompress`` is
     true, else ``src`` itself. ``name`` is the outer file's name; ``head_size`` how much of the
-    module to decompress at first (see :class:`InnerPeek`)."""
+    module to decompress at first (see :class:`InnerPeek`). ``keep`` False (detection): a gzip,
+    bzip2 or xz container in a stream read forward (a pipe) is decompressed without keeping the
+    compressed bytes past those read so far (a zip archive is read to its end and kept: its
+    directory is at its end)."""
     container = kind(src.head[:16]) if decompress else None
     if container is None:
         yield Unwrapped(src, name, None)
         return
     with contextlib.ExitStack() as stack:
         reader: _Reader
-        raw = cast(IO[bytes], _PeekReader(src))
+        forward = not keep and container != 'zip' and src.reads_forward
+        raw = cast(IO[bytes], _PeekReader(src, forward))
         try:
             if container == 'zip':
                 archive = stack.enter_context(zipfile.ZipFile(raw))
@@ -170,7 +175,9 @@ def unwrap(src: _module_io.Peek, name: str, limit: int, decompress: bool = True,
                 NotImplementedError) as exc:
             raise ContainerError(f"Cannot read the {container} container {name or '<data>'!r}: {exc}",
                                  container) from exc
-        yield Unwrapped(InnerPeek(reader, head_size, limit, container), name, container)
+        inner = InnerPeek(reader, head_size, limit, container)
+        inner._rereadable = not forward
+        yield Unwrapped(inner, name, container)
 
 
 def _member(archive: zipfile.ZipFile, name: str) -> zipfile.ZipInfo:
@@ -191,8 +198,10 @@ class InnerPeek(_module_io.Peek):
     ``limit`` bytes) when asked for anything past them."""
 
     def __init__(self, reader: _Reader, head_size: int, limit: int, container: str) -> None:
-        self._file = self._source = self._stream = self._dropped = None
+        self._file = self._source = self._stream = self._dropped = self._forward = None
         self._origin = self._size = None
+        self._extra, self._passed = bytearray(), 0
+        self._rereadable = True              # False: the container's bytes cannot be read again
         self._end: tuple[int, bytes] | None = None   # (size, last bytes) once streamed to the end (end())
         self.head = b''
         self._reader = reader
@@ -269,7 +278,14 @@ class InnerPeek(_module_io.Peek):
             end, start = min(offset + length, size), size - len(tail)
             if offset >= start:
                 return tail[offset - start:end - start]
-            return self._reread(offset, max(0, end - offset))
+            return self._reread(offset, max(0, end - offset)) if self._rereadable else b''
+        if self._more and offset + length - len(self.head) <= _READ_ON:
+            # A small range just past what is decompressed (detection's): decompress on to its end only.
+            buffer = bytearray(self.head)
+            self._more = self._fill(buffer, offset + length - len(buffer))
+            self._check(len(buffer))
+            self.head = bytes(buffer)
+            return self.head[offset:offset + length]
         self.whole()
         return self.head[offset:offset + length]
 
@@ -287,6 +303,8 @@ class InnerPeek(_module_io.Peek):
     def whole(self) -> bytes:
         if self._more:
             if self._end is not None:          # streamed to its end: decompress again from the head on
+                if not self._rereadable:
+                    raise RuntimeError("The container was read to its end without keeping it.")
                 self._reread(len(self.head), 0)
                 self._end = None
             buffer = bytearray(self.head)
@@ -303,10 +321,11 @@ class InnerPeek(_module_io.Peek):
 class _PeekReader(io.RawIOBase):
     """A seekable binary file over the bytes of a :class:`~nodmod._module_io.Peek` (read as asked for)."""
 
-    def __init__(self, src: _module_io.Peek) -> None:
+    def __init__(self, src: _module_io.Peek, forward: bool = False) -> None:
         super().__init__()
         self._src = src
         self._pos = 0
+        self._forward = forward          # read past what ``src`` kept without keeping it (read_forward)
 
     def readable(self) -> bool:
         return True
@@ -315,7 +334,7 @@ class _PeekReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer) -> int:
-        data = self._src.at(self._pos, len(buffer))
+        data = (self._src.read_forward if self._forward else self._src.at)(self._pos, len(buffer))
         buffer[:len(data)] = data
         self._pos += len(data)
         return len(data)

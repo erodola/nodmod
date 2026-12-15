@@ -423,7 +423,9 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
     Reads the first 64 KiB of the module, its size (where seeking finds it) and a
     few small ranges. An IMPM file with an MPTM version is read to its end, without
     keeping it, where its size cannot be found by seeking (in a container, or a
-    stream that cannot seek).
+    stream that cannot seek; a gzip, bzip2 or xz container read from such a stream
+    is decompressed without keeping its compressed bytes, while a zip archive is
+    read to its end, its directory being there).
 
     :param path: A path, or a readable binary file object (read from its current
         position; a seekable one is put back where it was, one that cannot seek,
@@ -446,7 +448,8 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
     limit = _containers.check_limit(max_uncompressed_size)
     try:
         with _module_io.Peek(path, _HEAD_SIZE) as src, \
-                _containers.unwrap(src, _detection_name(path, filename), limit, decompress) as inner:
+                _containers.unwrap(src, _detection_name(path, filename), limit, decompress,
+                                   keep=False) as inner:
             return _detect(inner.name, inner.src, keep=False)
     except _containers.ContainerError:
         return None

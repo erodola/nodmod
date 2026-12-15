@@ -87,6 +87,18 @@ def try_seek(stream, position: int) -> bool:
     return True
 
 
+def _steps_back(stream) -> bool:
+    """Whether a seekable ``stream`` can go back one byte (and then comes back where it was): one that
+    says it can seek may fail going back, and would lose the bytes a seek to its end skips."""
+    try:
+        here = stream.tell()
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not isinstance(here, int) or here <= 0:
+        return isinstance(here, int)
+    return try_seek(stream, here - 1) and try_seek(stream, here)
+
+
 def seeks_back(stream) -> bool:
     """Whether a ``stream`` that says it can seek can also go back: not a ``gzip.GzipFile`` reading
     one that cannot seek (a pipe, an HTTP body), which says it can (#254), nor a buffered stream
@@ -200,6 +212,9 @@ class Peek:
     _stream: io.IOBase | mmap.mmap | None  # where the bytes past ``head`` are read from (None: all are read)
     _size: int | None
     _dropped: tuple[int, bytes] | None    # read to the end without keeping it: (offset, the bytes kept)
+    _extra: bytearray                     # bytes a stream read forward kept past ``head``
+    _passed: int                          # bytes read_forward read past those, without keeping them
+    _forward: bool | None                 # whether the stream is read forward (None: not known yet)
 
     def __init__(self, source: FileSource, head_size: int) -> None:
         if is_reader(source):
@@ -209,7 +224,8 @@ class Peek:
             self._file = reader = open(os.fspath(source), 'rb')
         self._source = reader
         self._origin = tell(reader)              # any file object that can seek is put back (#254)
-        self._stream = self._size = self._dropped = None
+        self._stream = self._size = self._dropped = self._forward = None
+        self._extra, self._passed = bytearray(), 0
         try:
             stream = _sized_reader(reader)
             if stream is None:                   # its read() takes no size: all of it at once
@@ -228,7 +244,8 @@ class Peek:
         peek = cls.__new__(cls)
         peek.head = data
         peek._file = peek._source = peek._stream = None
-        peek._origin = peek._size = peek._dropped = None
+        peek._origin = peek._size = peek._dropped = peek._forward = None
+        peek._extra, peek._passed = bytearray(), 0
         return peek
 
     def __enter__(self) -> Peek:
@@ -255,10 +272,10 @@ class Peek:
     def size(self) -> int:
         """The module's size in bytes (found by seeking to the end, or by reading to it)."""
         if self._stream is not None and self._size is None:
-            self._size = self._seek_end(self._stream) if self._origin is not None else None
+            if not self._reads_forward():
+                self._size = self._seek_end(self._stream)
             if self._size is None:                       # it cannot seek from its end: read the rest
-                self.head += _read_up_to(self._stream, None)
-                self._stream = None
+                self._read_on(None)
         return self._size if self._stream is not None and self._size is not None else len(self.head)
 
     @property
@@ -267,22 +284,80 @@ class Peek:
         its end), else None."""
         if self._stream is None:
             return len(self.head)
-        if self._origin is None:                 # a stream that cannot seek
+        if self._reads_forward():
             return None
         if self._size is None:
             self._size = self._seek_end(self._stream)
         return self.size if self._size is not None else None
 
+    @property
+    def reads_forward(self) -> bool:
+        """Whether the bytes past those read so far can only be read in order (a stream that cannot seek,
+        or cannot go back): :meth:`read_forward` can then read them without keeping them."""
+        return self._stream is not None and self._reads_forward()
+
+    def _reads_forward(self) -> bool:
+        if self._forward is None:
+            assert self._stream is not None
+            self._forward = self._origin is None or not seeks_back(self._stream) or not _steps_back(self._stream)
+        return self._forward
+
+    def _kept_end(self) -> int:
+        """Where the bytes read and kept end (``head``, then those a stream read forward kept)."""
+        return len(self.head) + len(self._extra)
+
+    def _kept(self, offset: int, end: int) -> bytes:
+        """Bytes ``offset`` to ``end`` of those kept."""
+        if end <= len(self.head) or not self._extra:
+            return self.head[offset:end]
+        if offset >= len(self.head):
+            return bytes(self._extra[offset - len(self.head):end - len(self.head)])
+        return self.head[offset:] + bytes(self._extra[:end - len(self.head)])
+
+    def _read_on(self, end: int | None) -> None:
+        """Read a stream read forward on to byte ``end`` (None: to its end), keeping what it reads."""
+        assert self._stream is not None
+        if self._passed:
+            raise RuntimeError("The stream was read on without keeping it (read_forward).")
+        wanted = None if end is None else end - self._kept_end()
+        if wanted is not None and wanted <= 0:
+            return
+        more = _read_up_to(self._stream, wanted)
+        self._extra += more
+        if wanted is None or len(more) < wanted:         # its end: every byte is kept
+            self.head += bytes(self._extra)
+            self._extra = bytearray()
+            self._stream = self._size = None
+
+    def read_forward(self, offset: int, length: int) -> bytes:
+        """The ``length`` bytes at ``offset`` of a stream read forward (:attr:`reads_forward`), those past
+        what was kept read without keeping them: ``offset`` must be where the last such read ended. Then
+        only the bytes kept can be read (:meth:`at`); :attr:`size` and :meth:`whole` cannot be asked for.
+        Detection reads a container this way (#333)."""
+        kept_end = self._kept_end()
+        out = self._kept(offset, min(offset + length, kept_end)) if offset < kept_end else b''
+        rest = length - len(out)
+        if rest > 0 and self._stream is not None:
+            if max(offset, kept_end) != kept_end + self._passed:
+                raise OSError(f"A stream read forward cannot go back to byte {offset}.")
+            more = _read_up_to(self._stream, rest)
+            self._passed += len(more)
+            out += more
+        return out
+
     def end(self, length: int, keep: bool = True) -> tuple[int, bytes]:
         """The module's size and its last ``length`` bytes.
 
         With ``keep`` False, a stream whose size cannot be found by seeking (one that can only seek
-        forward) is read to its end without keeping what it holds past the head, but its last
-        ``END_WINDOW`` bytes: :meth:`at` then gives only bytes from these or the head (``b''``
+        forward) is read to its end without keeping what it holds past the bytes kept so far, but its
+        last ``END_WINDOW`` bytes: :meth:`at` then gives only bytes from these or those kept (``b''``
         elsewhere), and :meth:`whole` cannot be called. Detection asks for this (#333).
         """
-        if not keep and self._stream is not None and self._dropped is None and self.known_size is None:
-            stream, size, tail = self._stream, len(self.head), bytearray(self.head[-END_WINDOW:])
+        if not keep and self._stream is not None and self._dropped is None and not self._passed \
+                and self.known_size is None:
+            stream, size = self._stream, self._kept_end()
+            tail = bytearray(self.head[-END_WINDOW:]) + self._extra
+            del tail[:-END_WINDOW]
             while part := as_read_bytes(stream.read(_STREAM_CHUNK), stream):
                 size += len(part)
                 tail += part
@@ -292,23 +367,24 @@ class Peek:
         return size, self.at(max(0, size - length), min(length, size))
 
     def at(self, offset: int, length: int) -> bytes:
-        """The ``length`` bytes at ``offset`` (fewer past the end of the module)."""
+        """The ``length`` bytes at ``offset`` (fewer past the end of the module).
+
+        A stream read forward (:attr:`reads_forward`) is read on, and kept, only up to the range's end.
+        """
         end = offset + length
-        if self._dropped is not None and end > len(self.head):
+        if self._dropped is not None and end > self._kept_end():
             start, tail = self._dropped
             end = min(end, start + len(tail))
             return tail[offset - start:end - start] if offset >= start else (
-                self.head[offset:end] if end <= len(self.head) else b'')
-        if self._origin is None and self._stream is not None and end > len(self.head):
-            # A stream that cannot seek: read on (and keep) as far as asked.
-            wanted = end - len(self.head)
-            more = _read_up_to(self._stream, wanted)
-            self.head += more
-            if len(more) < wanted:
-                self._stream = None
+                self._kept(offset, end) if end <= self._kept_end() else b'')
+        if end <= len(self.head) or self._stream is None:
             return self.head[offset:end]
-        if end > len(self.head):
-            end = min(end, self.size)          # (which reads the rest of a stream that cannot seek)
+        if self._reads_forward():
+            if self._passed:
+                return self._kept(offset, min(end, self._kept_end()))
+            self._read_on(end)
+            return self._kept(offset, end)
+        end = min(end, self.size)
         if end <= len(self.head) or self._stream is None or self._origin is None:
             return self.head[offset:end]
         if offset >= end:
@@ -321,7 +397,9 @@ class Peek:
         """Every byte of the module."""
         if self._dropped is not None:
             raise RuntimeError("The module was read to its end without keeping it (end(keep=False)).")
-        if self._stream is not None and self.size > len(self.head):
+        if self._stream is not None and self._reads_forward():
+            self._read_on(None)
+        elif self._stream is not None and self.size > len(self.head):
             self.head += self.at(len(self.head), self.size - len(self.head))
         self._stream = None
         return self.head
