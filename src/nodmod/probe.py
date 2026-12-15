@@ -108,29 +108,62 @@ _HEADER_CHECKS = {
 }
 
 
-def _header_problem(name: str, data: bytes) -> str | None:
-    """What is wrong with ``data`` as a header of format ``name`` (a key of ``_HEADER_CHECKS``), or None."""
+def _header_problem(name: str, data: bytes, size: int | None = None) -> str | None:
+    """What is wrong with ``data`` as a header of format ``name`` (a key of ``_HEADER_CHECKS``), or None.
+    ``size``: the module's size, when ``data`` is only its head (the 669, MTM, STX, IMF and AMS checks)."""
     module, function = _HEADER_CHECKS[name]
-    check: Callable[[bytes], str | None] = getattr(importlib.import_module(f'.{module}', __package__), function)
-    return check(data)
+    check: Callable[..., str | None] = getattr(importlib.import_module(f'.{module}', __package__), function)
+    return check(data) if size is None else check(data, size)
 
 
-# Detection and probing read the first 64 KiB of a module (#199), and further only when a check
-# needs it: the end of an IT file (MPTM), the headers an IT, S3M or DigiBooster Pro probe points
-# to, or the whole file for the Digitrakker and AMS probes and for the rare header that runs
-# past the head (a check that fails there is run again on the whole file).
+# Probing reads the first 64 KiB of a module (#199), and further only when a check needs it: the
+# end of an IT file (MPTM), the headers an IT, S3M or DigiBooster Pro probe points to, or the whole
+# file for the Digitrakker and AMS probes and for the rare header that runs past the head (a check
+# that fails there is run again on the whole file). Detection reads the head, the module's size
+# (found by seeking to its end) and a few small ranges: the end of an IT file (MPTM), and the chunk
+# headers of a DigiBooster Pro or Digitrakker module whose song information lies past the head (#333).
 _HEAD_SIZE = 1 << 16
 
+# Detection's stand-in for the size of a module that cannot be found without reading all of it (one in
+# a container, or in a stream that cannot seek from its end): a size no header needs more than.
+_UNKNOWN_SIZE = 1 << 62
 
-class _NeedsMore(Exception):
-    """A header check failed on the head of a longer module: it may pass with the rest of it."""
+# The most chunk headers detection reads looking for a DigiBooster Pro or Digitrakker song information chunk.
+_MAX_CHUNK_WALK = 4096
 
 
-def _passes(problem: str | None, src: _module_io.Peek) -> bool:
-    """Whether a header check found no problem, on the module's head or (raising ``_NeedsMore``) not yet."""
-    if problem is not None and not src.complete:
-        raise _NeedsMore
-    return problem is None
+def _detection_size(src: _module_io.Peek) -> int:
+    """The module's size, for detection: ``_UNKNOWN_SIZE`` if it cannot be found without reading the rest."""
+    size = src.known_size
+    return _UNKNOWN_SIZE if size is None else size
+
+
+def _sized_header_passes(name: str, src: _module_io.Peek) -> bool:
+    """Whether the header check of format ``name`` (669, MTM, STX, IMF or AMS) passes, for detection: run on
+    the module's head, the lengths it checks taken against the module's size."""
+    return _header_problem(name, src.head, _detection_size(src)) is None
+
+
+def _chunk_header(name: str, src: _module_io.Peek) -> bytes:
+    """The start of a DigiBooster Pro (``'dbm'``) or Digitrakker (``'mdl'``) module followed by its song
+    information chunk (``INFO`` / ``IN``, at most its first 128 bytes) only, found by reading the chunk
+    headers before it; the start alone if it is not found (in ``_MAX_CHUNK_WALK`` chunks, or the head of
+    a module whose size cannot be found)."""
+    start, tag, length_format = (8, b'INFO', '>I') if name == 'dbm' else (5, b'IN', '<I')
+    header = len(tag) + 4
+    size = src.known_size
+    end = len(src.head) if size is None else size
+    pos = start
+    for _ in range(_MAX_CHUNK_WALK):
+        if pos + header > end:
+            break
+        raw = src.at(pos, header)
+        length = struct.unpack_from(length_format, raw, len(tag))[0]
+        if raw[:len(tag)] == tag:
+            payload = src.at(pos + header, min(length, 128))
+            return src.head[:start] + tag + struct.pack(length_format, len(payload)) + payload
+        pos += header + length
+    return src.head[:start]
 
 
 def _start_header_claims(src: _module_io.Peek, dbm: bool, mdl: bool, ams: bool) -> bool:
@@ -140,12 +173,15 @@ def _start_header_claims(src: _module_io.Peek, dbm: bool, mdl: bool, ams: bool) 
 
 
 def _start_header_passes(name: str, src: _module_io.Peek) -> bool:
-    """Whether a whole header of format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there, as
-    :func:`_passes` finds it; a DigiBooster Pro header whose ``INFO`` chunk the head holds is settled there."""
+    """Whether a whole header of format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there, for detection:
+    checked on the head; for a DigiBooster Pro or Digitrakker module whose song information chunk lies past
+    the head, on that chunk (:func:`_chunk_header`)."""
+    if name == 'ams':
+        return _sized_header_passes(name, src)
     problem = _header_problem(name, src.head)
-    if problem is not None and name == 'dbm' and _dbm_info_in(src.head):
-        return False
-    return _passes(problem, src)
+    if problem is None or src.complete or (name == 'dbm' and _dbm_info_in(src.head)):
+        return problem is None
+    return _header_problem(name, _chunk_header(name, src)) is None
 
 
 def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
@@ -160,7 +196,7 @@ def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
     """
     data = src.head
     if name == 'med':
-        return _med_header_problem(data, src.size) is None
+        return _med_header_problem(data, _detection_size(src)) is None
     if name == 'far':
         from .farsong import far_header_problem
         return far_header_problem(data, partial=not src.complete) is None
@@ -184,12 +220,8 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
 
 
 def _detect(path: str, src: _module_io.Peek) -> str | None:
-    """The format of a module, from its head; read whole if a header check there needs more."""
-    try:
-        return _detect_from(path, src)
-    except _NeedsMore:
-        src.whole()
-        return _detect_from(path, src)
+    """The format of a module, from its head (and its size and a few small ranges, see ``_HEAD_SIZE``)."""
+    return _detect_from(path, src)
 
 
 class _Clues:
@@ -258,7 +290,7 @@ class _Clues:
     @functools.cached_property
     def c669(self) -> bool:
         """A Composer 669 signature (weak) with a whole header."""
-        return self.data[:2] in (b'if', b'JN') and _passes(_header_problem('669', self.data), self.src)
+        return self.data[:2] in (b'if', b'JN') and _sized_header_passes('669', self.src)
 
     def signature_passes(self, name: str) -> bool:
         """Whether the signature of start-header format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there
@@ -277,9 +309,8 @@ def _s3m_rule(c: _Clues) -> bool:
 
 
 def _mod_tag_rule(c: _Clues) -> bool:
-    c669 = c.c669                       # (checked first: its header check may ask for the whole file)
     data = c.data
-    return len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]) and not (c669 and _mod_probe_refuses(data))
+    return len(data) >= 1084 and _looks_like_mod_tag(data[1080:1084]) and not (c.c669 and _mod_probe_refuses(data))
 
 
 def _soundtracker_rule(c: _Clues) -> bool:
@@ -290,9 +321,9 @@ def _soundtracker_rule(c: _Clues) -> bool:
 
 
 # Detection: the first rule whose test passes names the format; failing them all, the extension fallback
-# (``_EXTENSION_FORMATS``). The checks read ``data``: the head of the module, or all of it. Checks that can
-# look past the head go through _passes (most of them only for a file with their signature); the others
-# read at most its first 22 KB (a PTM header and sample headers).
+# (``_EXTENSION_FORMATS``). The checks read ``data``: the head of the module, or all of it. Those whose
+# header can run past the head check its lengths against the module's size (_sized_header_passes); the
+# others read at most its first 22 KB (a PTM header and sample headers).
 #
 # 'signature': strong signatures, most with a whole header. Signatures at the start of the file come
 # before the MOD tag at byte 1080, which these formats can hold by chance (in a sample name, say).
@@ -306,13 +337,13 @@ _DETECTION_RULES: tuple[tuple[str, str, Callable[[_Clues], bool]], ...] = (
     ('signature', 'mptm', lambda c: c.data.startswith(b'IMPM') and _is_mptm(c.src)),
     ('signature', 'it', lambda c: c.data.startswith(b'IMPM')),
     ('signature', 's3m', _s3m_rule),
-    ('signature', 'mtm', lambda c: c.mtm_signature and _passes(_header_problem('mtm', c.data), c.src)),
+    ('signature', 'mtm', lambda c: c.mtm_signature and _sized_header_passes('mtm', c.src)),
     ('signature', 'digi', lambda c: c.digi_signature and _head_header_passes('digi', c.src)),
     ('signature', 'okt', lambda c: c.okt_signature and _head_header_passes('okt', c.src)),
     ('signature', 'far', lambda c: c.far_signature and _head_header_passes('far', c.src)),
     ('signature', 'stp', lambda c: c.stp_signature and _head_header_passes('stp', c.src)),
     ('signature', 'ult', lambda c: c.ult_signature and _head_header_passes('ult', c.src)),
-    ('signature', 'imf', lambda c: c.imf_signature and _passes(_header_problem('imf', c.data), c.src)),
+    ('signature', 'imf', lambda c: c.imf_signature and _sized_header_passes('imf', c.src)),
     ('signature', 'med', lambda c: c.med_signature and _head_header_passes('med', c.src)),
     ('signature', 'dbm', lambda c: c.signature_passes('dbm')),
     ('signature', 'mdl', lambda c: c.signature_passes('mdl')),
@@ -323,7 +354,7 @@ _DETECTION_RULES: tuple[tuple[str, str, Callable[[_Clues], bool]], ...] = (
     # SoundFX: a signature at byte 60 or 124 (a valid Scream Tracker 2 header wins).
     ('weak', 'sfx', lambda c: _sfx_signature(c.data) and _header_problem('stm', c.data) is not None),
     # Scream Tracker Music Interface Kit (often named .stm).
-    ('weak', 'stx', lambda c: c.stx_signature and _passes(_header_problem('stx', c.data), c.src)),
+    ('weak', 'stx', lambda c: c.stx_signature and _sized_header_passes('stx', c.src)),
     # Scream Tracker 2: no magic, but a header with several fixed values (checked before the MOD tag).
     ('weak', 'stm', lambda c: _header_problem('stm', c.data) is None),
     ('weak', 'mod', _mod_tag_rule),

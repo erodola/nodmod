@@ -235,6 +235,10 @@ class InnerPeek(_module_io.Peek):
     def size(self) -> int:
         return len(self.whole())
 
+    @property
+    def known_size(self) -> int | None:
+        return None if self._more else len(self.head)      # (finding it means decompressing the rest)
+
     def at(self, offset: int, length: int) -> bytes:
         if offset + length > len(self.head):
             self.whole()

@@ -77,8 +77,9 @@ _MAX_LOADED_ROWS = 4096     # patterns of 0 rows or more than this are skipped
 _EMPTY_CELL = ('', 0, '', '')
 
 
-def imf_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a valid Imago Orpheus module (None if it is)."""
+def imf_header_problem(data: bytes, size: int | None = None) -> str | None:
+    """Why ``data`` is not a valid Imago Orpheus module (None if it is). ``data`` may be only the start
+    of a module of ``size`` bytes (default: all of it), holding its header."""
     if len(data) < _HEADER_SIZE:
         return f"the file is shorter than the {_HEADER_SIZE}-byte header"
     if data[60:64] != _SIGNATURE:
@@ -99,7 +100,7 @@ def imf_header_problem(data: bytes) -> str | None:
         return f"a channel status of {max(statuses)} (0-2)"
     if all(status == _STATUS_DISABLED for status in statuses):
         return "every channel is disabled"
-    if len(data) < _HEADER_SIZE + 256 + 4 * n_patterns + _INSTRUMENT_SIZE * n_instruments:
+    if (len(data) if size is None else size) < _HEADER_SIZE + 256 + 4 * n_patterns + _INSTRUMENT_SIZE * n_instruments:
         return "the file ends before its patterns and instruments"
     return None
 

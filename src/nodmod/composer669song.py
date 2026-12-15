@@ -55,10 +55,12 @@ _NO_LOOP = (0, 0xFFFFF)   # loop points Composer 669 writes for a sample without
 _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOP'
 
 
-def c669_header_problem(data: bytes) -> str | None:
+def c669_header_problem(data: bytes, size: int | None = None) -> str | None:
     """Why ``data`` is not a valid 669 module (None if it is).
 
-    ``if`` is a weak signature, so every header table is checked.
+    ``if`` is a weak signature, so every header table is checked. ``data`` may be only the start of a
+    module of ``size`` bytes (default: all of it), holding its header and sample headers (2,097 bytes
+    at most).
     """
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 497-byte header"
@@ -83,7 +85,7 @@ def c669_header_problem(data: bytes) -> str | None:
             return f"entry {idx} of the pattern speeds is {speeds[idx]} (at most 15)"
         if breaks[idx] >= 64:
             return f"entry {idx} of the break rows is {breaks[idx]} (at most 63)"
-    if len(data) < _HEADER_SIZE + n_samples * _SAMPLE_HEADER_SIZE + n_patterns * _PATTERN_BYTES:
+    if (len(data) if size is None else size) < _HEADER_SIZE + n_samples * _SAMPLE_HEADER_SIZE + n_patterns * _PATTERN_BYTES:
         return "the file ends inside the sample headers or the patterns"
     for idx in range(n_samples):
         length = struct.unpack_from('<I', data, _HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE + 13)[0]

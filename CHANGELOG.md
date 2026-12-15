@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- `detect_format` reads at most the first 64 KiB of a module, its size and a few small ranges, whatever the file holds (#333). When a header check needed more than the head (a 669, MTM, STX, IMF or AMS header whose tables or patterns run past it, or a DigiBooster Pro or Digitrakker module whose song information chunk lies past it), detection read the whole file: an 80 MB file starting with `if` or `JN` (the 669 signatures) peaked at 160 MB. These checks now take the lengths they check against the module's size (found by seeking to its end), and the DigiBooster Pro and Digitrakker checks read only the chunk headers up to the song information chunk; detection reads the 80 MB file's first 64 KiB, at a peak under 2 MB. A module in a container, or in a stream that cannot seek from its end, is decided from its first 64 KiB. `probe_file` and `load` keep their full checks. Detection is unchanged on the 6,354 files of the local corpora.
+
 ## [1.3.0] - 2026-12-14
 
 ### Fixed
