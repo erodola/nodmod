@@ -866,6 +866,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
             loop_enabled=loop_enabled,
             raw_type=raw_type,
         )
+        self._on_mutation()
 
     @_inst_idx_keyword
     def set_panning_envelope(
@@ -890,18 +891,21 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
             loop_enabled=loop_enabled,
             raw_type=raw_type,
         )
+        self._on_mutation()
 
     @_inst_idx_keyword
     def clear_volume_envelope(self, instrument_idx: int) -> None:
         """Remove the instrument's volume envelope (no points, disabled)."""
         inst = self.get_instrument(instrument_idx)
         inst.set_volume_envelope([], enabled=False, sustain_enabled=False, loop_enabled=False)
+        self._on_mutation()
 
     @_inst_idx_keyword
     def clear_panning_envelope(self, instrument_idx: int) -> None:
         """Remove the instrument's panning envelope (no points, disabled)."""
         inst = self.get_instrument(instrument_idx)
         inst.set_panning_envelope([], enabled=False, sustain_enabled=False, loop_enabled=False)
+        self._on_mutation()
 
     def clear_envelope(self, instrument_idx: int, kind: str) -> None:
         """Remove an instrument envelope (no points, disabled): ``kind`` is ``'volume'`` or ``'panning'``."""

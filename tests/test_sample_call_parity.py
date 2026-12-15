@@ -53,7 +53,7 @@ def test_get_sample_loop_type_follows_the_loop(cls) -> None:
     assert song.get_sample_loop_type(*addr) == 'none'
 
 
-@pytest.mark.parametrize("cls", [MODSong, MTMSong, DIGISong, OKTSong, SFXSong, STPSong])
+@pytest.mark.parametrize("cls", [MODSong, MTMSong, OKTSong, SFXSong, STPSong])   # DIGI: see test_digi_loop_rule
 def test_get_sample_loop_type_one_word_loop_is_none_in_the_protracker_family(cls) -> None:
     song, addr = _song_with_sample(cls)
     smp = song.get_sample(*addr)

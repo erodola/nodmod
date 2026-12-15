@@ -62,12 +62,18 @@ def resolve(target, file_format: str | None, allowed: tuple[str, ...], what: str
     return kind
 
 
-def _loop_of(smp) -> tuple[int, int]:
-    """A sample's loop as (start, length), (0, 0) when it has none."""
+def _loop_of(smp, above: int | None = None) -> tuple[int, int]:
+    """A sample's loop as (start, length), (0, 0) when it has none.
+
+    With ``above``, a sample without a loop type loops when its length is above it (the song's rule);
+    else its family's rule applies.
+    """
     start, length = int(getattr(smp, 'repeat_point', 0)), int(getattr(smp, 'repeat_len', 0))
     loop_type = getattr(smp, 'loop_type', None)
     if loop_type is not None:
         on = loop_type != 0 and length > 0
+    elif above is not None:
+        on = length > above
     elif hasattr(smp, 'c2spd'):            # S3M family: a loop is on when its length is above 0
         on = length > 0
     elif _is_med_sample(smp):               # MED: a loop of 2 frames (1 word) or more is on
@@ -83,7 +89,7 @@ def _is_med_sample(smp) -> bool:
 
 
 def write(target, audio: _wav.WavAudio, smp, kind: str, *, volume_max: int | None = 64,
-          name: str | None = None) -> None:
+          name: str | None = None, loop_above: int | None = None) -> None:
     """Write ``audio`` (a sample's data, ``smp`` for its metadata; ``name`` for the sample's name if
     given) as a WAV or 8SVX file."""
     if kind == 'wav' or (isinstance(kind, _Inferred) and (audio.width != 1 or audio.channels != 1
@@ -96,7 +102,7 @@ def write(target, audio: _wav.WavAudio, smp, kind: str, *, volume_max: int | Non
     if audio.channels != 1:
         raise ValueError("8SVX files hold mono samples; this sample is stereo (save it as 'wav').")
     frames = len(smp.waveform)
-    start, length = _loop_of(smp)
+    start, length = _loop_of(smp, loop_above)
     if length and frames and len(audio.samples) != frames:      # resampled: the loop moves with the audio
         ratio = len(audio.samples) / frames
         start, length = round(start * ratio), round(length * ratio)

@@ -66,6 +66,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
     """A DigiBooster 1.x module (``.digi``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'DigiBooster'   # in error messages
+    _SAMPLE_LOOP_ABOVE = 0         # a loop of any length above 0 bytes is on (no loop stores length 0)
 
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
@@ -319,7 +320,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
         loop = getattr(smp, '_digi_loop', None)
         if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len):
             loop_start, loop_length = loop[:2]
-        elif smp.repeat_len > 1 and smp.repeat_point < length:
+        elif smp.repeat_len > self._SAMPLE_LOOP_ABOVE and smp.repeat_point < length:
             loop_start, loop_length = smp.repeat_point, min(smp.repeat_len, length - smp.repeat_point)
         else:
             loop_start = loop_length = 0

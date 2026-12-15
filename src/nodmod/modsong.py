@@ -499,7 +499,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         audio = _wav.WavAudio(list(smp.waveform), smp.waveform.itemsize, 1, effective_sample_rate)
         if force_sample_rate is not None:
             audio = _wav.resample(audio, force_sample_rate)
-        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX,
+                          loop_above=self._SAMPLE_LOOP_ABOVE)
 
     '''
     -------------------------------------
