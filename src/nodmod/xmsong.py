@@ -4,6 +4,7 @@ import array
 import copy
 import itertools
 import math
+import numbers
 import operator
 import sys
 import warnings
@@ -707,6 +708,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param channel: 0-based channel index to remove.
         """
+        self._check_channel_type(channel)
         if self.n_channels <= 1:
             raise ValueError("Cannot remove last channel (XM requires at least 1).")
         if channel < 0 or channel >= self.n_channels:
@@ -741,6 +743,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param channel: The 0-based channel index to clear.
         """
+        self._check_channel_type(channel)
         if channel < 0 or channel >= self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
         for pat in self.patterns:
@@ -1634,8 +1637,21 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     -------------------------------------
     '''
 
+    @staticmethod
+    def _check_channel_type(channel: object) -> None:
+        """TypeError for a channel index that is not an int (a bool is not one)."""
+        if isinstance(channel, bool) or not isinstance(channel, numbers.Integral):
+            raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
+
+    @staticmethod
+    def _check_row_count_type(n_rows: object) -> None:
+        """TypeError for a row count that is not an int (a bool is not one)."""
+        if isinstance(n_rows, bool) or not isinstance(n_rows, numbers.Integral):
+            raise TypeError(f"Invalid row count {n_rows!r} (expected an int).")
+
     def _check_rows(self, n_rows: int) -> None:
         """The row counts ``resize_pattern`` takes (1-256)."""
+        self._check_row_count_type(n_rows)
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows} (expected 1-256).")
 
@@ -1646,6 +1662,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :param n_rows: Number of rows in the new pattern (default 64, XM supports 1-256).
         :return: The new pattern pool index.
         """
+        self._check_row_count_type(n_rows)
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows}. XM supports 1-256 rows.")
         self._check_new_pattern()
