@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- `save()` / `to_bytes()` raise `ValueError` naming the sample (`Sample 3 loop start -1 does not fit the file (expected 0-4294967295).`; `Instrument 2 sample 1 ...` in XM and AMS) for a sample value its file field cannot hold, without `validate_samples` and before anything is written (#328). They raised a raw `struct.error` or `OverflowError` for: a negative or past-32-bit loop or sustain-loop start, end or length in IT/MPTM, XM, S3M, STX, PTM, ULT, FAR, IMF, AMS and STP; a C4 rate / C5 speed outside 0-4294967295 in S3M, STX, IT and MPTM; a negative loop start in MOD (or one past 131071 bytes, 65535 in Soundtracker files), MTM, 669, DIGI, SoundFX and STM; and a MOD finetune outside 0-255 or a negative volume. XM volume, finetune, panning and relative note, IT volumes and vibrato settings, and S3M/STX flags that do not fit a byte, and AMS's existing sample checks, also name the sample now (they raised `ValueError` without it, or named it by name). Values a writer leaves out of the file (the loop of a sample whose loop is off, in most formats) are not checked. Untouched modules save byte-identical (559 corpus files over the 21 formats).
+
 ## [1.3.0] - 2026-12-14
 
 ### Fixed

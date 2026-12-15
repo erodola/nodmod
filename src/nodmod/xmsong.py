@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from .effects import _unnamed_effect_command
 from ._effect_helpers import _effect_helper, _renamed_keywords
 from .song import Song, _encode_name
-from ._song_util import _one_based_text
+from ._song_util import _check_field, _one_based_text
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
@@ -391,8 +391,15 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         return bytes(data)
 
     @staticmethod
-    def _encode_sample_header(sample: Any) -> bytes:
-        """A sample's 40-byte header."""
+    def _encode_sample_header(sample: Any, where: str = 'Sample') -> bytes:
+        """A sample's 40-byte header (ValueError naming ``where`` for a value its fields cannot hold)."""
+        width = 2 if sample.is_16bit else 1
+        _check_field(f"{where} loop start", sample.repeat_point, 0, 0xFFFFFFFF // width)
+        _check_field(f"{where} loop length", sample.repeat_len, 0, 0xFFFFFFFF // width)
+        _check_field(f"{where} volume", sample.volume, 0, 0xFF)
+        _check_field(f"{where} finetune", sample.finetune, -0x80, 0xFF)
+        _check_field(f"{where} panning", sample.panning, 0, 0xFF)
+        _check_field(f"{where} relative note", sample.relative_note, -0x80, 0xFF)
         data = bytearray()
         # Calculate sample length in bytes (data not decoded yet stays so)
         sample_len_bytes = sample.length * (2 if sample.is_16bit else 1)
@@ -1534,8 +1541,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         data += b'\x1a' + _encode_name('FastTracker v2.00', 20, 0x20) + (0x0102).to_bytes(2, 'little')
         data += self._encode_instrument_body(inst)
         data += len(inst.samples).to_bytes(2, 'little')
-        for sample in inst.samples:
-            data += self._encode_sample_header(sample)
+        for sample_idx, sample in enumerate(inst.samples, start=1):
+            data += self._encode_sample_header(sample, f"Instrument {instrument_idx} sample {sample_idx}")
         for sample in inst.samples:
             if sample.length:
                 data += self._sample_data_bytes(sample)

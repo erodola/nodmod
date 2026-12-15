@@ -23,7 +23,7 @@ import struct
 from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
-from .song import _Padding, _PlaceholderPatterns, _cut_sample_text, _frames_to_load
+from .song import _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _frames_to_load
 from .playback import RULES, TimingSetup, cell_columns, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
@@ -320,6 +320,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
         if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len):
             loop_start, loop_length = loop[:2]
         elif smp.repeat_len > 1 and smp.repeat_point < length:
+            _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
             loop_start, loop_length = smp.repeat_point, min(smp.repeat_len, length - smp.repeat_point)
         else:
             loop_start = loop_length = 0

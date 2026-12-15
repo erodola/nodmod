@@ -7,7 +7,7 @@ import dataclasses
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
-from .song import Song, _InvalidNote, _Padding, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
+from .song import Song, _InvalidNote, _Padding, _check_field, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Sample, Pattern, Note
 import array
 import contextlib
@@ -1264,6 +1264,11 @@ class MODSong(_ProTrackerSong):
                                  f"MOD samples hold at most {MODSong.MAX_SAMPLE_BYTES}.")
             data += n_words.to_bytes(2, byteorder='big', signed=False)
 
+            where = f"Sample {s + 1}"
+            _check_field(f"{where} finetune", smp.finetune, 0, 0xFF)
+            _check_field(f"{where} volume", min(smp.volume, 64), 0, 64)   # past 64: saved as 64, with a warning
+            _check_field(f"{where} loop start", smp.repeat_point, 0, 0xFFFF if stk else 0x1FFFF)
+            _check_field(f"{where} loop length", smp.repeat_len, 0, 0x1FFFF)
             data += ((smp.finetune << 4) >> 4).to_bytes(1, byteorder='big', signed=False)
 
             if smp.volume > 64:

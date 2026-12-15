@@ -34,6 +34,7 @@ from ._song_util import (
     ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
     _MAX_TRUNCATED_SAMPLE_FRAMES as _MAX_TRUNCATED_SAMPLE_FRAMES, _PADDING_SLACK as _PADDING_SLACK,
     _PATTERN_REPEAT_SLACK as _PATTERN_REPEAT_SLACK, _check_pattern_repeats as _check_pattern_repeats,
+    _check_field as _check_field, _check_fields as _check_fields,
     _Padding as _Padding, _REPEAT_FACTOR as _REPEAT_FACTOR, _REPEAT_SLACK as _REPEAT_SLACK,
     _cut_sample_text as _cut_sample_text, _decode_padded as _decode_padded, _encode_latin1 as _encode_latin1,
     _encode_name as _encode_name, _frames_to_load as _frames_to_load, _parse_effect as _parse_effect,
@@ -173,6 +174,10 @@ class Song(_EffectHelpersMixin, ABC):
     def _all_samples(self) -> list:
         """Every stored sample (XM: those of every instrument)."""
         return list(getattr(self, 'samples'))   # formats with no ``samples`` list override this
+
+    def _sample_label(self, smp: Any) -> str:
+        """``Sample <n>`` for a stored sample (found by identity), as a save error names it."""
+        return next((f"Sample {i}" for i, s in enumerate(self._all_samples(), start=1) if s is smp), "Sample")
 
     # Song attributes diff() compares: the public ones, minus those below
     # (compared on their own, or derived from others), plus private ones under a public name.

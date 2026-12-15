@@ -44,7 +44,7 @@ from ._effect_helpers import _effect_helper
 from .effects import decode_effect
 from .playback import RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
-from .song import Song, _InvalidNote, _PlaceholderPatterns, _cut_sample_text, _encode_latin1
+from .song import Song, _InvalidNote, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['STPNote', 'STPSample', 'STPSong']
@@ -1020,6 +1020,9 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         if not chunk or min(header[4], 64) != smp.volume:
             header[4] = smp.volume
         if (smp.repeat_point, smp.repeat_len) != self._played_loop(len(body), *getattr(old, '_stp_loop', (0, 0))):
+            if smp.repeat_len:
+                _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, 0xFFFFFFFF)
+            _check_field(f"Sample {idx} loop length", smp.repeat_len, 0, 0xFFFFFFFF)
             struct.pack_into('>II', header, 6, smp.repeat_point if smp.repeat_len else 0, smp.repeat_len)
         if self.version == 2 and (not chunk or _finetune(header[18]) != smp.finetune):
             header[18] = smp.finetune & 0xFF

@@ -44,7 +44,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, RULES, TimingSetup, is_blank
-from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
+from .song import (Song, _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load,
                    _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
@@ -1516,6 +1516,8 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         if smp.loop_type != Sample.LOOP_NONE and smp.repeat_len > 0:
             flags |= _SMP_LOOP | (_SMP_PINGPONG if smp.loop_type == Sample.LOOP_PINGPONG else 0)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
+            _check_field(f"{where} loop start", loop_start // width, 0, 0xFFFFFFFF // width)
+            _check_field(f"{where} loop end", loop_end // width, 0, 0xFFFFFFFF // width)
         self._check_range(f"{where} volume", smp.volume, 0, 255)      # set_sample_volume takes 0-64
         self._check_range(f"{where} panning", smp.panning, 0, 255)
         self._check_range(f"{where} rate", smp.c5speed, 0, 0xFFFFFFFF)
