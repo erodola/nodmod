@@ -131,13 +131,13 @@ def _show_class_typevars(app, what, name, obj, options, signature, return_annota
     return shown(signature), shown(return_annotation)
 
 
-_SPLIT_MIXIN = re.compile(r'_[A-Z]\w*(Timing|Loader|Writer)Mixin')
+_SPLIT_MIXIN = re.compile(r'_[A-Z]\w*(Timing|Loader|Writer)Mixin|_Song(Query|Edit|Samples)Mixin')
 
 
 def _split_parts(cls) -> list:
     """A class whose code is split into mixins (``class MEDSong(_MEDTimingMixin, _MEDLoaderMixin,
-    _MEDWriterMixin, ...)``): the class and those mixins, in the order their members are listed. Other
-    classes: the class alone."""
+    _MEDWriterMixin, ...)``, ``class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
+    ...)``): the class and those mixins, in the order their members are listed. Other classes: the class alone."""
     return [cls, *(base for base in cls.__bases__ if _SPLIT_MIXIN.fullmatch(base.__name__))]
 
 
@@ -173,6 +173,20 @@ def _sort_split_members(sort_members):
     return sort
 
 
+def _filter_split_members(is_filtered):
+    """``:inherited-members: Song`` for classes split into mixins: a member a mixin of ``Song`` defines (``iter_cells``
+    of ``_SongQueryMixin``) counts as Song's own, so a format's page leaves it out, as it did when Song held it."""
+    def filtered(member_name, *, member_cls, parent, inherited_members, get_attr):
+        if isinstance(parent, type):
+            owner = next((c for c in parent.__mro__ if member_name in vars(c)), None)
+            for base in parent.__mro__[1:]:
+                if base.__name__ in inherited_members and owner in _split_parts(base)[1:]:
+                    return True
+        return is_filtered(member_name, member_cls=member_cls, parent=parent, inherited_members=inherited_members,
+                           get_attr=get_attr)
+    return filtered
+
+
 def _split_source(app, modname):
     """viewcode's tags for a module holding a mixin of a split class: the mixin's members also tagged as the
     class's (``MEDSong.save`` for ``_MEDWriterMixin.save``), so that the class's page
@@ -199,6 +213,8 @@ def _split_source(app, modname):
 def setup(app):
     from sphinx.ext.autodoc._dynamic import _member_finder   # (sphinx 9: autodoc sorts members here)
     _member_finder._sort_members = _sort_split_members(_member_finder._sort_members)
+    _member_finder._is_filtered_inherited_member = _filter_split_members(
+        _member_finder._is_filtered_inherited_member)
     app.connect('viewcode-follow-imported', _skip_protocol_source)
     app.connect('viewcode-find-source', _split_source)
     app.connect('autodoc-process-signature', _show_class_typevars)
