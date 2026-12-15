@@ -11,6 +11,7 @@ mixed in before the format's other bases.
 """
 from __future__ import annotations
 
+import numbers
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from . import _samplefile, _wav
@@ -110,7 +111,7 @@ class _InstrumentBankMixin(_InstrumentListMixin):
         def _check_rows(self, n_rows: int) -> None: ...
 
     def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
+        if isinstance(channel, bool) or not isinstance(channel, numbers.Integral) or not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
 
     def _channel_settings_lists(self) -> tuple[list[Any], ...]:

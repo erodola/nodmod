@@ -16,7 +16,7 @@ ALL = [AMSSong, Composer669Song, DBMSong, DIGISong, FARSong, IMFSong, ITSong, MD
        MTMSong, OKTSong, PTMSong, S3MSong, SFXSong, STMSong, STPSong, STXSong, ULTSong, XMSong]
 NESTED = [XMSong, IMFSong, MDLSong, AMSSong]                    # samples addressed as (instrument, sample)
 FIELDS = ('repeat_point', 'repeat_len', 'sustain_loop_start', 'sustain_loop_len', 'c2spd', 'c5speed', 'rate',
-          'volume', 'finetune', 'panning', 'relative_note', 'global_volume', 'flags')
+          'volume', 'finetune', 'panning', 'relative_note', 'global_volume', 'flags', 'loop_type', 'dsk')
 VALUES = (-1, -129, 256, 1 << 16, 1 << 31, 1 << 32, 10 ** 12)
 NAMED = re.compile(r"(Instrument 1|[Ss]ample 1)\b")
 
@@ -103,3 +103,47 @@ def test_xm_error_names_instrument_and_sample() -> None:
     smp.repeat_point = -1
     with pytest.raises(ValueError, match=r"Instrument 1 sample 1 loop start -1"):
         song.to_bytes()
+
+
+# v1.3.1 follow-ups: values the writers masked or clamped silently -------------------------------------
+
+@pytest.mark.parametrize("cls, field, value", [
+    (ITSong, 'panning', 65), (ITSong, 'panning', 128), (ITSong, 'panning', -1), (MPTMSong, 'panning', 200),
+    (MODSong, 'finetune', 16), (MODSong, 'finetune', 0x37), (MODSong, 'finetune', -8),
+    (XMSong, 'loop_type', 4), (XMSong, 'loop_type', -1),
+    (S3MSong, 'dsk', 256), (S3MSong, 'dsk', -1), (STXSong, 'dsk', 300),
+    (S3MSong, 'volume', -1), (MTMSong, 'volume', -1), (DIGISong, 'volume', -1), (STMSong, 'volume', -1),
+    (OKTSong, 'volume', -1), (SFXSong, 'volume', -1),
+])
+def test_writers_refuse_what_they_masked_or_clamped(cls, field, value) -> None:
+    song, smp = _song_with_looped_sample(cls)
+    setattr(smp, field, value)
+    assert _save_outcome(song) is not None
+
+
+def test_it_instrument_panning_past_64_is_refused() -> None:
+    song = ITSong()
+    inst = song.new_instrument()
+    song.instruments[inst - 1].panning = 100
+    with pytest.raises(ValueError, match=rf"Instrument {inst} panning 100 does not fit the file \(expected 0-64\)"):
+        song.to_bytes()
+
+
+def test_it_panning_64_and_xm_loop_type_3_still_save() -> None:
+    song, smp = _song_with_looped_sample(ITSong)
+    smp.panning = 64
+    song.to_bytes()
+    song, smp = _song_with_looped_sample(XMSong)
+    smp.loop_type = 3                       # what a file's two loop bits can hold, kept as loaded
+    song.to_bytes()
+
+
+@pytest.mark.parametrize("cls", [S3MSong, STXSong, MTMSong, DIGISong, STMSong, OKTSong, SFXSong, MODSong])
+def test_volume_past_64_is_saved_as_64_with_a_warning(cls) -> None:
+    song, smp = _song_with_looped_sample(cls)
+    smp.volume = 80
+    with pytest.warns(UserWarning, match=r"Truncating max sample volume from 80 to 64\."):
+        data = song.to_bytes()
+    reloaded = cls()
+    reloaded.load(io.BytesIO(data))
+    assert reloaded.get_sample(1).volume == 64

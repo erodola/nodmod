@@ -23,7 +23,7 @@ import struct
 from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
-from .song import _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _frames_to_load
+from .song import _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _saved_volume, _frames_to_load
 from .playback import RULES, TimingSetup, cell_columns, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
@@ -326,7 +326,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
             loop_start = loop_length = 0
         volume = getattr(smp, '_digi_volume', None)
         if volume is None or min(volume, 64) != smp.volume:
-            volume = max(0, min(64, smp.volume))
+            volume = _saved_volume(f"Sample {idx}", smp.volume)
         finetune = getattr(smp, '_digi_finetune', None)
         if finetune is None or finetune & 0x0F != smp.finetune & 0x0F:
             finetune = smp.finetune & 0x0F

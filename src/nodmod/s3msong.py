@@ -14,7 +14,7 @@ from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_field, _check_pattern_repeats, _cut_sample_text, _decode_padded,
+from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_field, _check_pattern_repeats, _saved_volume, _cut_sample_text, _decode_padded,
                    _encode_name, _planar_frames_to_load, _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
@@ -770,7 +770,7 @@ class _S3MSampleHeaders:
         header[1:13] = self._encode_text(sample.filename, 12)
         if sample.is_adlib:
             header[16:28] = bytes(sample.opl_registers)
-            header[28] = max(0, min(64, sample.volume))
+            header[28] = _saved_volume(where, sample.volume)
             struct.pack_into('<I', header, 32, _check_field(f"{where} C4 rate", sample.c2spd, 0, 0xFFFFFFFF))
         elif instrument_type == 1:
             header[13] = (sample_paragraph >> 16) & 0xFF
@@ -782,8 +782,8 @@ class _S3MSampleHeaders:
             _check_field(f"{where} loop end", loop_end, 0, 0xFFFFFFFF)
             struct.pack_into('<I', header, 20, loop_start)
             struct.pack_into('<I', header, 24, loop_end)
-            header[28] = max(0, min(64, sample.volume))
-            header[29] = int(getattr(sample, 'dsk', 0)) & 0xFF  # Persist S3M instrument-header byte 29 ("dsk").
+            header[28] = _saved_volume(where, sample.volume)
+            header[29] = _check_field(f"{where} dsk byte", int(getattr(sample, 'dsk', 0)), 0, 0xFF)  # header byte 29
             header[30] = sample.pack
             flags = _check_field(f"{where} flags", sample.flags, 0, 0xFF) & ~0x07
             if sample.repeat_len > 0:

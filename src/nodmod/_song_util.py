@@ -233,6 +233,16 @@ def _check_field(what: str, value: int, lo: int, hi: int) -> int:
     return value
 
 
+def _saved_volume(where: str, volume: int, top: int = 64) -> int:
+    """The sample volume a 0-``top`` field stores: past ``top``, ``top`` with a warning; ValueError naming
+    ``where`` below 0."""
+    _check_field(f"{where} volume", min(volume, top), 0, top)
+    if volume > top:
+        warnings.warn(f"Truncating max sample volume from {volume} to {top}.", UserWarning,
+                      stacklevel=_user_stacklevel())
+    return min(volume, top)
+
+
 def _check_fields(where: Callable[[], str], fields: Iterable[tuple[str, int, int, int]]) -> None:
     """:func:`_check_field` for each ``(what, value, lo, hi)``; ``where()`` names the sample, called only
     for a value that does not fit."""
