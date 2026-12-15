@@ -184,7 +184,7 @@ def test_instruments_keyboard_and_envelopes(tmp_path) -> None:
     assert_true(env.enabled and env.loop and env.sustain_loop and (env.sustain_start, env.sustain_end) == (2, 2),
                 "volume envelope")
     assert_true(ins.panning_envelope.carry and ins.pitch_envelope.filter, "panning and pitch envelopes")
-    for bad in ([(1, 0)], [(0, 0), (0, 10)], [(0, 65)], [(t, 0) for t in range(26)]):
+    for bad in ([(1, 0)], [(0, 0), (5, 10), (4, 10)], [(0, 65)], [(t, 0) for t in range(26)]):
         with pytest.raises(ValueError):
             song.set_volume_envelope(inst, bad)
     with pytest.raises(ValueError):

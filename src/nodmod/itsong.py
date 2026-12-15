@@ -1407,11 +1407,19 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool,
                       carry: bool, filter_mode: bool = False) -> None:
         """Validate and store one instrument envelope (see :meth:`set_volume_envelope`)."""
-        # Ticks and values are converted with int() before any check.
-        converted = [(int(tick), int(value)) for tick, value in points]
-        nodes = _envelope.validate_nodes(converted, fmt='IT', kind=kind, values=self._ENVELOPE_RANGES[kind],
+        points = list(points)
+        try:
+            old: ITEnvelope | None = getattr(self.get_instrument(instrument_idx), f"{kind}_envelope")
+        except (TypeError, IndexError):
+            old = None  # refused below, after the points are checked
+        if (old is not None and old.nodes and _envelope.same_points(points, old.nodes)
+                and (bool(enabled), bool(carry), bool(filter_mode)) == (old.enabled, old.carry, old.filter)
+                and _envelope.same_mark(sustain, old.sustain_loop, (old.sustain_start, old.sustain_end), single=True)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end), single=True)):
+            return  # the values it has: keep the envelope as it is, with the flag bits and bytes it was loaded with
+        nodes = _envelope.validate_nodes(points, fmt='IT', kind=kind, values=self._ENVELOPE_RANGES[kind],
                                          min_points=1, max_points=ITEnvelope.MAX_NODES, first_tick=(0, 0),
-                                         max_tick=0xFFFF)
+                                         max_tick=0xFFFF, equal_ticks=True)
         n = len(nodes)
         env = ITEnvelope()
         env.nodes, env.enabled, env.carry, env.filter = nodes, enabled, carry, filter_mode
@@ -1432,7 +1440,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                             carry: bool = False) -> None:
         """Shape each note's volume over time.
 
-        :param points: ``(tick, volume)`` pairs, volume 0-64, first tick 0, at most 25 points.
+        :param points: ``(tick, volume)`` pairs, volume 0-64, first tick 0, at most 25 points; each tick is
+            at or after the one before. Setting the values the envelope already has changes nothing.
         :param sustain: Point index (or ``(first, last)`` range) held while the note is held.
         :param loop: ``(first, last)`` point indices looped while the note plays.
         :param enabled: Whether the envelope is active.

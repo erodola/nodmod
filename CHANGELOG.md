@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- IT/MPTM envelope setters (`set_volume_envelope`, `set_panning_envelope`, `set_pitch_envelope`) refuse a `sustain` or `loop` pair holding floats, strings or bools (`ValueError`, as in IMF, DBM, MDL and AMS) (#329). `loop=(0.0, 1.0)` was stored, and `save()` then raised `TypeError`. A bare bool is still a `TypeError`.
+- Envelope setters take equal consecutive ticks in IT, MPTM, IMF, DBM and AMS, whose files store them; decreasing ticks are still refused (`Envelope ticks must not decrease ...`) (#329). MDL still refuses them: its files store each point's distance from the one before, and a distance of 0 ends the envelope. Loaded envelopes with such points could not be set back (4 of 40 corpus IT files, 1 of 40 MPTM, 1 of 9 IMF, 3 of 27 AMS).
+- Envelope setters in IT, MPTM, IMF, DBM, MDL and AMS leave an envelope as it is when given the values it already has (points, sustain, loop and flags) (#329). They rebuilt it, dropping what the file stored beyond those values (IT's unknown flag bits and reserved byte, the sustain and loop points of a sustain or loop that is off, MDL's and DBM's stored records), so the save changed: in 103 of 195 corpus files (40 IT, 40 MPTM, 9 IMF, 39 DBM, 40 MDL, 27 AMS) re-setting every envelope to its own values changed the saved file; now none does, and every call is taken, including the 16 envelopes of 3 IMF files and 1 MPTM file whose stored loop the setters refuse (first point after the last, or past the last point), which can be set back unchanged but not edited with that loop. An envelope given other values is written clean, as before. Envelope setters also take numpy ints for ticks, values, sustain and loop points (IT took them for points only; IMF, DBM, MDL and AMS refused them).
+
+### Changed
+- IT/MPTM envelope setters refuse string, float and bool ticks and values (`ValueError`, as IMF, DBM, MDL and AMS do) (#329). They converted them with `int()`: `[('0', 1), (2.7, '5')]` was stored as `[(0, 1), (2, 5)]`, and `True` as 1. They take `EnvelopePoint` points, as the other formats do.
+- MDL envelope setters refuse a `sustain` or `loop` on an envelope without points (`ValueError`, as IMF and AMS do) (#329): `set_volume_envelope(1, [], sustain=0)` stored a sustain on point 0.
+
 ## [1.3.0] - 2026-12-14
 
 ### Fixed
