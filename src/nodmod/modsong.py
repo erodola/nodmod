@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numbers
 import dataclasses
 
 from .instrument_memory import InstrumentMemoryMixin
@@ -188,7 +189,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return write
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
             raise ValueError(f"Invalid {self._FORMAT_NAME} {what} {value!r} (expected {lo}-{hi}).")
         pat = _first_played_pattern(self)
         if pat is None:
@@ -817,7 +818,7 @@ class MODSong(_ProTrackerSong):
         if position is None:
             self._restart_position_raw = 127
             return
-        if not isinstance(position, int) or isinstance(position, bool):
+        if not isinstance(position, (int, numbers.Integral)) or isinstance(position, bool):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position > 255:
             raise ValueError(f"Invalid restart position {position} (expected 0-255).")

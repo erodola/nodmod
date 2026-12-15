@@ -22,6 +22,7 @@ and editing API (not ``MODSong`` itself). What differs:
 
 from __future__ import annotations
 
+import numbers
 import array
 import copy
 import struct
@@ -241,7 +242,7 @@ class SFXSong(_ProTrackerSong):
 
     def set_default_tempo(self, bpm: float) -> None:
         """Set the tempo (about 27-9982 BPM): the header's timer value becomes ``round(14565 * 122 / bpm)``."""
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0:
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float, numbers.Real)) or not bpm > 0:
             raise ValueError(f"Invalid tempo {bpm!r} (expected a positive number of BPM).")
         ratio = _TEMPO_FACTOR / bpm if bpm != float('inf') else 0.0
         timer = round(ratio) if ratio < 0x10000 else 0x10000     # a tiny tempo does not overflow round()
@@ -284,7 +285,7 @@ class SFXSong(_ProTrackerSong):
 
         ``if_occupied`` applies to the whole cell, which ``'brk'`` fills.
         """
-        if isinstance(row_target, bool) or not isinstance(row_target, int):
+        if isinstance(row_target, bool) or not isinstance(row_target, (int, numbers.Integral)):
             raise TypeError(f"Invalid pattern break row {row_target!r} (expected an int).")
         if row_target != 0:
             raise ValueError(f"Invalid pattern break row {row_target!r}: a SoundFX break always goes to row 0.")

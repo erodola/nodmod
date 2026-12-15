@@ -10,6 +10,7 @@ forward and ping-pong loop types of PTM and ULT.
 """
 from __future__ import annotations
 
+import numbers
 import copy
 from typing import TYPE_CHECKING, Any, Callable, cast
 
@@ -42,7 +43,7 @@ class _SampleBankMixin(_Host):
         raise NotImplementedError
 
     def _check_sample_idx(self, sample_idx: int, what: str = '') -> None:
-        if not isinstance(sample_idx, int) or isinstance(sample_idx, bool):
+        if not isinstance(sample_idx, (int, numbers.Integral)) or isinstance(sample_idx, bool):
             raise TypeError(f"Invalid {what}sample index {sample_idx!r} (expected an int).")
         if sample_idx <= 0 or sample_idx > self._bank_size:
             raise IndexError(f"Invalid {what}sample index {sample_idx} (expected 1-{self._bank_size}).")

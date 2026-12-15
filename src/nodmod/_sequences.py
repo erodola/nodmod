@@ -12,6 +12,7 @@ mixin before ``Song`` (or the class it builds on).
 """
 from __future__ import annotations
 
+import numbers
 import dataclasses
 from typing import TYPE_CHECKING, Any
 
@@ -74,7 +75,7 @@ class _MultiSequenceMixin(_Host):
         self.current_sequence = index
 
     def _check_sequence(self, index: int) -> None:
-        if isinstance(index, bool) or not isinstance(index, int):
+        if isinstance(index, bool) or not isinstance(index, (int, numbers.Integral)):
             raise TypeError(f"A sequence index must be an int (got {index!r}).")
         if not 0 <= index < len(self.sequences):
             raise IndexError(f"Invalid sequence {index} (expected 0-{len(self.sequences) - 1}).")

@@ -45,7 +45,7 @@ class _InstrumentListMixin(_Host):
 
     def get_instrument(self, instrument_idx: int) -> Any:
         """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
+        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, (int, numbers.Integral)):
             raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
         if not 1 <= instrument_idx <= len(self.instruments):
             raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
@@ -145,7 +145,7 @@ class _InstrumentBankMixin(_InstrumentListMixin):
 
         In-memory mutes of the dropped channels go with them.
         """
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
+        if isinstance(n, bool) or not isinstance(n, (int, numbers.Integral)) or not 1 <= n <= self.MAX_CHANNELS:
             raise ValueError(f"Invalid channel count {n!r} ({self._CHANNEL_COUNT_TEXT.format(max=self.MAX_CHANNELS)}).")
         old = self._n_channels
         if n < old:
@@ -164,7 +164,7 @@ class _InstrumentBankMixin(_InstrumentListMixin):
 
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels."""
-        if isinstance(count, bool) or not isinstance(count, int):
+        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
@@ -267,7 +267,7 @@ class _NestedSamplesMixin(_Host):
         def get_sample(self, instrument_idx: int, sample_idx: int) -> Any: ...
 
     def _local_sample(self, inst: Any, sample_idx: int) -> int:
-        if isinstance(sample_idx, bool) or not isinstance(sample_idx, int):
+        if isinstance(sample_idx, bool) or not isinstance(sample_idx, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
         if not 1 <= sample_idx <= len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")

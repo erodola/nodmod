@@ -1294,7 +1294,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def _tempo_value(self, bpm: float, lowest: int = 1) -> int:
         """The tempo value (``lowest``-240) whose tempo is the nearest to ``bpm`` in this song's mode."""
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0 or not math.isfinite(bpm):
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float, numbers.Real)) or not bpm > 0 or not math.isfinite(bpm):
             raise ValueError(f"Invalid tempo {bpm!r} (expected a positive number of BPM).")
         return min(range(lowest, 241), key=lambda value: abs(self.tempo_to_bpm(value) - bpm))
 
@@ -1658,12 +1658,12 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def _check_tracks(self, n: int) -> None:
         top = _MAX_TRACKS[self.version]
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= top:
+        if isinstance(n, bool) or not isinstance(n, (int, numbers.Integral)) or not 1 <= n <= top:
             raise ValueError(f"Invalid channel count {n!r} (MMD{self.version} blocks have 1-{top} tracks).")
 
     def add_channel(self, count: int = 1) -> None:
         """Append empty channels to every block (MMD0: up to 16 in all; MMD1: 64)."""
-        if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)) or count <= 0:
             raise ValueError(f"Invalid channel count {count!r} (expected >=1).")
         self._check_tracks(self.n_channels + count)
         for values, empty in ((self._track_vols, 64), (self._track_pans, 0)):
@@ -1682,7 +1682,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def remove_channel(self, channel: int) -> None:
         """Remove a channel from every block (blocks storing it store one track fewer)."""
-        if isinstance(channel, bool) or not isinstance(channel, int):
+        if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
@@ -1765,7 +1765,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def _check_rows(self, n_rows: int) -> None:
         top = _MAX_ROWS[self.version]
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not 1 <= n_rows <= top:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not 1 <= n_rows <= top:
             raise ValueError(f"Invalid row count {n_rows!r} (MMD{self.version} blocks have 1-{top} rows).")
 
     def add_pattern(self, n_rows: int | None = None) -> int:

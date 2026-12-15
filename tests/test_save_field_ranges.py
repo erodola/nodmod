@@ -4,6 +4,7 @@ and before anything is written; ``validate_samples`` is not needed for it."""
 from __future__ import annotations
 
 import io
+import pickle
 import re
 import warnings
 
@@ -217,3 +218,35 @@ def test_s3m_volume_past_64_from_the_file_saves_untouched_without_a_warning() ->
     loaded.get_sample(1).volume = 81
     with pytest.warns(UserWarning, match=r"Truncating max sample volume from 81 to 64\."):
         loaded.to_bytes()
+
+
+# Songs pickled before 1.3.1 hold no ``_stored_panning``: a panning past 64 one of them holds came from a file.
+
+def _as_pickled_before_1_3_1(song: ITSong) -> ITSong:
+    song = pickle.loads(pickle.dumps(song))
+    for target in [*song.instruments, *(song.get_sample(i) for i in range(1, len(song.samples) + 1))]:
+        del target.__dict__['_stored_panning']
+    return pickle.loads(pickle.dumps(song))
+
+
+@pytest.mark.parametrize("cls", [ITSong, MPTMSong])
+def test_it_panning_past_64_in_a_song_pickled_before_1_3_1_saves_as_it_did(cls) -> None:
+    data = _it_file_with_panning(100)
+    song = cls()
+    song.load(io.BytesIO(data))
+    old = _as_pickled_before_1_3_1(song)
+    assert old.get_sample(1).panning == 100 and old.instruments[0].panning == 100
+    assert old.to_bytes() == song.to_bytes()
+    old.get_sample(1).panning = 101          # changed since: refused, as in a song loaded by 1.3.1
+    with pytest.raises(ValueError, match=r"Sample 1 panning 101"):
+        old.to_bytes()
+
+
+def test_it_panning_in_range_in_a_song_pickled_before_1_3_1_is_checked_as_usual() -> None:
+    song = ITSong()
+    song.load(io.BytesIO(_it_file_with_panning(40)))
+    old = _as_pickled_before_1_3_1(song)
+    assert old.get_sample(1)._stored_panning is None and old.instruments[0]._stored_panning is None
+    old.instruments[0].panning = 100
+    with pytest.raises(ValueError, match=r"Instrument 1 panning 100"):
+        old.to_bytes()

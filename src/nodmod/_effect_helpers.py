@@ -7,6 +7,7 @@ override single helpers where their effects differ.
 """
 from __future__ import annotations
 
+import numbers
 import collections
 import copy
 import functools
@@ -431,9 +432,10 @@ class _EffectHelpersMixin:
         """Raise ValueError if this cell must keep a volume (669 notes do)."""
 
     @staticmethod
-    def _check_range(what: str, value: object, lo: int, hi: int) -> None:
-        """Raise ValueError unless ``lo <= value <= hi``."""
-        if not isinstance(value, int) or isinstance(value, bool) or value < lo or value > hi:
+    def _check_range(what: str, value: Any, lo: int, hi: int) -> None:
+        """Raise ValueError unless ``lo <= value <= hi`` (an int, or a numpy integer)."""
+        if (value.__class__ is not int and (isinstance(value, bool) or not isinstance(value, numbers.Integral))
+                or not lo <= value <= hi):   # type: ignore[operator]
             raise ValueError(f"Invalid {what} {value!r} (expected {lo}-{hi}).")
 
     @staticmethod
