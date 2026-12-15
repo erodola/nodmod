@@ -321,6 +321,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
             loop_start, loop_length = loop[:2]
         elif smp.repeat_len > 1 and smp.repeat_point < length:
             loop_start, loop_length = smp.repeat_point, min(smp.repeat_len, length - smp.repeat_point)
+            self._check_loop_fields(f"Sample {idx} loop", loop_start, loop_length)
         else:
             loop_start = loop_length = 0
         volume = getattr(smp, '_digi_volume', None)

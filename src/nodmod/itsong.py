@@ -1229,7 +1229,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         smp = self.get_sample(sample_idx)
         if not smp.has_data:
             raise ValueError(f"Sample {sample_idx} has no waveform data.")
-        _module_io.write(target, self._encode_sample_header(smp, _SAMPLE_HEADER_SIZE) + self._encode_sample_data(smp))
+        header = self._encode_sample_header(smp, _SAMPLE_HEADER_SIZE, where=f"Sample {sample_idx}")
+        _module_io.write(target, header + self._encode_sample_data(smp))
 
     def save_instrument(self, instrument_idx: int, target: FileTarget, *, file_format: str | None = None) -> None:
         """Save an instrument as an Impulse Tracker ``.iti`` file: its header (envelopes, note map, NNA and
@@ -1253,7 +1254,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         for idx in used:
             smp = self.samples[idx - 1]
             blob = self._encode_sample_data(smp)
-            headers.append(self._encode_sample_header(smp, ptr))
+            headers.append(self._encode_sample_header(smp, ptr, where=f"Sample {idx}"))
             blobs.append(blob)
             ptr += len(blob)
         _module_io.write(target, self._encode_instrument(stored) + b''.join(headers) + b''.join(blobs))
@@ -1697,11 +1698,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         out[0x226:_INSTRUMENT_SIZE] = bytes(inst._padding).ljust(4, b'\x00')[:4]
         return bytes(out)
 
-    def _encode_sample_header(self, smp: ITSample, data_ptr: int, codec: str | None = None) -> bytes:
+    def _encode_sample_header(self, smp: ITSample, data_ptr: int, codec: str | None = None, *,
+                              where: str = "Sample") -> bytes:
         """Encode a sample header: signed PCM, uncompressed or (``codec`` ``'it214'`` / ``'it215'``)
         compressed, or an OpenMPT OPL patch."""
         if self._stored_opl_patch(smp) is not None:
-            out = bytearray(self._encode_sample_header(_without_opl(smp), 0))
+            out = bytearray(self._encode_sample_header(_without_opl(smp), 0, where=where))
             # The loop bits as for PCM samples (from loop_type and sustain_loop_type); the data bits as stored.
             loop_bits = _SMP_LOOP | _SMP_SUSTAIN | _SMP_BIDI_LOOP | _SMP_BIDI_SUSTAIN
             out[0x12] = smp._flags & ~loop_bits | out[0x12] & loop_bits | _SMP_DATA
@@ -1734,10 +1736,14 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         out[0x14:0x2E] = self._encode_text(smp.name, 26)
         out[0x2E] = _CVT_SIGNED | (_CVT_DELTA if frames and codec == 'it215' else 0)
         out[0x2F] = (smp.panning & 0x7F) | (0x80 if smp.use_panning else 0)
+        loop_end = smp.repeat_point + smp.repeat_len
+        sustain_end = smp.sustain_loop_start + smp.sustain_loop_len
+        self._check_loop_fields(f"{where} loop", smp.repeat_point, loop_end)
+        self._check_loop_fields(f"{where} sustain loop", smp.sustain_loop_start, sustain_end)
         struct.pack_into(
             '<7I', out, 0x30, frames,
-            smp.repeat_point, smp.repeat_point + smp.repeat_len, smp.c5speed,
-            smp.sustain_loop_start, smp.sustain_loop_start + smp.sustain_loop_len,
+            smp.repeat_point, loop_end, smp.c5speed,
+            smp.sustain_loop_start, sustain_end,
             data_ptr if frames else 0,
         )
         out[0x4C:0x50] = bytes([smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate, smp.vibrato_type])
@@ -1888,9 +1894,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
         sample_ptrs = []
         data_pos = pos + _SAMPLE_HEADER_SIZE * n_smp
-        for smp, (blob, codec) in zip(self.samples, blobs):
+        for idx, (smp, (blob, codec)) in enumerate(zip(self.samples, blobs), start=1):
             sample_ptrs.append(pos)
-            body += self._encode_sample_header(smp, data_pos, codec)
+            body += self._encode_sample_header(smp, data_pos, codec, where=f"Sample {idx}")
             pos += _SAMPLE_HEADER_SIZE
             data_pos += len(blob)
         for blob, _ in blobs:

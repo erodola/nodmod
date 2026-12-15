@@ -755,7 +755,7 @@ class _S3MSampleHeaders:
             raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as waveform "
                              f"({frames} frames; found {found}).")
 
-    def _build_instrument_header(self, sample: S3MSample, sample_paragraph: int) -> bytes:
+    def _build_instrument_header(self, sample: S3MSample, sample_paragraph: int, sample_idx: int) -> bytes:
         """Assemble the 80-byte S3M instrument header for one sample slot."""
         header = bytearray(80)
         instrument_type = 1 if self._sample_slot_used(sample) and (sample.instrument_type == 1 or len(sample.waveform) > 0) else 0
@@ -777,6 +777,7 @@ class _S3MSampleHeaders:
             struct.pack_into('<I', header, 16, _frame_count(sample.waveform, sample.is_16bit))
             loop_start = sample.repeat_point
             loop_end = sample.repeat_point + sample.repeat_len
+            self._check_loop_fields(f"Sample {sample_idx} loop", loop_start, loop_end)
             struct.pack_into('<I', header, 20, loop_start)
             struct.pack_into('<I', header, 24, loop_end)
             header[28] = max(0, min(64, sample.volume))
@@ -1110,7 +1111,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
 
         for sample_idx in range(1, instrument_count + 1):
             sample = self.samples[sample_idx - 1]
-            header = self._build_instrument_header(sample, sample_paragraphs[sample_idx])
+            header = self._build_instrument_header(sample, sample_paragraphs[sample_idx], sample_idx)
             pos = instrument_header_positions[sample_idx - 1]
             payload[pos:pos + 80] = header
 

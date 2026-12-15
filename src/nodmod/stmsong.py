@@ -592,7 +592,7 @@ class STMSong(_ScreamTracker2Song):
                     raise ValueError("The STM file would be over 1 MB: sample data must start below 1 MB.")
                 out += data
             struct.pack_into('32s', out, sample_headers_at + (idx - 1) * _SAMPLE_HEADER_SIZE,
-                             self._encode_sample_header(smp, offset >> 4))
+                             self._encode_sample_header(smp, offset >> 4, idx))
         return out
 
     def _encode_cell(self, cell: S3MNote, p_idx: int, row: int, ch: int) -> bytes:
@@ -612,10 +612,11 @@ class STMSong(_ScreamTracker2Song):
             param = int(cell.effect[1:], 16)
         return bytes([note, instrument << 3 | (volume & 0x07), (volume & 0x78) << 1 | command, param])
 
-    def _encode_sample_header(self, smp: S3MSample, offset_para: int) -> bytes:
+    def _encode_sample_header(self, smp: S3MSample, offset_para: int, idx: int) -> bytes:
         length = len(smp.waveform)
         if smp.repeat_len > 0 and smp.repeat_point < length:
             loop_start, loop_end = smp.repeat_point, min(smp.repeat_point + smp.repeat_len, length)
+            self._check_loop_fields(f"Sample {idx} loop", loop_start, loop_end, 0xFFFF)
         else:
             loop_start, loop_end = 0, _NO_LOOP_END
         return (self._encode_text(smp.name, 12)

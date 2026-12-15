@@ -994,6 +994,12 @@ class Song(_EffectHelpersMixin, ABC):
                 raise TypeError(f"Invalid loop ({start!r}, {length!r}): start and length are integers, not "
                                 f"{type(value).__name__}.")
 
+    @staticmethod
+    def _check_loop_fields(what: str, start: int, end_or_length: int, top: int = 0xFFFFFFFF) -> None:
+        """Check the two unsigned fields after conversion to the header's units, regardless of waveform length."""
+        if not (0 <= start <= top and 0 <= end_or_length <= top):
+            raise ValueError(f"{what} fields ({start}, {end_or_length}) do not fit the header (expected 0-{top}).")
+
     def _check_order_count(self, n_orders: int) -> None:
         """Raise ValueError if the order list would hold ``n_orders`` entries, more than the format stores."""
         if self._MAX_ORDERS is not None and n_orders > self._MAX_ORDERS:

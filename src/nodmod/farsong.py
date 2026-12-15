@@ -759,6 +759,8 @@ class FARSong(_ScreamTrackerSong):
             header[37] = volume
         loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
         looped = smp.repeat_len > 0
+        if looped:
+            self._check_loop_fields(f"Sample {idx} loop", loop_start, loop_end)
         struct.pack_into('<I', header, 32, len(body))
         struct.pack_into('<II', header, 38, loop_start if looped else 0, loop_end if looped else 0)
         header[46] = (header[46] & ~0x01) | (0x01 if smp.is_16bit else 0)

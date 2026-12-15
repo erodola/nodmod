@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- `save()` and `to_bytes()` raise `ValueError` naming the sample when a loop field cannot fit its header (#328). A negative loop start, an oversized loop length or an IT/MPTM sustain loop end past 32 bits could raise `struct.error` or `OverflowError`.
+
 ## [1.3.0] - 2026-12-14
 
 ### Fixed

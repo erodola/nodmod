@@ -569,8 +569,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
             if smp.repeat_point % 2 or smp.repeat_len % 2:
                 raise ValueError(f"Sample {idx} loop ({smp.repeat_point}, {smp.repeat_len}) is not in whole words.")
             loop_start, loop_length = smp.repeat_point // 2, smp.repeat_len // 2
-            if loop_start > 0xFFFF or loop_length > 0xFFFF:
-                raise ValueError(f"Sample {idx} loop does not fit an Oktalyzer header (at most 131070 bytes).")
+            self._check_loop_fields(f"Sample {idx} loop", loop_start, loop_length, 0xFFFF)
         else:
             loop_start = loop_length = 0
         volume = header[3] if header is not None and min(header[3], 64) == smp.volume else max(0, min(64, smp.volume))

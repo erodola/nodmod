@@ -601,9 +601,8 @@ class SFXSong(_ProTrackerSong):
                 if smp.repeat_len % 2:
                     raise ValueError(f"Sample {idx} loop ({smp.repeat_point}, {smp.repeat_len}) is not a whole "
                                      "number of words.")
-                if smp.repeat_point > 0xFFFF:
-                    raise ValueError(f"Sample {idx} loop starts at byte {smp.repeat_point} (SoundFX: at most 65535).")
                 loop_start, loop_words = smp.repeat_point, smp.repeat_len // 2
+                self._check_loop_fields(f"Sample {idx} loop", loop_start, loop_words, 0xFFFF)
                 oneshot = min(length // 2, 0xFFFF)
             else:
                 if length % 2 or length > 0x1FFFE:

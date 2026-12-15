@@ -657,6 +657,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
                 flags |= _SMP_LOOP | (_SMP_PINGPONG if kind == Sample.LOOP_PINGPONG else 0)
                 loop_start = smp.repeat_point * width
                 loop_end = (smp.repeat_point + smp.repeat_len) * width + 1
+                self._check_loop_fields(f"Sample {idx} loop", loop_start, loop_end)
         else:
             flags |= header[0] & 0x03 if header[0] & 0x03 != _SMP_PCM else 0
         header[0] = flags

@@ -1020,7 +1020,9 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         if not chunk or min(header[4], 64) != smp.volume:
             header[4] = smp.volume
         if (smp.repeat_point, smp.repeat_len) != self._played_loop(len(body), *getattr(old, '_stp_loop', (0, 0))):
-            struct.pack_into('>II', header, 6, smp.repeat_point if smp.repeat_len else 0, smp.repeat_len)
+            loop_start = smp.repeat_point if smp.repeat_len else 0
+            self._check_loop_fields(f"Sample {idx} loop", loop_start, smp.repeat_len)
+            struct.pack_into('>II', header, 6, loop_start, smp.repeat_len)
         if self.version == 2 and (not chunk or _finetune(header[18]) != smp.finetune):
             header[18] = smp.finetune & 0xFF
         name, path = self._check_sample_text(smp, idx)

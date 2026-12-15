@@ -298,7 +298,7 @@ class _AMSWriterMixin(_AMSSongBase):
                            flags | high_flags)
         return bytes(out)
 
-    def _encode_sample_header(self, smp: AMSSample, length: int, pack: int, wide: bool, v1: bool) -> bytes:
+    def _encode_sample_header(self, smp: AMSSample, length: int, pack: int, wide: bool, v1: bool, where: str) -> bytes:
         """A sample's name and header (Extreme's Tracker: the header, then the name, stored apart)."""
         size = _V1_SAMPLE_HEADER if v1 else _V2_SAMPLE_HEADER
         header: Any = getattr(smp, '_ams_header', None)   # (token, header, fields, length, pack) as loaded
@@ -311,6 +311,7 @@ class _AMSWriterMixin(_AMSSongBase):
         looped = smp.loop_type != Sample.LOOP_NONE and smp.repeat_len > 0
         if looped:
             start, end = smp.repeat_point, smp.repeat_point + smp.repeat_len
+            self._check_loop_fields(f"{where} loop", start, end)
         elif mine and (v1 and not struct.unpack_from('<I', base, 4)[0] < struct.unpack_from('<I', base, 8)[0]
                        or not v1 and not base[19] & 0x08):
             start, end = struct.unpack_from('<II', base, 4)
@@ -472,9 +473,9 @@ class _AMSWriterMixin(_AMSSongBase):
         plan, shadows = self._sample_plan()
         for number, inst in enumerate(self.instruments, start=1):
             out += self._encode_instrument(inst, shadows[number - 1], number)
-            for smp in inst.samples:
+            for idx, smp in enumerate(inst.samples, start=1):
                 _, length, pack, wide = plan[id(smp)]
-                out += self._encode_sample_header(smp, length, pack, wide, False)
+                out += self._encode_sample_header(smp, length, pack, wide, False, f"Instrument {number} sample {idx}")
         out += self._put_text(stored.get('composer'), self.artist, 'Composer name')
         channel_raw = stored.get('channels') or [None] * 32
         for ch in range(32):          # all 32 names: set_n_channels clears those of the channels it drops
@@ -510,12 +511,12 @@ class _AMSWriterMixin(_AMSSongBase):
                 continue
             plan.append(self._own_data(smp, self._kept_data(smp)))
         names = []
-        for smp, (_, length, pack, wide) in zip(samples, plan):
+        for number, (smp, (_, length, pack, wide)) in enumerate(zip(samples, plan), start=1):
             if smp is None:
                 names.append(b'\x00')
                 out += bytes(_V1_SAMPLE_HEADER)
                 continue
-            raw = self._encode_sample_header(smp, length, pack, wide, True)
+            raw = self._encode_sample_header(smp, length, pack, wide, True, f"Sample {number}")
             names.append(raw[:1 + raw[0]])
             out += raw[1 + raw[0]:]
         out += self._put_text(stored.get('name'), self.songname, 'Song name')

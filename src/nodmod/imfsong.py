@@ -1516,6 +1516,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         if smp.loop_type != Sample.LOOP_NONE and smp.repeat_len > 0:
             flags |= _SMP_LOOP | (_SMP_PINGPONG if smp.loop_type == Sample.LOOP_PINGPONG else 0)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
+            self._check_loop_fields(f"{where} loop", loop_start, loop_end)
         self._check_range(f"{where} volume", smp.volume, 0, 255)      # set_sample_volume takes 0-64
         self._check_range(f"{where} panning", smp.panning, 0, 255)
         self._check_range(f"{where} rate", smp.c5speed, 0, 0xFFFFFFFF)

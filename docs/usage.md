@@ -18,6 +18,8 @@ print(info.detected_format, info.supported, info.metadata)
 song.save("music/copy.xm")
 ```
 
+`save()` and `to_bytes()` raise `ValueError` naming the sample if a loop field cannot fit its file header. To also check that loops fit the sample data before saving, pass `validate_samples=True` to either call.
+
 ### In memory
 
 `load_song`, every format's `load()`, `probe_file` and `detect_format` take a readable binary file object (an open file, `io.BytesIO`, a `zipfile` member, an HTTP body) besides a path; `save()` takes a writable one. For bytes, use `load_song_from_bytes`, `probe_bytes`, `detect_format_from_bytes` and `Song.to_bytes()`:

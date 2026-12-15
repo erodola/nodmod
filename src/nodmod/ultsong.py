@@ -1175,6 +1175,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         if kind != Sample.LOOP_NONE:
             flags |= _SMP_LOOP | (_SMP_PINGPONG if kind == Sample.LOOP_PINGPONG else 0)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
+            self._check_loop_fields(f"Sample {idx} loop", loop_start, loop_end)
         if size_start + frames > 0xFFFFFFFF:
             size_start = 0   # past the 32-bit addresses (loading uses only the end minus the start)
         struct.pack_into('<4I', header, 44, loop_start, loop_end, size_start, size_start + frames)

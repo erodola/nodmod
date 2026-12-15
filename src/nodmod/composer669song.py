@@ -801,6 +801,7 @@ class Composer669Song(_ScreamTrackerSong):
         if loop is None or _loop_of(length, *loop) != (smp.repeat_point, smp.repeat_len):
             if smp.repeat_len > 0 and smp.repeat_point < length:
                 loop = (smp.repeat_point, min(smp.repeat_point + smp.repeat_len, length))
+                self._check_loop_fields(f"Sample {idx} loop", *loop)
             else:
                 loop = _NO_LOOP
         return name_raw + struct.pack('<3I', length, *loop)

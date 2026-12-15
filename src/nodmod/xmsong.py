@@ -391,7 +391,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         return bytes(data)
 
     @staticmethod
-    def _encode_sample_header(sample: Any) -> bytes:
+    def _encode_sample_header(sample: Any, where: str) -> bytes:
         """A sample's 40-byte header."""
         data = bytearray()
         # Calculate sample length in bytes (data not decoded yet stays so)
@@ -405,6 +405,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
             loop_start_bytes = sample.repeat_point
             loop_len_bytes = sample.repeat_len
 
+        Song._check_loop_fields(f"{where} loop", loop_start_bytes, loop_len_bytes)
         data += sample_len_bytes.to_bytes(4, byteorder='little')
         data += loop_start_bytes.to_bytes(4, byteorder='little')
         data += loop_len_bytes.to_bytes(4, byteorder='little')
@@ -1534,8 +1535,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         data += b'\x1a' + _encode_name('FastTracker v2.00', 20, 0x20) + (0x0102).to_bytes(2, 'little')
         data += self._encode_instrument_body(inst)
         data += len(inst.samples).to_bytes(2, 'little')
-        for sample in inst.samples:
-            data += self._encode_sample_header(sample)
+        for idx, sample in enumerate(inst.samples, start=1):
+            data += self._encode_sample_header(sample, f"Instrument {instrument_idx} sample {idx}")
         for sample in inst.samples:
             if sample.length:
                 data += self._sample_data_bytes(sample)

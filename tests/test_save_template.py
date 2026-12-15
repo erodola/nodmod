@@ -84,6 +84,60 @@ def test_it_and_mptm_keep_compress_samples(cls, tmp_path) -> None:
         song.to_bytes(validate_samples=True, compress_samples='zip')
 
 
+@pytest.mark.parametrize("cls_name", FORMATS)
+def test_save_refuses_a_negative_loop_start_in_the_header(cls_name: str) -> None:
+    song = _generated(getattr(nodmod, cls_name))
+    smp = song.list_samples()[0]
+    smp.loop_type, smp.repeat_point, smp.repeat_len = Sample.LOOP_FORWARD, -2, 8
+    with pytest.raises(ValueError, match=r"(?i)(sample|instrument) (1|'smp').*loop"):
+        song.to_bytes()
+
+
+@pytest.mark.parametrize("cls_name", [
+    "MODSong", "XMSong", "S3MSong", "STXSong", "ITSong", "MPTMSong", "PTMSong", "FARSong", "STPSong",
+    "ULTSong", "IMFSong", "AMSSong",
+])
+def test_save_refuses_a_loop_field_too_large_for_the_header(cls_name: str) -> None:
+    song = _generated(getattr(nodmod, cls_name))
+    smp = song.list_samples()[0]
+    smp.loop_type, smp.repeat_point, smp.repeat_len = Sample.LOOP_FORWARD, 4, 2**32
+    with pytest.raises(ValueError, match=r"(?i)sample 1.*loop"):
+        song.to_bytes()
+
+
+@pytest.mark.parametrize("start, length", [(2 * 0x10000, 4), (0, -1)])
+def test_mod_checks_loop_fields_in_words(start, length) -> None:
+    song = _generated(nodmod.MODSong)
+    smp = song.get_sample(1)
+    smp.repeat_point = 2 * 0xFFFF
+    assert song.to_bytes()
+    smp.repeat_point, smp.repeat_len = start, length
+    with pytest.raises(ValueError, match="Sample 1.*loop"):
+        song.to_bytes()
+
+
+@pytest.mark.parametrize("cls", [ITSong, MPTMSong])
+def test_save_checks_the_stored_sustain_loop_end_even_when_off(cls) -> None:
+    song = _generated(cls)
+    idx = song.load_sample_from_raw(bytes(32), 1)
+    smp = song.get_sample(idx)
+    smp.sustain_loop_start, smp.sustain_loop_len = 0xFFFFFFFF - 4, 4
+    assert song.to_bytes()   # both fields fit, even though the loop is past the waveform
+    smp.sustain_loop_len += 1
+    with pytest.raises(ValueError, match=r"Sample 2.*[Ss]ustain loop"):
+        song.to_bytes()
+
+
+def test_xm_loop_fields_count_bytes_for_16_bit_samples() -> None:
+    song = _generated(XMSong)
+    song.new_instrument()
+    song.load_sample_from_raw(2, bytes(32), 2)
+    smp = song.get_sample(2, 1)
+    smp.repeat_point = 2**31
+    with pytest.raises(ValueError, match="Instrument 2 sample 1.*loop"):
+        song.to_bytes()
+
+
 def _xm_with_bad_loop() -> XMSong:
     song = _generated(XMSong)
     song.new_instrument()
@@ -140,7 +194,11 @@ def test_it_validate_samples_checks_both_loops(cls, loop, message) -> None:
     with pytest.raises(ValueError, match="Sample 1"):
         song.save(buffer, validate_samples=True)
     assert buffer.getvalue() == b''
-    if start >= 0:   # (a negative loop start fails as struct.error when the header is packed)
+    if start < 0:
+        with pytest.raises(ValueError, match=r"Sample 1.*[Ss]ustain loop"):
+            song.save(buffer)
+        assert buffer.getvalue() == b''
+    else:
         song.save(buffer)   # without the check the song saves as before
         assert buffer.getvalue()
 

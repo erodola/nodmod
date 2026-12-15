@@ -1272,8 +1272,10 @@ class MODSong(_ProTrackerSong):
             data += min(smp.volume, 64).to_bytes(1, byteorder='big', signed=False)
 
             loop_start = smp.repeat_point if stk else smp.repeat_point // 2  # Soundtracker: bytes
+            loop_words = smp.repeat_len // 2
+            self._check_loop_fields(f"Sample {s + 1} loop", loop_start, loop_words, 0xFFFF)
             data += int(loop_start).to_bytes(2, byteorder='big', signed=False)
-            data += int(smp.repeat_len / 2).to_bytes(2, byteorder='big', signed=False)
+            data += int(loop_words).to_bytes(2, byteorder='big', signed=False)
 
         # ----------------------------
         # Write the song sequence

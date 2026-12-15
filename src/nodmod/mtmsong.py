@@ -599,7 +599,7 @@ class MTMSong(_ProTrackerSong):
             return raw  # unchanged: keep the entries after the song's end too
         return bytes(seq) + bytes(128 - len(seq))
 
-    def _encode_sample_header(self, smp: Sample, length: int) -> bytes:
+    def _encode_sample_header(self, smp: Sample, length: int, idx: int) -> bytes:
         """The header of a sample whose stored data is ``length`` bytes."""
         wide = smp.waveform.typecode == 'h'
         width = 2 if wide else 1
@@ -613,6 +613,7 @@ class MTMSong(_ProTrackerSong):
             length = stored         # a 16-bit sample of odd length: one byte less is read
         elif smp.repeat_len > 2 and smp.repeat_point + smp.repeat_len <= frames:
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width + 1
+            self._check_loop_fields(f"Sample {idx} loop", loop_start, loop_end)
         else:
             loop_start = loop_end = 0
         finetune = getattr(smp, '_mtm_finetune', None)
@@ -674,11 +675,11 @@ class MTMSong(_ProTrackerSong):
             [self._n_sample_headers] + [idx + 1 for idx, smp in enumerate(self.samples) if len(smp.waveform)])
         sample_headers = bytearray()
         sample_data = bytearray()
-        for smp in self.samples[:n_headers]:
+        for idx, smp in enumerate(self.samples[:n_headers], start=1):
             data = _encode_pcm(smp.waveform)
             if len(data) <= 2:
                 data = b''      # players read no data for a sample of 2 bytes or less
-            sample_headers += self._encode_sample_header(smp, len(data))
+            sample_headers += self._encode_sample_header(smp, len(data), idx)
             sample_data += data
         for header, data in extra:
             sample_headers += header

@@ -189,10 +189,10 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
         return (smp.name, smp.filename, smp.volume, smp.c2spd, smp.repeat_point, smp.repeat_len, len(smp.waveform),
                 smp.instrument_type, smp.flags, smp.is_16bit, smp.is_stereo)
 
-    def _sample_header(self, smp, para: int) -> bytes:
+    def _sample_header(self, smp, para: int, idx: int) -> bytes:
         stored = getattr(smp, '_stx_header', None)
         if stored is None or stored[1] != self._sample_key(smp):
-            return self._build_instrument_header(smp, para)
+            return self._build_instrument_header(smp, para, idx)
         header = bytearray(stored[0])
         if smp.instrument_type == 1:
             header[13] = (para >> 16) & 0xFF
@@ -373,7 +373,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
                 out += data
                 end = len(out)
                 out += bytes(-len(out) % 16)
-            header = self._sample_header(smp, para)
+            header = self._sample_header(smp, para, idx + 1)
             out[headers_at + idx * _SAMPLE_HEADER_SIZE:headers_at + (idx + 1) * _SAMPLE_HEADER_SIZE] = header
 
         out[:20] = self._encode_text(self.songname, 20)
