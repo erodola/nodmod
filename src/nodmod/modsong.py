@@ -869,6 +869,10 @@ class MODSong(_ProTrackerSong):
             self._stk_version = None
             self._stk_auto_slides = False
             self._order_tail = b''
+            if n_channels is None and _stk.soundfx_header(data):
+                raise NotImplementedError("Not a supported MOD file: it has no format tag at byte 1080, and its "
+                                          "header is a SoundFX one (load it with SFXSong; its 'SONG' signature "
+                                          f"at byte 60 reads {bytes(data[60:64])!r}).")
             if n_channels is None:  # non-standard mod file
                 raise NotImplementedError(f"Not a supported MOD file: the format tag at byte 1080 is {magic_string!r} "
                                           "(supported: 31-sample MODs tagged M.K., M!K!, M&K!, N.T., FLT4, FLT8, "

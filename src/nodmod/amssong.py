@@ -191,7 +191,7 @@ def _decode_text(raw: bytes) -> str:
     return raw.decode('latin-1').rstrip(' \x00')
 
 
-def _v1_header_problem(data: bytes) -> str | None:
+def _v1_header_problem(data: bytes, size: int) -> str | None:
     if len(data) < 18:
         return "the file is too short for an Extreme's Tracker header"
     if data[8] != 1:
@@ -199,12 +199,12 @@ def _v1_header_problem(data: bytes) -> str | None:
     n_samples, n_patterns, n_orders, extra = data[10], *struct.unpack_from('<HH', data, 11), \
         struct.unpack_from('<H', data, 16)[0]
     need = 18 + extra + 3 + n_samples * (1 + _V1_SAMPLE_HEADER) + n_orders * 2 + n_patterns * 4
-    if len(data) < need:
-        return f"the file ends after {len(data)} bytes; its header needs at least {need}"
+    if size < need:
+        return f"the file ends after {size} bytes; its header needs at least {need}"
     return None
 
 
-def _v2_header_problem(data: bytes) -> str | None:
+def _v2_header_problem(data: bytes, size: int) -> str | None:
     if len(data) < 8:
         return "the file is too short for a Velvet Studio header"
     at = 8 + data[7]
@@ -216,17 +216,22 @@ def _v2_header_problem(data: bytes) -> str | None:
     n_instruments = data[at + 2]
     n_patterns, n_orders = struct.unpack_from('<HH', data, at + 3)
     need = at + 7 + 36 + 11 + n_instruments * 2 + n_orders * 2 + n_patterns * 4
-    if len(data) < need:
-        return f"the file ends after {len(data)} bytes; its header needs at least {need}"
+    if size < need:
+        return f"the file ends after {size} bytes; its header needs at least {need}"
     return None
 
 
-def ams_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not an AMS module (Extreme's Tracker 1.x or Velvet Studio 2.x), or None if its header is valid."""
+def ams_header_problem(data: bytes, size: int | None = None) -> str | None:
+    """Why ``data`` is not an AMS module (Extreme's Tracker 1.x or Velvet Studio 2.x), or None if its header is valid.
+
+    ``data`` may be only the start of a module of ``size`` bytes (default: all of it), holding its first
+    263 bytes.
+    """
+    size = len(data) if size is None else size
     if data[:7] == _V1_MAGIC:
-        return _v1_header_problem(data)
+        return _v1_header_problem(data, size)
     if data[:7] == _V2_MAGIC:
-        return _v2_header_problem(data)
+        return _v2_header_problem(data, size)
     return "no 'Extreme' or 'AMShdr' signature"
 
 

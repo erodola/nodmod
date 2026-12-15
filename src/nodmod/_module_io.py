@@ -254,6 +254,16 @@ class Peek:
                 self._stream = None
         return self._size if self._stream is not None and self._size is not None else len(self.head)
 
+    @property
+    def known_size(self) -> int | None:
+        """The module's size if it can be found without reading the rest of the module (by seeking to
+        its end), else None."""
+        if self._stream is None:
+            return len(self.head)
+        if self._size is None:
+            self._size = self._seek_end(self._stream)
+        return self.size if self._size is not None else None
+
     def at(self, offset: int, length: int) -> bytes:
         """The ``length`` bytes at ``offset`` (fewer past the end of the module)."""
         end = offset + length

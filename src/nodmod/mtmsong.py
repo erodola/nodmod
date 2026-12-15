@@ -51,8 +51,9 @@ _SIGN_FLIP = bytes(b ^ 0x80 for b in range(256))
 _UNPLAYED_EXTENDED = frozenset({0x0, 0x3, 0x4, 0x6, 0x7, 0xF})  # Exy MultiTracker ignores
 
 
-def mtm_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not an MTM module nodmod loads, or None if it is one."""
+def mtm_header_problem(data: bytes, size: int | None = None) -> str | None:
+    """Why ``data`` is not an MTM module nodmod loads, or None if it is one. ``data`` may be only the
+    start of a module of ``size`` bytes (default: all of it), holding its 66-byte header."""
     if len(data) < _HEADER_SIZE or data[:3] != b'MTM':
         return "no MTM signature"
     if data[3] >= 0x20:
@@ -67,7 +68,7 @@ def mtm_header_problem(data: bytes) -> str | None:
         return f"patterns of {rows} rows (at most 64)"
     needed = (_HEADER_SIZE + _SAMPLE_HEADER_SIZE * n_samples + 128 + _TRACK_SIZE * n_tracks
               + 64 * (last_pattern + 1) + comment_size)
-    if len(data) < needed:
+    if (len(data) if size is None else size) < needed:
         return "the file ends before its sample data"
     return None
 

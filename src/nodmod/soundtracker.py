@@ -84,7 +84,8 @@ def looks_like_soundtracker(data: bytes | bytearray) -> bool:
 
     The title and sample names must be mostly text; volumes, sample lengths, the
     song length, the tempo byte and the pattern numbers must be in range; some
-    sample must be audible; and the first pattern must hold few unlikely cells.
+    sample must be audible; the first pattern must hold few unlikely cells; and
+    the header must not be a SoundFX one (see :func:`soundfx_header`).
     """
     if len(data) < HEADER_SIZE + PATTERN_SIZE:
         return False
@@ -113,7 +114,17 @@ def looks_like_soundtracker(data: bytes | bytearray) -> bool:
         return False
     if tempo_byte == 0 and song_length == 0 and max_pattern == 0:
         return False
-    return malformed_cells(data[HEADER_SIZE:HEADER_SIZE + PATTERN_SIZE], False) <= 16
+    return malformed_cells(data[HEADER_SIZE:HEADER_SIZE + PATTERN_SIZE], False) <= 16 and not soundfx_header(data)
+
+
+def soundfx_header(data: bytes | bytearray) -> bool:
+    """Whether ``data`` starts with a valid 15-sample SoundFX header once its ``SONG`` signature (bytes
+    60-63) is put back: a SoundFX module, whose signature may be damaged, and no Soundtracker module (in
+    one, bytes 0-59 are the title and the first sample header: text, read as SoundFX sample lengths,
+    gives lengths SoundFX refuses).
+    """
+    from .sfxsong import sfx_header_problem
+    return len(data) >= 64 and sfx_header_problem(bytes(data[:60]) + b'SONG' + bytes(data[64:])) is None
 
 
 def pattern_count(data: bytes | bytearray, total_sample_bytes: int, size: int | None = None) -> int | None:
