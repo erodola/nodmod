@@ -740,14 +740,14 @@ def _med_distinct_blocks(n: int, wide: int, rows: int = 1, null: int = 0) -> byt
     return bytes(raw)
 
 
-@pytest.mark.parametrize('n, wide, loads', [(30000, 64, False), (5000, 64, False), (2000, 64, True),
-                                            (25000, 4, True)])
+@pytest.mark.parametrize('n, wide, loads', [(30000, 64, False), (6000, 64, False), (2000, 64, True),
+                                            (30000, 4, True)])
 def test_med_distinct_small_blocks_claim_the_grids_they_load_into(n, wide, loads) -> None:
     # #321: every block claims its object and its grid's cells at the song's width (medsong._LOAD_GRID_SLACK).
     # 30,000 distinct 1x1 MMD0 blocks next to one 64-track block (a 272 KB file) loaded, peaking at 32.6 MB, and
-    # took 357 MB once every grid was built (each as wide as the 64-track one). #326: each channel and cell now
-    # claims what it takes before the grid is built too (about 240 bytes for a channel's notes, up to 150 for a
-    # note), so 5,000 of them (7,300 before) are refused, and 25,000 next to a 4-track block load (29,136 at most).
+    # took 357 MB once every grid was built (each as wide as the 64-track one). #326: each block claims the most
+    # it takes before its grid is built (at its own width) or once built (at the song's), about 20 KB here: 5,123
+    # of them load at most (7,300 before), and 30,000 next to a 4-track block.
     data = _med_distinct_blocks(n, wide)
     song, peak = _peak(lambda: _load_med(data))
     assert isinstance(song, MEDSong) == loads == nodmod.probe_bytes(data).supported, (n, wide, song)
@@ -757,13 +757,13 @@ def test_med_distinct_small_blocks_claim_the_grids_they_load_into(n, wide, loads
         assert 'claim far more memory' in str(song) and peak < 4 << 20, peak   # (refused before the blocks are read)
 
 
-@pytest.mark.parametrize('null, wide, loads', [(1000, 64, False), (150, 64, False), (120, 64, True),
+@pytest.mark.parametrize('null, wide, loads', [(1000, 64, False), (250, 64, False), (150, 64, True),
                                                (1000, 4, True)])
 def test_med_placeholder_blocks_claim_the_grids_they_build(null, wide, loads) -> None:
     # #321: placeholders for blocks the file lacks (pointers of 0, up to 1,024 of them) build 64-row grids at the
     # song's width when read: 1,000 of them next to one 64-track block (an 18 KB file) took 365 MB once read. They
-    # claim their grids too; at 4 channels (48 MB claimed, 23 MB once read) they still load. (#326: each claims
-    # 739 KB at 64 channels, 530 KB before: 136 of them load, 189 did.)
+    # claim their grids too; at 4 channels (34 MB claimed, 23 MB once read) they still load. (#326: each claims
+    # 504 KB at 64 channels, 530 KB before: 199 of them load at most, 189 did.)
     data = _med_distinct_blocks(0, wide, rows=64, null=null)
     song, _ = _peak(lambda: _load_med(data))
     assert isinstance(song, MEDSong) == loads == nodmod.probe_bytes(data).supported, (null, wide, song)
@@ -772,7 +772,7 @@ def test_med_placeholder_blocks_claim_the_grids_they_build(null, wide, loads) ->
 
 
 @pytest.mark.parametrize('version', [0, 2, 3])
-@pytest.mark.parametrize('top, loads', [(255, False), (150, False), (120, True)])     # (#326: 150 loaded)
+@pytest.mark.parametrize('top, loads', [(255, False), (150, True)])
 def test_med_placeholders_for_orders_past_the_blocks_claim_their_grids(version, top, loads) -> None:
     # #321: orders naming blocks past the file's load placeholders up to block 255; the probe reads every play
     # sequence's highest block (MMD2/MMD3) to count them as load does.
@@ -831,8 +831,8 @@ def test_med_dense_block_earns_no_more_than_its_own_grid(fmt: str, n: int, null:
                                                          monkeypatch) -> None:
     # #326: what a block's stored bytes earn pays for its own grid only. One dense 64-track, 256-row block earns
     # more than its grid claims from MMD1 on (228 bytes for its 4 stored for a cell, against 176): that surplus
-    # (about 830 KB) does not pay for the grids of empty 1-track blocks next to it (about 29.7 KB each, at the
-    # song's width) or of a placeholder (739 KB). With no slack, only 4 times the file's size (262 KB) does.
+    # (about 830 KB) does not pay for the grids of empty 1-track blocks next to it (about 20 KB each, at the
+    # song's width) or of a placeholder (504 KB). With no slack, only 4 times the file's size (262 KB) does.
     from nodmod import medsong
     monkeypatch.setattr(medsong, '_LOAD_GRID_SLACK', 0)
     data = bytearray(_dense_med(fmt, 1, tail=[(1, 1)] * n))
@@ -885,6 +885,44 @@ def test_med_dense_blocks_take_no_more_than_their_grids_claim(fmt: str, n: int, 
     song, peak = _peak_built(data)
     assert isinstance(song, MEDSong) and len(song.patterns) == n
     assert peak < _grids_claim([(tracks, rows)] * n, n) + (256 << 10), peak
+
+
+def _tight_claim(data: bytes, n_patterns: int) -> int:
+    """What the patterns of an MMD0 or MMDC file claim, its packed blocks holding at most as many cells that are
+    not empty as the bytes they store as they are (see medsong._grids_too_large)."""
+    from nodmod import _mmdc
+    from nodmod.medsong import _grids_claim
+    song_at, array_at = struct.unpack_from('>I', data, 8)[0], struct.unpack_from('>I', data, 16)[0]
+    blocks, cells = [], []
+    for k in range(struct.unpack_from('>H', data, song_at + 504)[0]):
+        at = struct.unpack_from('>I', data, array_at + 4 * k)[0]
+        if at:
+            tracks, rows = data[at], data[at + 1] + 1
+            blocks.append((tracks, rows))
+            counts = _mmdc.packed_counts(data[at + 2:], 3 * tracks * rows) if data[:4] == b'MMDC' else None
+            cells.append(counts[1] if counts else None)
+    return _grids_claim(blocks, n_patterns, cells)
+
+
+@pytest.mark.parametrize('case', ['tiny', 'placeholders', 'mmdc', 'mmdc-wide'])
+def test_med_narrow_and_empty_blocks_take_no_more_than_their_grids_claim(case: str) -> None:
+    # #326: a block claims the most it takes before its grid is built, at its own width, holding at most as many
+    # notes as cells it stores (an MMDC block: as bytes it stores as they are), or once its grid is built, at the
+    # song's width: narrow blocks in a wide song, and blocks the file packs empty, no longer claim a note for each
+    # cell at the song's width (the 2,000 4-track, 64-row MMDC blocks below claimed 96 MB of the 96 MiB slack;
+    # they now claim 67 MB, and take 48 MB).
+    from .test_med_synth_mmdc import _mmdc, _pack
+    from .test_med import _block
+    empty = _block(0, 4, 64, {})
+    data = {'tiny': lambda: _med_distinct_blocks(2000, 64),
+            'placeholders': lambda: _med_distinct_blocks(0, 64, rows=64, null=100),
+            'mmdc': lambda: _mmdc([], [0], packed=[empty[:2] + _pack(empty[2:])] * 2000),
+            'mmdc-wide': lambda: _dense_med('MMDC', 1, rows=64, tail=[(4, 64)] * 100)}[case]()
+    song, peak = _peak_built(data)
+    assert isinstance(song, MEDSong) and nodmod.probe_bytes(data).supported
+    assert peak < _tight_claim(data, len(song.patterns)), peak
+    if case == 'mmdc':
+        assert _tight_claim(data, 2000) < 0.7 * ((4 * len(data)) + (96 << 20))
 
 
 @pytest.mark.parametrize('fmt', ['MMD0', 'MMD1', 'MMDC'])

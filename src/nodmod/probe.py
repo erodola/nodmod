@@ -1289,10 +1289,12 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                 stored += max(0, min(length, src.size - at))
     infos: dict[tuple[int, int, int], tuple[int, int]] = {}   # (info, rows, tracks) -> what its block info claims
     unpacked = 0                           # MMDC: what the blocks unpack to (see _mmdc.check_size)
-    packed: dict[int, int | None] = {}     # MMDC: the bytes each block takes, packed (by offset)
+    packed: dict[int, tuple[int, int] | None] = {}   # MMDC: the bytes each block takes, packed, and those stored
+                                                     # as they are (by offset)
     repeats = _Padding(src.size)           # the stored bytes the blocks read (see MEDSong._claim_repeat)
     blocks: list[tuple[int, int]] = []     # each block's tracks and rows (see MEDSong._claim_grids)
-    earning: list[int] = []                # the bytes each stores that no block before it does (likewise)
+    earning: list[tuple[int, int | None]] = []   # the bytes each stores that no block before it does, and the
+                                                 # cells that may not be empty (likewise)
     for idx, at in enumerate(block_ptrs):    # (as MEDSong._load_blocks loads them)
         if variant == 'MMDC' and at:
             sizes = src.at(at, 2)
@@ -1313,23 +1315,24 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             # Packed: what the block's packed bytes take (see MEDSong._unpack_block).
             if at not in packed:
                 size = n * (lines + 1) * 3
-                held = _mmdc.packed_size(src.at(at + 2, 2 * size), size)
-                packed[at] = None if held is None else 2 + held
-            if packed[at] is None:
+                counts = _mmdc.packed_counts(src.at(at + 2, 2 * size), size)
+                packed[at] = None if counts is None else (2 + counts[0], counts[1])
+            kept = packed[at]
+            if kept is None:
                 return ProbeResult(path, 'med', False, None, (), (
                     f"Damaged MMDC module: block {idx}'s packed data is cut short by the end of the file.",),
                     metadata)
-            stored += packed[at] or 0
-            repeated = repeats.claim(at, at + (packed[at] or 0), 0)
+            stored += kept[0]
+            repeated = repeats.claim(at, at + kept[0], 0)
             stored += memory if repeated else 0
-            earning.append(0 if repeated else packed[at] or 0)
+            earning.append((0 if repeated else kept[0], kept[1]))
             continue
         size = head_size + n * (lines + 1) * (3 if variant == 'MMD0' else 4)
         held = max(0, min(size, src.size - at))
         stored, cut = stored + held, cut + size - held
         repeated = repeats.claim(at, at + size, 0)
         stored += memory if repeated else 0
-        earning.append(0 if repeated else held)
+        earning.append((0 if repeated else held, None))
         info = 0 if old_style else struct.unpack_from('>I', block, 4)[0]
         if info:
             # MMD1-MMD3: the block info, its highlight mask, name, command pages and command data.

@@ -400,18 +400,20 @@ class _MEDLoaderMixin(_MEDSongBase):
         n_patterns = _patterns_loaded(len(self._block_ptrs),
                                       (order for seq in self.sequences for order in seq.pattern_seq))
 
-        def stored() -> Iterator[int]:
+        def stored() -> Iterator[tuple[int, int | None]]:
             # Each block's header and cells (MMDC: its packed bytes), cut at the end of the file; nothing for one
-            # whose bytes overlap those of a block before it.
+            # whose bytes overlap those of a block before it. And the cells that may not be empty: MMDC, as many as
+            # the bytes its packed data stores as they are.
             seen = _Padding(len(data))
             for at, (tracks, rows) in zip(places, blocks):
                 size = tracks * rows * (3 if self.version == 0 else 4)
+                cells = None
                 if self._mmdc:
-                    packed = _mmdc.packed_size(data[at + 2:at + 2 + 2 * size], size)
-                    held = 0 if packed is None else 2 + packed
+                    counts = _mmdc.packed_counts(data[at + 2:at + 2 + 2 * size], size)
+                    held, cells = (0, 0) if counts is None else (2 + counts[0], counts[1])
                 else:
                     held = min(head + size, len(data) - at)
-                yield 0 if seen.claim(at, at + held, 0) else held
+                yield 0 if seen.claim(at, at + held, 0) else held, cells
         if _grids_too_large(len(data), blocks, n_patterns, stored):
             raise NotImplementedError(_grids_too_large_text(len(data)))
 
