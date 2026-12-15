@@ -1213,7 +1213,7 @@ def _probe_ams(path: str, data: bytes, song: AMSSong | None = None) -> ProbeResu
 
 def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
     """Probe an OctaMED module: its header, song structure, block headers and song name."""
-    from .medsong import (MEDSong, tempo_to_bpm, _LOAD_CELL, _LOAD_CUT_ENTRIES, _LOAD_FACTOR, _LOAD_OBJECT,
+    from .medsong import (MEDSong, tempo_to_bpm, _block_memory, _LOAD_CUT_ENTRIES, _LOAD_FACTOR,
                           _LOAD_STORED_SLACK, _PSEQ_HEAD, _entries_empty, _entries_held, _load_too_large,
                           _instruments_problem, _grids_too_large, _grids_too_large_text,
                           _patterns_loaded)
@@ -1308,7 +1308,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             continue
         tracks.append(n)
         blocks.append((n, lines + 1))
-        memory = _LOAD_OBJECT + _LOAD_CELL * n * (lines + 1)    # (a block read again: see MEDSong._claim_repeat)
+        memory = _block_memory(n, lines + 1)    # (a block read again: see MEDSong._claim_repeat)
         if variant == 'MMDC':
             # Packed: what the block's packed bytes take (see MEDSong._unpack_block).
             if at not in packed:
@@ -1454,7 +1454,7 @@ def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit:
     and the memory of those whose bytes overlap another's (see ``MEDSong._load_play_sequences`` and
     ``medsong._LOAD_SEQUENCE``); counted until past ``limit``. And the highest block the sequences counted name
     (entries from 0x8000 left out), as a list (empty if none)."""
-    from .medsong import _LOAD_COMMAND, _LOAD_SEQUENCE, _PSEQ_HEAD, _SEQ_SKIP
+    from .medsong import _LOAD_COMMAND, _LOAD_ORDER, _LOAD_SEQUENCE, _PSEQ_HEAD, _SEQ_SKIP
     from ._song_util import _Padding
     size = src.size
     reader = _BlockReader(src)
@@ -1475,7 +1475,7 @@ def _med_sequence_claims(src: _module_io.Peek, pointers: tuple[int, ...], limit:
             top = [max(top + named)] if top or named else top
         held, commands_at = heads[at]
         total += held
-        total += _LOAD_SEQUENCE if seqs.claim(at, at + held, 0) else 0
+        total += _LOAD_SEQUENCE + _LOAD_ORDER * ((held - _PSEQ_HEAD) // 2) if seqs.claim(at, at + held, 0) else 0
         if commands_at and _med_pointer_ok(commands_at, size, 4):
             if commands_at not in spans:
                 spans[commands_at] = _med_command_span(reader, commands_at)
