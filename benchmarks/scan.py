@@ -26,17 +26,12 @@ import sys
 import time
 import warnings
 
-from nodmod import load_song
+from nodmod import _formats, load_song
 
-# The 21 formats nodmod reads, as load_song / detect_format name them.
-FORMATS = ('mod', 'xm', 's3m', 'it', 'stm', 'stx', 'mtm', '669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp',
-           'ult', 'imf', 'mptm', 'dbm', 'mdl', 'ams', 'med')
-# Extensions naming another format's files: OKT's .okta, SoundFX's .sfx2 and .mms, OctaMED's .mmd0 to
-# .mmd3 and .mmdc, and the untagged 15-sample Soundtracker modules (MOD) that nodmod recognizes by their .stk /
-# .m15 name.
-_FORMAT_OF = {'.okta': 'okt', '.sfx2': 'sfx', '.mms': 'sfx', '.mmd0': 'med', '.mmd1': 'med',
-              '.mmd2': 'med', '.mmd3': 'med', '.mmdc': 'med', '.stk': 'mod', '.m15': 'mod'}
-EXTENSIONS = tuple(f'.{fmt}' for fmt in FORMATS) + tuple(_FORMAT_OF)
+# The formats nodmod reads, as load_song / detect_format name them, and their extensions (nodmod's registry).
+FORMATS = tuple(spec.name for spec in _formats.FORMATS)
+_FORMAT_OF = {ext: spec.name for spec in _formats.FORMATS for ext in spec.extensions}
+EXTENSIONS = tuple(_FORMAT_OF)
 
 
 def find_modules(folders: list[str]) -> dict[str, list[str]]:
@@ -46,7 +41,7 @@ def find_modules(folders: list[str]) -> dict[str, list[str]]:
             for name in files:
                 ext = os.path.splitext(name)[1].lower()
                 if ext in EXTENSIONS:
-                    found.setdefault(_FORMAT_OF.get(ext, ext[1:]), []).append(os.path.join(root, name))
+                    found.setdefault(_FORMAT_OF[ext], []).append(os.path.join(root, name))
     return {fmt: sorted(paths) for fmt, paths in found.items() if paths}
 
 

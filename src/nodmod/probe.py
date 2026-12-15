@@ -314,10 +314,14 @@ def _mod_tag_rule(c: _Clues) -> bool:
 
 
 def _soundtracker_rule(c: _Clues) -> bool:
-    # An untagged 15-sample module named as one ("title", Amiga-style "mod.title", .mod, .stk, .m15).
+    # An untagged 15-sample module named as one ("title", Amiga-style "mod.title", or a MOD extension:
+    # .mod, .stk, .m15).
     name = os.path.basename(c.path.lower())
-    return (not os.path.splitext(name)[1] or name.startswith('mod.') or name.endswith(('.mod', '.stk', '.m15'))) \
+    return (not os.path.splitext(name)[1] or name.startswith('mod.') or name.endswith(_MOD_EXTENSIONS)) \
         and _stk.looks_like_soundtracker(c.data)
+
+
+_MOD_EXTENSIONS = _formats.BY_NAME['mod'].extensions
 
 
 # Detection: the first rule whose test passes names the format; failing them all, the extension fallback

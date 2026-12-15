@@ -43,10 +43,10 @@ def test_every_format_has_one_probe_of_its_kind() -> None:
 
 
 def test_extension_fallback_and_corpus_extensions() -> None:
-    assert probe._EXTENSION_FORMATS[0] == (('.mod',), 'mod')
+    assert probe._EXTENSION_FORMATS[0] == (('.mod', '.stk', '.m15'), 'mod')
     assert [fmt for _, fmt in probe._EXTENSION_FORMATS] == [spec.name for spec in _formats.FORMATS]
     assert _formats.EXTENSIONS == {
-        '.mod', '.xm', '.s3m', '.it', '.stm', '.stx', '.mtm', '.669', '.digi', '.okt', '.okta', '.sfx', '.sfx2',
+        '.mod', '.stk', '.m15', '.xm', '.s3m', '.it', '.stm', '.stx', '.mtm', '.669', '.digi', '.okt', '.okta', '.sfx', '.sfx2',
         '.mms', '.ptm', '.far', '.stp', '.ult', '.imf', '.mptm', '.dbm', '.mdl', '.ams', '.med', '.mmd0',
         '.mmd1', '.mmd2', '.mmd3', '.mmdc'}
     for spec in _formats.FORMATS:
@@ -156,3 +156,16 @@ def test_far_header_check_on_a_head() -> None:
     assert far_header_problem(data) == "the file ends inside the order list"
     assert far_header_problem(data, partial=True) is None
     assert far_header_problem(data[:44] + b'\x00' + data[45:], partial=True) == "bytes 44-46 are not CR LF EOF"
+
+
+def test_stk_and_m15_names_work_as_mod_ones() -> None:
+    # #331: .stk and .m15 (15-sample Soundtracker names) are MOD extensions: the 15-sample check and the
+    # extension fallback take them as they take .mod.
+    assert _formats.BY_NAME['mod'].extensions == ('.mod', '.stk', '.m15')
+    noise = bytes((i * 37 + 11) & 0xFF for i in range(5000))
+    for name in ('x.mod', 'x.stk', 'X.STK', 'x.m15'):
+        assert nodmod.detect_format_from_bytes(noise, filename=name) == 'mod'
+        result = nodmod.probe_bytes(noise, filename=name)
+        assert result.detected_format == 'mod' and not result.supported
+        assert "Unsupported MOD magic" in result.errors[0]
+    assert nodmod.detect_format_from_bytes(noise, filename='x.bin') is None

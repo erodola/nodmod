@@ -114,3 +114,16 @@ def test_scan_refuses_repeat_below_one_and_takes_zero_times(tmp_path, capsys, mo
     assert scan.main([str(tmp_path), '--repeat', '2']) == 0
     line = capsys.readouterr().out.splitlines()[-1].split()
     assert line[:2] == ['mod', '1'] and line[-1] == '-'
+
+
+def test_scan_takes_its_formats_and_extensions_from_the_registry(tmp_path) -> None:
+    """#331: scan.py's format and extension tables are nodmod's registry."""
+    from nodmod import _formats
+    scan = _scan()
+    assert scan.FORMATS == tuple(spec.name for spec in _formats.FORMATS)
+    assert set(scan.EXTENSIONS) == _formats.EXTENSIONS
+    for name in ('a.stk', 'b.M15', 'c.mod', 'd.mmdc', 'e.okta', 'f.txt'):
+        (tmp_path / name).write_bytes(b'')
+    found = scan.find_modules([str(tmp_path)])
+    assert {fmt: [os.path.basename(p) for p in paths] for fmt, paths in found.items()} == {
+        'mod': ['a.stk', 'b.M15', 'c.mod'], 'med': ['d.mmdc'], 'okt': ['e.okta']}
