@@ -304,7 +304,7 @@ class _NestedSamplesMixin(_Host):
     def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
         """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
         smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0 or not _samplefile.loop_starts_inside(smp):
             return 'none'
         return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
 

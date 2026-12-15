@@ -7,7 +7,9 @@ import struct
 
 import pytest
 
-from nodmod import DIGISong, MODSong, XMSong, _iff8svx
+from nodmod import (AMSSong, Composer669Song, DBMSong, DIGISong, FARSong, IMFSong, ITSong, MDLSong, MEDSong, MODSong,
+                    MPTMSong, MTMSong, OKTSong, PTMSong, S3MSong, SFXSong, STMSong, STPSong, STXSong, ULTSong, XMSong,
+                    _iff8svx)
 
 
 # ---- #330: the DIGI loop rule ------------------------------------------------------------------------------
@@ -64,3 +66,46 @@ def test_xm_envelope_edits_call_on_mutation(call, monkeypatch) -> None:
     monkeypatch.setattr(song, '_on_mutation', lambda: calls.append(1))
     call(song)
     assert calls
+
+
+# ---- a loop starting at or past the end plays as no loop (v1.3.1 audit) --------------------------------
+
+_ONE_INDEX = [DIGISong, MODSong, MTMSong, OKTSong, SFXSong, STPSong, S3MSong, STMSong, STXSong, Composer669Song,
+              PTMSong, FARSong, ULTSong, ITSong, MPTMSong, DBMSong, MEDSong]
+_TWO_INDICES = [XMSong, IMFSong, MDLSong, AMSSong]
+
+
+@pytest.mark.parametrize(('cls', 'addr'), [(cls, (1,)) for cls in _ONE_INDEX] + [(cls, (1, 1)) for cls in _TWO_INDICES],
+                         ids=lambda v: getattr(v, '__name__', ''))
+@pytest.mark.parametrize('start', [16, 20])
+def test_loop_past_the_end_is_none(cls, addr, start: int) -> None:
+    song = cls()
+    if len(addr) == 2:
+        song.new_instrument()
+    song.load_sample_from_raw(*addr[:-1], [0.1] * 16, 1)
+    song.set_sample_loop(*addr, 0, 8)
+    assert song.get_sample_loop_type(*addr) == 'forward'
+    smp = song.get_sample(*addr)
+    smp.repeat_point = start
+    assert song.get_sample_loop_type(*addr) == 'none'
+    out = io.BytesIO()
+    song.save_sample(*addr, out, file_format='8svx')
+    assert _iff8svx.read(out.getvalue()).loop_length == 0
+    smp.repeat_point = 15
+    assert song.get_sample_loop_type(*addr) == 'forward'
+
+
+def test_digi_loop_past_the_end_is_not_saved() -> None:
+    song = _digi(8)
+    song.get_sample(1).repeat_point = 16
+    assert song.get_sample_loop_type(1) == 'none'
+    assert struct.unpack_from('>I', song.to_bytes(), 424)[0] == 0
+
+
+def test_opl_sample_loop_is_not_checked_against_frames() -> None:
+    song = ITSong()
+    song.load_sample_from_raw([0.1] * 16, 1)
+    song.set_sample_loop(1, 0, 8)
+    smp = song.get_sample(1)
+    smp.waveform, smp.opl_patch = smp.waveform[:0], bytes(12)      # an FM patch: no frames
+    assert song.get_sample_loop_type(1) == 'forward'

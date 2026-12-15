@@ -83,6 +83,14 @@ def _loop_of(smp, above: int | None = None) -> tuple[int, int]:
     return (start, length) if on else (0, 0)
 
 
+def loop_starts_inside(smp) -> bool:
+    """Whether a sample's loop starts before its last frame ends: one starting at or past the end plays
+    as no loop (saves and 8SVX files drop it). An OPL instrument, which has no frames, is not checked."""
+    if getattr(smp, 'is_adlib', False) or getattr(smp, 'opl_patch', None) is not None:
+        return True
+    return smp.repeat_point < smp._frame_count()
+
+
 def _is_med_sample(smp) -> bool:
     med = sys.modules.get('nodmod.medsong')     # (not imported: no MED sample exists without it)
     return med is not None and isinstance(smp, med.MEDSample)
