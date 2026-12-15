@@ -164,34 +164,37 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # 0, or a block whose header holds no playable size), so that a small file listing tens of thousands of them is
 # refused. A block, play sequence or play sequence command table whose stored bytes overlap those of one loaded
 # before (pointers that repeat, or point into another's bytes) loads into objects of its own all the same: on
-# top of its bytes, it claims the memory they take: _LOAD_OBJECT bytes for the block (one whose grid is not
-# built yet takes 600 to 1,250 bytes, and a few hundred more for a note), _LOAD_SEQUENCE for the play sequence,
-# _LOAD_CELL for each cell of the block (its notes, once its grid is built) and _LOAD_COMMAND for each command of
-# the table, so that a small file naming one block or play sequence many times is refused.
+# top of its bytes, it claims the memory they take: as much as a block loaded from the file claims for its grid
+# at its own width (see below) for the block, _LOAD_SEQUENCE bytes for the play sequence and _LOAD_ORDER for
+# each of its orders, and _LOAD_COMMAND for each command of the table, so that a small file naming one block or
+# play sequence many times is refused.
 # Every block, and every placeholder standing for one the file lacks (see _PlaceholderPatterns), loads into a
-# pattern whose grid is as wide as the song's widest block once built: each claims _GRID_OBJECT bytes, and for
-# each of the song's channels _GRID_COLUMN bytes and _GRID_CELL for each of its rows (see _grids_claim). They
-# may claim at most 4 times the file's bytes and _LOAD_GRID_SLACK (96 MiB), and on top of that what the blocks'
-# stored bytes earn: _GRID_EARN (40) bytes for each byte a block stores that no block before it does (its header
-# and cells; an MMDC block's packed bytes), up to its own claim (see _grids_too_large). A full-width cell claims
-# 128 bytes and stores 3 (MMD0) or 4, about 43 or 32 times as many: with the 4 times the file's bytes, 40 lets
-# a block that stores every cell pay for its own grid, however large the file, while the slack covers sparse
-# and narrow blocks and placeholders: a small file of tens of thousands of distinct tiny blocks next to one wide
-# block, or of a thousand placeholders next to one, is refused, and a file of 2,000 small blocks loads, at 4
-# channels and 64 rows each (67 MB claimed).
+# pattern whose grid is as wide as the song's widest block once built (see _grids_claim and _block_memory): each
+# claims _GRID_OBJECT bytes, and for each of the song's channels _GRID_COLUMN bytes and _GRID_CELL for each of
+# its rows. These cover both what a block takes before its grid is built (its object, about 600 to 2,000 bytes
+# with a note, then for each channel holding notes a table of about 240 bytes, and about 120 to 150 bytes for
+# each note, the cells sharing one string for each effect: see _cell_model) and what its grid takes once built
+# (about 95 to 115 bytes a cell). The patterns may claim at most 4 times the file's bytes and _LOAD_GRID_SLACK
+# (96 MiB), and on top of that what the blocks' stored bytes earn: _GRID_EARN (57) bytes for each byte a block
+# stores that no block before it does (its header and cells; an MMDC block's packed bytes), up to its own claim
+# (see _grids_too_large). A full-width cell claims 176 bytes and stores 3 (MMD0) or 4, about 59 or 44 times as
+# many: with the 4 times the file's bytes, 57 lets a block of 64 rows or more that stores every cell pay for its
+# own grid, however large the file (such files take about 40 times their size in MMD0, 30 from MMD1 on), while
+# the slack covers sparse and narrow blocks and placeholders: a small file of thousands of distinct tiny blocks
+# next to one wide block, or of 150 placeholders next to one, is refused, and a file of 2,000 small blocks
+# loads, at 4 channels and 64 rows each (96 MB claimed).
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
 _LOAD_CUT_ENTRIES = 1024
-_LOAD_OBJECT = 1536
-_LOAD_SEQUENCE = 512
-_LOAD_CELL = 128
+_LOAD_SEQUENCE = 768                # a play sequence (about 700 bytes)
+_LOAD_ORDER = 48                    # each of its orders (up to 46 bytes)
 _LOAD_COMMAND = 64
 _LOAD_GRID_SLACK = 96 << 20
-_GRID_OBJECT = 1536                 # a pattern and the cells stored for it, before its grid is built
-_GRID_COLUMN = 64                   # a channel's list of cells
-_GRID_CELL = 128                    # a cell's note
-_GRID_EARN = 40                     # what each byte a block stores earns for the grids
+_GRID_OBJECT = 2048                 # a pattern (and its block's stored data)
+_GRID_COLUMN = 256                  # a channel: its list of cells, or its table of notes before the grid is built
+_GRID_CELL = 176                    # a cell: its note
+_GRID_EARN = 57                     # what each byte a block stores earns for the grids
 _DEFAULT_CHANNELS = 4               # a song's channels when it has no block
 _DEFAULT_ROWS = 64                  # a placeholder block's rows
 _UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
@@ -246,6 +249,11 @@ def _patterns_loaded(n_blocks: int, orders: Iterable[int]) -> int:
     return min(top, max(n_blocks, MEDSong.MAX_PATTERNS) - 1) + 1
 
 
+def _block_memory(tracks: int, rows: int) -> int:
+    """The memory a pattern of ``tracks`` channels and ``rows`` rows claims (see ``_LOAD_GRID_SLACK``)."""
+    return _GRID_OBJECT + (_GRID_COLUMN + _GRID_CELL * rows) * tracks
+
+
 def _grids_claim(blocks: list[tuple[int, int]], n_patterns: int) -> int:
     """The memory the ``n_patterns`` patterns of a load claim (see ``_LOAD_GRID_SLACK``): ``blocks``, the tracks
     and rows of each block loaded from the file; the others placeholders, of 64 rows. Each grid is as wide as
@@ -266,8 +274,7 @@ def _grids_too_large(size: int, blocks: list[tuple[int, int]], n_patterns: int,
     if claimed <= budget:
         return False
     width = max((tracks for tracks, _ in blocks), default=_DEFAULT_CHANNELS)
-    earned = sum(min(_GRID_EARN * held, _GRID_OBJECT + _GRID_COLUMN * width + _GRID_CELL * width * rows)
-                 for (_, rows), held in zip(blocks, stored()))
+    earned = sum(min(_GRID_EARN * held, _block_memory(width, rows)) for (_, rows), held in zip(blocks, stored()))
     return claimed > budget + earned
 
 
@@ -438,9 +445,10 @@ def _decode_cell(raw: bytes | bytearray, at: int, version: int) -> tuple[int, in
 
 def _cell_model(note: int, instrument: int, command: int, param: int,
                 names: list[str] = _NOTE_NAMES) -> tuple[str, int, str]:
-    """``(period, instrument, effect)`` as nodmod models a stored cell."""
+    """``(period, instrument, effect)`` as nodmod models a stored cell. The effect is interned: the cells of a
+    loaded song share one string for each effect they hold (see ``_LOAD_GRID_SLACK``)."""
     return (names[note] if note <= 72 else '', instrument,
-            f"{command:02X}{param:02X}" if command or param else '')
+            sys.intern(f"{command:02X}{param:02X}") if command or param else '')
 
 
 def _effect_bytes(effect: str) -> tuple[int, int]:

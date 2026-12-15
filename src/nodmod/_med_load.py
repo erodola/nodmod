@@ -12,10 +12,11 @@ from . import _mmdc, medsynth as _medsynth
 from .song import _cut_sample_text, _frames_to_load, _Padding, _planar_frames_to_load
 from .types import FileSource, Pattern
 from .medsong import (
-    _BLOCK_INFO_SIZE, _cell_model, _CLAIMED, _command_table, _decode_cell, _decode_pcm, _entries_empty, _entries_held,
-    _ENTRY_SIZE, _EXP_POINTERS, _EXP_SIZE, _EXT_LOOP, _grids_too_large, _grids_too_large_text,
-    _HEADER_SIZE, _INSTR_HEADER_SIZE, _instrument_extent, _is_pcm_type, _LOAD_CELL, _LOAD_COMMAND, _LOAD_CUT_ENTRIES,
-    _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_OBJECT, _LOAD_SEQUENCE, _LOAD_STORED_SLACK, _load_too_large, _MAX_LOADED_ROWS,
+    _BLOCK_INFO_SIZE, _block_memory, _cell_model, _CLAIMED, _command_table, _decode_cell, _decode_pcm,
+    _entries_empty, _entries_held, _ENTRY_SIZE, _EXP_POINTERS, _EXP_SIZE, _EXT_LOOP, _grids_too_large,
+    _grids_too_large_text,
+    _HEADER_SIZE, _INSTR_HEADER_SIZE, _instrument_extent, _is_pcm_type, _LOAD_COMMAND, _LOAD_CUT_ENTRIES,
+    _LOAD_CUT_SLACK, _LOAD_FACTOR, _LOAD_ORDER, _LOAD_SEQUENCE, _LOAD_STORED_SLACK, _load_too_large, _MAX_LOADED_ROWS,
     _MAX_LOADED_TRACKS, _MAX_ORDERS, _MEDSongBase, _NO_BLOCK, _NOTATION_SIZE, _note_tables, _PAGE_COLUMNS,
     _patterns_loaded, _PLAIN_TYPES, _PSEQ_HEAD, _RGB_SIZE, _SEQ_SKIP, _silent_tail, _SLOTS, _SONG_SIZE, _UINT32,
     med_header_problem, MEDNote, MEDSample, MEDSequence, TYPE_16BIT, TYPE_DELTA, TYPE_HYBRID, TYPE_PACKED, TYPE_STEREO,
@@ -132,7 +133,7 @@ class _MEDLoaderMixin(_MEDSongBase):
             self._pseq_raw[k] = raw
             seq.name = raw[:32].split(b'\x00', 1)[0].decode('latin-1')
             count = (len(raw) - _PSEQ_HEAD) // 2
-            self._claim_repeat('pseq', at, len(raw), _LOAD_SEQUENCE)
+            self._claim_repeat('pseq', at, len(raw), _LOAD_SEQUENCE + _LOAD_ORDER * max(0, count))
             if count < length:
                 self.load_warnings.append(f"Play sequence {k} is cut short by the end of the file.")
             seq.order_list_raw = list(struct.unpack_from(f'>{count}H', raw, _PSEQ_HEAD))
@@ -205,7 +206,7 @@ class _MEDLoaderMixin(_MEDSongBase):
     def _claim_repeat(self, kind: str, at: int, length: int, memory: int) -> None:
         """Count ``memory`` bytes more if the ``length`` stored bytes at ``at`` of a structure being loaded (a
         ``'block'``, ``'pseq'`` or ``'pcmd'`` table) overlap those of one of its kind loaded before: see
-        ``_LOAD_OBJECT``."""
+        ``_LOAD_SEQUENCE``."""
         repeats = getattr(self, '_repeats', None)
         if repeats is not None and repeats[kind].claim(at, at + length, 0):
             self._claim(memory, 0)
@@ -313,7 +314,7 @@ class _MEDLoaderMixin(_MEDSongBase):
                 body = self._unpack_block(data, idx, at, size)
             else:
                 body = self._region(('block', idx), at, head + size)[head:]
-            self._claim_repeat('block', *self._regions[('block', idx)], _LOAD_OBJECT + _LOAD_CELL * tracks * rows)
+            self._claim_repeat('block', *self._regions[('block', idx)], _block_memory(tracks, rows))
             cut = len(body) < size
             if cut:
                 self.load_warnings.append(f"Block {idx} is cut short by the end of the file; its missing rows are "
@@ -343,7 +344,7 @@ class _MEDLoaderMixin(_MEDSongBase):
                         held = cells.setdefault(ch, {}).get(row)
                         if held is None:
                             held = cells[ch][row] = MEDNote()
-                        setattr(held, column, f"{page[2 * cell]:02X}{page[2 * cell + 1]:02X}")
+                        setattr(held, column, sys.intern(f"{page[2 * cell]:02X}{page[2 * cell + 1]:02X}"))
             # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
             pat = Pattern._from_cells(rows, tracks, MEDNote, cells)
             pat._med_raw = (rows, tracks, body)

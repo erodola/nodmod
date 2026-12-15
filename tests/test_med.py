@@ -2410,18 +2410,19 @@ def test_null_play_sequence_and_block_pointers_sharing_one_zero_buffer_are_refus
 @pytest.mark.parametrize('version', [0, 1, 2])
 def test_pointers_to_one_small_block_claim_the_memory_each_block_takes(version) -> None:
     # #314: each block whose bytes another block read already claims the memory its object takes
-    # (medsong._LOAD_OBJECT), not only its bytes: 32,767 pointers to one 5-byte MMD0 block claimed 163 KB of a
+    # (medsong._block_memory), not only its bytes: 32,767 pointers to one 5-byte MMD0 block claimed 163 KB of a
     # 132 KB file's budget and took 39 MB to load. #326: the object claimed 512 bytes, but a block not yet built
-    # takes about 1.1 to 1.7 KB; it now claims 1,536, and 60 pointers to that block (a 1.3 KB file) are refused.
+    # takes about 1.1 to 2 KB; it now claims what a pattern of its size claims (2,480 bytes for this 1x1 one),
+    # and 40 pointers to that block (a 1.3 KB file) are refused (60 loaded).
     base = bytearray(_small(max(version, 1)))
     if version == 0:
         base[:4] = b'MMD0'
     block = b'\x01\x00' + bytes(3) if version == 0 else struct.pack('>HHI', 1, 0, 0) + bytes(4)
-    for count, refused in ((40, False), (60, True), (1000, True)):
+    for count, refused in ((20, False), (40, True), (1000, True)):
         data, _ = _with_blocks(bytes(base), [-1] * count, extra=block)
         assert _refused(bytes(data)) == (refused, refused), count
-    song = _load(bytes(_with_blocks(bytes(base), [-1] * 40, extra=block)[0]))
-    assert len(song.patterns) == 40 and song.patterns[39].n_rows == 1
+    song = _load(bytes(_with_blocks(bytes(base), [-1] * 20, extra=block)[0]))
+    assert len(song.patterns) == 20 and song.patterns[19].n_rows == 1
 
 
 def test_overlapping_play_sequences_claim_the_memory_each_takes() -> None:
@@ -2442,7 +2443,9 @@ def test_overlapping_play_sequences_claim_the_memory_each_takes() -> None:
         struct.pack_into('>I', data, song_at + 508, table)
         struct.pack_into('>H', data, song_at + 522, count)
         return bytes(data)
-    for count, refused in ((50, False), (3000, True)):
+    # (#326: each such sequence claims 768 bytes, as it takes about 700, not 512: 120 of them are refused; 133
+    # loaded.)
+    for count, refused in ((50, False), (120, True), (3000, True)):
         assert _refused(overlapping(count)) == (refused, refused), count
     assert len(_load(overlapping(50)).sequences) == 50
 
@@ -2551,8 +2554,10 @@ def test_probe_counts_play_sequences_as_load_does(commands) -> None:
     base += bytes(32768)
     song_at = struct.unpack_from('>I', base, 8)[0]
     # (#314: a command table read again claims the memory of its commands, 64 bytes each: the second pointer
-    # to a table of 8,192 commands, zeros to the end of the file, is refused too)
-    for n, refused in ((1 if commands else 2, False), (2 if commands else 12, True)):
+    # to a table of 8,192 commands, zeros to the end of the file, is refused too. #326: a sequence read again
+    # claims 48 bytes for each order, as its orders take up to 46: the second pointer to one of 16,363 orders, in
+    # a 34 KB file, is refused; 12 were before.)
+    for n, refused in ((1, False), (2, True)):
         data = base + struct.pack(f'>{n}I', *[seq_at] * n)
         struct.pack_into('>I', data, song_at + 508, len(base))
         struct.pack_into('>H', data, song_at + 522, n)
@@ -2583,14 +2588,15 @@ def test_an_odd_loop_from_loops_in_words_survives_longer_data() -> None:
 def test_probe_reads_overlapping_play_sequences_once(monkeypatch, tmp_path) -> None:
     # Play sequences 4 bytes apart in one region, all naming one command table: the probe read 64 KiB per
     # sequence (30,000 of them: 1.97 GB from a 373 KB file). It reads each byte of the file at most once. (Since
-    # #314 each sequence overlapping another claims the memory of its object: 500 of them still load.)
+    # #314 each sequence overlapping another claims the memory of its object, 768 bytes since #326: 400 of them
+    # still load, 500 did.)
     from nodmod import _module_io
     data = bytearray(_mmd23(2, [(4, 4, {}, [], None)], [(b'', [0], [])], [0], [_sample(PCM)]))
     data += bytes(-len(data) % 4)
     commands = len(data)
     data += b'\xff\xff\x00\x00' + bytes(70000)
     region = len(data)
-    n = 500
+    n = 400
     data += struct.pack('>I', commands) * (n + 11)
     table = len(data)
     data += b''.join(struct.pack('>I', region + 4 * k) for k in range(n))
