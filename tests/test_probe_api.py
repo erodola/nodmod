@@ -170,6 +170,11 @@ def test_weak_signatures_do_not_claim_other_formats(tmp_path) -> None:
         data += bytes(max(0, 1084 - len(data)))
         data[1080:1084] = b'M.K.'
         path.write_bytes(bytes(data))
+        if name.endswith('.stm'):
+            # Bytes 1080-1083 lie in an STM's order list, and 'M.K.' names patterns past 63, which STM load
+            # refuses: the header check refuses them too, so probe and load agree (#331 audit).
+            assert not probe_file(path).supported or probe_file(path).detected_format != 'stm'
+            continue
         assert detect_format(str(path)) == name[-3:]
 
     path = tmp_path / 'd.mtm'
