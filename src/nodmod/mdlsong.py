@@ -626,6 +626,11 @@ class MDLEnvelope:
     def _fields(self) -> tuple:
         return (tuple(self.nodes), self.sustain, self.sustain_point, self.loop, self.loop_start, self.loop_end)
 
+    def _plays(self) -> tuple:
+        """What playback uses: the points, and the sustain point and loop when they are on."""
+        return (tuple(self.nodes), self.sustain_point if self.sustain else None,
+                (self.loop_start, self.loop_end) if self.loop else None)
+
     def __eq__(self, other) -> bool:
         return isinstance(other, MDLEnvelope) and self._fields() == other._fields()
 
@@ -1619,8 +1624,8 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
             table[number] = env
             return number
         for existing, other in sorted(table.items()):
-            if other == env:
-                return existing
+            if other._plays() == env._plays():
+                return existing     # (kept as it is, with the points of a sustain or loop that is off)
         free = next((n for n in range(_MAX_ENVELOPES) if n not in table), None)
         if free is None:
             raise ValueError(f"The song has {_MAX_ENVELOPES} {kind} envelopes, the most an MDL file holds; "
@@ -1636,7 +1641,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         table = self._envelope_table(kind)
         named = {getattr(smp, f"{kind}_envelope") for smp in targets} if number is None else {number}
         old = table.get(next(iter(named))) if len(named) == 1 and _envelope._is_int(next(iter(named))) else None
-        if (old is not None and old.nodes and _envelope.same_points(points, old.nodes)
+        if (old is not None and _envelope.same_points(points, old.nodes)
                 and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
                 and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
             stored = next(iter(named))  # the values the table has: keep it as it is
@@ -1668,10 +1673,12 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
                             sample_idx: int | None = None, number: int | None = None) -> int:
         """Shape the volume of the instrument's notes: up to 15 ``(tick, volume)`` points, volume 0-63.
 
-        The envelope is a table of the song: an equal one is reused, else it is
-        stored as the lowest free number (or as ``number``, replacing that table
-        for every sample naming it). Every sample of the instrument names it, or
-        sample ``sample_idx`` only. Returns the table number.
+        The envelope is a table of the song: one that plays the same (the same points, and the same
+        sustain point and loop where they are on) is reused as it is, else it is stored as the lowest free
+        number (or as ``number``, replacing that table for every sample naming it). Every sample of the
+        instrument names it, or sample ``sample_idx`` only. Returns the table number. Given the values the
+        table its samples name (or ``number``) already has, that table is kept as loaded, even with values
+        these checks refuse.
 
         :param sustain: Index of the point held while the note is held, or None.
         :param loop: ``(first, last)`` point indices looped while the note plays, or None.

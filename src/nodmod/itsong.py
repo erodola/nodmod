@@ -1412,7 +1412,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             old: ITEnvelope | None = getattr(self.get_instrument(instrument_idx), f"{kind}_envelope")
         except (TypeError, IndexError):
             old = None  # refused below, after the points are checked
-        if (old is not None and old.nodes and _envelope.same_points(points, old.nodes)
+        if (old is not None and _envelope.same_points(points, old.nodes)
                 and (bool(enabled), bool(carry), bool(filter_mode)) == (old.enabled, old.carry, old.filter)
                 and _envelope.same_mark(sustain, old.sustain_loop, (old.sustain_start, old.sustain_end), single=True)
                 and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end), single=True)):
@@ -1440,8 +1440,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                             carry: bool = False) -> None:
         """Shape each note's volume over time.
 
+        Given the values the envelope already has (none or more points), it is kept as loaded, with
+        what the file stores beyond them, even values these checks refuse; other values are checked
+        and stored clean.
+
         :param points: ``(tick, volume)`` pairs, volume 0-64, first tick 0, at most 25 points; each tick is
-            at or after the one before. Setting the values the envelope already has changes nothing.
+            at or after the one before.
         :param sustain: Point index (or ``(first, last)`` range) held while the note is held.
         :param loop: ``(first, last)`` point indices looped while the note plays.
         :param enabled: Whether the envelope is active.

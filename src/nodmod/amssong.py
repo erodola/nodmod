@@ -1474,7 +1474,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         self._refuse_v1("envelopes")
         points = list(points)
         old = getattr(inst, f"{kind}_envelope")
-        if (old.nodes and _envelope.same_points(points, old.nodes) and bool(enabled) == old.enabled
+        if (_envelope.same_points(points, old.nodes) and bool(enabled) == old.enabled
                 and bool(break_loop) == old.break_loop and _same_curves(curves, old.curves, len(old.nodes))
                 and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
                 and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
@@ -1507,6 +1507,10 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
                             loop: tuple[int, int] | None = None, enabled: bool = True, break_loop: bool = False,
                             curves: list[int] | None = None) -> None:
         """Shape each note's volume over time: up to 63 ``(tick, volume)`` points, volume 0-127.
+
+        Given the values the envelope already has (none or more points), it is kept as loaded, with
+        what the file stores beyond them, even values these checks refuse; other values are checked
+        and stored clean.
 
         :param sustain: Index of the point held while the note is held, or None.
         :param loop: ``(first, last)`` point indices looped while the note plays, or None.

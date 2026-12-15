@@ -9,7 +9,8 @@ exception types. Only the messages changed; a few are checked below.
 Recorded again for #329 (v1.3.1), changing only these outcomes: IT refuses string, float, bool and
 None ticks and values and non-int sustain and loop pairs (ValueError), and takes ``EnvelopePoint``
 points; MDL refuses a sustain or loop on an envelope without points (ValueError); IT, IMF, DBM and
-AMS take equal consecutive ticks.
+AMS take equal consecutive ticks; IT keeps a new song's disabled envelope without points when
+given those values.
 """
 
 from __future__ import annotations

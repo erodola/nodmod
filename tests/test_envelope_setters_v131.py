@@ -199,7 +199,83 @@ def test_unchanged_envelope_with_marks_the_setters_refuse() -> None:
         song.set_volume_envelope(1, _POINTS[:2] + [(11, 0)], loop=(2, 1))
 
 
-def test_a_fresh_envelope_is_not_unchanged() -> None:
-    """An empty envelope set to no points is still refused where envelopes need points."""
+def test_an_envelope_without_points_follows_the_rules_once_changed() -> None:
+    """IT envelopes need points: an empty one given other values is refused."""
+    song = _it()
+    song.set_volume_envelope(1, [], enabled=False)          # the values it has (a new song's): kept
+    for kw in ({}, {'carry': True}, {'sustain': 0}):
+        with pytest.raises(ValueError, match="1-25 points"):
+            song.set_volume_envelope(1, [], enabled=not kw, **kw)
+
+
+# ---- envelopes without points, as files store them -----------------------------------------------------
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+def test_it_unchanged_empty_envelope_keeps_its_stored_bits(cls) -> None:
+    song = _it(cls)
+    song.set_volume_envelope(1, [(0, 1)])
+    env = song.get_instrument(1).volume_envelope
+    env.nodes, env.enabled, env.sustain_loop = [], True, True      # a file's envelope without points
+    env.sustain_start, env.sustain_end, env._flags_extra, env._reserved = 1, 2, 0x40, 0x11
+    loaded = cls()
+    loaded.load(io.BytesIO(song.to_bytes()))
+    before = loaded.to_bytes()
+    env = loaded.get_instrument(1).volume_envelope
+    assert env.nodes == [] and env._flags_extra == 0x40
+    loaded.set_volume_envelope(1, [], sustain=(1, 2), enabled=True)
+    assert loaded.get_instrument(1).volume_envelope is env
+    assert loaded.to_bytes() == before
     with pytest.raises(ValueError, match="1-25 points"):
-        _it().set_volume_envelope(1, [], enabled=False)
+        loaded.set_volume_envelope(1, [], enabled=True)
+
+
+@pytest.mark.parametrize('cls', [IMFSong, AMSSong])
+def test_unchanged_empty_envelope_is_kept_as_loaded(cls) -> None:
+    song = _with_instrument(cls)
+    env = song.get_instrument(1).volume_envelope
+    env.sustain_point, env.loop_start, env.loop_end = 3, 2, 5      # stored, with no points to use them
+    loaded = cls()
+    loaded.load(io.BytesIO(song.to_bytes()))
+    before = loaded.to_bytes()
+    env = loaded.get_instrument(1).volume_envelope
+    assert env.nodes == [] and env.loop_end == 5
+    loaded.set_volume_envelope(1, [], **_unchanged_kw(cls, env))
+    assert loaded.get_instrument(1).volume_envelope is env
+    assert loaded.to_bytes() == before
+
+
+def test_mdl_unchanged_empty_table_with_a_sustain_is_kept() -> None:
+    song = _with_instrument(MDLSong)
+    song.load_sample_from_raw(1, [0.1] * 16, 1)
+    number = song.set_volume_envelope(1, [])
+    table = song.volume_envelopes[number]
+    table.sustain, table.sustain_point = True, 2             # a file's table without points
+    song.set_volume_envelope(1, [], sustain=2)
+    assert song.volume_envelopes[number] is table
+    with pytest.raises(ValueError, match="An envelope without points has no sustain or loop point."):
+        song.set_volume_envelope(1, [], sustain=1)
+
+
+# ---- MDL reuses a table that plays the same ----------------------------------------------------------------
+
+def test_mdl_reuses_a_loaded_table_that_plays_the_same() -> None:
+    song = MDLSong()
+    for _ in range(2):
+        song.new_instrument()
+        song.load_sample_from_raw(len(song.instruments), [0.1] * 16, 1)
+    number = song.set_volume_envelope(1, _POINTS)
+    song.volume_envelopes[number].sustain_point = 2          # sustain off: stored, not played
+    song.volume_envelopes[number].loop_start = 1             # loop off: stored, not played
+    loaded = MDLSong()
+    loaded.load(io.BytesIO(song.to_bytes()))
+    table = loaded.volume_envelopes[number]
+    loaded.get_instrument(2).samples[0].volume_envelope = 7     # names no table
+    before = loaded.to_bytes()
+    assert loaded.set_volume_envelope(2, _POINTS) == number
+    assert loaded.volume_envelopes[number] is table and len(loaded.volume_envelopes) == 1
+    again = MDLSong()
+    again.load(io.BytesIO(loaded.to_bytes()))
+    kept = again.volume_envelopes[number]
+    assert (kept.sustain_point, kept.loop_start) == (2, 1)     # the table's stored record is kept
+    assert len(loaded.to_bytes()) == len(before)
+    assert loaded.set_volume_envelope(2, _POINTS, sustain=1) != number    # plays differently: a new table
