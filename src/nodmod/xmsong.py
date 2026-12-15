@@ -185,9 +185,9 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param speed: Default ticks-per-row value in ``1..31``.
         """
-        if speed < 1 or speed > 31:
-            raise ValueError(f"Invalid default speed {speed} (expected 1-31).")
-        self.default_speed = speed
+        if isinstance(speed, bool) or not isinstance(speed, (int, numbers.Integral)) or not 1 <= speed <= 31:
+            raise ValueError(f"Invalid default speed {speed} (expected 1-31).")    # the file stores an int
+        self.default_speed = int(speed)
 
     @property
     def initial_tempo(self) -> int:
@@ -205,9 +205,9 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param bpm: Default BPM value in ``32..255``.
         """
-        if bpm < 32 or bpm > 255:
-            raise ValueError(f"Invalid default tempo {bpm} (expected 32-255).")
-        self.default_tempo = bpm
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, numbers.Integral)) or not 32 <= bpm <= 255:
+            raise ValueError(f"Invalid default tempo {bpm} (expected 32-255).")      # the file stores an int
+        self.default_tempo = int(bpm)
 
     @property
     def restart_position(self) -> int:
@@ -643,7 +643,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
 
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
@@ -769,7 +769,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         """
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
 
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
@@ -798,7 +798,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         To write the ``Cxx`` effect instead, use ``set_effect(..., 'C20')``.
         """
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         note = self.get_note_raw(sequence_idx, row, channel)
         note.vol_cmd, note.vol_val = 'v', volume
         self._on_mutation()
@@ -806,14 +806,14 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     @_effect_helper
     def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Release the note (like a key-off note) after ``ticks`` ticks (XM ``Kxx``)."""
-        self._check_range("key-off tick", ticks, 0, 255)
+        ticks = self._check_range("key-off tick", ticks, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks, if_occupied=if_occupied)
 
     @_effect_helper
     def set_envelope_position(self, sequence_idx: int, channel: int, row: int, pos: int,
                               *, if_occupied: str = 'replace'):
         """Jump the instrument's envelopes to tick ``pos`` (XM ``Lxx``)."""
-        self._check_range("envelope position", pos, 0, 255)
+        pos = self._check_range("envelope position", pos, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'envelope_position', pos, if_occupied=if_occupied)
 
     '''

@@ -295,7 +295,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     def set_pattern_speed(self, sequence_idx: int, speed: int) -> None:
         """Set the speed (ticks per row, 1-15) the pattern at this order-list position starts with."""
-        self._check_range("speed", speed, 1, 15)
+        speed = self._check_range("speed", speed, 1, 15)
         pat = self._get_sequence_pattern(sequence_idx)
         if speed != getattr(pat, '_c669_speed', _DEFAULT_SPEED):
             pat._c669_speed = speed
@@ -308,7 +308,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     def set_break_row(self, sequence_idx: int, row: int) -> None:
         """Make the pattern at this order-list position end after ``row`` (0-63; 63 plays all of it)."""
-        self._check_range("break row", row, 0, _LAST_ROW)
+        row = self._check_range("break row", row, 0, _LAST_ROW)
         pat = self._get_sequence_pattern(sequence_idx)
         if row != getattr(pat, '_c669_break', _LAST_ROW):
             pat._c669_break = row
@@ -361,7 +361,7 @@ class Composer669Song(_ScreamTrackerSong):
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the volume, 0-15, of the cell (with its note, or alone)."""
-        self._check_range("volume", volume, 0, 15)
+        volume = self._check_range("volume", volume, 0, 15)
         self.get_note_raw(sequence_idx, row, channel).volume = volume
         self._on_mutation()
 
@@ -369,7 +369,7 @@ class Composer669Song(_ScreamTrackerSong):
     def set_vibrato(self, sequence_idx: int, channel: int, row: int, speed: int, depth: int,
                     *, if_occupied: str = 'replace'):
         """Vibrato (``Ex``). A 669 vibrato has one digit, played as both speed and depth, so give them equal (0-15)."""
-        self._check_range("vibrato depth", depth, 0, 15)
+        depth = self._check_range("vibrato depth", depth, 0, 15)
         if speed != depth:
             raise ValueError(f"A 669 vibrato plays at the same speed as its depth: give speed={depth} (got {speed}).")
         return self._write_named_effect(sequence_idx, channel, row, 'vibrato', depth, if_occupied=if_occupied)
@@ -404,7 +404,7 @@ class Composer669Song(_ScreamTrackerSong):
     @_effect_helper
     def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Set the speed in ticks per row (1-15) with ``F0x``."""
-        self._check_range("ticks per row", ticks, 1, 15)
+        ticks = self._check_range("ticks per row", ticks, 1, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'speed', ticks, if_occupied=if_occupied)
 
     @_effect_helper
@@ -446,7 +446,7 @@ class Composer669Song(_ScreamTrackerSong):
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set the order-list position the song restarts at (0-127; None: 0)."""
         position = 0 if position is None else position
-        self._check_range("restart position", position, 0, 127)
+        position = self._check_range("restart position", position, 0, 127)
         self.restart_position = position
 
     def _view_restart_position(self) -> int | None:

@@ -339,7 +339,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
         """Set a channel's starting panning, 0 (left) to 255 (right), stored in 16 steps (``channel_panning``)."""
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         self.channel_panning[channel] = panning >> 4
 
     def get_default_channel_panning(self, channel: int) -> int:
@@ -365,7 +365,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
     @_effect_helper
     def set_panning(self, sequence_idx: int, channel: int, row: int, panning: int, *, if_occupied: str = 'replace'):
         """Set the channel's panning, 0 (left) to 255 (right), with ``E8x`` (16 positions: ``panning >> 4``)."""
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'panning', panning >> 4, if_occupied=if_occupied)
 
     # Speed and tempo ---------------------------------------------------------------

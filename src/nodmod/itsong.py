@@ -9,7 +9,7 @@ import os
 import struct
 import sys
 import warnings
-from typing import Any, Callable, Literal, TypeVar, cast
+from typing import Any, Callable, Literal, TypeVar
 
 from . import _envelope, _module_io, _samplefile, _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
@@ -416,7 +416,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -484,7 +484,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (IT has no set-volume effect)."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         note = self.get_note_raw(sequence_idx, row, channel)
         note.vol_cmd, note.vol_val = 'v', volume
         self._on_mutation()
@@ -677,7 +677,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if panning == 'surround':
             value = 100
         else:
-            self._check_range("channel panning", panning, 0, 64)
+            panning = self._check_range("channel panning", panning, 0, 64)
             assert isinstance(panning, int)        # _check_range checked it
             value = panning
         self.channel_panning[channel] = (self.channel_panning[channel] & 0x80) | value
@@ -685,7 +685,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def set_default_channel_volume(self, channel: int, volume: int) -> None:
         """Set a channel's volume at the start of the song, 0-64."""
         self._check_channel(channel)
-        self._check_range("channel volume", volume, 0, 64)
+        volume = self._check_range("channel volume", volume, 0, 64)
         self.channel_volume[channel] = volume
 
     def set_channel_name(self, channel: int, name: str) -> None:
@@ -702,7 +702,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
 
     def scale_volume(self, factor: float, *, sample=None, instrument=None, channel: int | None = None) -> list[str]:
@@ -763,7 +763,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo in BPM (32-255) the song starts with."""
-        self._check_range("tempo", bpm, 32, 255)
+        bpm = self._check_range("tempo", bpm, 32, 255)
         self.initial_tempo = bpm
 
     def set_linear_slides(self, enabled: bool) -> None:
@@ -865,7 +865,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
-        self._check_range("C-5 speed", c5speed, 1, 9_999_999)
+        c5speed = self._check_range("C-5 speed", c5speed, 1, 9_999_999)
         typecode, peak = ('b', 127) if sample_width == 1 else ('h', 32767)
         if isinstance(raw, (list, tuple)):
             pcm = array.array(typecode, (int(max(-1.0, min(1.0, v)) * peak) for v in raw))
@@ -1010,12 +1010,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set the volume notes start with when they use this sample, 0-64."""
-        self._check_range("sample volume", volume, 0, 64)
+        volume = self._check_range("sample volume", volume, 0, 64)
         self.get_sample(sample_idx).volume = volume
 
     def set_sample_global_volume(self, sample_idx: int, volume: int) -> None:
         """Set the sample's global volume, 0-64, which scales every note played with it."""
-        self._check_range("sample global volume", volume, 0, 64)
+        volume = self._check_range("sample global volume", volume, 0, 64)
         self.get_sample(sample_idx).global_volume = volume
 
     def set_sample_panning(self, sample_idx: int, panning: int | None) -> None:
@@ -1024,12 +1024,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if panning is None:
             smp.use_panning = False
             return
-        self._check_range("sample panning", panning, 0, 64)
+        panning = self._check_range("sample panning", panning, 0, 64)
         smp.panning, smp.use_panning = panning, True
 
     def set_sample_rate(self, sample_idx: int, c5speed: int) -> None:
         """Set the playback rate in Hz of the note ``C-5`` (IT's "C5 speed"); it tunes the sample."""
-        self._check_range("C-5 speed", c5speed, 1, 9_999_999)
+        c5speed = self._check_range("C-5 speed", c5speed, 1, 9_999_999)
         self.get_sample(sample_idx).c5speed = c5speed
 
     def get_sample_rate(self, sample_idx: int) -> int:
@@ -1087,11 +1087,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """
         shapes = {'sine': 0, 'ramp': 1, 'square': 2, 'random': 3}
         wave_id = shapes.get(waveform, waveform) if isinstance(waveform, str) else waveform
-        self._check_range("vibrato waveform", wave_id, 0, 3)
+        wave_id = self._check_range("vibrato waveform", wave_id, 0, 3)
         for what, value in (("vibrato speed", speed), ("vibrato depth", depth), ("vibrato rate", rate)):
-            self._check_range(what, value, 0, 64)
+            value = self._check_range(what, value, 0, 64)
         smp = self.get_sample(sample_idx)
-        smp.vibrato_type = cast(int, wave_id)                   # an int: _check_range refused anything else
+        smp.vibrato_type = wave_id
         smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate = speed, depth, rate
 
     # ------------------------------------------------------------------
@@ -1309,7 +1309,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def set_instrument_volume(self, instrument_idx: int, volume: int) -> None:
         """Set the instrument's global volume, 0-128, which scales every note it plays."""
-        self._check_range("instrument volume", volume, 0, 128)
+        volume = self._check_range("instrument volume", volume, 0, 128)
         self.get_instrument(instrument_idx).global_volume = volume
 
     def set_instrument_panning(self, instrument_idx: int, panning: int | None) -> None:
@@ -1318,12 +1318,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if panning is None:
             inst.use_panning = False
             return
-        self._check_range("instrument panning", panning, 0, 64)
+        panning = self._check_range("instrument panning", panning, 0, 64)
         inst.panning, inst.use_panning = panning, True
 
     def set_instrument_fadeout(self, instrument_idx: int, fadeout: int) -> None:
         """Set how fast notes fade after release, 0 (never) to 1024 (fastest)."""
-        self._check_range("fadeout", fadeout, 0, 1024)
+        fadeout = self._check_range("fadeout", fadeout, 0, 1024)
         self.get_instrument(instrument_idx).fadeout = fadeout
 
     def set_instrument_new_note_action(self, instrument_idx: int, action: str) -> None:
@@ -1348,14 +1348,14 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         inst = self.get_instrument(instrument_idx)
         for what, value in (("filter cutoff", cutoff), ("filter resonance", resonance)):
             if value is not None:
-                self._check_range(what, value, 0, 127)
+                value = self._check_range(what, value, 0, 127)
         inst.filter_cutoff, inst.use_filter_cutoff = (cutoff or 0), cutoff is not None
         inst.filter_resonance, inst.use_filter_resonance = (resonance or 0), resonance is not None
 
     def set_instrument_random_variation(self, instrument_idx: int, volume: int = 0, panning: int = 0) -> None:
         """Randomly vary each note's volume (0-100 %) and panning (0-64) for a livelier sound."""
-        self._check_range("random volume", volume, 0, 100)
-        self._check_range("random panning", panning, 0, 64)
+        volume = self._check_range("random volume", volume, 0, 100)
+        panning = self._check_range("random panning", panning, 0, 64)
         inst = self.get_instrument(instrument_idx)
         inst.random_volume, inst.random_panning = volume, panning
 

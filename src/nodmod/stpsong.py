@@ -298,9 +298,9 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
             tick on every fourth row (1), every other row (2) or three rows in four (3).
             ``None`` keeps the current one.
         """
-        self._check_range("speed", speed, 1, 0xFFFF)
+        speed = self._check_range("speed", speed, 1, 0xFFFF)
         if fraction is not None:
-            self._check_range("speed fraction", fraction, 0, 3)
+            fraction = self._check_range("speed fraction", fraction, 0, 3)
             self._speed_frac = (self._speed_frac & ~3) | fraction
         self._speed = speed
         self._on_mutation()
@@ -387,7 +387,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
     @_effect_helper
     def set_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
         """Slide the volume up (positive) or down (negative) on every tick but the first (``0Dxy``: ``x`` down, ``y`` up)."""
-        self._check_range("volume slide", slide, -15, 15)
+        slide = self._check_range("volume slide", slide, -15, 15)
         if not slide:
             raise ValueError("Invalid volume slide 0 (expected -15 to -1 or 1 to 15).")
         value = slide if slide > 0 else -slide << 4
@@ -398,7 +398,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
     def set_fine_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int,
                               *, if_occupied: str = 'replace'):
         """Change the volume once, on the first tick, up (positive) or down (negative): ``1Dxy`` (``x`` down, ``y`` up)."""
-        self._check_range("fine volume slide", slide, -15, 15)
+        slide = self._check_range("fine volume slide", slide, -15, 15)
         if not slide:
             raise ValueError("Invalid fine volume slide 0 (expected -15 to -1 or 1 to 15).")
         value = slide if slide > 0 else -slide << 4
@@ -600,7 +600,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         """Set a sample's finetune, -16 to 15 sixteenths of a semitone (version 2 files store it)."""
         if self.version < 2 and finetune:
             raise NotImplementedError(f"Version {self.version} files store no finetune (version 2 does).")
-        self._check_range("finetune", finetune, -16, 15)
+        finetune = self._check_range("finetune", finetune, -16, 15)
         self.get_sample(sample_idx).finetune = finetune
 
     def _get_effective_sample_rate(self, smp: Sample, period: str = "C-5") -> int:

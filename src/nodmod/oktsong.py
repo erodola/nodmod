@@ -164,7 +164,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
     def set_default_speed(self, speed: int) -> None:
         """Set the ticks per row the song starts with (1-255)."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
 
     def set_default_tempo(self, bpm: int) -> None:
@@ -257,7 +257,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """Resize a sequence pattern to 1-128 rows (Oktalyzer's limit), truncating or extending with empty cells."""
-        self._check_range("row count", n_rows, 1, 128)
+        n_rows = self._check_range("row count", n_rows, 1, 128)
         pat = self._get_sequence_pattern(sequence_idx)
         if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing: the grid is not built)
             for c in range(pat.n_channels):
@@ -312,7 +312,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
     def set_sample_type(self, sample_idx: int, sample_type: int) -> None:
         """Set which channels a sample plays on: 0 split, 1 unsplit, 2 both."""
-        self._check_range("sample type", sample_type, 0, 2)
+        sample_type = self._check_range("sample type", sample_type, 0, 2)
         self.get_sample(sample_idx).sample_type = sample_type
 
     def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:

@@ -8,7 +8,7 @@ from . import playback as _playback
 from .playback import TimingRules, TimingSetup, simulate
 from .views import PlaybackRowView
 from ._song_util import _parse_effect
-from .song import _check_index
+from .song import _index
 from ._song_base import _SongBase
 
 
@@ -237,7 +237,7 @@ class _SongTimingMixin(_SongBase):
             :meth:`get_song_duration` does).
         """
         if sequence_idx.__class__ is not int:
-            _check_index('sequence', sequence_idx)
+            sequence_idx = _index('sequence index', sequence_idx)
         if sequence_idx < 0 or sequence_idx >= len(self.pattern_seq):
             raise IndexError(f"Invalid sequence index {sequence_idx} ({self._orders_text()}).")
         setup = self._timing_setup()

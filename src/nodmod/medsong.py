@@ -1288,7 +1288,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed the song starts with (1-32 ticks per row)."""
-        self._check_range("speed", speed, 1, 32)
+        speed = self._check_range("speed", speed, 1, 32)
         self._speed = speed
         self._on_mutation()
 
@@ -1313,7 +1313,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
         the effect helpers raise ``ValueError`` rather than write one where it would play at 255 BPM (on a
         block's last row, or above a command that takes that place), or write a command that would make one
         play at 255 BPM or that it would keep from playing."""
-        self._check_range("tempo", bpm, 1, self.MAX_TEMPO)
+        bpm = self._check_range("tempo", bpm, 1, self.MAX_TEMPO)
         value = self._tempo_value(bpm, 3)
         return self._write_named_effect(sequence_idx, channel, row, 'tempo', value, if_occupied=if_occupied)
 
@@ -1324,7 +1324,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
                           *, if_occupied: str = 'replace'):
         """After this row, continue at row ``row_target`` of the next block: ``1Dxx`` (the row in hex, 0-255).
         MMD0 cells store only ``0F00`` (row 0)."""
-        self._check_range("pattern break row", row_target, 0, 255)
+        row_target = self._check_range("pattern break row", row_target, 0, 255)
         if self.version == 0:
             if row_target:
                 raise ValueError("MMD0 files break to row 0 only (0F00); MMD1 files store 1Dxx.")
@@ -1338,7 +1338,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
         hexadecimal-volume flag (``flags & 0x10``) is set; then in hex, and in a block with command data
         (MMD3; not in a song saved as MMD0, whose blocks store none) as a 7-bit volume, twice the value
         (``0C7F`` for 64)."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         if not self.flags & FLAG_VOLHEX:
             return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
         value = int(self._volume_effect(volume, self._is_vol7bit(self._get_sequence_pattern(sequence_idx)))[2:], 16)
@@ -1873,7 +1873,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
             raise ValueError("MMD0 blocks have no command pages (effect2-effect4).")
         pat = self._get_sequence_pattern(sequence_idx)
         if row.__class__ is not int or channel.__class__ is not int:
-            _check_cell_index(row, channel)
+            row, channel = _check_cell_index(row, channel)
         old = pat.data[channel][row] if 0 <= channel < pat.n_channels and 0 <= row < pat.n_rows else None
         before = list(pat.data[channel]) if old is not None else []
         super().set_note(sequence_idx, channel, row, sample_idx, period, effect)
@@ -1936,12 +1936,12 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set a sample's volume (0-64)."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         self.get_sample(sample_idx).volume = volume
 
     def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:
         """Set a sample's finetune: 0-15, as in MOD (8-15 are -8 to -1)."""
-        self._check_range("finetune", finetune, 0, 15)
+        finetune = self._check_range("finetune", finetune, 0, 15)
         self.get_sample(sample_idx).finetune = finetune
 
     def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
@@ -1997,7 +1997,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def set_sample_transpose(self, sample_idx: int, transpose: int) -> None:
         """Set the semitones a sample's notes are moved by (-128 to 127)."""
-        self._check_range("transpose", transpose, -128, 127)
+        transpose = self._check_range("transpose", transpose, -128, 127)
         self.get_sample(sample_idx).transpose = transpose
 
     def _get_effective_sample_rate(self, smp: Sample, period: str | None = "C-5") -> int:

@@ -385,7 +385,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                 raise ValueError(f"Invalid swing factor {f!r} (expected a positive int, {SWING_UNITY} = 1).")
         if len(factors) > 0xFFFF:
             raise ValueError("Too many swing factors.")
-        return factors
+        return [int(f) for f in factors]     # numpy integers: scaled, and stored, as ints
 
     def _check_pattern_idx(self, pattern_idx: int) -> Pattern:
         if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, (int, numbers.Integral)):
