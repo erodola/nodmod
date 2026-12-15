@@ -147,3 +147,73 @@ def test_volume_past_64_is_saved_as_64_with_a_warning(cls) -> None:
     reloaded = cls()
     reloaded.load(io.BytesIO(data))
     assert reloaded.get_sample(1).volume == 64
+
+
+# Loaded values: a value the file stores is saved again as stored while it is unchanged -------------
+
+def _it_file_with_panning(value: int) -> bytes:
+    """An IT file whose one sample and one instrument store a default panning of ``value`` (0-127)."""
+    song = ITSong()
+    inst = song.new_instrument()
+    song.load_sample_from_raw(bytes(32), 1)
+    song.instruments[inst - 1].use_panning = True
+    song.get_sample(1).use_panning = True
+    data = bytearray(song.to_bytes())
+    smp_at, inst_at = data.index(b'IMPS'), data.index(b'IMPI')
+    data[smp_at + 0x2F] = 0x80 | value
+    data[inst_at + 0x19] = value
+    return bytes(data)
+
+
+def test_it_panning_past_64_from_the_file_saves_untouched() -> None:
+    data = _it_file_with_panning(100)
+    song = ITSong()
+    song.load(io.BytesIO(data))
+    assert song.get_sample(1).panning == 100 and song.instruments[0].panning == 100
+    assert song.to_bytes() == data
+
+
+@pytest.mark.parametrize("where", ['sample', 'instrument'])
+def test_it_panning_past_64_set_by_the_user_is_refused(where) -> None:
+    song = ITSong()
+    song.load(io.BytesIO(_it_file_with_panning(40)))
+    target = song.get_sample(1) if where == 'sample' else song.instruments[0]
+    target.panning = 100
+    with pytest.raises(ValueError, match=r"(Sample|Instrument) 1 panning 100 does not fit the file \(expected 0-64\)"):
+        song.to_bytes()
+
+
+def test_it_panning_from_the_file_changed_to_another_bad_value_is_refused() -> None:
+    song = ITSong()
+    song.load(io.BytesIO(_it_file_with_panning(100)))
+    song.get_sample(1).panning = 101
+    with pytest.raises(ValueError, match=r"Sample 1 panning 101"):
+        song.to_bytes()
+    song.get_sample(1).panning = 32
+    song.to_bytes()
+
+
+@pytest.mark.parametrize("value", [16, 0x37, -1])
+def test_sfx_finetune_outside_the_nibble_is_refused(value) -> None:
+    song, smp = _song_with_looped_sample(SFXSong)
+    smp.finetune = value
+    with pytest.raises(ValueError, match=rf"Sample 1 finetune {value} does not fit the file \(expected 0-15\)"):
+        song.to_bytes()
+
+
+def test_s3m_volume_past_64_from_the_file_saves_untouched_without_a_warning() -> None:
+    song, smp = _song_with_looped_sample(S3MSong)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        data = bytearray(song.to_bytes())
+    at = data.index(b'SCRS') - 76          # the instrument header of sample 1
+    data[at + 28] = 80
+    loaded = S3MSong()
+    loaded.load(io.BytesIO(bytes(data)))
+    assert loaded.get_sample(1).volume == 80
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert loaded.to_bytes() == bytes(data)
+    loaded.get_sample(1).volume = 81
+    with pytest.warns(UserWarning, match=r"Truncating max sample volume from 81 to 64\."):
+        loaded.to_bytes()

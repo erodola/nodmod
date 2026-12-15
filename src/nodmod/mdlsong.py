@@ -98,7 +98,7 @@ from .effects import format_named_effect
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import RULES, TimingSetup
-from .song import (Song)
+from .song import (_check_cell_index, Song)
 from .types import FileSource, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
 from ._mdl_codec import (
@@ -1081,9 +1081,11 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> MDLNote:
         pat = self._get_sequence_pattern(sequence_idx)
-        if isinstance(row, bool) or not isinstance(row, int) or not 0 <= row < pat.n_rows:
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
+        if not 0 <= row < pat.n_rows:
             raise IndexError(f"Invalid row index {row!r} (expected 0-{pat.n_rows - 1}).")
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < pat.n_channels:
+        if not 0 <= channel < pat.n_channels:
             raise IndexError(f"Invalid channel index {channel!r} (expected 0-{pat.n_channels - 1}).")
         return pat.data[channel][row]
 

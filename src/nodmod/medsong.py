@@ -110,7 +110,7 @@ from . import scaling as _scaling
 from . import medsynth as _medsynth
 from .medsynth import MEDSynth
 from .effects import EffectInfo, decode_effect
-from .song import (Song, _InvalidNote, _Padding, _PlaceholderPatterns, _frames_to_load, _planar_frames_to_load)
+from .song import (_check_cell_index, Song, _InvalidNote, _Padding, _PlaceholderPatterns, _frames_to_load, _planar_frames_to_load)
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 from .views import CellView, EffectView, SampleView
 
@@ -1868,6 +1868,8 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
         if self.version == 0 and any(values[column] for column in _PAGE_COLUMNS):
             raise ValueError("MMD0 blocks have no command pages (effect2-effect4).")
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         old = pat.data[channel][row] if 0 <= channel < pat.n_channels and 0 <= row < pat.n_rows else None
         before = list(pat.data[channel]) if old is not None else []
         super().set_note(sequence_idx, channel, row, sample_idx, period, effect)

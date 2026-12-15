@@ -14,7 +14,7 @@ from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_field, _check_pattern_repeats, _saved_volume, _cut_sample_text, _decode_padded,
+from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_field, _check_pattern_repeats, _saved_volume, _cut_sample_text, _decode_padded,
                    _encode_name, _planar_frames_to_load, _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
@@ -133,6 +133,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         the instrument recalled from channel memory for note cells without one.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -172,6 +174,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         if volume is not None and not -1 <= volume <= 64:
             raise ValueError(f"Invalid {self._FORMAT_NAME} volume {volume} (expected 0-64, or -1 for none).")
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -629,6 +633,8 @@ class _S3MSampleHeaders:
             if 2 <= inst_type <= 7:
                 sample.opl_registers = bytes(inst[16:28])
                 sample.volume = inst[28]
+                if sample.volume > 64:
+                    sample._stored_volume = sample.volume   # past 64: saved again as stored while unchanged
                 sample.c2spd = struct.unpack_from('<I', inst, 32)[0]
                 sample._adlib_header = bytes(inst)  # the bytes nodmod does not model, kept for saving
                 self.samples[inst_idx - 1] = sample
@@ -645,6 +651,8 @@ class _S3MSampleHeaders:
             loop_start = struct.unpack_from('<I', inst, 20)[0]
             loop_end = struct.unpack_from('<I', inst, 24)[0]
             sample.volume = inst[28]
+            if sample.volume > 64:
+                sample._stored_volume = sample.volume   # past 64: saved again as stored while unchanged
             sample.dsk = inst[29]  # Preserve instrument-header byte 29 ("dsk") for exact round-trip.
             sample.pack = inst[30]
             sample.flags = inst[31]
@@ -770,7 +778,8 @@ class _S3MSampleHeaders:
         header[1:13] = self._encode_text(sample.filename, 12)
         if sample.is_adlib:
             header[16:28] = bytes(sample.opl_registers)
-            header[28] = _saved_volume(where, sample.volume)
+            header[28] = (sample.volume if sample.volume == sample.__dict__.get('_stored_volume')
+                          else _saved_volume(where, sample.volume))
             struct.pack_into('<I', header, 32, _check_field(f"{where} C4 rate", sample.c2spd, 0, 0xFFFFFFFF))
         elif instrument_type == 1:
             header[13] = (sample_paragraph >> 16) & 0xFF
@@ -782,7 +791,8 @@ class _S3MSampleHeaders:
             _check_field(f"{where} loop end", loop_end, 0, 0xFFFFFFFF)
             struct.pack_into('<I', header, 20, loop_start)
             struct.pack_into('<I', header, 24, loop_end)
-            header[28] = _saved_volume(where, sample.volume)
+            header[28] = (sample.volume if sample.volume == sample.__dict__.get('_stored_volume')
+                          else _saved_volume(where, sample.volume))
             header[29] = _check_field(f"{where} dsk byte", int(getattr(sample, 'dsk', 0)), 0, 0xFF)  # header byte 29
             header[30] = sample.pack
             flags = _check_field(f"{where} flags", sample.flags, 0, 0xFF) & ~0x07

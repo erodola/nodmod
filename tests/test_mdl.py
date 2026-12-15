@@ -787,9 +787,9 @@ def test_index_and_envelope_point_types_are_checked() -> None:
         song.get_pattern_name(True)
     with pytest.raises(TypeError):
         song.set_pattern_name(False, 'x')
-    with pytest.raises(IndexError):
+    with pytest.raises(TypeError, match=r"Invalid row index True \(expected an int\)"):
         song.get_note_raw(0, True, 0)
-    with pytest.raises(IndexError):
+    with pytest.raises(TypeError, match=r"Invalid channel index False \(expected an int\)"):
         song.set_note(0, False, 0, 0, 'C-4')
     for points in ([(False, 63), (True, 32)], [(0.0, 32)]):
         with pytest.raises(ValueError, match="tick"):

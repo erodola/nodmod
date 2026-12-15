@@ -45,7 +45,7 @@ from .modsong import _ProTrackerSong, _first_played_pattern
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns
 from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
-from .song import Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import _check_cell_index, Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample
 from .views import CellView
 
@@ -555,9 +555,9 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
             raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> ULTNote:
-        self._check_int_index("channel", channel)
-        self._check_int_index("row", row)
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:
