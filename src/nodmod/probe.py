@@ -1339,7 +1339,7 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
                     metadata)
             stored += kept[0]
             repeated = repeats.claim(at, at + kept[0], 0)
-            stored += memory if repeated else 0
+            stored += _block_memory(n, lines + 1, kept[1]) if repeated else 0
             earning.append((0 if repeated else kept[0], kept[1]))
             continue
         size = head_size + n * (lines + 1) * (3 if variant == 'MMD0' else 4)

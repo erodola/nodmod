@@ -164,27 +164,29 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # 0, or a block whose header holds no playable size), so that a small file listing tens of thousands of them is
 # refused. A block, play sequence or play sequence command table whose stored bytes overlap those of one loaded
 # before (pointers that repeat, or point into another's bytes) loads into objects of its own all the same: on
-# top of its bytes, it claims the memory they take: the most a block takes before its grid is built, every cell
-# holding a note (see below), _LOAD_SEQUENCE bytes for the play sequence and _LOAD_ORDER for each of its orders,
-# and _LOAD_COMMAND for each command of the table, so that a small file naming one block or play sequence many
-# times is refused.
+# top of its bytes, it claims the memory they take: the most a block takes before its grid is built (see below;
+# an MMDC block: at most as many notes as the bytes it stores as they are), _LOAD_SEQUENCE bytes for the play
+# sequence and _LOAD_ORDER for each of its orders, and _LOAD_COMMAND for each command of the table, so that a
+# small file naming one block or play sequence many times is refused.
 # Every block, and every placeholder standing for one the file lacks (see _PlaceholderPatterns), loads into a
 # pattern, and claims the most it takes (see _grids_claim): before its grid is built, at the block's own width,
-# _LAZY_OBJECT bytes, _LAZY_COLUMN for each channel holding notes and _LAZY_CELL for each note (measured: its
-# object, about 600 to 2,000 bytes with a note, a table of about 240 bytes for each channel holding notes, and
-# 120 to 150 bytes for each note, the cells sharing one string for each effect: see _cell_model), at most as many
+# _LAZY_OBJECT bytes, _LAZY_ROW for each row, _LAZY_COLUMN for each channel holding notes and _LAZY_CELL for
+# each note (measured: its object, about 600 to 2,000 bytes with a note, a table of about 240 bytes for each
+# channel holding notes, and 120 to 150 bytes for each note, the cells sharing one string for each effect: see
+# _cell_model; and once its cells are read row by row, as iter_cells, iter_effects and timing do, a list for
+# each row, 56 to 120 bytes, with an entry of 64 for each note: see Pattern._rows_of_cells), at most as many
 # notes as its cells, and for an MMDC block as the bytes it stores as they are (the others are zeros); or once
 # its grid is built, as wide as the song's widest block, _GRID_OBJECT bytes, and _GRID_COLUMN for each of the
 # song's channels and _GRID_CELL for each of its cells (measured: 90 to 115 bytes a cell). The patterns may claim
 # at most 4 times the file's bytes and _LOAD_GRID_SLACK (96 MiB), and on top of that what the blocks' stored
-# bytes earn: _GRID_EARN (57) bytes for each byte a block stores that no block before it does (its header and
-# cells; an MMDC block's packed bytes), up to its own claim (see _grids_too_large). A full-width cell claims 176
-# bytes and stores 3 (MMD0) or 4, about 59 or 44 times as many: with the 4 times the file's bytes, 57 lets a
-# block of 64 rows or more that stores every cell pay for its own grid, however large the file (such files take
-# about 40 times their size in MMD0, 30 from MMD1 on), while the slack covers sparse and narrow blocks and
-# placeholders: a small file of thousands of distinct tiny blocks next to one wide block, or of 250 placeholders
-# next to one, is refused, and a file of 2,000 small blocks loads (2,000 4-track, 64-row MMDC blocks, packed
-# empty, claim 67 MB).
+# bytes earn: _GRID_EARN (73) bytes for each byte a block stores that no block before it does (its header and
+# cells; an MMDC block's packed bytes), up to its own claim (see _grids_too_large). A full-width row claims
+# 14,464 bytes (224 a cell) and stores 192 (MMD0) or 256, about 75 or 57 times as many: with the 4 times the
+# file's bytes, 73 lets a block of 64 rows or more that stores every cell pay for its own grid, however large the
+# file (such files take about 41 times their size in MMD0 and 31 from MMD1 on, 62 and 47 once read row by row),
+# while the slack covers sparse and narrow blocks and placeholders: a small file of thousands of distinct tiny
+# blocks next to one wide block, or of 250 placeholders next to one, is refused, and a file of 2,000 small blocks
+# loads (2,000 4-track, 64-row MMDC blocks, packed empty, claim 67 MB).
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
@@ -194,12 +196,13 @@ _LOAD_ORDER = 48                    # each of its orders (up to 46 bytes)
 _LOAD_COMMAND = 64
 _LOAD_GRID_SLACK = 96 << 20
 _LAZY_OBJECT = 2048                 # a block loaded, before its grid is built (and its stored data)
+_LAZY_ROW = 128                     # a row: its list of notes, once read row by row
 _LAZY_COLUMN = 256                  # a channel holding notes: their table
-_LAZY_CELL = 176                    # a note
+_LAZY_CELL = 224                    # a note, and its entry in its row's list
 _GRID_OBJECT = 2048                 # a pattern whose grid is built
 _GRID_COLUMN = 160                  # a channel: its list of cells
 _GRID_CELL = 120                    # a cell: its note
-_GRID_EARN = 57                     # what each byte a block stores earns for the grids
+_GRID_EARN = 73                     # what each byte a block stores earns for the grids
 _DEFAULT_CHANNELS = 4               # a song's channels when it has no block
 _DEFAULT_ROWS = 64                  # a placeholder block's rows
 _UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
@@ -258,7 +261,7 @@ def _lazy_memory(tracks: int, rows: int, cells: int | None = None) -> int:
     """The memory a block of ``tracks`` channels and ``rows`` rows claims before its grid is built (see
     ``_LOAD_GRID_SLACK``), holding at most ``cells`` cells that are not empty (None: all of them)."""
     cells = tracks * rows if cells is None else min(cells, tracks * rows)
-    return _LAZY_OBJECT + _LAZY_COLUMN * min(tracks, cells) + _LAZY_CELL * cells
+    return _LAZY_OBJECT + _LAZY_ROW * rows + _LAZY_COLUMN * min(tracks, cells) + _LAZY_CELL * cells
 
 
 def _built_memory(width: int, rows: int) -> int:
@@ -266,10 +269,11 @@ def _built_memory(width: int, rows: int) -> int:
     return _GRID_OBJECT + (_GRID_COLUMN + _GRID_CELL * rows) * width
 
 
-def _block_memory(tracks: int, rows: int) -> int:
-    """The memory a block of ``tracks`` channels and ``rows`` rows read again claims (see ``_LOAD_SEQUENCE``): the
-    most it takes before its grid is built, more than its grid takes at its width."""
-    return _lazy_memory(tracks, rows)
+def _block_memory(tracks: int, rows: int, cells: int | None = None) -> int:
+    """The memory a block of ``tracks`` channels and ``rows`` rows read again claims (see ``_LOAD_SEQUENCE``),
+    holding at most ``cells`` cells that are not empty (None: all of them): the most it takes before its grid is
+    built."""
+    return _lazy_memory(tracks, rows, cells)
 
 
 def _grids_claim(blocks: list[tuple[int, int]], n_patterns: int, cells: Iterable[int | None] | None = None) -> int:
