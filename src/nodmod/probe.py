@@ -420,8 +420,15 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
                   max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
     """Detect likely tracker format from lightweight file signatures.
 
+    Reads the first 64 KiB of the module, its size (where seeking finds it) and a
+    few small ranges. An IMPM file with an MPTM version is read to its end, without
+    keeping it, where its size cannot be found by seeking (in a container, or a
+    stream that cannot seek).
+
     :param path: A path, or a readable binary file object (read from its current
-        position; a seekable one is put back where it was).
+        position; a seekable one is put back where it was, one that cannot seek,
+        such as a pipe, is left after what was read, and a reader of one's own
+        whose ``read()`` takes no size is read to its end).
     :param filename: For a file object, the file name to go by (default: the
         object's ``name``, if it has one), for modules recognized by their
         extension only. Ignored for paths.
@@ -1529,7 +1536,9 @@ def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool 
 
     :param path: A path, or a readable binary file object (read from its current
         position; a seekable one is put back where it was). A file object that cannot
-        seek (a pipe, a ``zipfile`` member of an archive that cannot) is read to its end.
+        seek (a pipe, a ``zipfile`` member of an archive that cannot) is read as far as
+        the probe needs, and left there; a reader of one's own whose ``read()`` takes
+        no size is read to its end.
     :param filename: For a file object, the file name to go by (default: the
         object's ``name``, if it has one), for modules recognized by their
         extension only; it is also the result's ``path``. Ignored for paths.

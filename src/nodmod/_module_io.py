@@ -182,12 +182,12 @@ class Peek:
 
     Seeking needs an :class:`io.IOBase` stream (an open file, ``io.BytesIO``, a ``zipfile`` or
     ``gzip`` file, a ``tempfile.NamedTemporaryFile`` or ``SpooledTemporaryFile``, an ``mmap.mmap``...)
-    that can seek, from its end too. Any other
-    is read to its end at once: a stream that cannot seek (a pipe, a member of a ``zipfile`` that
-    cannot), or a reader of one's own (its ``read()`` is called with no size, see
-    :class:`~nodmod.types.BinaryReader`). One that can only seek forward (a ``gzip.GzipFile``
-    reading a pipe, :func:`seeks_back`) is read to its end the first time more than the head is
-    needed. Use it in a ``with`` block: a path's file is closed at the end, and a file object that
+    that can seek, from its end too. One that cannot seek (a pipe, a member of a ``zipfile`` that
+    cannot) is read on, and kept, as far as :meth:`at` asks, and to its end for :attr:`size` and
+    :meth:`whole`. A reader of one's own is read to its end at once (its ``read()`` is called with
+    no size, see :class:`~nodmod.types.BinaryReader`). One that can only seek forward (a
+    ``gzip.GzipFile`` reading a pipe, :func:`seeks_back`) is read to its end the first time more
+    than the head is needed (see also :meth:`end`). Use it in a ``with`` block: a path's file is closed at the end, and a file object that
     can seek, of one's own too, is put back where it was (:func:`try_seek`: one that says it can
     seek but fails is left wherever the reads and the failed seek left it; one that can only seek
     forward is left where the reads left it).
@@ -212,7 +212,7 @@ class Peek:
         self._stream = self._size = self._dropped = None
         try:
             stream = _sized_reader(reader)
-            if self._origin is None or stream is None:
+            if stream is None:                   # its read() takes no size: all of it at once
                 self.head = as_read_bytes(reader.read(), reader)
             else:
                 self.head = _read_up_to(stream, head_size)
@@ -255,7 +255,7 @@ class Peek:
     def size(self) -> int:
         """The module's size in bytes (found by seeking to the end, or by reading to it)."""
         if self._stream is not None and self._size is None:
-            self._size = self._seek_end(self._stream)
+            self._size = self._seek_end(self._stream) if self._origin is not None else None
             if self._size is None:                       # it cannot seek from its end: read the rest
                 self.head += _read_up_to(self._stream, None)
                 self._stream = None
@@ -267,6 +267,8 @@ class Peek:
         its end), else None."""
         if self._stream is None:
             return len(self.head)
+        if self._origin is None:                 # a stream that cannot seek
+            return None
         if self._size is None:
             self._size = self._seek_end(self._stream)
         return self.size if self._size is not None else None
@@ -297,6 +299,14 @@ class Peek:
             end = min(end, start + len(tail))
             return tail[offset - start:end - start] if offset >= start else (
                 self.head[offset:end] if end <= len(self.head) else b'')
+        if self._origin is None and self._stream is not None and end > len(self.head):
+            # A stream that cannot seek: read on (and keep) as far as asked.
+            wanted = end - len(self.head)
+            more = _read_up_to(self._stream, wanted)
+            self.head += more
+            if len(more) < wanted:
+                self._stream = None
+            return self.head[offset:end]
         if end > len(self.head):
             end = min(end, self.size)          # (which reads the rest of a stream that cannot seek)
         if end <= len(self.head) or self._stream is None or self._origin is None:

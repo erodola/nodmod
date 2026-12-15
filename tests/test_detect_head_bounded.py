@@ -243,3 +243,48 @@ def test_a_container_streamed_to_its_end_still_reads_whole() -> None:
         assert src.end(4, keep=False) == (len(data), data[-4:])
         assert src.at(len(data) - 300_000, 3) == b'228' and src.at(70_000, 10) == data[70_000:70_010]
         assert src.size == len(data) and src.whole() == data
+
+
+class _SyntheticPipe(_Synthetic):
+    """``_Synthetic`` as a stream that cannot seek (a pipe)."""
+
+    def seekable(self) -> bool:
+        return False
+
+    def tell(self) -> int:
+        raise OSError("not seekable")
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        raise OSError("not seekable")
+
+
+@pytest.mark.parametrize('start, expected', [(_c669(100), '669'), (b'if' + bytes(200), None),
+                                             (b'MTM\x10' + bytes(100), 'mtm'), (b'DBM0' + bytes(100), 'dbm')])
+def test_a_stream_that_cannot_seek_is_detected_from_its_head(start, expected) -> None:
+    # #333 follow-up: such a stream was read whole (80 MB here) before detection.
+    stream = _SyntheticPipe(start, _BIG)
+    found, peak = _peak(lambda: detect_format(stream))
+    assert found == expected
+    assert stream.total <= _HEAD and peak < 2 * 1024 * 1024
+
+
+def test_mptm_in_a_stream_that_cannot_seek_is_read_to_its_end_without_keeping_it() -> None:
+    size = 20_000_000
+    marker = size - 1000
+    stream = _SyntheticPipe(b'IMPM' + bytes(0x24) + b'\x89\x08', size,
+                            {marker: b'228', size - 4: struct.pack('<I', marker)})
+    found, peak = _peak(lambda: detect_format(stream))
+    assert found == 'mptm' and peak < 4_000_000
+    stream = _SyntheticPipe(b'IMPM' + bytes(0x24) + b'\x89\x08', size)
+    assert detect_format(stream) == 'it'
+
+
+def test_probe_and_load_read_a_stream_that_cannot_seek_as_far_as_they_need(tmp_path) -> None:
+    data = _c669(60) + bytes(60 * 1536) + bytes(1000)
+    stream = _Pipe(data)
+    assert probe_file(stream, filename='x.669').supported
+    song = nodmod.load_song(_Pipe(data), filename='x.669')
+    assert type(song) is nodmod.Composer669Song
+    packed = gzip.compress(data)
+    assert detect_format(_Pipe(packed)) == '669' and probe_file(_Pipe(packed)).supported
+    assert type(nodmod.load_song(_Pipe(packed))) is nodmod.Composer669Song
