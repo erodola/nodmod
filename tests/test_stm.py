@@ -108,3 +108,21 @@ def test_stx_files_are_named(tmp_dir: str) -> None:
         handle.write(data)
     with pytest.raises(NotImplementedError, match="STX"):
         load_song(path)
+
+
+@pytest.mark.parametrize('where, value', [('order', 64), ('order', 129), ('sample', 7)])
+def test_probe_refuses_what_load_refuses(where, value) -> None:
+    # v1.3.1 audit: orders past 63 and a sample header whose byte 12 is not 0 or 46 made load refuse
+    # the file, while probe_file said supported: the header check refuses them now, for both.
+    from nodmod import load_song_from_bytes, probe_bytes
+    from nodmod.stmsong import stm_header_problem
+    data = bytearray(STMSong().to_bytes())
+    assert data[31] == 21 and probe_bytes(bytes(data), filename='a.stm').supported
+    if where == 'order':
+        data[48 + 31 * 32 + 100] = value
+    else:
+        data[48 + 2 * 32 + 12] = value
+    assert stm_header_problem(bytes(data)) is not None
+    assert not probe_bytes(bytes(data), filename='a.stm').supported
+    with pytest.raises((NotImplementedError, ValueError)):
+        load_song_from_bytes(bytes(data), filename='a.stm')

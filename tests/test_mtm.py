@@ -230,3 +230,18 @@ def test_transpose_stays_in_the_mtm_range() -> None:
         song.transpose(-1, channels=[1])
     song.transpose(1, out_of_range='clamp')
     assert_true(song.get_note_raw(0, 0, 0).period == 'D#8' and song.get_note_raw(0, 0, 1).period == 'D-3', "clamped")
+
+
+def test_16_bit_sample_cut_inside_a_frame_loads_as_the_probe_says() -> None:
+    # v1.3.1 audit: a 16-bit sample the end of the file cuts after an odd byte raised a raw ValueError
+    # (bytes length not a multiple of item size) in load, while probe_file said supported.
+    import array
+    from nodmod import load_song_from_bytes, probe_bytes
+    song = MTMSong()
+    song.samples[0].waveform = array.array('h', range(0, 2000, 2))
+    data = song.to_bytes()
+    cut = data[:len(data) - 101]
+    assert probe_bytes(cut, filename='a.mtm').supported
+    loaded = load_song_from_bytes(cut, filename='a.mtm')
+    assert list(loaded.samples[0].waveform[:949]) == list(range(0, 1898, 2))
+    assert any('cut short' in warning for warning in loaded.load_warnings)

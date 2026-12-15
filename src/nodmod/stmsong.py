@@ -63,6 +63,12 @@ def stm_header_problem(data: bytes) -> str | None:
     orders = 64 if data[31] == 0 else 128
     if len(data) < _HEADER_SIZE + 31 * _SAMPLE_HEADER_SIZE + orders:
         return "the file ends inside the sample headers or the order list"
+    for idx in range(31):
+        if data[_HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE + 12] not in (0, 46):
+            return f"sample {idx + 1} header is invalid"
+    at = _HEADER_SIZE + 31 * _SAMPLE_HEADER_SIZE
+    if any(order > 63 and order not in (_ORDER_END, 255) for order in data[at:at + orders]):
+        return "the order list names patterns past 63"
     return None
 
 
@@ -399,18 +405,14 @@ class STMSong(_ScreamTracker2Song):
 
         pos = _HEADER_SIZE
         headers = []
-        for idx in range(1, 32):
+        for _ in range(31):
             header = data[pos:pos + _SAMPLE_HEADER_SIZE]
             pos += _SAMPLE_HEADER_SIZE
-            if header[12] not in (0, 46):
-                raise NotImplementedError(f"Not a Scream Tracker 2 module: sample {idx} header is invalid.")
-            headers.append(header)
+            headers.append(header)          # (byte 12: checked by stm_header_problem)
 
         n_orders = 64 if self.version_minor == 0 else 128
         self.order_list_raw = list(data[pos:pos + n_orders])
-        pos += n_orders
-        if any(order > 63 and order not in (_ORDER_END, 255) for order in self.order_list_raw):
-            raise NotImplementedError("Not a Scream Tracker 2 module: the order list names patterns past 63.")
+        pos += n_orders                     # (orders past 63: refused by stm_header_problem)
         seq = []
         for order in self.order_list_raw:
             if order in (_ORDER_END, 255):
