@@ -100,10 +100,11 @@ def _signed_finetune(nibble: int) -> int:
 
 
 def _decode_pcm(raw: bytes, wide: bool) -> array.array:
-    """Unsigned 8-bit, or unsigned 16-bit little-endian, sample data as signed values."""
+    """Unsigned 8-bit, or unsigned 16-bit little-endian, sample data as signed values (a last odd byte of
+    16-bit data is dropped)."""
     if not wide:
         return array.array('b', raw.translate(_SIGN_FLIP))
-    data = bytearray(raw)
+    data = bytearray(raw[:len(raw) & ~1])          # (a file cut inside a frame: its odd byte is dropped)
     data[1::2] = data[1::2].translate(_SIGN_FLIP)
     pcm = array.array('h')
     pcm.frombytes(bytes(data))
