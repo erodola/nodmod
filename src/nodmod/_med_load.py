@@ -6,7 +6,7 @@ import array
 import struct
 import sys
 
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, cast
 
 from . import _mmdc, medsynth as _medsynth
 from .song import _cut_sample_text, _frames_to_load, _Padding, _planar_frames_to_load
@@ -203,13 +203,13 @@ class _MEDLoaderMixin(_MEDSongBase):
         if claimed[0] > _LOAD_FACTOR * size + _LOAD_STORED_SLACK or claimed[1] > _LOAD_FACTOR * size + _LOAD_CUT_SLACK:
             raise NotImplementedError(_load_too_large(size))
 
-    def _claim_repeat(self, kind: str, at: int, length: int, memory: int) -> None:
-        """Count ``memory`` bytes more if the ``length`` stored bytes at ``at`` of a structure being loaded (a
-        ``'block'``, ``'pseq'`` or ``'pcmd'`` table) overlap those of one of its kind loaded before: see
-        ``_LOAD_SEQUENCE``."""
+    def _claim_repeat(self, kind: str, at: int, length: int, memory: int | Callable[[], int]) -> None:
+        """Count ``memory`` bytes more (or what ``memory()`` gives) if the ``length`` stored bytes at ``at`` of a
+        structure being loaded (a ``'block'``, ``'pseq'`` or ``'pcmd'`` table) overlap those of one of its kind
+        loaded before: see ``_LOAD_SEQUENCE``."""
         repeats = getattr(self, '_repeats', None)
         if repeats is not None and repeats[kind].claim(at, at + length, 0):
-            self._claim(memory, 0)
+            self._claim(memory() if callable(memory) else memory, 0)
 
     def _claim_entries(self, at: int, count: int) -> None:
         """Count the entries of a pointer array at ``at`` (blocks or play sequences) past the pointers the file
@@ -314,7 +314,12 @@ class _MEDLoaderMixin(_MEDSongBase):
                 body = self._unpack_block(data, idx, at, size)
             else:
                 body = self._region(('block', idx), at, head + size)[head:]
-            self._claim_repeat('block', *self._regions[('block', idx)], _block_memory(tracks, rows))
+            if self._mmdc:
+                # (at most as many notes as the bytes its packed data stores as they are)
+                self._claim_repeat('block', *self._regions[('block', idx)], lambda: _block_memory(
+                    tracks, rows, cast(tuple, _mmdc.packed_counts(data[at + 2:at + 2 + 2 * size], size))[1]))
+            else:
+                self._claim_repeat('block', *self._regions[('block', idx)], _block_memory(tracks, rows))
             cut = len(body) < size
             if cut:
                 self.load_warnings.append(f"Block {idx} is cut short by the end of the file; its missing rows are "
