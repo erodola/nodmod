@@ -4,6 +4,7 @@ import array
 import copy
 import itertools
 import math
+import numbers
 import operator
 import sys
 import warnings
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from .effects import _unnamed_effect_command
 from ._effect_helpers import _effect_helper, _renamed_keywords
 from .song import Song, _encode_name
-from ._song_util import _one_based_text
+from ._song_util import _check_field, _one_based_text
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
@@ -391,8 +392,15 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         return bytes(data)
 
     @staticmethod
-    def _encode_sample_header(sample: Any) -> bytes:
-        """A sample's 40-byte header."""
+    def _encode_sample_header(sample: Any, where: str = 'Sample') -> bytes:
+        """A sample's 40-byte header (ValueError naming ``where`` for a value its fields cannot hold)."""
+        width = 2 if sample.is_16bit else 1
+        _check_field(f"{where} loop start", sample.repeat_point, 0, 0xFFFFFFFF // width)
+        _check_field(f"{where} loop length", sample.repeat_len, 0, 0xFFFFFFFF // width)
+        _check_field(f"{where} volume", sample.volume, 0, 0xFF)
+        _check_field(f"{where} finetune", sample.finetune, -0x80, 0xFF)
+        _check_field(f"{where} panning", sample.panning, 0, 0xFF)
+        _check_field(f"{where} relative note", sample.relative_note, -0x80, 0xFF)
         data = bytearray()
         # Calculate sample length in bytes (data not decoded yet stays so)
         sample_len_bytes = sample.length * (2 if sample.is_16bit else 1)
@@ -700,6 +708,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param channel: 0-based channel index to remove.
         """
+        self._check_channel_type(channel)
         if self.n_channels <= 1:
             raise ValueError("Cannot remove last channel (XM requires at least 1).")
         if channel < 0 or channel >= self.n_channels:
@@ -734,6 +743,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param channel: The 0-based channel index to clear.
         """
+        self._check_channel_type(channel)
         if channel < 0 or channel >= self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
         for pat in self.patterns:
@@ -1534,8 +1544,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         data += b'\x1a' + _encode_name('FastTracker v2.00', 20, 0x20) + (0x0102).to_bytes(2, 'little')
         data += self._encode_instrument_body(inst)
         data += len(inst.samples).to_bytes(2, 'little')
-        for sample in inst.samples:
-            data += self._encode_sample_header(sample)
+        for sample_idx, sample in enumerate(inst.samples, start=1):
+            data += self._encode_sample_header(sample, f"Instrument {instrument_idx} sample {sample_idx}")
         for sample in inst.samples:
             if sample.length:
                 data += self._sample_data_bytes(sample)
@@ -1627,8 +1637,21 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     -------------------------------------
     '''
 
+    @staticmethod
+    def _check_channel_type(channel: object) -> None:
+        """TypeError for a channel index that is not an int (a bool is not one)."""
+        if isinstance(channel, bool) or not isinstance(channel, numbers.Integral):
+            raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
+
+    @staticmethod
+    def _check_row_count_type(n_rows: object) -> None:
+        """TypeError for a row count that is not an int (a bool is not one)."""
+        if isinstance(n_rows, bool) or not isinstance(n_rows, numbers.Integral):
+            raise TypeError(f"Invalid row count {n_rows!r} (expected an int).")
+
     def _check_rows(self, n_rows: int) -> None:
         """The row counts ``resize_pattern`` takes (1-256)."""
+        self._check_row_count_type(n_rows)
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows} (expected 1-256).")
 
@@ -1639,6 +1662,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :param n_rows: Number of rows in the new pattern (default 64, XM supports 1-256).
         :return: The new pattern pool index.
         """
+        self._check_row_count_type(n_rows)
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows}. XM supports 1-256 rows.")
         self._check_new_pattern()

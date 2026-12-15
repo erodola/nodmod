@@ -14,7 +14,7 @@ from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_pattern_repeats, _cut_sample_text, _decode_padded,
+from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_field, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_name, _planar_frames_to_load, _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
@@ -757,6 +757,7 @@ class _S3MSampleHeaders:
 
     def _build_instrument_header(self, sample: S3MSample, sample_paragraph: int) -> bytes:
         """Assemble the 80-byte S3M instrument header for one sample slot."""
+        where = next((f"Sample {i}" for i, smp in enumerate(self.samples, start=1) if smp is sample), "Sample")
         header = bytearray(80)
         instrument_type = 1 if self._sample_slot_used(sample) and (sample.instrument_type == 1 or len(sample.waveform) > 0) else 0
         if sample.instrument_type in {2, 3, 4, 5, 6, 7}:
@@ -770,19 +771,21 @@ class _S3MSampleHeaders:
         if sample.is_adlib:
             header[16:28] = bytes(sample.opl_registers)
             header[28] = max(0, min(64, sample.volume))
-            struct.pack_into('<I', header, 32, sample.c2spd)
+            struct.pack_into('<I', header, 32, _check_field(f"{where} C4 rate", sample.c2spd, 0, 0xFFFFFFFF))
         elif instrument_type == 1:
             header[13] = (sample_paragraph >> 16) & 0xFF
             struct.pack_into('<H', header, 14, sample_paragraph & 0xFFFF)
             struct.pack_into('<I', header, 16, _frame_count(sample.waveform, sample.is_16bit))
             loop_start = sample.repeat_point
             loop_end = sample.repeat_point + sample.repeat_len
+            _check_field(f"{where} loop start", loop_start, 0, 0xFFFFFFFF)
+            _check_field(f"{where} loop end", loop_end, 0, 0xFFFFFFFF)
             struct.pack_into('<I', header, 20, loop_start)
             struct.pack_into('<I', header, 24, loop_end)
             header[28] = max(0, min(64, sample.volume))
             header[29] = int(getattr(sample, 'dsk', 0)) & 0xFF  # Persist S3M instrument-header byte 29 ("dsk").
             header[30] = sample.pack
-            flags = sample.flags & ~0x07
+            flags = _check_field(f"{where} flags", sample.flags, 0, 0xFF) & ~0x07
             if sample.repeat_len > 0:
                 flags |= 0x01
             if sample.is_stereo:
@@ -790,7 +793,7 @@ class _S3MSampleHeaders:
             if sample.is_16bit:
                 flags |= 0x04
             header[31] = flags
-            struct.pack_into('<I', header, 32, sample.c2spd or 8363)
+            struct.pack_into('<I', header, 32, _check_field(f"{where} C4 rate", sample.c2spd or 8363, 0, 0xFFFFFFFF))
             header[36:48] = getattr(sample, '_internal', b'\x00' * 12)[:12].ljust(12, b'\x00')
             header[76:80] = getattr(sample, '_signature', 'SCRS').encode('latin-1', errors='replace')[:4].ljust(4, b'\x00')
         else:

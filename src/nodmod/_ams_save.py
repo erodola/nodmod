@@ -8,7 +8,7 @@ import warnings
 from typing import TYPE_CHECKING, Any, cast
 
 from ._pcm_codec import le_pcm_bytes
-from .song import _user_stacklevel, Song
+from .song import _check_field, _user_stacklevel, Song
 from .types import FileTarget, Pattern, Sample
 from .amssong import (
     _AMSSongBase, _cell_key, _decode_stored, _decode_text, _DESCRIPTION_WIDTH, _EMPTY_CELL, _ENV_KINDS, _MAP_NOTES,
@@ -298,8 +298,10 @@ class _AMSWriterMixin(_AMSSongBase):
                            flags | high_flags)
         return bytes(out)
 
-    def _encode_sample_header(self, smp: AMSSample, length: int, pack: int, wide: bool, v1: bool) -> bytes:
-        """A sample's name and header (Extreme's Tracker: the header, then the name, stored apart)."""
+    def _encode_sample_header(self, smp: AMSSample, length: int, pack: int, wide: bool, v1: bool,
+                              where: str = 'Sample') -> bytes:
+        """A sample's name and header (Extreme's Tracker: the header, then the name, stored apart);
+        ``where`` names the sample in errors."""
         size = _V1_SAMPLE_HEADER if v1 else _V2_SAMPLE_HEADER
         header: Any = getattr(smp, '_ams_header', None)   # (token, header, fields, length, pack) as loaded
         mine = header is not None and header[0] is self._token
@@ -311,6 +313,8 @@ class _AMSWriterMixin(_AMSSongBase):
         looped = smp.loop_type != Sample.LOOP_NONE and smp.repeat_len > 0
         if looped:
             start, end = smp.repeat_point, smp.repeat_point + smp.repeat_len
+            _check_field(f"{where} loop start", start, 0, 0xFFFFFFFF)
+            _check_field(f"{where} loop end", end, 0, 0xFFFFFFFF)
         elif mine and (v1 and not struct.unpack_from('<I', base, 4)[0] < struct.unpack_from('<I', base, 8)[0]
                        or not v1 and not base[19] & 0x08):
             start, end = struct.unpack_from('<II', base, 4)
@@ -319,7 +323,7 @@ class _AMSWriterMixin(_AMSSongBase):
         for what, value, hi in (("volume", smp.volume, 127), ("panning", smp.panning, 15),
                                 ("finetune", smp.finetune, 15), ("rate", smp.rate, 0xFFFF)):
             if not 0 <= value <= hi:
-                raise ValueError(f"Sample {smp.name!r}: invalid {what} {value} (expected 0-{hi}).")
+                raise ValueError(f"{where} ({smp.name!r}): invalid {what} {value} (expected 0-{hi}).")
         struct.pack_into('<III', base, 0, length, start, end)
         if v1:
             base[12] = smp.panning << 4 | smp.finetune
@@ -328,8 +332,8 @@ class _AMSWriterMixin(_AMSSongBase):
             wide_bits = base[16] & 0x84 if base[16] & 0x84 and wide else (0x04 if wide else 0)
             base[16] = (base[16] & ~0x87 & 0xFF) | wide_bits | pack
         else:
-            self._check_range("sampled rate", smp.sampled_rate, 0, 0xFFFF)
-            self._check_range("relative note", smp.relative_note, -128, 127)
+            self._check_range(f"{where} sampled rate", smp.sampled_rate, 0, 0xFFFF)
+            self._check_range(f"{where} relative note", smp.relative_note, -128, 127)
             struct.pack_into('<HBHbB', base, 12, smp.sampled_rate, smp.panning << 4 | smp.finetune, smp.rate,
                              smp.relative_note, smp.volume)
             flags = base[19] & ~0x5F & 0xFF
@@ -472,9 +476,10 @@ class _AMSWriterMixin(_AMSSongBase):
         plan, shadows = self._sample_plan()
         for number, inst in enumerate(self.instruments, start=1):
             out += self._encode_instrument(inst, shadows[number - 1], number)
-            for smp in inst.samples:
+            for sample_idx, smp in enumerate(inst.samples, start=1):
                 _, length, pack, wide = plan[id(smp)]
-                out += self._encode_sample_header(smp, length, pack, wide, False)
+                out += self._encode_sample_header(smp, length, pack, wide, False,
+                                                  f"Instrument {number} sample {sample_idx}")
         out += self._put_text(stored.get('composer'), self.artist, 'Composer name')
         channel_raw = stored.get('channels') or [None] * 32
         for ch in range(32):          # all 32 names: set_n_channels clears those of the channels it drops
@@ -510,12 +515,12 @@ class _AMSWriterMixin(_AMSSongBase):
                 continue
             plan.append(self._own_data(smp, self._kept_data(smp)))
         names = []
-        for smp, (_, length, pack, wide) in zip(samples, plan):
+        for inst_idx, (smp, (_, length, pack, wide)) in enumerate(zip(samples, plan), start=1):
             if smp is None:
                 names.append(b'\x00')
                 out += bytes(_V1_SAMPLE_HEADER)
                 continue
-            raw = self._encode_sample_header(smp, length, pack, wide, True)
+            raw = self._encode_sample_header(smp, length, pack, wide, True, f"Instrument {inst_idx} sample 1")
             names.append(raw[:1 + raw[0]])
             out += raw[1 + raw[0]:]
         out += self._put_text(stored.get('name'), self.songname, 'Song name')

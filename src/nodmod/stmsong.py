@@ -27,7 +27,7 @@ from typing import TypeVar, cast
 from .playback import ORDER_END, RULES, TimingSetup, cell_columns, row_cells, st2_tempo
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _cut_sample_text, _frames_to_load
+from .song import Song, _Padding, _check_fields, _cut_sample_text, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['STMSong']
@@ -615,6 +615,7 @@ class STMSong(_ScreamTracker2Song):
     def _encode_sample_header(self, smp: S3MSample, offset_para: int) -> bytes:
         length = len(smp.waveform)
         if smp.repeat_len > 0 and smp.repeat_point < length:
+            _check_fields(lambda: self._sample_label(smp), (('loop start', smp.repeat_point, 0, length),))
             loop_start, loop_end = smp.repeat_point, min(smp.repeat_point + smp.repeat_len, length)
         else:
             loop_start, loop_end = 0, _NO_LOOP_END

@@ -45,7 +45,7 @@ from .modsong import _ProTrackerSong, _first_played_pattern
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns
 from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
-from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample
 from .views import CellView
 
@@ -1175,6 +1175,8 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         if kind != Sample.LOOP_NONE:
             flags |= _SMP_LOOP | (_SMP_PINGPONG if kind == Sample.LOOP_PINGPONG else 0)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
+            _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, 0xFFFFFFFF // width)
+            _check_field(f"Sample {idx} loop end", smp.repeat_point + smp.repeat_len, 0, 0xFFFFFFFF // width)
         if size_start + frames > 0xFFFFFFFF:
             size_start = 0   # past the 32-bit addresses (loading uses only the end minus the start)
         struct.pack_into('<4I', header, 44, loop_start, loop_end, size_start, size_start + frames)

@@ -6,7 +6,7 @@ import os
 import sys
 import warnings
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -223,6 +223,22 @@ def _planar_frames_to_load(frames: int, bytes_left: int, width: int, channels: i
     if padding is None or padding.take(channels * held * width - present):
         return held
     return max(0, min(held, (left - (channels - 1) * frames * width) // width))
+
+
+def _check_field(what: str, value: int, lo: int, hi: int) -> int:
+    """Return ``value`` when the file field ``lo``-``hi`` holds it; otherwise raise ValueError naming
+    ``what`` (the sample, and the instrument where the format has them), before a save writes anything."""
+    if not lo <= value <= hi:
+        raise ValueError(f"{what} {value} does not fit the file (expected {lo}-{hi}).")
+    return value
+
+
+def _check_fields(where: Callable[[], str], fields: Iterable[tuple[str, int, int, int]]) -> None:
+    """:func:`_check_field` for each ``(what, value, lo, hi)``; ``where()`` names the sample, called only
+    for a value that does not fit."""
+    for what, value, lo, hi in fields:
+        if not lo <= value <= hi:
+            _check_field(f"{where()} {what}", value, lo, hi)
 
 
 def _one_based_text(n: int, empty: str) -> str:

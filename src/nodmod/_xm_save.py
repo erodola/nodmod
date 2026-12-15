@@ -213,7 +213,7 @@ class _XMWriterMixin(_XMSongBase):
         # Write instrument data
         # ----------------------------
         
-        for inst in self.instruments:
+        for inst_idx, inst in enumerate(self.instruments, start=1):
             n_samples = len(inst.samples)
             
             if n_samples == 0:
@@ -247,8 +247,8 @@ class _XMWriterMixin(_XMSongBase):
                 data += self._encode_instrument_body(inst)
                 
                 # --- Sample headers (40 bytes each) ---
-                for sample in inst.samples:
-                    data += self._encode_sample_header(sample)
+                for sample_idx, sample in enumerate(inst.samples, start=1):
+                    data += self._encode_sample_header(sample, f"Instrument {inst_idx} sample {sample_idx}")
                 
                 # --- Sample data (delta-encoded) ---
                 for sample in inst.samples:

@@ -36,7 +36,7 @@ from . import scaling as _scaling
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['Composer669Song']
@@ -800,6 +800,7 @@ class Composer669Song(_ScreamTrackerSong):
         loop = getattr(smp, '_c669_loop', None)
         if loop is None or _loop_of(length, *loop) != (smp.repeat_point, smp.repeat_len):
             if smp.repeat_len > 0 and smp.repeat_point < length:
+                _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
                 loop = (smp.repeat_point, min(smp.repeat_point + smp.repeat_len, length))
             else:
                 loop = _NO_LOOP

@@ -33,7 +33,7 @@ from . import scaling as _scaling
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, cell_columns, is_blank, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['FARSong']
@@ -759,6 +759,9 @@ class FARSong(_ScreamTrackerSong):
             header[37] = volume
         loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
         looped = smp.repeat_len > 0
+        if looped:
+            _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, 0xFFFFFFFF // width)
+            _check_field(f"Sample {idx} loop end", smp.repeat_point + smp.repeat_len, 0, 0xFFFFFFFF // width)
         struct.pack_into('<I', header, 32, len(body))
         struct.pack_into('<II', header, 38, loop_start if looped else 0, loop_end if looped else 0)
         header[46] = (header[46] & ~0x01) | (0x01 if smp.is_16bit else 0)

@@ -39,7 +39,7 @@ from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
 from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample, Sample
 
 __all__ = ['PTMSong']
@@ -657,6 +657,8 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
                 flags |= _SMP_LOOP | (_SMP_PINGPONG if kind == Sample.LOOP_PINGPONG else 0)
                 loop_start = smp.repeat_point * width
                 loop_end = (smp.repeat_point + smp.repeat_len) * width + 1
+                _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, 0xFFFFFFFF // width)
+                _check_field(f"Sample {idx} loop end", smp.repeat_point + smp.repeat_len, 0, (0xFFFFFFFF - 1) // width)
         else:
             flags |= header[0] & 0x03 if header[0] & 0x03 != _SMP_PCM else 0
         header[0] = flags

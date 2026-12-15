@@ -19,7 +19,7 @@ from ._effect_helpers import _effect_helper
 from .song import (ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
-from ._song_util import _one_based_text
+from ._song_util import _check_fields, _one_based_text
 from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentListMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
@@ -1700,6 +1700,15 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def _encode_sample_header(self, smp: ITSample, data_ptr: int, codec: str | None = None) -> bytes:
         """Encode a sample header: signed PCM, uncompressed or (``codec`` ``'it214'`` / ``'it215'``)
         compressed, or an OpenMPT OPL patch."""
+        _check_fields(lambda: next((f"Sample {i}" for i, s in enumerate(self.samples, start=1) if s is smp), "Sample"), (
+            ('loop start', smp.repeat_point, 0, 0xFFFFFFFF),
+            ('loop end', smp.repeat_point + smp.repeat_len, 0, 0xFFFFFFFF),
+            ('sustain loop start', smp.sustain_loop_start, 0, 0xFFFFFFFF),
+            ('sustain loop end', smp.sustain_loop_start + smp.sustain_loop_len, 0, 0xFFFFFFFF),
+            ('C5 speed', smp.c5speed, 0, 0xFFFFFFFF),
+            ('global volume', smp.global_volume, 0, 0xFF), ('volume', smp.volume, 0, 0xFF),
+            ('vibrato speed', smp.vibrato_speed, 0, 0xFF), ('vibrato depth', smp.vibrato_depth, 0, 0xFF),
+            ('vibrato rate', smp.vibrato_rate, 0, 0xFF), ('vibrato type', smp.vibrato_type, 0, 0xFF)))
         if self._stored_opl_patch(smp) is not None:
             out = bytearray(self._encode_sample_header(_without_opl(smp), 0))
             # The loop bits as for PCM samples (from loop_type and sustain_loop_type); the data bits as stored.
