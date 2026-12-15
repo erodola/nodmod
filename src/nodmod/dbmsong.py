@@ -1314,7 +1314,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         inst = self.get_instrument(instrument_idx)
         points = list(points)
         old = getattr(inst, f"{kind}_envelope")
-        if (old is not None and old.nodes and _envelope.same_points(points, old.nodes)
+        if (old is not None and _envelope.same_points(points, old.nodes)
                 and bool(enabled) == old.enabled
                 and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
                 and _envelope.same_mark(sustain2, old.sustain2, old.sustain2_point)
@@ -1339,6 +1339,10 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
                             sustain2: int | None = None, loop: tuple[int, int] | None = None,
                             enabled: bool = True) -> None:
         """Shape each note's volume over time: 1-32 ``(tick, volume)`` points, volume 0-64.
+
+        Given the values the envelope already has (none or more points), it is kept as loaded, with
+        what the file stores beyond them, even values these checks refuse; other values are checked
+        and stored clean.
 
         :param sustain: Index of a point held while the note is held, or None.
         :param sustain2: Index of a second such point, or None.

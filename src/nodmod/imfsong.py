@@ -892,7 +892,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         inst = self.get_instrument(instrument_idx)
         points = list(points)
         old = getattr(inst, f"{kind}_envelope")
-        if (old.nodes and _envelope.same_points(points, old.nodes) and bool(enabled) == old.enabled
+        if (_envelope.same_points(points, old.nodes) and bool(enabled) == old.enabled
                 and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
                 and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
             return  # the values it has: keep the envelope as it is
@@ -913,6 +913,10 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def set_volume_envelope(self, instrument_idx: int, points, *, sustain: int | None = None,
                             loop: tuple[int, int] | None = None, enabled: bool = True) -> None:
         """Shape each note's volume over time: up to 16 ``(tick, volume)`` points, volume 0-64.
+
+        Given the values the envelope already has (none or more points), it is kept as loaded, with
+        what the file stores beyond them, even values these checks refuse; other values are checked
+        and stored clean.
 
         :param sustain: Index of the point held while the note is held, or None.
         :param loop: ``(first, last)`` point indices looped while the note plays, or None.
