@@ -191,8 +191,10 @@ class InnerPeek(_module_io.Peek):
     ``limit`` bytes) when asked for anything past them."""
 
     def __init__(self, reader: _Reader, head_size: int, limit: int, container: str) -> None:
-        self._file = self._source = self._stream = None
+        self._file = self._source = self._stream = self._dropped = None
         self._origin = self._size = None
+        self._end: tuple[int, bytes] | None = None   # (size, last bytes) once streamed to the end (end())
+        self.head = b''
         self._reader = reader
         self._limit = limit
         self._container = container
@@ -209,7 +211,7 @@ class InnerPeek(_module_io.Peek):
             try:
                 part = read(min(size, _CHUNK))
             except gzip.BadGzipFile as exc:
-                if buffer and str(exc).startswith('Not a gzipped file'):
+                if (buffer or self.head) and str(exc).startswith('Not a gzipped file'):
                     return False          # bytes after the last member (padding): ignored, as bzip2 and xz do
                 raise ContainerError(f"Cannot decompress the {self._container} container: {exc}",
                                      self._container) from exc
@@ -233,19 +235,60 @@ class InnerPeek(_module_io.Peek):
 
     @property
     def size(self) -> int:
-        return len(self.whole())
+        return self._end[0] if self._end is not None else len(self.whole())
 
     @property
     def known_size(self) -> int | None:
+        if self._end is not None:
+            return self._end[0]
         return None if self._more else len(self.head)      # (finding it means decompressing the rest)
 
+    def end(self, length: int, keep: bool = True) -> tuple[int, bytes]:
+        """As :meth:`Peek.end`; with ``keep`` False, the rest is decompressed (still up to ``limit`` bytes)
+        without keeping it, but its last ``END_WINDOW`` bytes; :meth:`at` decompresses again from the
+        start for bytes before those, and :meth:`whole` too."""
+        if not keep and self._more and self._end is None:
+            size, tail = len(self.head), bytearray(self.head[-_module_io.END_WINDOW:])
+            more = True
+            while more:
+                part = bytearray()
+                more = self._fill(part, _CHUNK)
+                size += len(part)
+                self._check(size)
+                tail += part
+                del tail[:-_module_io.END_WINDOW]
+            self._end = (size, bytes(tail))
+        size = self.size
+        return size, self.at(max(0, size - length), min(length, size))
+
     def at(self, offset: int, length: int) -> bytes:
-        if offset + length > len(self.head):
-            self.whole()
+        if offset + length <= len(self.head):
+            return self.head[offset:offset + length]
+        if self._end is not None:
+            size, tail = self._end
+            end, start = min(offset + length, size), size - len(tail)
+            if offset >= start:
+                return tail[offset - start:end - start]
+            return self._reread(offset, max(0, end - offset))
+        self.whole()
         return self.head[offset:offset + length]
+
+    def _reread(self, offset: int, length: int) -> bytes:
+        """``length`` bytes at ``offset``, decompressed again (the reader seeks back to its start)."""
+        try:
+            self._reader.seek(offset)
+        except (zipfile.BadZipFile, OSError, EOFError, zlib.error, lzma.LZMAError, RuntimeError) as exc:
+            raise ContainerError(f"Cannot decompress the {self._container} container: {exc}",
+                                 self._container) from exc
+        buffer = bytearray()
+        self._fill(buffer, length)
+        return bytes(buffer)
 
     def whole(self) -> bytes:
         if self._more:
+            if self._end is not None:          # streamed to its end: decompress again from the head on
+                self._reread(len(self.head), 0)
+                self._end = None
             buffer = bytearray(self.head)
             self._fill(buffer, self._limit + 1 - len(buffer))
             self._check(len(buffer))

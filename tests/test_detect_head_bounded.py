@@ -175,3 +175,116 @@ def test_gzip_of_a_long_669_is_detected_from_its_first_64_kib(tmp_path) -> None:
     path = tmp_path / 'x.669.gz'
     path.write_bytes(gzip.compress(data))
     assert detect_format(path) == '669'
+
+
+class _Pipe(io.RawIOBase):
+    """A stream that cannot seek."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        return self._data.readinto(buffer)
+
+
+def _impm(body: int, marker_from_end: int | None) -> bytes:
+    """An IMPM file with an MPTM version, ``body`` bytes long; ``marker_from_end``: where the ``228`` its last
+    4 bytes point to lies (None: no such pointer)."""
+    data = bytearray(b'IMPM' + bytes(0x24) + b'\x89\x08' + bytes(body))
+    if marker_from_end is not None:
+        ptr = len(data) - marker_from_end
+        data[ptr:ptr + 3] = b'228'
+        data[-4:] = struct.pack('<I', ptr)
+    return bytes(data)
+
+
+def _peak(fn) -> tuple[object, int]:
+    tracemalloc.start()
+    try:
+        result = fn()
+        return result, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_mptm_check_in_a_container_streams_to_the_end_without_keeping_it() -> None:
+    # #333 follow-up: the IT / MPTM check needs the module's last 4 bytes; in a container, detection held
+    # the whole decompressed module (20 MB here).
+    packed = gzip.compress(_impm(20_000_000, None))
+    found, peak = _peak(lambda: detect_format(io.BytesIO(packed), filename='x.it.gz'))
+    assert found == 'it' and peak < 6_000_000
+    found, peak = _peak(lambda: nodmod.detect_format_from_bytes(packed))
+    assert found == 'it' and peak < 6_000_000
+    found, peak = _peak(lambda: detect_format(gzip.GzipFile(fileobj=_Pipe(packed))))   # (only seeks forward)
+    assert found == 'it' and peak < 6_000_000
+
+
+@pytest.mark.parametrize('marker_from_end', [100, 2_000_000])
+def test_mptm_detected_in_a_container_wherever_its_data_lies(marker_from_end) -> None:
+    data = _impm(3_000_000, marker_from_end)
+    packed = gzip.compress(data)
+    assert nodmod.detect_format_from_bytes(data) == 'mptm'
+    assert nodmod.detect_format_from_bytes(packed) == 'mptm'
+    assert detect_format(io.BytesIO(packed)) == 'mptm'
+    stream = gzip.GzipFile(fileobj=_Pipe(packed))
+    # A stream that only seeks forward keeps the last 256 KiB once read to its end: MPTM data before
+    # them is not looked for (corpus MPTM files have it within 22 KB of the end).
+    assert detect_format(stream) == ('mptm' if marker_from_end < (1 << 18) else 'it')
+
+
+def test_a_container_streamed_to_its_end_still_reads_whole() -> None:
+    from nodmod import _containers, _module_io
+    data = _impm(500_000, 300_000)
+    with _containers.unwrap(_module_io.Peek.of(gzip.compress(data)), 'x.gz', 1 << 26) as inner:
+        src = inner.src
+        assert src.end(4, keep=False) == (len(data), data[-4:])
+        assert src.at(len(data) - 300_000, 3) == b'228' and src.at(70_000, 10) == data[70_000:70_010]
+        assert src.size == len(data) and src.whole() == data
+
+
+class _SyntheticPipe(_Synthetic):
+    """``_Synthetic`` as a stream that cannot seek (a pipe)."""
+
+    def seekable(self) -> bool:
+        return False
+
+    def tell(self) -> int:
+        raise OSError("not seekable")
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        raise OSError("not seekable")
+
+
+@pytest.mark.parametrize('start, expected', [(_c669(100), '669'), (b'if' + bytes(200), None),
+                                             (b'MTM\x10' + bytes(100), 'mtm'), (b'DBM0' + bytes(100), 'dbm')])
+def test_a_stream_that_cannot_seek_is_detected_from_its_head(start, expected) -> None:
+    # #333 follow-up: such a stream was read whole (80 MB here) before detection.
+    stream = _SyntheticPipe(start, _BIG)
+    found, peak = _peak(lambda: detect_format(stream))
+    assert found == expected
+    assert stream.total <= _HEAD and peak < 2 * 1024 * 1024
+
+
+def test_mptm_in_a_stream_that_cannot_seek_is_read_to_its_end_without_keeping_it() -> None:
+    size = 20_000_000
+    marker = size - 1000
+    stream = _SyntheticPipe(b'IMPM' + bytes(0x24) + b'\x89\x08', size,
+                            {marker: b'228', size - 4: struct.pack('<I', marker)})
+    found, peak = _peak(lambda: detect_format(stream))
+    assert found == 'mptm' and peak < 4_000_000
+    stream = _SyntheticPipe(b'IMPM' + bytes(0x24) + b'\x89\x08', size)
+    assert detect_format(stream) == 'it'
+
+
+def test_probe_and_load_read_a_stream_that_cannot_seek_as_far_as_they_need(tmp_path) -> None:
+    data = _c669(60) + bytes(60 * 1536) + bytes(1000)
+    stream = _Pipe(data)
+    assert probe_file(stream, filename='x.669').supported
+    song = nodmod.load_song(_Pipe(data), filename='x.669')
+    assert type(song) is nodmod.Composer669Song
+    packed = gzip.compress(data)
+    assert detect_format(_Pipe(packed)) == '669' and probe_file(_Pipe(packed)).supported
+    assert type(nodmod.load_song(_Pipe(packed))) is nodmod.Composer669Song

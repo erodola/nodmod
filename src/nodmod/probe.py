@@ -78,15 +78,19 @@ def _looks_like_mod_tag(tag: bytes) -> bool:
             or (text[:3] == 'TDZ' and text[3].isdigit()))
 
 
-def _is_mptm(src: _module_io.Peek) -> bool:
-    """An IT file OpenMPT extended (MPTM): its version is 0x889-0xFFF and the last 4 bytes point to OpenMPT's data."""
+def _is_mptm(src: _module_io.Peek, keep: bool = True) -> bool:
+    """An IT file OpenMPT extended (MPTM): its version is 0x889-0xFFF and the last 4 bytes point to OpenMPT's data.
+
+    With ``keep`` False (detection only), a module whose size cannot be found by seeking (in a container, or
+    a stream that can only seek forward) is read to its end without keeping more than its last bytes
+    (:meth:`~nodmod._module_io.Peek.end`)."""
     data = src.head
     if len(data) < 0x2A or not 0x888 < struct.unpack_from('<H', data, 0x28)[0] <= 0xFFF:
         return False
-    size = src.size
+    size, last = src.end(4, keep)
     if size < 0xC4:
         return False
-    ptr = struct.unpack('<I', src.at(size - 4, 4))[0]
+    ptr = struct.unpack('<I', last)[0]
     return 0x100 <= ptr < size and src.at(ptr, 3) == b'228'
 
 
@@ -219,17 +223,18 @@ def _detect_format_from_data(path: str, data: bytes) -> str | None:
     return _detect(path, _module_io.Peek.of(data))
 
 
-def _detect(path: str, src: _module_io.Peek) -> str | None:
-    """The format of a module, from its head (and its size and a few small ranges, see ``_HEAD_SIZE``)."""
-    return _detect_from(path, src)
+def _detect(path: str, src: _module_io.Peek, keep: bool = True) -> str | None:
+    """The format of a module, from its head (and its size and a few small ranges, see ``_HEAD_SIZE``).
+    ``keep`` False: ``src`` is used for detection only (see :func:`_is_mptm`)."""
+    return _detect_from(path, src, keep)
 
 
 class _Clues:
     """What detection reads of a module: its head (or all of it, ``data``) and the signatures found there,
     each computed when a rule first asks for it."""
 
-    def __init__(self, path: str, src: _module_io.Peek) -> None:
-        self.path, self.src, self.data = path, src, src.head
+    def __init__(self, path: str, src: _module_io.Peek, keep: bool = True) -> None:
+        self.path, self.src, self.data, self.keep = path, src, src.head, keep
 
     @functools.cached_property
     def s3m_signature(self) -> bool:
@@ -338,7 +343,7 @@ _MOD_EXTENSIONS = _formats.BY_NAME['mod'].extensions
 # can start with one of these signatures.
 _DETECTION_RULES: tuple[tuple[str, str, Callable[[_Clues], bool]], ...] = (
     ('signature', 'xm', lambda c: c.data.startswith(b'Extended Module: ')),
-    ('signature', 'mptm', lambda c: c.data.startswith(b'IMPM') and _is_mptm(c.src)),
+    ('signature', 'mptm', lambda c: c.data.startswith(b'IMPM') and _is_mptm(c.src, c.keep)),
     ('signature', 'it', lambda c: c.data.startswith(b'IMPM')),
     ('signature', 's3m', _s3m_rule),
     ('signature', 'mtm', lambda c: c.mtm_signature and _sized_header_passes('mtm', c.src)),
@@ -385,8 +390,8 @@ _EXTENSION_FORMATS: tuple[tuple[tuple[str, ...], str], ...] = tuple(
     (spec.extensions, spec.name) for spec in _formats.FORMATS)
 
 
-def _detect_from(path: str, src: _module_io.Peek) -> str | None:
-    clues = _Clues(path, src)
+def _detect_from(path: str, src: _module_io.Peek, keep: bool = True) -> str | None:
+    clues = _Clues(path, src, keep)
     for _, name, test in _DETECTION_RULES:
         if test(clues):
             return name
@@ -415,8 +420,15 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
                   max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
     """Detect likely tracker format from lightweight file signatures.
 
+    Reads the first 64 KiB of the module, its size (where seeking finds it) and a
+    few small ranges. An IMPM file with an MPTM version is read to its end, without
+    keeping it, where its size cannot be found by seeking (in a container, or a
+    stream that cannot seek).
+
     :param path: A path, or a readable binary file object (read from its current
-        position; a seekable one is put back where it was).
+        position; a seekable one is put back where it was, one that cannot seek,
+        such as a pipe, is left after what was read, and a reader of one's own
+        whose ``read()`` takes no size is read to its end).
     :param filename: For a file object, the file name to go by (default: the
         object's ``name``, if it has one), for modules recognized by their
         extension only. Ignored for paths.
@@ -435,7 +447,7 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
     try:
         with _module_io.Peek(path, _HEAD_SIZE) as src, \
                 _containers.unwrap(src, _detection_name(path, filename), limit, decompress) as inner:
-            return _detect(inner.name, inner.src)
+            return _detect(inner.name, inner.src, keep=False)
     except _containers.ContainerError:
         return None
 
@@ -449,7 +461,7 @@ def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: 
     src = _module_io.Peek.of(_module_io.as_payload(data))
     try:
         with _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress) as inner:
-            return _detect(inner.name, inner.src)
+            return _detect(inner.name, inner.src, keep=False)
     except _containers.ContainerError:
         return None
 
@@ -1524,7 +1536,9 @@ def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool 
 
     :param path: A path, or a readable binary file object (read from its current
         position; a seekable one is put back where it was). A file object that cannot
-        seek (a pipe, a ``zipfile`` member of an archive that cannot) is read to its end.
+        seek (a pipe, a ``zipfile`` member of an archive that cannot) is read as far as
+        the probe needs, and left there; a reader of one's own whose ``read()`` takes
+        no size is read to its end.
     :param filename: For a file object, the file name to go by (default: the
         object's ``name``, if it has one), for modules recognized by their
         extension only; it is also the result's ``path``. Ignored for paths.
