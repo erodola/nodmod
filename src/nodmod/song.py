@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import types
 import warnings
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable, Iterator, TypeVar  # noqa: F401
@@ -92,22 +93,80 @@ def _check_cell_index(row: object, channel: object) -> None:
     _check_index('channel', channel)
 
 
-def _checking_int_arguments(func: Callable[..., Any]) -> Callable[..., Any]:
+def _checking_int_arguments(func: Callable[..., Any]) -> Callable[..., Any] | None:
     """``func`` raising TypeError, before it runs, for a bool or non-int given to one of its
-    :data:`_INT_ARGUMENTS` (numpy ints pass)."""
-    params = list(inspect.signature(func).parameters.values())[1:]
+    :data:`_INT_ARGUMENTS`, and passing a numpy (or other ``numbers.Integral``) int on as an ``int``;
+    None when ``func``'s signature cannot be read or names none of them."""
+    try:
+        params = list(inspect.signature(func).parameters.values())[1:]
+    except (TypeError, ValueError):
+        return None
     checked = [(i, p.name, _INT_ARGUMENTS[p.name], p.default is None) for i, p in enumerate(params)
-               if p.name in _INT_ARGUMENTS]
+               if p.name in _INT_ARGUMENTS and p.kind is not inspect.Parameter.VAR_POSITIONAL]
+    if not checked:
+        return None
 
     @functools.wraps(func)
     def method(self, *args, **kwargs):
         for i, name, what, none_ok in checked:
             value = args[i] if i < len(args) else kwargs.get(name, _NOT_GIVEN)
-            if value is _NOT_GIVEN or (value is None and none_ok):
+            if value.__class__ is int or value is _NOT_GIVEN or (value is None and none_ok):
                 continue
             if isinstance(value, bool) or not isinstance(value, numbers.Integral):
                 raise TypeError(f"Invalid {what} {value!r} (expected an int).")
-        return func(self, *args, **kwargs)
+        return _call_with_ints(func, self, args, kwargs)
+
+    method._checks_int_arguments = True   # type: ignore[attr-defined]
+    return method
+
+
+def _numpy_int(value: object) -> bool:
+    return value.__class__ is not int and isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+
+def _call_with_ints(func: Callable[..., Any], self: Any, args: tuple, kwargs: dict) -> Any:
+    """``func(self, *args, **kwargs)``, each numpy (non-``int`` ``numbers.Integral``) argument passed as an ``int``."""
+    for a in args:
+        if a.__class__ is not int and _numpy_int(a):
+            args = tuple(int(a) if _numpy_int(a) else a for a in args)
+            break
+    if kwargs:
+        for name, value in kwargs.items():
+            if value.__class__ is not int and _numpy_int(value):
+                kwargs[name] = int(value)
+    return func(self, *args, **kwargs)
+
+
+def _is_nodmod_module(name: object) -> bool:
+    return isinstance(name, str) and (name == 'nodmod' or name.startswith('nodmod.'))
+
+
+# Public methods that store what they are given take a numpy integer as the ``int`` it stands for, so
+# none is kept in the song. Readers (``get_``, ``is_``, ...) and the per-cell methods (effects are
+# stored as text; cells check their numbers) are left out: they index with it or format it.
+_READER_PREFIXES = ('get_', 'is_', 'iter_', 'list_', 'find_', 'to_', 'has_', 'note_', 'index_', 'decode_',
+                    'timestamp', 'validate_', 'diff', 'save', 'render', 'load', 'copy', 'view', 'tempo_to_',
+                    'invalidate_')
+_CELL_METHODS = frozenset({
+    'set_note', 'set_note_rc', 'set_effect', 'set_effect_rc', 'set_effect2', 'set_effect2_rc', 'clear_note',
+    'clear_note_rc'})
+
+
+def _is_cell_method(func: Callable[..., Any]) -> bool:
+    """Whether ``func`` writes one cell (it takes a ``channel`` and a ``row``), or its signature cannot be read."""
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return True
+    return 'row' in params and 'channel' in params
+
+
+def _taking_numpy_ints(func: Callable[..., Any]) -> Callable[..., Any]:
+    """``func`` with each argument that is a non-bool ``numbers.Integral`` other than ``int`` (a numpy
+    integer) passed on as an ``int``."""
+    @functools.wraps(func)
+    def method(self, *args, **kwargs):
+        return _call_with_ints(func, self, args, kwargs)
 
     method._checks_int_arguments = True   # type: ignore[attr-defined]
     return method
@@ -184,14 +243,25 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
         """Make every format's channel and pattern methods refuse a bool or non-int index or count with a
         TypeError before they change anything (see :data:`_INT_ARGUMENTS`)."""
         super().__init_subclass__(**kwargs)
-        for name in _INT_ARGUMENT_METHODS:
-            # Wrapped where it is defined (a format class or a mixin), so no class gains a method it lacked.
-            owner = next((klass for klass in cls.__mro__ if name in vars(klass)), None)
-            if owner is None or owner is object:
+        if not _is_nodmod_module(cls.__module__):
+            return                  # a user's subclass: its methods, and its other bases, are left as they are
+        for klass in cls.__mro__:
+            # nodmod's own classes (formats and mixins) only, each method wrapped once where it is defined.
+            if not _is_nodmod_module(klass.__module__):
                 continue
-            func = vars(owner)[name]
-            if callable(func) and not getattr(func, '_checks_int_arguments', False):
-                setattr(owner, name, _checking_int_arguments(func))
+            for name, func in list(vars(klass).items()):
+                if (not isinstance(func, types.FunctionType) or getattr(func, '_checks_int_arguments', False)
+                        or not _is_nodmod_module(func.__module__)):
+                    continue        # staticmethod / classmethod objects, other callables, already wrapped
+                wrapped: Callable[..., Any] | None = None
+                if name in _INT_ARGUMENT_METHODS:
+                    wrapped = _checking_int_arguments(func) or _taking_numpy_ints(func)
+                elif (not name.startswith('_') and not name.startswith(_READER_PREFIXES)
+                      and name not in _CELL_METHODS and func.__module__ != 'nodmod._effect_helpers'
+                      and not _is_cell_method(func)):
+                    wrapped = _taking_numpy_ints(func)
+                if wrapped is not None:
+                    setattr(klass, name, wrapped)
 
     def __init__(self):
         """Initialize shared song metadata, pattern storage, and sequence state."""
@@ -526,13 +596,17 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
                              f"{commands} and two hex digits, e.g. {self._EFFECT_EXAMPLE!r}, or '' for none.")
         return text
 
-    def _check_cell_instrument(self, instrument_idx: int) -> None:
-        """Raise ValueError if a cell cannot hold this sample/instrument number."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
-            raise TypeError(f"A {self._CELL_INSTRUMENT_KIND} number must be an int (got {instrument_idx!r}).")
+    def _check_cell_instrument(self, instrument_idx: int) -> int:
+        """Raise ValueError if a cell cannot hold this sample/instrument number; return it as an ``int``
+        (a numpy integer is taken)."""
+        if instrument_idx.__class__ is not int:
+            if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, numbers.Integral):
+                raise TypeError(f"A {self._CELL_INSTRUMENT_KIND} number must be an int (got {instrument_idx!r}).")
+            instrument_idx = int(instrument_idx)
         if not 0 <= instrument_idx <= self._CELL_INSTRUMENT_MAX:
             raise ValueError(f"Invalid {self._CELL_INSTRUMENT_KIND} number {instrument_idx} "
                              f"(expected 1-{self._CELL_INSTRUMENT_MAX}, or 0 for none).")
+        return instrument_idx
 
     def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = "", *, column: str = 'effect'):
         """

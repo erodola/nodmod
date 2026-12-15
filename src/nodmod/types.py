@@ -805,6 +805,7 @@ class ITSample(Sample):
         self.global_volume = 64       # 0-64
         self.volume = 64              # default volume, 0-64
         self.panning = 32             # default panning, 0-64 (only applied when use_panning)
+        self._stored_panning: int | None = None   # a panning past 64 the file stores (saved again while unchanged)
         self.use_panning = False
         self.c5speed = 8363           # playback rate of C-5, in Hz
         self.loop_type = Sample.LOOP_NONE
@@ -825,6 +826,14 @@ class ITSample(Sample):
         self.was_compressed = False
         self._flags: int = 0          # raw IT sample flags byte as loaded
         self._cvt: int = 0            # raw IT convert byte as loaded
+
+    def __setstate__(self, state: dict) -> None:
+        # Pickled before 1.3.1, which had no ``_stored_panning``: a panning past 64 is one the file stored
+        # (a load keeps 0-127), saved again while unchanged.
+        if '_stored_panning' not in state:
+            panning = state.get('panning')
+            state = {**state, '_stored_panning': panning if isinstance(panning, int) and panning > 64 else None}
+        self.__dict__.update(state)
 
     @property
     def has_data(self) -> bool:
@@ -904,6 +913,7 @@ class ITInstrument:
         self.pitch_pan_center = 60        # note index (C-5)
         self.global_volume = 128          # 0-128
         self.panning = 32                 # 0-64 (only applied when use_panning)
+        self._stored_panning: int | None = None   # a panning past 64 the file stores (saved again while unchanged)
         self.use_panning = False
         self.random_volume = 0            # 0-100 (percent)
         self.random_panning = 0           # 0-64
@@ -923,6 +933,14 @@ class ITInstrument:
         self._num_samples: int = 0
         self._old_format: bool = False    # loaded from an IT 1.x (cmwt < 0x200) instrument
         self._padding: bytes = b'\x00' * 4  # trailing bytes (OpenMPT stores extension data here)
+
+    def __setstate__(self, state: dict) -> None:
+        # Pickled before 1.3.1, which had no ``_stored_panning``: a panning past 64 is one the file stored
+        # (a load keeps 0-127), saved again while unchanged.
+        if '_stored_panning' not in state:
+            panning = state.get('panning')
+            state = {**state, '_stored_panning': panning if isinstance(panning, int) and panning > 64 else None}
+        self.__dict__.update(state)
 
     def get_sample_for_note(self, note_idx: int) -> int:
         """Return the 1-based sample index mapped to a note index (0 = none)."""

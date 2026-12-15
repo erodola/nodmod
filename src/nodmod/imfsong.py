@@ -663,7 +663,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         return Pattern._from_cells(n_rows, self.n_channels, IMFNote, {})
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid IMF pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -723,7 +723,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         volume), which is kept.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         effects = [None if text is None else self._canonical_effect(text) for text in (effect, effect2)]
         cur = self._cell(sequence_idx, channel, row)
         for idx, current in enumerate((cur.effect, cur.effect2)):
@@ -1021,7 +1021,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         :param name: The sample's name (at most 12 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, int):
+        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (IMF: 1 or 2).")

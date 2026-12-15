@@ -465,7 +465,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def add_channel(self, count: int = 1) -> None:
         """Append empty channels to every pattern (up to 32)."""
-        if isinstance(count, bool) or not isinstance(count, int):
+        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
@@ -480,7 +480,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def remove_channel(self, channel: int) -> None:
         """Remove a channel from every pattern (its panning goes with it)."""
-        if isinstance(channel, bool) or not isinstance(channel, int):
+        if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
@@ -504,7 +504,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def set_n_channels(self, n: int) -> None:
         """Add or remove channels at the end so the song has ``n`` (1-32)."""
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
+        if isinstance(n, bool) or not isinstance(n, (int, numbers.Integral)) or not 1 <= n <= self.MAX_CHANNELS:
             raise ValueError(f"Invalid channel count {n!r} (ULT supports 1-{self.MAX_CHANNELS}).")
         if n > self.n_channels:
             self.add_channel(n - self.n_channels)
@@ -578,7 +578,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         tempo, pattern break, ``E8x``), which is kept.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         effects = [None if text is None else self._canonical_effect(text) for text in (effect, effect2)]
         cur = self._cell(sequence_idx, channel, row)
         for idx, current in enumerate((cur.effect, cur.effect2)):
@@ -680,7 +680,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         self._set_first_row_f(bpm, self._MIN_TEMPO_COMMAND, 255, "tempo")
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
             raise ValueError(f"Invalid ULT {what} {value!r} (expected {lo}-{hi}).")
         pat = _first_played_pattern(self)
         if pat is None:

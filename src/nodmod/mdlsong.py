@@ -82,6 +82,7 @@ back byte for byte.
 
 from __future__ import annotations
 
+import numbers
 import dataclasses
 
 import array
@@ -1037,7 +1038,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
             if n_rows != 64:
                 raise ValueError(f"Invalid MDL pattern row count {n_rows!r} (version 0 patterns have 64 rows).")
             return
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid MDL pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -1051,7 +1052,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         return len(self.patterns) - 1
 
     def _check_pattern_index(self, pattern_idx: int) -> None:
-        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
+        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, (int, numbers.Integral)):
             raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
@@ -1149,7 +1150,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         that would stop such a command.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         effects = [None if text is None else self._column_effect(text, second)
                    for second, text in ((False, effect), (True, effect2))]
         if volume is not None:
@@ -1797,7 +1798,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         :param name: The sample's name (at most 32 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, int):
+        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (MDL: 1 or 2).")

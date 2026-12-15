@@ -22,6 +22,7 @@ editing API; what differs:
 
 from __future__ import annotations
 
+import numbers
 import array
 import copy
 import struct
@@ -237,7 +238,7 @@ class FARSong(_ScreamTrackerSong):
 
     @staticmethod
     def _check_rows(n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not 2 <= n_rows <= _MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not 2 <= n_rows <= _MAX_ROWS:
             raise ValueError(f"Invalid row count {n_rows!r} (FAR patterns have 2-{_MAX_ROWS} rows).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:

@@ -106,7 +106,7 @@ class _SongEditMixin(_SongBase):
         if not isinstance(seq, list):
             raise ValueError("Pattern sequence must be a list of integers.")
         for idx in seq:
-            if not isinstance(idx, int) or isinstance(idx, bool):
+            if not isinstance(idx, (int, numbers.Integral)) or isinstance(idx, bool):
                 raise ValueError(f"Invalid pattern index {idx!r} (expected int).")
             if idx < 0 or idx >= len(self.patterns):
                 raise IndexError(f"Invalid pattern index {idx} ({self._patterns_text('expected')}).")
@@ -343,7 +343,7 @@ class _SongEditMixin(_SongBase):
         :raises ValueError: The format cannot store the note, effect or sample number.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(sample_idx)
+        sample_idx = self._check_cell_instrument(sample_idx)
         if effect is not None:
             effect = self._canonical_effect(effect)
         pat = self._get_sequence_pattern(sequence_idx)
@@ -503,7 +503,7 @@ class _SongEditMixin(_SongBase):
             ``ValueError`` before anything changes, ``'clamp'`` uses the lowest /
             highest note, ``'skip'`` leaves that note as it is.
         """
-        if isinstance(semitones, bool) or not isinstance(semitones, int):
+        if isinstance(semitones, bool) or not isinstance(semitones, (int, numbers.Integral)):
             raise TypeError(f"semitones must be an int (got {semitones!r}).")
         if out_of_range not in ('raise', 'clamp', 'skip'):
             raise ValueError(f"Invalid out_of_range {out_of_range!r} (expected 'raise', 'clamp' or 'skip').")

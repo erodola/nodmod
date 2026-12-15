@@ -79,6 +79,7 @@ orders naming them as patterns past those stored, so they stay unplayed.
 
 from __future__ import annotations
 
+import numbers
 import dataclasses
 
 import array
@@ -872,12 +873,12 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def _check_tempo(self, bpm) -> None:
         """Raise ValueError unless the song's version can store ``bpm`` as its starting tempo."""
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not 32 <= bpm < 256:
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float, numbers.Real)) or not 32 <= float(bpm) < 256:
             raise ValueError(f"Invalid tempo {bpm!r} (expected 32-255).")
         if self.version >= 0x202:
-            if round(bpm * 256) > 0xFFFF:
+            if round(float(bpm) * 256) > 0xFFFF:
                 raise ValueError(f"Invalid tempo {bpm!r} (expected 32 to 255.996, in 1/256 BPM steps).")
-        elif bpm != int(bpm) and not self._v1:
+        elif float(bpm) != int(float(bpm)) and not self._v1:
             raise ValueError(f"Velvet Studio {_version_text(self.version)} files store whole tempos (2.02 has "
                              f"fractions); got {bpm}.")
 
@@ -1042,7 +1043,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
                 raise ValueError(f"Invalid AMS pattern row count {n_rows!r} (Extreme's Tracker patterns have 64 "
                                  "rows).")
             return
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid AMS pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def _check_copied_pattern(self, pat, src_pattern_idx: int) -> None:
@@ -1083,7 +1084,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
             self.pattern_names = []
 
     def _check_pattern_idx(self, pattern_idx: int) -> None:
-        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
+        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, (int, numbers.Integral)):
             raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
@@ -1183,7 +1184,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         ``('0E31', '3FEE')`` plays a row delay, and ``''`` keeps both.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         given = [None if text is None else self._canonical_effect(text) for text in (effect, effect2, effect3, effect4)]
         if volume is not None:
             self._check_range("volume", volume, -1, 63)
@@ -1633,7 +1634,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         :param name: The sample's name (at most 22 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, int):
+        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (AMS: 1 or 2).")

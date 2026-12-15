@@ -240,7 +240,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         """
         if position is None:
             position = 0
-        if not isinstance(position, int) or isinstance(position, bool):
+        if not isinstance(position, (int, numbers.Integral)) or isinstance(position, bool):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position >= len(self.pattern_seq):
             raise IndexError(
@@ -637,7 +637,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :raises ValueError: XM cannot store the note, effect or instrument number.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         if effect is not None:
             effect = self._canonical_effect(effect)
 
@@ -1222,7 +1222,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :raises ValueError: ``hz`` is outside what XM can express (about 33 Hz to 2 MHz).
         """
-        if isinstance(hz, bool) or not isinstance(hz, (int, float)) or not hz > 0:
+        if isinstance(hz, bool) or not isinstance(hz, (int, float, numbers.Real)) or not hz > 0:
             raise ValueError(f"Invalid sample rate {hz!r} (expected a positive number of Hz).")
         semitones = 12 * math.log2(hz / self.BASE_RATE)
         if not -96.5 <= semitones < 95.5:

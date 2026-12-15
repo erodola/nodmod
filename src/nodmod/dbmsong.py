@@ -80,6 +80,7 @@ unchanged file saves back byte for byte.
 
 from __future__ import annotations
 
+import numbers
 import dataclasses
 
 import array
@@ -808,7 +809,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return cast('list[DBMNote]', [pat.data[ch][0] for ch in range(pat.n_channels)])
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
             raise ValueError(f"Invalid DBM {what} {value!r} (expected {lo}-{hi}).")
         cells = self._first_row_cells()
         same = [(cell, where) for cell in cells for where in self._EFFECT_COLUMNS
@@ -882,7 +883,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels to every pattern (up to 128)."""
-        if isinstance(count, bool) or not isinstance(count, int):
+        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
@@ -925,7 +926,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return Pattern._from_cells(n_rows, self.n_channels, DBMNote, {})
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid DBM pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -1004,7 +1005,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         volume, echo), which is kept.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         effects = [None if text is None else self._canonical_effect(text) for text in (effect, effect2)]
         cur = self._cell(sequence_idx, channel, row)
         for idx, current in enumerate((cur.effect, cur.effect2)):
@@ -1437,7 +1438,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
             the instrument ``instrument_idx`` as it is.
         :param instrument_idx: The instrument whose sample is replaced, or None for a new instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, int):
+        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (DBM: 1 or 2).")

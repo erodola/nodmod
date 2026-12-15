@@ -15,6 +15,7 @@ Two families of helpers live here:
 
 from __future__ import annotations
 
+import numbers
 import functools
 import operator
 from dataclasses import dataclass
@@ -84,7 +85,7 @@ class EffectInfo:
 
 def split_xy(arg: int) -> tuple[int, int]:
     """Split an 8-bit argument into high and low nibbles."""
-    if not isinstance(arg, int):
+    if not isinstance(arg, (int, numbers.Integral)):
         raise TypeError(f"Invalid arg type {type(arg).__name__} (expected int).")
     if arg < 0 or arg > 255:
         raise ValueError(f"Invalid arg {arg} (expected 0-255).")
@@ -93,7 +94,7 @@ def split_xy(arg: int) -> tuple[int, int]:
 
 def merge_xy(x: int, y: int) -> int:
     """Merge high/low nibbles into one 8-bit argument."""
-    if not isinstance(x, int) or not isinstance(y, int):
+    if not isinstance(x, (int, numbers.Integral)) or not isinstance(y, (int, numbers.Integral)):
         raise TypeError("x and y must be integers.")
     if x < 0 or x > 15:
         raise ValueError(f"Invalid x nibble {x} (expected 0-15).")
@@ -109,7 +110,7 @@ def encode_mod_effect(command: str, arg: int) -> str:
     cmd = command.strip().upper()
     if len(cmd) != 1 or cmd[0] not in '0123456789ABCDEF':
         raise ValueError(f"Invalid MOD effect command {command!r} (expected one hex character).")
-    if not isinstance(arg, int):
+    if not isinstance(arg, (int, numbers.Integral)):
         raise TypeError(f"Invalid arg type {type(arg).__name__} (expected int).")
     if arg < 0 or arg > 255:
         raise ValueError(f"Invalid arg {arg} (expected 0-255).")

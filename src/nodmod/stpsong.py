@@ -32,6 +32,7 @@ versions (0, 1 and 2). ``STPSong`` shares MOD's cells, samples and editing API
 
 from __future__ import annotations
 
+import numbers
 import array
 import copy
 import dataclasses
@@ -306,7 +307,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
 
     def set_default_tempo(self, bpm: float) -> None:
         """Set the starting tempo (about 6.8-443250 BPM): the CIA timer value becomes ``round(443250 / bpm)``."""
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0:
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float, numbers.Real)) or not bpm > 0:
             raise ValueError(f"Invalid tempo {bpm!r} (expected a positive number of BPM).")
         ratio = _CIA_FACTOR / bpm if math.isfinite(bpm) else 0.0
         timer = round(ratio) if ratio < 0x10000 else 0x10000     # a tiny tempo does not overflow round()
@@ -423,7 +424,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         return Pattern._from_cells(n_rows, self.n_channels, STPNote, {})   # the grid is built when first used
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not 1 <= n_rows <= _MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not 1 <= n_rows <= _MAX_ROWS:
             raise ValueError(f"Invalid row count {n_rows!r} (Soundtracker Pro II patterns have 1-{_MAX_ROWS} rows).")
         if self.version == 0 and n_rows != self._v0_rows():
             raise ValueError(f"Version 0 files give every pattern the same row count ({self._v0_rows()}).")
