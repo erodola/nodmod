@@ -130,10 +130,35 @@ def test_lzma_dictionary_up_to_the_limit_or_64_mib_is_taken(tmp_path) -> None:
 def test_xz_streams_and_padding_still_read() -> None:
     two = lzma.compress(MOD[:1000]) + lzma.compress(MOD[1000:])
     assert load_song_from_bytes(two).to_bytes() == load_song_from_bytes(MOD).to_bytes()
-    trailing = lzma.compress(MOD) + b'not an xz stream'
-    assert load_song_from_bytes(trailing).to_bytes() == load_song_from_bytes(MOD).to_bytes()
     with pytest.raises(ContainerError):
         load_song_from_bytes(lzma.compress(MOD)[:-30])
+
+
+@pytest.mark.parametrize('padding', [4, 8, 64, 1 << 17])
+def test_xz_stream_padding_is_taken_between_and_after_streams(padding: int, tmp_path) -> None:
+    # Stream padding: null bytes, a multiple of 4 of them, after any stream (as xz -d takes it).
+    expected = load_song_from_bytes(MOD).to_bytes()
+    first, second = lzma.compress(MOD[:5000]), lzma.compress(MOD[5000:])
+    for blob in (lzma.compress(MOD) + bytes(padding), first + bytes(padding) + second,
+                 first + bytes(padding) + second + bytes(padding)):
+        path = tmp_path / 'song.mod.xz'
+        path.write_bytes(blob)
+        assert load_song_from_bytes(blob).to_bytes() == load_song(str(path)).to_bytes() == expected
+        assert detect_format_from_bytes(blob) == 'mod' and probe_bytes(blob).supported
+
+
+@pytest.mark.parametrize('tail', [bytes(3), bytes(5), bytes(4) + b'junk', b'not an xz stream'],
+                         ids=['3 nulls', '5 nulls', 'nulls then junk', 'junk'])
+def test_xz_followed_by_anything_but_padding_is_refused(tail: bytes) -> None:
+    # As xz -d does: "Compressed data is corrupt".
+    blob = lzma.compress(MOD) + tail
+    with pytest.raises(ContainerError):
+        load_song_from_bytes(blob)
+    with pytest.raises(ContainerError):
+        load_song_from_bytes(lzma.compress(MOD[:5000]) + tail + lzma.compress(MOD[5000:]))
+    assert detect_format_from_bytes(blob) is None           # (a damaged container, read to its end)
+    result = probe_bytes(blob)
+    assert not result.supported and result.container == 'xz'
 
 
 # ---- 3. companions -------------------------------------------------------------------------------------------------

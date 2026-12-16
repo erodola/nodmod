@@ -235,8 +235,8 @@ def _check_lzma_member(src: _module_io.Peek, member: zipfile.ZipInfo, limit: int
 
 
 class _XZReader(io.RawIOBase):
-    """The bytes an xz file decompresses to (its streams one after the other; bytes after the last
-    stream that do not start one are ignored, as ``lzma.LZMAFile`` ignores them), decoded in at most
+    """The bytes an xz file decompresses to (its streams one after the other, with or without stream
+    padding between and after them; anything else after a stream is refused), decoded in at most
     :func:`_lzma_dictionary_limit` bytes of dictionary under ``limit`` (and ``_LZMA_OVERHEAD`` more:
     ``ValueError`` past it, before the decoder allocates the dictionary). Seeking back decompresses
     again from the start."""
@@ -278,16 +278,12 @@ class _XZReader(io.RawIOBase):
         data = b''
         while not self._eof and size > 0 and not data:
             if self._decompressor.eof:
-                block = self._decompressor.unused_data or self._raw.read(_READ_ON)
+                block = self._past_padding()
                 if not block:
                     self._eof = True
                     break
                 self._decompressor = lzma.LZMADecompressor(lzma.FORMAT_XZ, memlimit=self._memlimit)
-                try:
-                    data = self._decompress(block, size)
-                except lzma.LZMAError:
-                    self._eof = True            # not a stream: trailing bytes, ignored
-                    break
+                data = self._decompress(block, size)
             else:
                 block = self._raw.read(_READ_ON) if self._decompressor.needs_input else b''
                 if not block and self._decompressor.needs_input:
@@ -295,6 +291,22 @@ class _XZReader(io.RawIOBase):
                 data = self._decompress(block, size)
         self._pos += len(data)
         return data
+
+    def _past_padding(self) -> bytes:
+        """After a stream: the bytes that follow its stream padding (null bytes, a multiple of 4 of them;
+        ``lzma.LZMAError`` otherwise), b'' at the end of the file."""
+        block, padding = self._decompressor.unused_data, 0
+        while True:
+            rest = block.lstrip(b'\x00')
+            padding += len(block) - len(rest)
+            if rest:
+                break
+            block = self._raw.read(_READ_ON)
+            if not block:
+                break
+        if padding % 4:
+            raise lzma.LZMAError(f"Stream padding of {padding} bytes (not a multiple of 4).")
+        return rest
 
     def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
         if whence == io.SEEK_CUR:
@@ -340,7 +352,7 @@ class InnerPeek(_module_io.Peek):
                 part = read(min(size, _CHUNK))
             except gzip.BadGzipFile as exc:
                 if (buffer or self.head) and str(exc).startswith('Not a gzipped file'):
-                    return False          # bytes after the last member (padding): ignored, as bzip2 and xz do
+                    return False          # bytes after the last member (padding): ignored, as bzip2 does
                 raise ContainerError(f"Cannot decompress the {self._container} container: {exc}",
                                      self._container) from exc
             except (zipfile.BadZipFile, OSError, EOFError, zlib.error, lzma.LZMAError, RuntimeError) as exc:
