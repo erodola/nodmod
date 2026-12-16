@@ -216,6 +216,21 @@ def _without_opl(smp: ITSample) -> ITSample:
 _ITSongT = TypeVar('_ITSongT', bound='ITSong')   # copy() returns the song's own class (MPTMSong)
 
 
+def _version_raise_text(created_with: int, compatible_with: int, reserved: bytes) -> str | None:
+    """How raising ``compatible_with`` to 0x0215 changes the way players treat the file, or None if it does not."""
+    if created_with < 0x214 and compatible_with < 0x214:
+        effect = "its Zxx filter macros, ignored in files made with and compatible with versions below 0x0214, now play"
+    elif compatible_with == 0x200 and created_with in (0x202, 0x214, 0x217):
+        effect = "it is no longer played as a ModPlug Tracker file"
+    elif created_with == compatible_with == 0x214 and reserved == b'CHBI':
+        effect = "it is no longer played as a ChibiTracker file"
+    else:
+        return None
+    return (f"IT 2.15 compressed samples need a file compatible with IT 2.15: compatible_with is raised from "
+            f"0x{compatible_with:04X} to 0x0215, and {effect}. Save with compress_samples='it214' (or False) "
+            "to keep the versions.")
+
+
 class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     """Impulse Tracker song.
 
@@ -1527,8 +1542,14 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         Empty samples and OPL patches are never compressed. A compressed sample whose data has not been
         read since loading, stored whole, is written as loaded when its compression is kept (``'preserve'``,
         or the same IT version), without decoding it. Writing compressed samples raises the header's
-        ``created_with`` and ``compatible_with`` to at least 0x0214 (0x0215 with IT 2.15 samples), the
-        versions that decode them. Any other ``compress_samples`` raises ``ValueError``.
+        ``compatible_with`` to 0x0215 if it is lower and a sample is written IT 2.15 compressed: readers
+        take a sample's IT 2.15 flag only from a file compatible with IT 2.15. ``created_with`` is kept,
+        and so are both versions for IT 2.14 samples, which readers decode by their flag alone. Players
+        tell trackers apart by these versions, so raising ``compatible_with`` can change how a file plays
+        (a file made with and compatible with versions below 0x0214 has its ``Zxx`` filter macros ignored;
+        one compatible with 0x0200 and made with 0x0202, 0x0214 or 0x0217 is played as a ModPlug Tracker
+        file, and one made with and compatible with 0x0214 and marked ``CHBI`` as a ChibiTracker file): the
+        save warns when it does. Any other ``compress_samples`` raises ``ValueError``.
 
         The order list is written as loaded (keeping ``+++`` markers) when
         ``pattern_seq`` is unchanged, and rebuilt from ``pattern_seq``
@@ -1903,9 +1924,13 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if self.instruments:                 # written in the IT 2.x layout, which needs 0x200
             compatible_with = max(compatible_with, 0x200)
         blobs = [self._encode_sample_blob(smp, compress) for smp in self.samples]
-        codecs = {codec for _, codec in blobs}
-        version = 0x215 if 'it215' in codecs else 0x214 if 'it214' in codecs else 0
-        created_with, compatible_with = max(created_with, version), max(compatible_with, version)
+        if compatible_with < 0x215 and any(codec == 'it215' for _, codec in blobs):
+            # Readers take a sample's IT 2.15 flag only from a file compatible with IT 2.15 (IT 2.14 samples
+            # are read by their flag alone, whatever the versions).
+            changed = _version_raise_text(created_with, compatible_with, bytes(self._reserved))
+            if changed:
+                warnings.warn(changed, stacklevel=_user_stacklevel())
+            compatible_with = 0x215
 
         extras = bytearray()
         if special & 0x02:
