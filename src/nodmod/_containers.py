@@ -8,8 +8,11 @@ have come out, whatever its headers declare. Detection and probes get the first 
 (:class:`InnerPeek`), and decompress further only when they ask for more.
 
 A container that cannot be read (a damaged or cut-short stream, a zip archive holding no module or
-several) raises :class:`ContainerError`, a ``ValueError``: loading lets it through, detection and probes
-take the file for an unsupported one. Going past ``limit`` raises a plain ``ValueError`` everywhere.
+several, or a member name that is not valid UTF-8 where the archive says it is) raises
+:class:`ContainerError`, a ``ValueError``: loading lets it through, detection and probes take the file
+for an unsupported one. Going past ``limit`` raises a plain ``ValueError`` everywhere, and so does an
+xz or LZMA-compressed zip member whose dictionary is larger than ``max(limit, 64 MiB)``: LZMA decoders
+allocate the whole dictionary its header declares before decompressing anything.
 """
 from __future__ import annotations
 
@@ -33,9 +36,15 @@ if TYPE_CHECKING:
 __all__: list[str] = []
 
 DEFAULT_LIMIT = 64 * 1024 * 1024
-_Reader = Union[io.BufferedIOBase, IO[bytes]]      # a decompressing file
+_Reader = Union[io.BufferedIOBase, io.RawIOBase, IO[bytes]]      # a decompressing file
 _CHUNK = 1 << 20
 _READ_ON = 1 << 16          # InnerPeek.at decompresses on for a range ending this far past what it holds
+
+# The largest LZMA dictionary taken whatever the limit: that of xz's and Python's highest preset (-9).
+# A larger one is taken up to the limit (a dictionary larger than the bytes it decompresses to is never
+# needed). An xz decoder also takes some memory besides its dictionary (``_LZMA_OVERHEAD``).
+_LZMA_DICTIONARY = 64 * 1024 * 1024
+_LZMA_OVERHEAD = 16 * 1024 * 1024
 
 # The first bytes of each container (gzip: deflate method 8; bzip2: a block-size digit and either a
 # first block or the end of an empty stream), so that a module is not taken for one.
@@ -112,15 +121,16 @@ class ContainerError(ValueError):
 
 def is_companion(info: zipfile.ZipInfo) -> bool:
     """Whether a zip member is not a module: a folder, or a text, readme, image or system file. Only a
-    system file can have a module's extension (``readme_theme.mod`` is a module)."""
-    if info.is_dir():
+    system file can have a module's extension (``readme_theme.mod`` is a module), and a name with the
+    Amiga ``mod.`` prefix is a module whatever its extension (``mod.txt``, ``mod.1st``)."""
+    if info.is_dir() or info.filename.endswith('\\'):      # (a folder stored with a DOS separator)
         return True
     parts = info.filename.replace('\\', '/').split('/')
     base = parts[-1].lower()
     if '__MACOSX' in parts or base.startswith('._') or base in _COMPANION_NAMES:
         return True
     extension = os.path.splitext(base)[1]
-    if extension in _formats.EXTENSIONS:
+    if extension in _formats.EXTENSIONS or base.startswith('mod.'):     # (Amiga names: mod.songname)
         return False
     return base.startswith('readme') or extension in _COMPANION_EXTENSIONS
 
@@ -160,6 +170,7 @@ def unwrap(src: _module_io.Peek, name: str, limit: int, decompress: bool = True,
             if container == 'zip':
                 archive = stack.enter_context(zipfile.ZipFile(raw))
                 member = _member(archive, name)
+                _check_lzma_member(src, member, limit)
                 reader = stack.enter_context(archive.open(member))
                 name = member.filename
             else:
@@ -168,11 +179,11 @@ def unwrap(src: _module_io.Peek, name: str, limit: int, decompress: bool = True,
                 elif container == 'bzip2':
                     reader = bz2.BZ2File(raw)
                 else:
-                    reader = lzma.LZMAFile(raw)
+                    reader = _XZReader(raw, limit)
                 stack.enter_context(reader)
                 name = inner_name(name)
         except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError,
-                NotImplementedError) as exc:
+                NotImplementedError, UnicodeDecodeError) as exc:     # (a name not in UTF-8, flagged as such)
             raise ContainerError(f"Cannot read the {container} container {name or '<data>'!r}: {exc}",
                                  container) from exc
         inner = InnerPeek(reader, head_size, limit, container)
@@ -190,6 +201,112 @@ def _member(archive: zipfile.ZipFile, name: str) -> zipfile.ZipInfo:
                              f"text, readme, image and system files are ignored. Open the member with "
                              f"zipfile and pass it to the function instead.", 'zip')
     return candidates[0]
+
+
+def _lzma_dictionary_limit(limit: int) -> int:
+    """The largest LZMA dictionary taken under ``max_uncompressed_size`` ``limit``."""
+    return max(limit, _LZMA_DICTIONARY)
+
+
+def _refuse_dictionary(container: str, limit: int, size: int | None = None) -> ValueError:
+    declared = f"a {size}-byte LZMA dictionary" if size is not None else "an LZMA dictionary"
+    return ValueError(f"The {container} container needs {declared}, more than max_uncompressed_size "
+                      f"({limit} bytes) allows (at most {_lzma_dictionary_limit(limit)} bytes): refused.")
+
+
+def _check_lzma_member(src: _module_io.Peek, member: zipfile.ZipInfo, limit: int) -> None:
+    """Refuse (``ValueError``) an LZMA-compressed zip member whose dictionary (bytes 5-8 of the LZMA
+    properties starting its data) is larger than :func:`_lzma_dictionary_limit` allows. What zipfile
+    refuses itself (a damaged local header, an encrypted member) is left to it."""
+    if member.compress_type != zipfile.ZIP_LZMA or member.flag_bits & 1:
+        return
+    header = src.at(member.header_offset, 30)
+    if len(header) < 30 or not header.startswith(_ZIP_MAGIC):
+        return
+    start = member.header_offset + 30 + int.from_bytes(header[26:28], 'little') \
+        + int.from_bytes(header[28:30], 'little')
+    properties = src.at(start, 9)        # version (2 bytes), properties size (2), properties (5)
+    if len(properties) < 9 or int.from_bytes(properties[2:4], 'little') < 5:
+        return
+    size = int.from_bytes(properties[5:9], 'little')
+    if size > _lzma_dictionary_limit(limit):
+        raise _refuse_dictionary('zip', limit, size)
+
+
+class _XZReader(io.RawIOBase):
+    """The bytes an xz file decompresses to (its streams one after the other; bytes after the last
+    stream that do not start one are ignored, as ``lzma.LZMAFile`` ignores them), decoded with a dictionary of at most
+    :func:`_lzma_dictionary_limit` bytes under ``limit`` (``ValueError`` past it: the decoder allocates
+    its dictionary first). Seeking back decompresses again from the start."""
+
+    def __init__(self, raw: IO[bytes], limit: int) -> None:
+        super().__init__()
+        self._raw = raw
+        self._limit = limit
+        self._memlimit = _lzma_dictionary_limit(limit) + _LZMA_OVERHEAD
+        self._rewind()
+
+    def _rewind(self) -> None:
+        self._raw.seek(0)
+        self._decompressor = lzma.LZMADecompressor(lzma.FORMAT_XZ, memlimit=self._memlimit)
+        self._pos = 0
+        self._eof = False
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        with memoryview(buffer) as view, view.cast('B') as out:
+            data = self._read(len(out))
+            out[:len(data)] = data
+        return len(data)
+
+    def _decompress(self, data: bytes, size: int) -> bytes:
+        try:
+            return self._decompressor.decompress(data, size)
+        except lzma.LZMAError as exc:
+            if 'memory usage limit' in str(exc).lower():
+                raise _refuse_dictionary('xz', self._limit) from exc
+            raise
+
+    def _read(self, size: int) -> bytes:
+        data = b''
+        while not self._eof and size > 0 and not data:
+            if self._decompressor.eof:
+                block = self._decompressor.unused_data or self._raw.read(_CHUNK)
+                if not block:
+                    self._eof = True
+                    break
+                self._decompressor = lzma.LZMADecompressor(lzma.FORMAT_XZ, memlimit=self._memlimit)
+                try:
+                    data = self._decompress(block, size)
+                except lzma.LZMAError:
+                    self._eof = True            # not a stream: trailing bytes, ignored
+                    break
+            else:
+                block = self._raw.read(_CHUNK) if self._decompressor.needs_input else b''
+                if not block and self._decompressor.needs_input:
+                    raise EOFError("The xz stream ends before its end marker.")
+                data = self._decompress(block, size)
+        self._pos += len(data)
+        return data
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_CUR:
+            offset += self._pos
+        elif whence != io.SEEK_SET:
+            raise ValueError(f"Invalid whence {whence}.")
+        if offset < self._pos:
+            self._rewind()
+        while self._pos < offset and self._read(min(_CHUNK, offset - self._pos)):
+            pass
+        return self._pos
+
+    def tell(self) -> int:
+        return self._pos
 
 
 class InnerPeek(_module_io.Peek):
