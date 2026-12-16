@@ -521,7 +521,7 @@ def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: 
     ``max_uncompressed_size``: as there)."""
     limit = _containers.check_limit(max_uncompressed_size)
     try:            # (read as a file object of the bytes is: from their head, #333 audit)
-        with _module_io.Peek(io.BytesIO(_module_io.as_payload(data)), _HEAD_SIZE) as src, \
+        with _module_io.Peek(_module_io.payload_reader(data), _HEAD_SIZE) as src, \
                 _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress, keep=False) as inner:
             return _detect(inner.name, inner.src, keep=False)
     except _containers.ContainerError:
