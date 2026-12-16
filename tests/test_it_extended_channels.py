@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import struct
+import warnings
 
 import pytest
 
@@ -76,3 +77,16 @@ def test_stored_count_past_64_without_channel_settings() -> None:
     song.set_default_channel_volume(79, 10)
     back = load_song_from_bytes(song.to_bytes())
     assert back.channel_volume[79] == 10 and back.channel_volume[78] == 64 and back.n_channels == 80
+
+
+def test_channel_settings_past_64_without_extension_data_warn_at_save() -> None:
+    song = load_song_from_bytes(_one_note_file(0x80 | 66))   # no extension data
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        song.to_bytes()                            # default settings: nothing is lost
+    song.set_default_channel_volume(65, 10)
+    song.set_default_channel_panning(64, 0)
+    with pytest.warns(UserWarning, match=r'Channels 65, 66 panning and volume are not saved'):
+        data = song.to_bytes()
+    back = load_song_from_bytes(data)
+    assert back.n_channels == 66 and back.channel_volume[65] == 64

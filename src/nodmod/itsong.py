@@ -2628,9 +2628,18 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def _extension_tail(self, n_instruments: int, position: int) -> bytes:
         """OpenMPT's extension data to store after the sample and pattern data, which ends at ``position``."""
         ext = getattr(self, '_openmpt_ext', None)
+        settings = self._channel_settings_for_save()
+        if settings and (ext is None or ext.stpm is None):
+            # Only the extension data's song properties (STPM) hold channels 65 and up; adding them to a
+            # file that has none would change how players treat the whole file.
+            dropped = [str(ch + 1) for ch in range(64, self.n_channels)
+                       if (self.channel_panning[ch], self.channel_volume[ch]) != (32, 64)]
+            warnings.warn(f"Channel{'s' if len(dropped) > 1 else ''} {', '.join(dropped)} panning and volume "
+                          "are not saved: an IT file without OpenMPT's song properties (STPM) stores those of "
+                          "channels 1-64 only.", stacklevel=_user_stacklevel())
         if ext is None:
             return b''
-        tail, warning = ext.for_save(n_instruments, self.n_channels, self._channel_settings_for_save())
+        tail, warning = ext.for_save(n_instruments, self.n_channels, settings)
         if warning:
             warnings.warn(warning, stacklevel=_user_stacklevel())
         return tail
