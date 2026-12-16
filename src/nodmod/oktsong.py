@@ -563,7 +563,9 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         if name_raw is None or name_raw.split(b'\x00', 1)[0].decode('latin-1') != smp.name:
             name_raw = _encode_name(smp.name, 20)
         raw_length = header[0] if stored is not None else length
-        if header is not None and getattr(smp, '_okt_loop', None) == (smp.repeat_point, smp.repeat_len):
+        # The loop as loaded keeps its stored fields while it is unchanged and still inside the sample.
+        if (header is not None and getattr(smp, '_okt_loop', None) == (smp.repeat_point, smp.repeat_len)
+                and smp.repeat_point + smp.repeat_len <= length):
             loop_start, loop_length = header[1:3]
         elif smp.repeat_len > 2 and smp.repeat_point < length:   # a loop starting at or past the end is none
             _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)

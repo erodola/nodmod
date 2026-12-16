@@ -318,7 +318,8 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
         if length > self.MAX_SAMPLE_BYTES:
             raise ValueError(f"Sample {idx} is {length} bytes long; DigiBooster samples hold at most 4 GB.")
         loop = getattr(smp, '_digi_loop', None)
-        if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len):
+        # The loop as loaded keeps its stored fields while it is unchanged and still inside the sample.
+        if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and loop[2] + loop[3] <= length:
             loop_start, loop_length = loop[:2]
         elif smp.repeat_len > self._SAMPLE_LOOP_ABOVE and smp.repeat_point < length:
             _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)

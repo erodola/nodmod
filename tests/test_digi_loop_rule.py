@@ -156,3 +156,15 @@ def test_loop_that_is_none_is_still_dropped(cls, start: int, length: int) -> Non
     back = cls()
     back.load(io.BytesIO(song.to_bytes()))
     assert back.get_sample_loop_type(1) == 'none'
+
+
+@pytest.mark.parametrize('cls', [DIGISong, OKTSong], ids=lambda c: c.__name__)
+def test_loaded_loop_past_shortened_data_is_refused(cls) -> None:
+    song = _looped(cls)
+    loaded = cls()
+    loaded.load(io.BytesIO(song.to_bytes()))
+    assert loaded.to_bytes() == song.to_bytes()
+    smp = loaded.get_sample(1)
+    smp.waveform = smp.waveform[:32]          # the loaded loop (8, 32) now runs past the end
+    with pytest.raises(ValueError, match=r"^Sample 1 loop \(8, 32\) runs past the sample's end \(32 frames\)\.$"):
+        loaded.to_bytes()
