@@ -1388,6 +1388,8 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         """
         offset = self._check_range("sample offset", offset, 0, 0xFFF)
         cell = self.get_note_raw(sequence_idx, row, channel)
+        if channel.__class__ is not int:
+            channel = _index('channel index', channel)   # returned below: a numpy int as its int
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         low = offset & 0xFF
         new = format_named_effect('mdl', 'high_sample_offset', offset >> 8)

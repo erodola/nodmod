@@ -184,8 +184,17 @@ def test_envelope_setters_take_0d_integer_arrays(cls) -> None:
 
 def test_mdl_effect_helpers_return_an_int_channel() -> None:
     np = _numpy()
-    channel = MDLSong().set_volume_slide(0, np.int64(0), 0, 1)
-    assert channel == 0 and type(channel) is int
+    for channel in (MDLSong().set_volume_slide(0, np.int64(0), 0, 1), MDLSong().set_sample_offset(0, np.array(0), 0, 2)):
+        assert channel == 0 and type(channel) is int
+
+
+def test_mptm_pattern_settings_take_0d_integer_arrays() -> None:
+    np = _numpy()
+    song = MPTMSong()
+    song.set_pattern_time_signature(np.array(0), 4, 16)
+    assert song.get_pattern_time_signature(np.array(0)) == (4, 16)
+    with pytest.raises(TypeError, match='A pattern index must be an int'):
+        song.get_pattern_time_signature(True)
 
 
 def test_methods_without_int_parameters_are_not_wrapped() -> None:
