@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-16
+
 ### Fixed
 - Reading a file object that cannot seek to its end (a pipe) to its end, as `probe_file` does for some formats and detection for a zip archive, holds about its size once (#333 audit 2). The parts read, a buffer, a copy of it and the joined bytes were alive together: 4 times its size (a 30 MB stream peaked at 119 MB; 1.3.0: 2 times). They are now read into one buffer that becomes the module's bytes (the 30 MB stream: 37 MB).
 - DigiBooster Pro and Digitrakker files of more than 1,024 chunks are refused by `load` and `probe_file` alike (#333 audit 2; corpus files hold at most 11). Every chunk was kept to save back, about 100 bytes of memory for each 6-8 bytes of file: an 8 MB file of empty chunks took 181 MB (DBM) or 251 MB (MDL) and seconds to load or probe. The header checks walk the chunk headers without copying them, and stop past the cap.
