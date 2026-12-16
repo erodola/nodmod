@@ -118,13 +118,23 @@ def looks_like_soundtracker(data: bytes | bytearray) -> bool:
 
 
 def soundfx_header(data: bytes | bytearray) -> bool:
-    """Whether ``data`` starts with a valid 15-sample SoundFX header once its ``SONG`` signature (bytes
-    60-63) is put back: a SoundFX module, whose signature may be damaged, and no Soundtracker module (in
-    one, bytes 0-59 are the title and the first sample header: text, read as SoundFX sample lengths,
-    gives lengths SoundFX refuses).
+    """Whether ``data`` starts with a valid SoundFX header once its signature is put back (see
+    :func:`soundfx_samples`): a SoundFX module, whose signature may be damaged, and no Soundtracker module."""
+    return soundfx_samples(data) is not None
+
+
+def soundfx_samples(data: bytes | bytearray) -> int | None:
+    """15 or 31 if ``data`` starts with a valid SoundFX header once its signature is put back (``SONG`` at bytes
+    60-63 for 15 samples, ``SO31`` at bytes 124-127 for 31, #344), else None. In a Soundtracker module, bytes
+    0-59 and 0-123 are the title and the first sample headers: text, read as SoundFX sample lengths, gives
+    lengths SoundFX refuses.
     """
     from .sfxsong import sfx_header_problem
-    return len(data) >= 64 and sfx_header_problem(bytes(data[:60]) + b'SONG' + bytes(data[64:])) is None
+    if len(data) >= 64 and sfx_header_problem(bytes(data[:60]) + b'SONG' + bytes(data[64:])) is None:
+        return 15
+    if len(data) >= 128 and sfx_header_problem(bytes(data[:124]) + b'SO31' + bytes(data[128:])) is None:
+        return 31
+    return None
 
 
 def pattern_count(data: bytes | bytearray, total_sample_bytes: int, size: int | None = None) -> int | None:
