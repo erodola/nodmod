@@ -42,9 +42,10 @@ _READ_ON = 1 << 16          # InnerPeek.at decompresses on for a range ending th
 
 # The largest LZMA dictionary taken whatever the limit: that of xz's and Python's highest preset (-9).
 # A larger one is taken up to the limit (a dictionary larger than the bytes it decompresses to is never
-# needed). An xz decoder also takes some memory besides its dictionary (``_LZMA_OVERHEAD``).
+# needed). An xz decoder also takes some memory besides its dictionary (about 100 KiB with a filter
+# chain; ``_LZMA_OVERHEAD`` leaves room for it).
 _LZMA_DICTIONARY = 64 * 1024 * 1024
-_LZMA_OVERHEAD = 16 * 1024 * 1024
+_LZMA_OVERHEAD = 1024 * 1024
 
 # The first bytes of each container (gzip: deflate method 8; bzip2: a block-size digit and either a
 # first block or the end of an empty stream), so that a module is not taken for one.
@@ -235,9 +236,10 @@ def _check_lzma_member(src: _module_io.Peek, member: zipfile.ZipInfo, limit: int
 
 class _XZReader(io.RawIOBase):
     """The bytes an xz file decompresses to (its streams one after the other; bytes after the last
-    stream that do not start one are ignored, as ``lzma.LZMAFile`` ignores them), decoded with a dictionary of at most
-    :func:`_lzma_dictionary_limit` bytes under ``limit`` (``ValueError`` past it: the decoder allocates
-    its dictionary first). Seeking back decompresses again from the start."""
+    stream that do not start one are ignored, as ``lzma.LZMAFile`` ignores them), decoded in at most
+    :func:`_lzma_dictionary_limit` bytes of dictionary under ``limit`` (and ``_LZMA_OVERHEAD`` more:
+    ``ValueError`` past it, before the decoder allocates the dictionary). Seeking back decompresses
+    again from the start."""
 
     def __init__(self, raw: IO[bytes], limit: int) -> None:
         super().__init__()
