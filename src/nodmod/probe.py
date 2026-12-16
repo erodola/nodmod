@@ -56,13 +56,22 @@ class ProbeResult:
     """
 
     path: str
+    """The probed path, or the file name a file object or bytes go by ('' if none)."""
     detected_format: str | None
+    """The detected format's name (``'mod'``, ``'xm'``...), or None."""
     supported: bool
+    """Whether the module can be loaded."""
     loader: str | None
+    """The name of the class that loads it (``'MODSong'``...), or None."""
     warnings: tuple[str, ...]
+    """What is unusual about the module, though it loads (a missing format tag, a value read as another)."""
     errors: tuple[str, ...]
+    """Why the module cannot be loaded (empty if it can)."""
     metadata: dict[str, object]
+    """What the header says (title, channel, pattern and sample counts...); the keys depend on the format."""
     container: str | None = None
+    """The compressed container the module was found in (``'gzip'``, ``'bzip2'``, ``'xz'`` or
+    ``'zip'``), or None."""
 
 
 def _looks_like_mod_tag(tag: bytes) -> bool:
@@ -133,6 +142,10 @@ _HEAD_SIZE = 1 << 16
 # a container, or in a stream that cannot seek from its end): a size no header needs more than.
 _UNKNOWN_SIZE = 1 << 62
 
+# How far a FAR header and order list can run: a 98-byte header, a message of up to 65,535 bytes and the
+# 771-byte order list header.
+_FAR_HEADER_REACH = 98 + 0xFFFF + 771
+
 # The most chunk headers detection reads looking for a DigiBooster Pro or Digitrakker song information chunk.
 _MAX_CHUNK_WALK = 4096
 
@@ -190,25 +203,49 @@ def _start_header_passes(name: str, src: _module_io.Peek) -> bool:
 
 
 def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
-    """Whether the header check of format ``name`` passes, for detection: run on the module's head only.
+    """Whether the header check of format ``name`` passes, for detection: run on the module's head, the
+    lengths and pointers it checks taken against the module's size where it is known.
 
     DigiBooster 1.x, Soundtracker Pro II and UltraTracker headers lie in the head (at most 610, 204 and
     25,297 bytes long). The OctaMED check reads the first 52 bytes, and checks the pointers there against
-    the file's size. A FAR header runs to at most 66,404 bytes: in the head of a longer file, its order
-    list is not looked for past the head. An Oktalyzer module's channel setup (its ``CMOD`` chunk, the
-    first chunk in files Oktalyzer writes) is not looked for past the head either: such a file is taken
-    for Oktalyzer, and probe_file and load check the rest.
+    the file's size. A FAR header and order list run to at most 66,404 bytes: their lengths are checked
+    against the file's size (where it cannot be found by seeking, against the bytes up to there). An Oktalyzer module's channel setup (its ``CMOD`` chunk, the first
+    chunk in files Oktalyzer writes) is looked for past the head by reading the chunk headers before it.
+    Where the size cannot be found without reading the rest (in a container, or a stream that cannot
+    seek), the chunk is not looked for past the head: such a file is taken for Oktalyzer, and probe_file
+    and load check the rest.
     """
     data = src.head
     if name == 'med':
         return _med_header_problem(data, _detection_size(src)) is None
     if name == 'far':
         from .farsong import far_header_problem
-        return far_header_problem(data, partial=not src.complete) is None
+        if src.complete:
+            return far_header_problem(data) is None
+        size = src.known_size
+        if size is None:            # (the bytes up to the longest header and order list: a small range)
+            size = len(data) + len(src.at(len(data), max(0, _FAR_HEADER_REACH - len(data))))
+        return far_header_problem(data, size=size) is None
     problem = _header_problem(name, data)
-    if problem is not None and name == 'okt' and not src.complete:
-        return True                     # (the chunk walk left the head: what the rest holds is not read)
+    if problem is not None and name == 'okt' and not src.complete and data.startswith(b'OKTASONG'):
+        size = src.known_size
+        return size is None or _okt_channel_setup_in(src, size)
     return problem is None
+
+
+def _okt_channel_setup_in(src: _module_io.Peek, size: int) -> bool:
+    """Whether an Oktalyzer module of ``size`` bytes has a channel setup (``CMOD`` chunk), found by
+    reading its chunk headers (in ``_MAX_CHUNK_WALK`` chunks: past them, taken as found)."""
+    pos = 8
+    for _ in range(_MAX_CHUNK_WALK):
+        if pos + 8 > size:
+            return False
+        raw = src.at(pos, 8)
+        length = struct.unpack_from('>I', raw, 4)[0]
+        if raw[:4] == b'CMOD' and length >= 8 and pos + 16 <= size:
+            return True
+        pos += 8 + length
+    return True
 
 
 def _dbm_info_in(data: bytes) -> bool:
@@ -419,7 +456,7 @@ def _sfx_signature(data: bytes) -> bool:
 
 
 def detect_format(path: FileSource, *, filename: str | None = "", decompress: bool = True,
-                  max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
+                  max_uncompressed_size: int = 64 * 1024 * 1024) -> str | None:
     """Detect likely tracker format from lightweight file signatures.
 
     Reads the first 64 KiB of the module, its size (where seeking finds it) and a
@@ -462,7 +499,7 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
 
 def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "",
                              decompress: bool = True,
-                             max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
+                             max_uncompressed_size: int = 64 * 1024 * 1024) -> str | None:
     """:func:`detect_format` for a module held in memory (``filename``, ``decompress`` and
     ``max_uncompressed_size``: as there)."""
     limit = _containers.check_limit(max_uncompressed_size)
@@ -1552,7 +1589,7 @@ def _probe_mtm(path: str, data: bytes) -> ProbeResult:
 
 
 def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool = True,
-               max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> ProbeResult:
+               max_uncompressed_size: int = 64 * 1024 * 1024) -> ProbeResult:
     """Probe module format, support, and lightweight metadata without full song loading.
 
     Only headers are read: the start of the file and, for some formats, the headers it points
@@ -1600,7 +1637,7 @@ def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool 
 
 
 def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", decompress: bool = True,
-                max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> ProbeResult:
+                max_uncompressed_size: int = 64 * 1024 * 1024) -> ProbeResult:
     """:func:`probe_file` for a module held in memory (``filename``, ``decompress`` and
     ``max_uncompressed_size``: as there; ``path`` is ``filename``, or '')."""
     limit = _containers.check_limit(max_uncompressed_size)

@@ -140,7 +140,6 @@ def _far(message_length: int, size: int) -> bytes:
 
 @pytest.mark.parametrize('data, fmt', [
     (_far(65000, 1 << 20), 'far'),                                                     # order list past the head
-    (b'OKTASONG' + b'SAMP' + struct.pack('>I', 1 << 17) + bytes(1 << 20), 'okt'),      # CMOD past the head
     (_damaged('digi') + bytes(1 << 20), 'digi'),
     (b'MAS_UTrack_V004' + bytes(33) + bytes(1 << 20), 'ult'),
 ])
@@ -148,6 +147,16 @@ def test_detection_reads_the_head_only(data: bytes, fmt: str) -> None:
     stream = _Counting(data)
     assert nodmod.detect_format(stream) == fmt
     assert 0 < stream.furthest <= 1 << 16
+
+
+def test_detection_reads_the_okt_chunk_headers_past_the_head_only() -> None:
+    # The CMOD chunk past the head is found by reading the chunk header before it, and its own (#337).
+    cmod = 8 + 8 + (1 << 17)
+    data = b'OKTASONG' + b'SAMP' + struct.pack('>I', 1 << 17) + bytes(1 << 17) + b'CMOD' + struct.pack('>I', 8) \
+        + bytes(8) + bytes(1 << 20)
+    stream = _Counting(data)
+    assert nodmod.detect_format(stream) == 'okt'
+    assert stream.furthest == cmod + 8
 
 
 def test_far_header_check_on_a_head() -> None:

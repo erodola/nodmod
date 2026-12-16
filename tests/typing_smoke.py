@@ -176,6 +176,17 @@ def probing(path: Path) -> None:
     assert_type(nodmod.probe_bytes(path.read_bytes(), filename=path.name), ProbeResult)
     assert_type(nodmod.detect_format(os.fspath(path)), "str | None")
     assert_type(nodmod.detect_format_from_bytes(path.read_bytes()), "str | None")
+    # Compressed containers (#239): decompress= and max_uncompressed_size=, and ProbeResult.container.
+    packed = gzip.compress(path.read_bytes())
+    in_container = assert_type(nodmod.probe_bytes(packed, max_uncompressed_size=1 << 24), ProbeResult)
+    assert_type(in_container.container, "str | None")
+    assert in_container.container == "gzip"
+    assert_type(nodmod.probe_file(io.BytesIO(packed), decompress=False), ProbeResult)
+    assert_type(nodmod.detect_format(io.BytesIO(packed), decompress=True, max_uncompressed_size=1 << 24),
+                "str | None")
+    assert_type(nodmod.detect_format_from_bytes(packed, decompress=False), "str | None")
+    assert_type(nodmod.load_song(io.BytesIO(packed), max_uncompressed_size=1 << 24), Song)
+    assert_type(nodmod.load_song_from_bytes(packed, decompress=True), Song)
 
 
 def formats(mod_path: Path, xm_path: Path, s3m_path: Path, out: Path) -> None:
