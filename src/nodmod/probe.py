@@ -146,7 +146,7 @@ _UNKNOWN_SIZE = 1 << 62
 # 771-byte order list header.
 _FAR_HEADER_REACH = 98 + 0xFFFF + 771
 
-# The most chunk headers detection reads looking for a DigiBooster Pro or Digitrakker song information chunk.
+# The most chunk headers detection reads looking for an Oktalyzer channel setup chunk.
 _MAX_CHUNK_WALK = 4096
 
 
@@ -162,44 +162,54 @@ def _sized_header_passes(name: str, src: _module_io.Peek) -> bool:
     return _header_problem(name, src.head, _detection_size(src)) is None
 
 
-def _chunk_header(name: str, src: _module_io.Peek) -> bytes:
+def _chunk_header(name: str, src: _module_io.Peek, keep: bool = True) -> bytes:
     """The start of a DigiBooster Pro (``'dbm'``) or Digitrakker (``'mdl'``) module followed by its song
     information chunk (``INFO`` / ``IN``, at most its first 128 bytes) only, found by reading the chunk
-    headers before it; the start alone if it is not found (in ``_MAX_CHUNK_WALK`` chunks, or the head of
-    a module whose size cannot be found)."""
-    start, tag, length_format = (8, b'INFO', '>I') if name == 'dbm' else (5, b'IN', '<I')
+    headers before it; the start alone if it is not among the first ``MAX_CHUNKS`` chunks (the most a module
+    of these formats holds) or the module ends first.
+
+    The headers are read where they lie, past the head too: where the module's size is not known (in a
+    container, or a stream that cannot seek) by reading on, so that detection decides the same as on the
+    whole module; with ``keep`` False (``src`` is used for detection only), without keeping what lies past
+    the head (:meth:`~nodmod._module_io.Peek.read_ahead`)."""
+    from . import dbmsong, mdlsong
+    start, tag, length_format, max_chunks = ((8, b'INFO', '>I', dbmsong.MAX_CHUNKS) if name == 'dbm'
+                                             else (5, b'IN', '<I', mdlsong.MAX_CHUNKS))
     header = len(tag) + 4
     size = src.known_size
-    end = len(src.head) if size is None else size
+    read = src.read_ahead if size is None and not keep else src.at
     pos = start
-    for _ in range(_MAX_CHUNK_WALK):
-        if pos + header > end:
+    for _ in range(max_chunks):
+        if size is not None and pos + header > size:
             break
-        raw = src.at(pos, header)
+        raw = read(pos, header)
+        if len(raw) < header:                        # (the end of a module whose size is not known)
+            break
         length = struct.unpack_from(length_format, raw, len(tag))[0]
         if raw[:len(tag)] == tag:
-            payload = src.at(pos + header, min(length, 128))
+            payload = read(pos + header, min(length, 128))
             return src.head[:start] + tag + struct.pack(length_format, len(payload)) + payload
         pos += header + length
     return src.head[:start]
 
 
-def _start_header_claims(src: _module_io.Peek, dbm: bool, mdl: bool, ams: bool) -> bool:
+def _start_header_claims(src: _module_io.Peek, dbm: bool, mdl: bool, ams: bool, keep: bool = True) -> bool:
     """Whether a whole DigiBooster Pro, Digitrakker or AMS header (whose signature is at the start) is there."""
-    return any(signature and _start_header_passes(name, src)
+    return any(signature and _start_header_passes(name, src, keep)
                for name, signature in (('dbm', dbm), ('mdl', mdl), ('ams', ams)))
 
 
-def _start_header_passes(name: str, src: _module_io.Peek) -> bool:
-    """Whether a whole header of format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there, for detection:
-    checked on the head; for a DigiBooster Pro or Digitrakker module whose song information chunk lies past
-    the head, on that chunk (:func:`_chunk_header`)."""
+def _start_header_passes(name: str, src: _module_io.Peek, keep: bool = True) -> bool:
+    """Whether a whole header of format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there, for detection.
+
+    A DigiBooster Pro or Digitrakker header is its signature, version and song information chunk, the first
+    one among the chunks (:func:`_chunk_header`), wherever it lies: detection decides the same from a path,
+    a container, a stream that cannot seek and the whole module (#341). The chunk count past it is left to
+    ``probe_file`` and ``load``, which refuse a module of more than ``MAX_CHUNKS`` chunks: counting them all
+    would mean reading the whole module where its size is not known."""
     if name == 'ams':
         return _sized_header_passes(name, src)
-    problem = _header_problem(name, src.head)
-    if problem is None or src.complete or (name == 'dbm' and _dbm_info_in(src.head)):
-        return problem is None
-    return _header_problem(name, _chunk_header(name, src)) is None
+    return _header_problem(name, _chunk_header(name, src, keep)) is None
 
 
 def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
@@ -212,8 +222,8 @@ def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
     against the file's size (where it cannot be found by seeking, against the bytes up to there). An Oktalyzer module's channel setup (its ``CMOD`` chunk, the first
     chunk in files Oktalyzer writes) is looked for past the head by reading the chunk headers before it.
     Where the size cannot be found without reading the rest (in a container, or a stream that cannot
-    seek), the chunk is not looked for past the head: such a file is taken for Oktalyzer if every chunk
-    in the head is an Oktalyzer one (:func:`_okt_head_chunks_pass`), and probe_file and load check the rest.
+    seek), the chunk is not looked for past the head: such a file is taken for Oktalyzer only if its first
+    chunk is the channel setup (:func:`_okt_channel_setup_first`), and probe_file and load check the rest.
     """
     data = src.head
     if name == 'med':
@@ -229,24 +239,17 @@ def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
     problem = _header_problem(name, data)
     if problem is not None and name == 'okt' and not src.complete and data.startswith(b'OKTASONG'):
         size = src.known_size
-        return _okt_head_chunks_pass(data) if size is None else _okt_channel_setup_in(src, size)
+        return _okt_channel_setup_first(data) if size is None else _okt_channel_setup_in(src, size)
     return problem is None
 
 
-_OKT_CHUNKS = frozenset({b'CMOD', b'SAMP', b'SPEE', b'SLEN', b'PLEN', b'PATT', b'PBOD', b'SBOD'})
-
-
-def _okt_head_chunks_pass(head: bytes) -> bool:
-    """Whether the chunks of an Oktalyzer module that start in ``head`` (its first bytes, of a module
-    whose size is not known) are all Oktalyzer chunks: what the head shows of a module whose channel
-    setup lies past it. A module of another format whose title starts with ``OKTASONG`` fails at its
-    first chunk."""
-    pos = 8
-    while pos + 8 <= len(head):
-        if head[pos:pos + 4] not in _OKT_CHUNKS:
-            return False
-        pos += 8 + struct.unpack_from('>I', head, pos + 4)[0]
-    return pos > 8
+def _okt_channel_setup_first(head: bytes) -> bool:
+    """Whether the first chunk of an Oktalyzer module is its channel setup (``CMOD``, of at least the 8 bytes
+    it holds, in ``head``), as in every file Oktalyzer writes: what detection takes for an Oktalyzer module
+    whose size is not known and whose channel setup is not found in the head otherwise. A module of another
+    format whose title starts with ``OKTASONG`` fails it unless its title goes on with such a chunk."""
+    return (len(head) >= 24 and head[8:12] == b'CMOD'
+            and struct.unpack_from('>I', head, 12)[0] >= 8)
 
 
 def _okt_channel_setup_in(src: _module_io.Peek, size: int) -> bool:
@@ -355,7 +358,7 @@ class _Clues:
     def signature_passes(self, name: str) -> bool:
         """Whether the signature of start-header format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there
         with a whole header."""
-        return bool(getattr(self, f'{name}_signature')) and _start_header_passes(name, self.src)
+        return bool(getattr(self, f'{name}_signature')) and _start_header_passes(name, self.src, self.keep)
 
 
 def _s3m_rule(c: _Clues) -> bool:
@@ -365,7 +368,7 @@ def _s3m_rule(c: _Clues) -> bool:
     # their signature fails their header checks. Without the type byte the file is still taken for a
     # damaged S3M, but only after the signatures at the start of the file.
     return c.s3m_signature and c.data[29] == 0x10 and not _start_header_claims(
-        c.src, c.dbm_signature, c.mdl_signature, c.ams_signature)
+        c.src, c.dbm_signature, c.mdl_signature, c.ams_signature, c.keep)
 
 
 def _mod_tag_rule(c: _Clues) -> bool:
@@ -520,7 +523,7 @@ def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: 
     ``max_uncompressed_size``: as there)."""
     limit = _containers.check_limit(max_uncompressed_size)
     try:            # (read as a file object of the bytes is: from their head, #333 audit)
-        with _module_io.Peek(io.BytesIO(_module_io.as_payload(data)), _HEAD_SIZE) as src, \
+        with _module_io.Peek(_module_io.payload_reader(data), _HEAD_SIZE) as src, \
                 _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress, keep=False) as inner:
             return _detect(inner.name, inner.src, keep=False)
     except _containers.ContainerError:
@@ -1439,6 +1442,10 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             entry = src.at(at, 12)
             stored += min(12 + struct.unpack_from('>I', entry, 8)[0], src.size - at)
             at = struct.unpack_from('>I', entry)[0]
+    smplarr = struct.unpack_from('>I', head, 24)[0]
+    if smplarr and n_slots:
+        # The instruments' pointers, zeros for those the end of the file cuts off (see MEDSong._read_pointers).
+        cut += 4 * n_slots - max(0, min(4 * n_slots, src.size - smplarr))
     if _med_past_budget(stored, cut, src.size):
         return too_large
     problem = _instruments_problem(src.at, src.size, struct.unpack_from('>I', head, 24)[0], n_slots)
@@ -1696,6 +1703,8 @@ def _probe(resolved, src: _module_io.Peek, name: str | None = None, song: Song |
     if detected in _SEEKING_PROBES:
         return _SEEKING_PROBES[detected](resolved, src)
     if detected in _WHOLE_PROBES:
+        if song is not None and type(song).__name__ != _formats.BY_NAME[str(detected)].song_class:
+            song = None                                  # (a song of another format is not loaded into)
         return _WHOLE_PROBES[detected](resolved, src.whole(), song)
     return ProbeResult(
         path=resolved,

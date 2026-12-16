@@ -1,6 +1,5 @@
 """Song's sample data, and tempo and volume scaling. A mixin of :class:`~nodmod.Song`."""
 
-import numbers
 import array
 import copy
 import os
@@ -207,7 +206,7 @@ class _SongSamplesMixin(_SongBase):
         if len(given) != 1:
             raise TypeError("Give one of sample=, instrument= or channel=.")
         if channel is not None:
-            if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)) or not 0 <= channel < self.n_channels:
+            if not 0 <= channel < self.n_channels:   # (an int: the int-argument wrapper checked its type)
                 raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
             return _scaling.scale_volume(self, factor, None, channel)
         return _scaling.scale_volume(self, factor, self._volume_targets(sample, instrument), None)

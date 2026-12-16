@@ -14,6 +14,7 @@ of plugins. Layouts are the ones OpenMPT reads and writes.
 from __future__ import annotations
 
 import numbers
+import operator
 import dataclasses
 import struct
 import warnings
@@ -388,8 +389,13 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         return [int(f) for f in factors]     # numpy integers: scaled, and stored, as ints
 
     def _check_pattern_idx(self, pattern_idx: int) -> Pattern:
-        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, (int, numbers.Integral)):
-            raise TypeError(f"A pattern index must be an int (got {pattern_idx!r}).")
+        if pattern_idx.__class__ is not int:
+            if isinstance(pattern_idx, bool) or not hasattr(type(pattern_idx), '__index__'):
+                raise TypeError(f"A pattern index must be an int (got {pattern_idx!r}).")
+            try:
+                pattern_idx = operator.index(pattern_idx)   # a numpy int or 0-d integer array, as its int
+            except TypeError:
+                raise TypeError(f"A pattern index must be an int (got {pattern_idx!r}).") from None
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern {pattern_idx} ({self._patterns_text('expected')}).")
         return self.patterns[pattern_idx]
@@ -466,7 +472,8 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         return super().add_sample(sample)
 
     def add_instrument(self, instrument) -> int:
-        if len(self.instruments) >= self.MAX_INSTRUMENTS:
+        # Counting the instruments a song in sample mode gets first (one per sample), before anything changes.
+        if len(self.instruments) + self._instruments_created_on_adding() >= self.MAX_INSTRUMENTS:
             raise ValueError(f"MPTM songs hold at most {self.MAX_INSTRUMENTS} instruments.")
         return super().add_instrument(instrument)
 

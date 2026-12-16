@@ -15,7 +15,7 @@ from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
 from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_field, _check_fields, _check_pattern_repeats, _saved_volume, _cut_sample_text, _decode_padded,
-                   _encode_name, _planar_frames_to_load, _rebuild_order_list)
+                   _encode_name, _index, _planar_frames_to_load, _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._song_util import _stored_text
 from ._sample_bank import _SampleBankMixin
@@ -170,8 +170,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         instrument_idx = self._check_cell_instrument(instrument_idx)
         if effect is not None:
             effect = self._canonical_effect(effect)
-        if isinstance(volume, bool):
-            raise TypeError(f"Invalid {self._FORMAT_NAME} volume {volume!r} (expected an int, not a bool).")
+        if volume is not None and volume.__class__ is not int:
+            volume = self._cell_volume(volume)
         if volume is not None and not -1 <= volume <= 64:
             raise ValueError(f"Invalid {self._FORMAT_NAME} volume {volume} (expected 0-64, or -1 for none).")
         pat = self._get_sequence_pattern(sequence_idx)
@@ -194,6 +194,12 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         )
         pat.data[channel][row] = new_note
         self._on_mutation()
+
+    def _cell_volume(self, volume: Any) -> int:
+        """A volume-column value given as other than an ``int``, as one (a numpy int); TypeError for a bool or a non-int."""
+        if isinstance(volume, bool):
+            raise TypeError(f"Invalid {self._FORMAT_NAME} volume {volume!r} (expected an int, not a bool).")
+        return _index(f'{self._FORMAT_NAME} volume', volume)
 
     def set_note_rc(
         self,
@@ -223,8 +229,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
     def _free_slot(self, sample_idx: int | None) -> int:
         """Return ``sample_idx`` after checking it, or the first empty slot."""
         if sample_idx is not None:
-            self.get_sample(sample_idx)
-            return sample_idx
+            return self._check_sample_idx(sample_idx)   # as an int; TypeError for a bool or a non-int
         for idx, sample in enumerate(self.samples, start=1):
             if self._slot_is_free(sample):
                 return idx
@@ -363,6 +368,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         :param name: Sample name (at most 28 characters).
         :param sample_idx: Slot to fill (1 to ``MAX_SAMPLES``); ``None`` for the first empty one.
         """
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in self._SAMPLE_WIDTHS:
             if sample_width in (1, 2):
                 raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit (sample_width=1).")

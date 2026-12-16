@@ -296,6 +296,8 @@ class FARSong(_ScreamTrackerSong):
         a note has none. ``volume`` is 0-15 (-1: none).
         """
         period = self._canonical_note(period)
+        if volume is not None and volume.__class__ is not int:
+            volume = self._cell_volume(volume)   # TypeError for a bool or a non-int
         if volume is not None and not -1 <= volume <= 15:
             raise ValueError(f"Invalid FAR volume {volume} (expected 0-15, or -1 for none).")
         if period and not instrument_idx:

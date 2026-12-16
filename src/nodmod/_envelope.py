@@ -6,12 +6,22 @@ Each format passes its own limits; the checks and their messages are the same ev
 from __future__ import annotations
 
 import numbers
+import operator
 from collections.abc import Collection, Iterable
+from typing import SupportsIndex, cast
 
 
 def _is_int(value: object) -> bool:
-    """Whether ``value`` is an integer (a Python or numpy int), not a bool."""
-    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+    """Whether ``value`` is an integer (a Python or numpy int, or a 0-d integer array), not a bool."""
+    if isinstance(value, numbers.Integral):
+        return not isinstance(value, bool)
+    if getattr(value, 'ndim', None) != 0:
+        return False
+    try:
+        operator.index(cast(SupportsIndex, value))   # a 0-d integer array, as the other setters take it
+    except TypeError:
+        return False
+    return True
 
 
 def _article(fmt: str) -> str:

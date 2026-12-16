@@ -546,9 +546,10 @@ def normalize_loop_type(loop_type: int | str) -> int:
         if key not in names:
             raise ValueError(f"Invalid loop_type {loop_type!r} (expected one of {list(names)}).")
         return names[key]
-    if loop_type not in (Sample.LOOP_NONE, Sample.LOOP_FORWARD, Sample.LOOP_PINGPONG):
+    if (isinstance(loop_type, bool) or not hasattr(type(loop_type), '__index__')   # not a bool, a float, ...
+            or loop_type not in (Sample.LOOP_NONE, Sample.LOOP_FORWARD, Sample.LOOP_PINGPONG)):
         raise ValueError(f"Invalid loop_type {loop_type!r} (expected 0, 1, or 2).")
-    return int(loop_type)
+    return operator.index(loop_type)
 
 
 class Sample:

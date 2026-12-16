@@ -388,6 +388,7 @@ class InnerPeek(_module_io.Peek):
         without keeping it, but its last ``END_WINDOW`` bytes; :meth:`at` decompresses again from the
         start for bytes before those, and :meth:`whole` too."""
         if not keep and self._more and self._end is None:
+            self._back_to_head()
             size, tail = len(self.head), bytearray(self.head[-_module_io.END_WINDOW:])
             more = True
             while more:
@@ -401,9 +402,40 @@ class InnerPeek(_module_io.Peek):
         size = self.size
         return size, self.at(max(0, size - length), min(length, size))
 
+    def read_ahead(self, offset: int, length: int) -> bytes:
+        """As :meth:`Peek.read_ahead`: past the bytes decompressed and kept, the module is decompressed on
+        without keeping it; :meth:`at`, :meth:`end` and :meth:`whole` then decompress again from the start."""
+        kept = len(self.head)
+        if offset + length <= kept or not self._more or self._end is not None:
+            return self.at(offset, length)
+        out = self.head[offset:] if offset < kept else b''
+        start, position = max(offset, kept), kept + self._passed
+        if start < position:
+            raise OSError(f"A module decompressed on cannot go back to byte {start}.")
+        while True:
+            part = bytearray()
+            wanted = start - position if position < start else offset + length - position
+            self._fill(part, min(_CHUNK, wanted))
+            self._passed += len(part)
+            self._check(kept + self._passed)
+            if position >= start:
+                return out + bytes(part)
+            position += len(part)
+            if not part:
+                return out
+
+    def _back_to_head(self) -> None:
+        """Decompress again from the start, up to the bytes kept, after :meth:`read_ahead` read past them."""
+        if self._passed:
+            if not self._rereadable:
+                raise RuntimeError("The container was decompressed on without keeping it (read_ahead).")
+            self._reread(len(self.head), 0)
+            self._passed = 0
+
     def at(self, offset: int, length: int) -> bytes:
         if offset + length <= len(self.head):
             return self.head[offset:offset + length]
+        self._back_to_head()
         if self._end is not None:
             size, tail = self._end
             end, start = min(offset + length, size), size - len(tail)
@@ -433,6 +465,7 @@ class InnerPeek(_module_io.Peek):
 
     def whole(self) -> bytes:
         if self._more:
+            self._back_to_head()
             if self._end is not None:          # streamed to its end: decompress again from the head on
                 if not self._rereadable:
                     raise RuntimeError("The container was read to its end without keeping it.")

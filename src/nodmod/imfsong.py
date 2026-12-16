@@ -45,7 +45,7 @@ from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, RULES, TimingSetup, is_blank
 from .song import (_check_cell_index, Song, _Padding, _PlaceholderPatterns, _check_field, _check_fields, _cut_sample_text, _encode_latin1, _frames_to_load,
-                   _rebuild_order_list)
+                   _index, _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
 
@@ -1026,8 +1026,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         :param name: The sample's name (at most 12 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
-            raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (IMF: 1 or 2).")
         c5speed = self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)

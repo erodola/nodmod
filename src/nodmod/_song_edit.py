@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from . import scaling as _scaling
 from ._effect_helpers import _renamed_keywords
-from ._song_util import ORDER_END_MARKER, ORDER_SKIP_MARKER
-from .song import _check_cell_index, _check_index, _index
+from ._song_util import ORDER_END_MARKER, ORDER_SKIP_MARKER, PERIOD_SEQ, _PITCH_NAMES
+from ._song_util import _check_cell_index, _check_index, _index
 from ._song_base import _SongBase
 
 if TYPE_CHECKING:
-    from .song import Song   # at run time, song.py binds Song here once it is defined
+    from .song import Song
 
 
 class _SongEditMixin(_SongBase):
@@ -246,6 +246,7 @@ class _SongEditMixin(_SongBase):
         :raises ValueError: The pattern has notes on channels this song does not have.
         """
         self._check_same_format(src, 'copy_pattern_from')
+        src_pattern_idx = _index('source pattern index', src_pattern_idx)   # TypeError for a bool or a non-int
         if src_pattern_idx < 0 or src_pattern_idx >= len(src.patterns):
             raise IndexError(f"Invalid source pattern index {src_pattern_idx} "
                              f"({src._patterns_text('expected').replace('the song', 'the source song')}).")
@@ -525,8 +526,8 @@ class _SongEditMixin(_SongBase):
                                                  else {_index('row index', r) for r in rows})
         wanted_instruments = None if instruments is None else {_index('instrument number', i) for i in instruments}
         lowest, highest = self._note_index_bounds()
-        lowest_text = f"{Song.PERIOD_SEQ[lowest % 12]}{lowest // 12}"
-        highest_text = f"{Song.PERIOD_SEQ[highest % 12]}{highest // 12}"
+        lowest_text = f"{PERIOD_SEQ[lowest % 12]}{lowest // 12}"
+        highest_text = f"{PERIOD_SEQ[highest % 12]}{highest // 12}"
 
         changes: list[tuple[Any, str]] = []  # (note object, new note text)
         edited = []   # the patterns with changes
@@ -542,7 +543,7 @@ class _SongEditMixin(_SongBase):
                 if wanted_rows is not None and row not in wanted_rows:
                     continue
                 text = note.period
-                if len(text) != 3 or text[:2] not in Song._PITCH_NAMES:
+                if len(text) != 3 or text[:2] not in _PITCH_NAMES:
                     continue  # empty, off, cut, fade
                 if wanted_instruments is not None:
                     number = note.instrument_idx
@@ -550,19 +551,19 @@ class _SongEditMixin(_SongBase):
                         number = self.get_note(first_pos, row, channel).instrument_idx
                     if number not in wanted_instruments:
                         continue
-                index = int(text[2]) * 12 + Song.PERIOD_SEQ.index(text[:2]) + semitones
+                index = int(text[2]) * 12 + PERIOD_SEQ.index(text[:2]) + semitones
                 lo, hi = self._note_bounds_for(note, lowest, highest)
                 if not lo <= index <= hi:
                     if out_of_range == 'skip':
                         continue
                     if out_of_range == 'raise':
-                        top = highest_text if hi == highest else f"{Song.PERIOD_SEQ[hi % 12]}{hi // 12}"
+                        top = highest_text if hi == highest else f"{PERIOD_SEQ[hi % 12]}{hi // 12}"
                         raise ValueError(
                             f"Pattern {pattern_idx}, row {row}, channel {channel}: {text} moved by {semitones} "
                             f"leaves the {self.file_extension.upper()} range {lowest_text} to {top} "
                             f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
                     index = min(max(index, lo), hi)
-                changes.append((note, f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"))
+                changes.append((note, f"{PERIOD_SEQ[index % 12]}{index // 12}"))
             if len(changes) > n_changes:
                 edited.append(pat)
         for pat in edited:

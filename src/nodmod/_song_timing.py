@@ -8,7 +8,7 @@ from . import playback as _playback
 from .playback import TimingRules, TimingSetup, simulate
 from .views import PlaybackRowView
 from ._song_util import _parse_effect
-from .song import _index
+from ._song_util import _index
 from ._song_base import _SongBase
 
 
