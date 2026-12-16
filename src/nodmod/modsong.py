@@ -9,6 +9,7 @@ from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
 from .song import _check_cell_index, Song, _InvalidNote, _Padding, _check_field, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
+from ._song_util import _int_in_range
 from .types import FileSource, FileTarget, Sample, Pattern, Note
 import array
 import contextlib
@@ -384,9 +385,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         smp.name = name
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
-        """Set the volume of one MOD sample slot."""
-        if volume < 0 or volume > 64:
-            raise ValueError(f"Invalid volume {volume} (expected 0-64).")
+        """Set the volume of one MOD sample slot (TypeError for a bool or a non-int; ValueError outside 0-64)."""
+        volume = _int_in_range('volume', volume, 0, 64)
         smp = self.get_sample(sample_idx)
         smp.volume = volume
 
@@ -396,8 +396,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
         MOD stores finetune as 0-15, where 8-15 correspond to musical values -8 to -1.
         """
-        if finetune < 0 or finetune > 15:
-            raise ValueError(f"Invalid finetune {finetune} (expected 0-15).")
+        finetune = _int_in_range('finetune', finetune, 0, 15)   # TypeError for a bool or a non-int
         smp = self.get_sample(sample_idx)
         smp.finetune = finetune
 
