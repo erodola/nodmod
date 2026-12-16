@@ -216,6 +216,21 @@ def _without_opl(smp: ITSample) -> ITSample:
 _ITSongT = TypeVar('_ITSongT', bound='ITSong')   # copy() returns the song's own class (MPTMSong)
 
 
+def _version_raise_text(created_with: int, compatible_with: int, reserved: bytes) -> str | None:
+    """How raising ``compatible_with`` to 0x0215 changes the way players treat the file, or None if it does not."""
+    if created_with < 0x214 and compatible_with < 0x214:
+        effect = "its Zxx filter macros, ignored in files made with and compatible with versions below 0x0214, now play"
+    elif (compatible_with, created_with) in ((0x200, 0x202), (0x200, 0x214), (0x200, 0x217), (0x202, 0x214)):
+        effect = "it is no longer played as a ModPlug Tracker file"
+    elif created_with == compatible_with == 0x214 and reserved == b'CHBI':
+        effect = "it is no longer played as a ChibiTracker file"
+    else:
+        return None
+    return (f"IT 2.15 compressed samples need a file compatible with IT 2.15: compatible_with is raised from "
+            f"0x{compatible_with:04X} to 0x0215, and {effect}. Save with compress_samples='it214' (or False) "
+            "to keep the versions.")
+
+
 class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     """Impulse Tracker song.
 
@@ -257,6 +272,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     _VOLUME_COLUMN: tuple[tuple[str, int, int, int], ...] = _VOLUME_COLUMN
     _CHANNEL_OF_BYTE = tuple((value - 1) & 63 for value in range(256))  # pattern channel byte -> channel
     GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'S6', 'V', 'W'})  # see Song.GLOBAL_EFFECTS
+    _n_channels: int
 
     @property
     def default_speed(self) -> int:
@@ -291,6 +307,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """Resize all patterns to ``n`` channels (1-64; MPTM: 1-127)."""
         if n < 1 or n > self.MAX_CHANNELS:
             raise ValueError(f"Invalid channel count {n} (expected 1-{self.MAX_CHANNELS}).")
+        old = self._n_channels
+        if self._plugin_data and n != old:
+            def reset(values: list[int]) -> None:     # dropped and new channels play through no plugin
+                values[min(old, n):max(old, n)] = [0] * len(values[min(old, n):max(old, n)])
+            self._remap_plugin_channels(reset)
         self._n_channels = n
         for pat in self.patterns:
             self._resize_pattern_channels(pat, n)
@@ -347,6 +368,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         self.samples: list[ITSample] = []
         self.load_warnings: list[str] = []
         self._reserved = b'\x00' * 4
+        self._plugin_data = b''   # the header data after the channel names (OpenMPT's mix-plugin chunks)
 
         self._n_channels = 16
         self.add_pattern()
@@ -373,6 +395,13 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         for values in (self.channel_panning, self.channel_volume):
             values[ch1], values[ch2] = values[ch2], values[ch1]
+        if self._plugin_data:
+            def swap(plugins: list[int]) -> None:
+                n = len(plugins)
+                plugins += [0] * (max(ch1, ch2) + 1 - n)
+                plugins[ch1], plugins[ch2] = plugins[ch2], plugins[ch1]
+                del plugins[n:]
+            self._remap_plugin_channels(swap)
         names = self.channel_names + [''] * (max(ch1, ch2) + 1 - len(self.channel_names))
         names[ch1], names[ch2] = names[ch2], names[ch1]
         while names and not names[-1]:
@@ -635,6 +664,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             settings.append(default)
         if channel < len(self.channel_names):
             self.channel_names.pop(channel)
+        if self._plugin_data:
+            def remove(values: list[int]) -> None:
+                if channel < len(values):
+                    values[channel:channel + 1] = []
+                    values.append(0)
+            self._remap_plugin_channels(remove)
         self._n_channels -= 1
         self._on_mutation()
 
@@ -1527,14 +1562,21 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         Empty samples and OPL patches are never compressed. A compressed sample whose data has not been
         read since loading, stored whole, is written as loaded when its compression is kept (``'preserve'``,
         or the same IT version), without decoding it. Writing compressed samples raises the header's
-        ``created_with`` and ``compatible_with`` to at least 0x0214 (0x0215 with IT 2.15 samples), the
-        versions that decode them. Any other ``compress_samples`` raises ``ValueError``.
+        ``compatible_with`` to 0x0215 if it is lower and a sample is written IT 2.15 compressed: readers
+        take a sample's IT 2.15 flag only from a file compatible with IT 2.15. ``created_with`` is kept,
+        and so are both versions for IT 2.14 samples, which readers decode by their flag alone. Players
+        tell trackers apart by these versions, so raising ``compatible_with`` can change how a file plays
+        (a file made with and compatible with versions below 0x0214 has its ``Zxx`` filter macros ignored;
+        one compatible with 0x0200 and made with 0x0202, 0x0214 or 0x0217, or compatible with 0x0202 and
+        made with 0x0214, is played as a ModPlug Tracker file, and one made with and compatible with 0x0214 and marked ``CHBI`` as a ChibiTracker file): the
+        save warns when it does. Any other ``compress_samples`` raises ``ValueError``.
 
         The order list is written as loaded (keeping ``+++`` markers) when
         ``pattern_seq`` is unchanged, and rebuilt from ``pattern_seq``
-        otherwise. OpenMPT's extension data after the samples is saved back as
-        loaded; other data nodmod does not model (e.g. ModPlug plugin
-        settings, see ``load_warnings``) is not saved.
+        otherwise. OpenMPT's extension data after the samples, and the header data
+        after the channel names (OpenMPT's mix-plugin settings), are saved back as
+        loaded; the channels' plugin assignments follow ``remove_channel``,
+        ``swap_channels`` and channel count changes (dropped and new channels get none).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
@@ -1903,9 +1945,13 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if self.instruments:                 # written in the IT 2.x layout, which needs 0x200
             compatible_with = max(compatible_with, 0x200)
         blobs = [self._encode_sample_blob(smp, compress) for smp in self.samples]
-        codecs = {codec for _, codec in blobs}
-        version = 0x215 if 'it215' in codecs else 0x214 if 'it214' in codecs else 0
-        created_with, compatible_with = max(created_with, version), max(compatible_with, version)
+        if compatible_with < 0x215 and any(codec == 'it215' for _, codec in blobs):
+            # Readers take a sample's IT 2.15 flag only from a file compatible with IT 2.15 (IT 2.14 samples
+            # are read by their flag alone, whatever the versions).
+            changed = _version_raise_text(created_with, compatible_with, bytes(self._reserved))
+            if changed:
+                warnings.warn(changed, stacklevel=_user_stacklevel())
+            compatible_with = 0x215
 
         extras = bytearray()
         if special & 0x02:
@@ -2504,16 +2550,34 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         return array.array('h' if is_16bit else 'b', ((v ^ sign) - sign for v in values))
 
     def _read_header_extra(self, data: bytes, offset: int, min_ptr: int) -> None:
-        """Handle the bytes between the header blocks and the first data block (IT: reported, not kept)."""
+        """Keep the bytes between the header blocks and the first data block (OpenMPT's mix-plugin chunks)."""
+        self._plugin_data = b''
         if offset < min_ptr <= len(data) and data[offset:min_ptr].strip(b'\x00'):
-            self.load_warnings.append(
-                f"{min_ptr - offset} bytes of extra header data (e.g. ModPlug/OpenMPT plugin settings) "
-                "are ignored and not saved."
-            )
+            self._plugin_data = bytes(data[offset:min_ptr])
 
     def _header_extra_bytes(self) -> bytes:
-        """Bytes to store after the channel names (IT: none)."""
-        return b''
+        """Bytes to store after the channel names: the header data kept as loaded."""
+        return self._plugin_data
+
+    def _remap_plugin_channels(self, edit: Callable[[list[int]], None]) -> None:
+        """Make the channels' mix plugins (the ``CHFX`` chunk of the kept header data) follow a channel edit.
+
+        ``edit`` changes the list of the channels' plugin numbers in place, keeping its length.
+        """
+        data = self._plugin_data
+        pos = 0
+        while pos + 9 <= len(data):       # the chunks are read while 9 bytes are left
+            code = data[pos:pos + 4]
+            size = struct.unpack_from('<I', data, pos + 4)[0]
+            if code in (b'IMPI', b'IMPS', b'XTPM', b'STPM') or pos + 8 + size > len(data):
+                return                    # not a chunk: readers stop here
+            if code == b'CHFX' and size >= 4:
+                values = list(struct.unpack_from(f'<{size // 4}I', data, pos + 8))
+                edit(values)
+                out = bytearray(data)
+                struct.pack_into(f'<{size // 4}I', out, pos + 8, *values)
+                data = self._plugin_data = bytes(out)
+            pos += 8 + size
 
     def _header_speed_tempo(self) -> tuple[int, int]:
         """The speed and tempo bytes of the file header."""
