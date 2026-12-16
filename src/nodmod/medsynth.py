@@ -31,10 +31,10 @@ them, and to the copy in the instrument.
 
 from __future__ import annotations
 
-import numbers
 import array
 import struct
 from typing import Any
+from ._song_util import _is_index
 
 __all__ = ['MEDSynth']
 
@@ -196,7 +196,7 @@ def _diff_array(data: Any) -> Any:
 
 
 def _check_byte(value: Any, what: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)):
+    if not _is_index(value):
         raise TypeError(f"{what} is an int (0-255), not {type(value).__name__}.")
     if not 0 <= int(value) <= 255:
         raise ValueError(f"{what} {value} out of range (0-255).")

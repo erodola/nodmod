@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import numbers
 import array
 import copy
 import os
+import operator
 import struct
 import sys
 import warnings
@@ -20,7 +20,7 @@ from ._effect_helpers import _effect_helper
 from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
-from ._song_util import _check_field, _check_fields, _index, _one_based_text
+from ._song_util import _check_field, _check_fields, _index, _is_index, _one_based_text
 from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentListMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
@@ -595,8 +595,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def _check_channel(self, channel: int) -> None:
         """Raise IndexError unless ``channel`` is a valid 0-based channel."""
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        if not _is_index(channel) or not 0 <= channel < self.n_channels:   # (a bool is not an index)
+            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
 
     def _highest_used_channel(self) -> int:
         """Return the highest 0-based channel with a non-empty cell in any pattern (-1 if none)."""
@@ -737,7 +737,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             inst = self.get_instrument(instrument)
             inst.global_volume = scale(inst.global_volume, 128)
         else:
-            if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)) or not 0 <= channel < self.n_channels:
+            if channel is None or not _is_index(channel) or not 0 <= channel < self.n_channels:
                 raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
             self.channel_volume[channel] = scale(self.channel_volume[channel], 64)
             for pat in self.patterns:
@@ -1393,7 +1393,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     @staticmethod
     def _note_arg(note: str | int) -> int:
         """Return an IT note number (0-119) from ``'C-5'``-style text or a number."""
-        if isinstance(note, int) and not isinstance(note, bool):
+        if not isinstance(note, str) and _is_index(note):   # a numpy int or 0-d array too, as its int
+            note = operator.index(note)
             if not 0 <= note < 120:
                 raise ValueError(f"Invalid IT note number {note} (expected 0-119).")
             return note

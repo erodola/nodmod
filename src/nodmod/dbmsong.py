@@ -80,7 +80,6 @@ unchanged file saves back byte for byte.
 
 from __future__ import annotations
 
-import numbers
 import dataclasses
 
 import array
@@ -94,6 +93,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterator, NamedTuple, TypeVar, cast
 
 from . import _envelope, _samplefile, _wav
+from ._song_util import _is_index
 from . import scaling as _scaling
 from ._effect_helpers import _cell_place, _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
@@ -822,7 +822,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return cast('list[DBMNote]', [pat.data[ch][0] for ch in range(pat.n_channels)])
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
+        if not _is_index(value) or not lo <= value <= hi:
             raise ValueError(f"Invalid DBM {what} {value!r} (expected {lo}-{hi}).")
         cells = self._first_row_cells()
         same = [(cell, where) for cell in cells for where in self._EFFECT_COLUMNS
@@ -896,7 +896,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels to every pattern (up to 128)."""
-        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
+        if not _is_index(count):
             raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
@@ -939,7 +939,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return Pattern._from_cells(n_rows, self.n_channels, DBMNote, {})
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if not _is_index(n_rows) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid DBM pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:

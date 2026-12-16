@@ -14,6 +14,8 @@ Ultimate Soundtracker 1.8 and later read as the tempo (120 = the default),
 
 from __future__ import annotations
 
+from ._song_util import _index
+
 HEADER_SIZE = 600
 PATTERN_SIZE = 64 * 4 * 4
 DEFAULT_TEMPO_BYTE = 0x78  # 120: no tempo change (VBlank timing at 125 BPM)
@@ -244,6 +246,7 @@ def guess_version(data: bytes | bytearray, n_patterns: int) -> tuple[int, bool]:
 
 def cia_tempo(tempo_byte: int, title: bytes = b'') -> float:
     """The tempo (BPM) a Soundtracker tempo byte gives: 125 for the default byte, else CIA timing."""
+    tempo_byte = _index('tempo byte', tempo_byte)   # TypeError for a bool or a non-int
     if tempo_byte == 0 or title[:6] == b'jjk55\x00':
         tempo_byte = DEFAULT_TEMPO_BYTE
     if tempo_byte == DEFAULT_TEMPO_BYTE:
@@ -259,6 +262,7 @@ def played_effect(effect: str, version: int, auto_slides: bool) -> str:
     (SoundTracker 2.0-2.2: a pattern break), only ``Fxx``'s low nibble, and
     ``Exy`` as an auto volume slide in some files (played here as ``Axy``).
     """
+    version = _index('version', version)   # TypeError for a bool or a non-int
     if len(effect) != 3:
         return ''
     command, param = int(effect[0], 16), int(effect[1:], 16)

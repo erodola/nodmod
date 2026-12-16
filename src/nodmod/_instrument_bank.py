@@ -13,11 +13,10 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import numbers
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from . import _samplefile, _wav
-from ._song_util import _index, _one_based_text
+from ._song_util import _index, _is_index, _one_based_text
 from .types import FileTarget, Pattern, Sample
 from .views import SampleView
 
@@ -139,7 +138,7 @@ class _InstrumentBankMixin(_InstrumentListMixin):
         def _check_rows(self, n_rows: int) -> None: ...
 
     def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, numbers.Integral) or not 0 <= channel < self.n_channels:
+        if not _is_index(channel) or not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
 
     def _channel_settings_lists(self) -> tuple[list[Any], ...]:

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 
 from . import _samplefile
 from .types import Sample, normalize_loop_type
-from ._song_util import _index
+from ._song_util import _index, _is_index
 
 if TYPE_CHECKING:
     from .song import Song
@@ -268,8 +268,8 @@ class _SampleBankMixin(_Host):
         self._on_mutation()
 
     def _check_channel(self, channel: int) -> None:
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        if not _is_index(channel) or not 0 <= channel < self.n_channels:   # (a bool is not an index)
+            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
 
     def clear_channel(self, channel: int) -> None:
         """Clear a channel in every pattern, global effects included (to keep them, see :meth:`clear_channel_notes`).

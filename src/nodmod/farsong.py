@@ -22,7 +22,6 @@ editing API; what differs:
 
 from __future__ import annotations
 
-import numbers
 import array
 import copy
 import struct
@@ -30,6 +29,7 @@ import sys
 from typing import TypeVar, cast
 
 from . import _wav
+from ._song_util import _is_index
 from . import scaling as _scaling
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, cell_columns, is_blank, row_cells
 from .s3msong import _ScreamTrackerSong
@@ -242,7 +242,7 @@ class FARSong(_ScreamTrackerSong):
 
     @staticmethod
     def _check_rows(n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not 2 <= n_rows <= _MAX_ROWS:
+        if not _is_index(n_rows) or not 2 <= n_rows <= _MAX_ROWS:
             raise ValueError(f"Invalid row count {n_rows!r} (FAR patterns have 2-{_MAX_ROWS} rows).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
