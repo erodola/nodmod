@@ -784,9 +784,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """
         if enabled and not self.instruments:
             if create_instruments is None:
-                create_instruments = any(
-                    note.instrument_idx for pat in self.patterns for column in pat.data for note in column
-                )
+                create_instruments = self._notes_name_samples()
             if create_instruments:
                 if len(self.samples) > 255:
                     raise ValueError("Cannot create one instrument per sample: an instrument's note map "
@@ -798,6 +796,18 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                     self.instruments.append(inst)
         self.flags = (self.flags | 0x04) if enabled else (self.flags & ~0x04)
         self._on_mutation()
+
+    def _notes_name_samples(self) -> bool:
+        """Whether a note cell names a sample (or instrument) number."""
+        return any(note.instrument_idx for pat in self.patterns for column in pat.data for note in column)
+
+    def _instruments_created_on_adding(self) -> int:
+        """How many instruments adding one creates first: switching a song in sample mode, without
+        instruments, to instrument mode creates one per sample when a note names one (see
+        :meth:`set_instrument_mode`)."""
+        if self.uses_instruments or self.instruments or not self._notes_name_samples():
+            return 0
+        return len(self.samples)
 
     # ------------------------------------------------------------------
     # samples

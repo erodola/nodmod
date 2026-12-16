@@ -466,7 +466,8 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         return super().add_sample(sample)
 
     def add_instrument(self, instrument) -> int:
-        if len(self.instruments) >= self.MAX_INSTRUMENTS:
+        # Counting the instruments a song in sample mode gets first (one per sample), before anything changes.
+        if len(self.instruments) + self._instruments_created_on_adding() >= self.MAX_INSTRUMENTS:
             raise ValueError(f"MPTM songs hold at most {self.MAX_INSTRUMENTS} instruments.")
         return super().add_instrument(instrument)
 
