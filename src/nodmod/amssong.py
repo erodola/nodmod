@@ -95,7 +95,7 @@ from ._effect_helpers import _effect_helper
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import RULES, TimingSetup, is_blank
-from .song import _check_cell_index, Song, _Padding, _PlaceholderPatterns
+from .song import _check_cell_index, Song, _Padding, _PlaceholderPatterns, _index
 from .types import FileSource, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
 from ._ams_codec import (
@@ -1083,15 +1083,16 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         if not sequence_only:
             self.pattern_names = []
 
-    def _check_pattern_idx(self, pattern_idx: int) -> None:
-        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, (int, numbers.Integral)):
-            raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
+    def _check_pattern_idx(self, pattern_idx: int) -> int:
+        """``pattern_idx`` as an ``int``: TypeError for a bool or a non-int, IndexError past the patterns."""
+        pattern_idx = _index('pattern index', pattern_idx)
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
+        return pattern_idx
 
     def get_pattern_name(self, pattern_idx: int) -> str:
         """A pattern's name ('' if it has none)."""
-        self._check_pattern_idx(pattern_idx)
+        pattern_idx = self._check_pattern_idx(pattern_idx)
         return self.pattern_names[pattern_idx] if pattern_idx < len(self.pattern_names) else ''
 
     def set_pattern_name(self, pattern_idx: int, name: str) -> None:
@@ -1102,7 +1103,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         orders naming a stored pattern play it. Written into, it is a pattern of
         the song's own, played, and can be named.
         """
-        self._check_pattern_idx(pattern_idx)
+        pattern_idx = self._check_pattern_idx(pattern_idx)
         name = self._check_text(name, 10, 'Pattern name')
         if name and pattern_idx in self._missing_patterns:
             raise ValueError(f"Pattern {pattern_idx} stands for one the file lacks (not played): its name would be "
@@ -1642,8 +1643,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         :param name: The sample's name (at most 22 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
-            raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (AMS: 1 or 2).")
         rate = self._check_range("sample rate", rate, 1, 0xFFFF)

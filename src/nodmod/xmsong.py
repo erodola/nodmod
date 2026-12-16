@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from .effects import _unnamed_effect_command
 from ._effect_helpers import _effect_helper, _renamed_keywords
 from .song import _check_cell_index, Song, _encode_name
-from ._song_util import _check_field, _one_based_text
+from ._song_util import _check_field, _index, _one_based_text
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
@@ -713,7 +713,6 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param channel: 0-based channel index to remove.
         """
-        self._check_channel_type(channel)
         if self.n_channels <= 1:
             raise ValueError("Cannot remove last channel (XM requires at least 1).")
         if channel < 0 or channel >= self.n_channels:
@@ -748,7 +747,6 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param channel: The 0-based channel index to clear.
         """
-        self._check_channel_type(channel)
         if channel < 0 or channel >= self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
         for pat in self.patterns:
@@ -857,8 +855,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     @_inst_idx_keyword
     def get_instrument(self, instrument_idx: int) -> Instrument:
         """Return the instrument at the given 1-based index."""
-        if isinstance(instrument_idx, bool):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
+        instrument_idx = _index('instrument index', instrument_idx)   # TypeError for a bool or a non-int
         if instrument_idx <= 0 or instrument_idx > len(self.instruments):
             raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         return self.instruments[instrument_idx - 1]
@@ -950,7 +947,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         For a range of notes use :meth:`set_sample_map_range`."""
         inst = self.get_instrument(instrument_idx)
-        inst.set_sample_for_note(note, sample_idx)
+        inst.set_sample_for_note(note, _index('sample index', sample_idx))   # TypeError for a bool or a non-int
 
     @_inst_idx_keyword
     def duplicate_instrument(self, instrument_idx: int) -> int:
@@ -1125,6 +1122,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         """
         Clears the instrument at the given 1-based index without changing indices.
         """
+        instrument_idx = _index('instrument index', instrument_idx)   # TypeError for a bool or a non-int
         if instrument_idx <= 0 or instrument_idx > len(self.instruments):
             raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         self.instruments[instrument_idx - 1] = Instrument()
@@ -1168,6 +1166,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     def get_sample(self, instrument_idx: int, sample_idx: int) -> XMSample:
         """Return the sample at the given 1-based index within the instrument."""
         inst = self.get_instrument(instrument_idx)
+        sample_idx = _index('sample index', sample_idx)   # TypeError for a bool or a non-int
         if sample_idx <= 0 or sample_idx > len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         return cast(XMSample, inst.samples[sample_idx - 1])   # an XM sample
@@ -1176,6 +1175,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     def remove_sample(self, instrument_idx: int, sample_idx: int) -> None:
         """Remove a sample and update the sample map accordingly."""
         inst = self.get_instrument(instrument_idx)
+        sample_idx = _index('sample index', sample_idx)   # TypeError for a bool or a non-int
         if sample_idx <= 0 or sample_idx > len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         removed_idx = sample_idx - 1
@@ -1352,6 +1352,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :param sample_width: Sample width in bytes (1 for 8-bit, 2 for 16-bit).
         :return: The 1-based sample index.
         """
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width}. XM supports 1 (8-bit) or 2 (16-bit).")
         inst = self.get_instrument(instrument_idx)
@@ -1408,6 +1409,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         if low_idx < 0 or high_idx > 95 or low_idx > high_idx:
             raise ValueError(f"Invalid note range {note_low}-{note_high} (expected 0-95 and low<=high).")
         inst = self.get_instrument(instrument_idx)
+        sample_idx = _index('sample index', sample_idx)   # TypeError for a bool or a non-int
         if sample_idx < 1 or sample_idx > len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         if not inst.sample_map or len(inst.sample_map) != 96:
@@ -1436,6 +1438,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         """
         self._check_same_format(src, 'copy_sample_from')
         src_inst = src.get_instrument(src_instrument_idx)
+        src_sample_idx = _index('sample index', src_sample_idx)   # TypeError for a bool or a non-int
         if src_sample_idx < 1 or src_sample_idx > len(src_inst.samples):
             raise IndexError(f"Invalid sample index {src_sample_idx} ({_one_based_text(len(src_inst.samples), 'the instrument has no samples')}).")
         smp = src_inst.samples[src_sample_idx - 1]
@@ -1665,12 +1668,6 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     '''
 
     @staticmethod
-    def _check_channel_type(channel: object) -> None:
-        """TypeError for a channel index that is not an int (a bool is not one)."""
-        if isinstance(channel, bool) or not isinstance(channel, numbers.Integral):
-            raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
-
-    @staticmethod
     def _check_row_count_type(n_rows: object) -> None:
         """TypeError for a row count that is not an int (a bool is not one)."""
         if isinstance(n_rows, bool) or not isinstance(n_rows, numbers.Integral):
@@ -1689,7 +1686,6 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :param n_rows: Number of rows in the new pattern (default 64, XM supports 1-256).
         :return: The new pattern pool index.
         """
-        self._check_row_count_type(n_rows)
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows}. XM supports 1-256 rows.")
         self._check_new_pattern()

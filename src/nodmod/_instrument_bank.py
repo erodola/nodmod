@@ -17,7 +17,7 @@ import numbers
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from . import _samplefile, _wav
-from ._song_util import _one_based_text
+from ._song_util import _index, _one_based_text
 from .types import FileTarget, Pattern, Sample
 from .views import SampleView
 
@@ -74,8 +74,7 @@ class _InstrumentListMixin(_Host):
 
     def get_instrument(self, instrument_idx: int) -> Any:
         """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, (int, numbers.Integral)):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
+        instrument_idx = _index('instrument index', instrument_idx)   # TypeError for a bool or a non-int
         if not 1 <= instrument_idx <= len(self.instruments):
             raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         return self.instruments[instrument_idx - 1]
@@ -174,7 +173,7 @@ class _InstrumentBankMixin(_InstrumentListMixin):
 
         In-memory mutes of the dropped channels go with them.
         """
-        if isinstance(n, bool) or not isinstance(n, (int, numbers.Integral)) or not 1 <= n <= self.MAX_CHANNELS:
+        if not 1 <= n <= self.MAX_CHANNELS:
             raise ValueError(f"Invalid channel count {n!r} ({self._CHANNEL_COUNT_TEXT.format(max=self.MAX_CHANNELS)}).")
         old = self._n_channels
         if n < old:
@@ -193,8 +192,6 @@ class _InstrumentBankMixin(_InstrumentListMixin):
 
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels."""
-        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
-            raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
         self.set_n_channels(self.n_channels + count)
@@ -296,8 +293,7 @@ class _NestedSamplesMixin(_Host):
         def get_sample(self, instrument_idx: int, sample_idx: int) -> Any: ...
 
     def _local_sample(self, inst: Any, sample_idx: int) -> int:
-        if isinstance(sample_idx, bool) or not isinstance(sample_idx, (int, numbers.Integral)):
-            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
+        sample_idx = _index('sample index', sample_idx)   # TypeError for a bool or a non-int
         if not 1 <= sample_idx <= len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
         return sample_idx - 1

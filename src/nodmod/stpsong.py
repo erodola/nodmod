@@ -46,6 +46,7 @@ from .effects import decode_effect
 from .playback import RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from .song import Song, _InvalidNote, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1
+from ._song_util import _index, _int_in_range
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['STPNote', 'STPSample', 'STPSong']
@@ -598,9 +599,10 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
 
     def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:
         """Set a sample's finetune, -16 to 15 sixteenths of a semitone (version 2 files store it)."""
+        finetune = _index('finetune', finetune)   # TypeError for a bool or a non-int
         if self.version < 2 and finetune:
             raise NotImplementedError(f"Version {self.version} files store no finetune (version 2 does).")
-        finetune = self._check_range("finetune", finetune, -16, 15)
+        finetune = _int_in_range('finetune', finetune, -16, 15)
         self.get_sample(sample_idx).finetune = finetune
 
     def _get_effective_sample_rate(self, smp: Sample, period: str = "C-5") -> int:

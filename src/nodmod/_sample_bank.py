@@ -10,12 +10,12 @@ forward and ping-pong loop types of PTM and ULT.
 """
 from __future__ import annotations
 
-import numbers
 import copy
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 from . import _samplefile
 from .types import Sample, normalize_loop_type
+from ._song_util import _index
 
 if TYPE_CHECKING:
     from .song import Song
@@ -42,11 +42,12 @@ class _SampleBankMixin(_Host):
         """The number of sample slots (``SAMPLES`` in MOD, ``MAX_SAMPLES`` in S3M)."""
         raise NotImplementedError
 
-    def _check_sample_idx(self, sample_idx: int, what: str = '') -> None:
-        if not isinstance(sample_idx, (int, numbers.Integral)) or isinstance(sample_idx, bool):
-            raise TypeError(f"Invalid {what}sample index {sample_idx!r} (expected an int).")
+    def _check_sample_idx(self, sample_idx: int, what: str = '') -> int:
+        """``sample_idx`` as an ``int``: TypeError for a bool or a non-int, IndexError outside the slots."""
+        sample_idx = _index(f'{what}sample index', sample_idx)
         if sample_idx <= 0 or sample_idx > self._bank_size:
             raise IndexError(f"Invalid {what}sample index {sample_idx} (expected 1-{self._bank_size}).")
+        return sample_idx
 
     # -- hooks ------------------------------------------------------------
 
@@ -75,8 +76,7 @@ class _SampleBankMixin(_Host):
         :param sample_idx: The 1-based sample index (1 to the format's slot count, e.g. 31 in MOD, 99 in S3M).
         :return: The sample object (an :class:`S3MSample` in S3M, STM, STX, 669, PTM, FAR and ULT; an :class:`STPSample` in STP).
         """
-        self._check_sample_idx(sample_idx)
-        return self.samples[sample_idx - 1]
+        return self.samples[self._check_sample_idx(sample_idx) - 1]
 
     def list_samples(self) -> list[Sample]:
         """Return the sample bank: every slot, in order, empty ones included.
