@@ -25,6 +25,7 @@ API; what differs:
 
 from __future__ import annotations
 
+import numbers
 import array
 import copy
 import itertools
@@ -39,7 +40,7 @@ from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
 from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample, Sample
 
 __all__ = ['PTMSong']
@@ -291,7 +292,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def add_channel(self, count: int = 1) -> None:
         """Append empty channels to every pattern (up to 32)."""
-        if isinstance(count, bool) or not isinstance(count, int):
+        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
@@ -306,7 +307,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def remove_channel(self, channel: int) -> None:
         """Remove a channel from every pattern (its panning goes with it)."""
-        if isinstance(channel, bool) or not isinstance(channel, int):
+        if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
@@ -323,7 +324,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def set_n_channels(self, n: int) -> None:
         """Add or remove channels at the end so the song has ``n`` (1-32)."""
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
+        if isinstance(n, bool) or not isinstance(n, (int, numbers.Integral)) or not 1 <= n <= self.MAX_CHANNELS:
             raise ValueError(f"Invalid channel count {n!r} (PTM supports 1-{self.MAX_CHANNELS}).")
         if n > self.n_channels:
             self.add_channel(n - self.n_channels)
@@ -338,7 +339,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
         """Set a channel's starting panning, 0 (left) to 255 (right), stored in 16 steps (``channel_panning``)."""
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         self.channel_panning[channel] = panning >> 4
 
     def get_default_channel_panning(self, channel: int) -> int:
@@ -364,7 +365,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
     @_effect_helper
     def set_panning(self, sequence_idx: int, channel: int, row: int, panning: int, *, if_occupied: str = 'replace'):
         """Set the channel's panning, 0 (left) to 255 (right), with ``E8x`` (16 positions: ``panning >> 4``)."""
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'panning', panning >> 4, if_occupied=if_occupied)
 
     # Speed and tempo ---------------------------------------------------------------
@@ -657,6 +658,8 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
                 flags |= _SMP_LOOP | (_SMP_PINGPONG if kind == Sample.LOOP_PINGPONG else 0)
                 loop_start = smp.repeat_point * width
                 loop_end = (smp.repeat_point + smp.repeat_len) * width + 1
+                _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, 0xFFFFFFFF // width)
+                _check_field(f"Sample {idx} loop end", smp.repeat_point + smp.repeat_len, 0, (0xFFFFFFFF - 1) // width)
         else:
             flags |= header[0] & 0x03 if header[0] & 0x03 != _SMP_PCM else 0
         header[0] = flags
@@ -687,7 +690,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
             return pending[1][0] is body
         return smp.waveform.tobytes() == _decode_pcm(body, bool(smp._ptm_header[0] & _SMP_16BIT)).tobytes()
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a PTM module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

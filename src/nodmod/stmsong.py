@@ -27,7 +27,7 @@ from typing import TypeVar, cast
 from .playback import ORDER_END, RULES, TimingSetup, cell_columns, row_cells, st2_tempo
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _cut_sample_text, _frames_to_load
+from .song import Song, _Padding, _check_fields, _check_loop_end, _cut_sample_text, _saved_volume, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['STMSong']
@@ -63,6 +63,12 @@ def stm_header_problem(data: bytes) -> str | None:
     orders = 64 if data[31] == 0 else 128
     if len(data) < _HEADER_SIZE + 31 * _SAMPLE_HEADER_SIZE + orders:
         return "the file ends inside the sample headers or the order list"
+    for idx in range(31):
+        if data[_HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE + 12] not in (0, 46):
+            return f"sample {idx + 1} header is invalid"
+    at = _HEADER_SIZE + 31 * _SAMPLE_HEADER_SIZE
+    if any(order > 63 and order not in (_ORDER_END, 255) for order in data[at:at + orders]):
+        return "the order list names patterns past 63"
     return None
 
 
@@ -174,7 +180,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
 
     def set_default_speed(self, speed: int) -> None:
         """Set the ticks per row the song starts with (1-15), keeping the tick-length digit."""
-        self._check_range("speed", speed, 1, 15)
+        speed = self._check_range("speed", speed, 1, 15)
         self.tempo_byte = self._stored_speed_byte(speed << 4 | (self._initial_speed_byte() & 0x0F))
 
     def set_default_tempo(self, bpm) -> None:
@@ -184,7 +190,7 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
     @_effect_helper
     def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Set the speed in ticks per row (1-15) with ``Ax0``, which plays at about 125 BPM."""
-        self._check_range("ticks per row", ticks, 1, 15)
+        ticks = self._check_range("ticks per row", ticks, 1, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'speed', self._stored_speed_byte(ticks << 4),
                                         if_occupied=if_occupied)
 
@@ -399,18 +405,14 @@ class STMSong(_ScreamTracker2Song):
 
         pos = _HEADER_SIZE
         headers = []
-        for idx in range(1, 32):
+        for _ in range(31):
             header = data[pos:pos + _SAMPLE_HEADER_SIZE]
             pos += _SAMPLE_HEADER_SIZE
-            if header[12] not in (0, 46):
-                raise NotImplementedError(f"Not a Scream Tracker 2 module: sample {idx} header is invalid.")
-            headers.append(header)
+            headers.append(header)          # (byte 12: checked by stm_header_problem)
 
         n_orders = 64 if self.version_minor == 0 else 128
         self.order_list_raw = list(data[pos:pos + n_orders])
-        pos += n_orders
-        if any(order > 63 and order not in (_ORDER_END, 255) for order in self.order_list_raw):
-            raise NotImplementedError("Not a Scream Tracker 2 module: the order list names patterns past 63.")
+        pos += n_orders                     # (orders past 63: refused by stm_header_problem)
         seq = []
         for order in self.order_list_raw:
             if order in (_ORDER_END, 255):
@@ -536,7 +538,7 @@ class STMSong(_ScreamTracker2Song):
         # the entries after the end marker are kept (a Bxx may jump there), as many as the file holds
         return (raw + [_ORDER_END] * n_orders)[:n_orders]
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a Scream Tracker 2 module (the file's version and header bytes are kept).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
@@ -615,12 +617,14 @@ class STMSong(_ScreamTracker2Song):
     def _encode_sample_header(self, smp: S3MSample, offset_para: int) -> bytes:
         length = len(smp.waveform)
         if smp.repeat_len > 0 and smp.repeat_point < length:
-            loop_start, loop_end = smp.repeat_point, min(smp.repeat_point + smp.repeat_len, length)
+            _check_fields(lambda: self._sample_label(smp), (('loop start', smp.repeat_point, 0, length),))
+            _check_loop_end(self._sample_label(smp), smp.repeat_point, smp.repeat_len, length)
+            loop_start, loop_end = smp.repeat_point, smp.repeat_point + smp.repeat_len
         else:
             loop_start, loop_end = 0, _NO_LOOP_END
         return (self._encode_text(smp.name, 12)
                 + bytes([getattr(smp, '_stm_zero', 0), getattr(smp, '_stm_disk', 0)])
                 + struct.pack('<4H', offset_para, length, loop_start, loop_end)
-                + bytes([max(0, min(64, smp.volume)), getattr(smp, '_stm_reserved', 0)])
+                + bytes([_saved_volume(self._sample_label(smp), smp.volume), getattr(smp, '_stm_reserved', 0)])
                 + struct.pack('<H', smp.c2spd)
                 + getattr(smp, '_stm_reserved3', bytes(6))[:6].ljust(6, b'\x00'))

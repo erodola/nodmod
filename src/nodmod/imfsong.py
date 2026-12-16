@@ -44,7 +44,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, RULES, TimingSetup, is_blank
-from .song import (Song, _Padding, _PlaceholderPatterns, _cut_sample_text, _encode_latin1, _frames_to_load,
+from .song import (_check_cell_index, Song, _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load,
                    _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
@@ -77,8 +77,9 @@ _MAX_LOADED_ROWS = 4096     # patterns of 0 rows or more than this are skipped
 _EMPTY_CELL = ('', 0, '', '')
 
 
-def imf_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not a valid Imago Orpheus module (None if it is)."""
+def imf_header_problem(data: bytes, size: int | None = None) -> str | None:
+    """Why ``data`` is not a valid Imago Orpheus module (None if it is). ``data`` may be only the start
+    of a module of ``size`` bytes (default: all of it), holding its header."""
     if len(data) < _HEADER_SIZE:
         return f"the file is shorter than the {_HEADER_SIZE}-byte header"
     if data[60:64] != _SIGNATURE:
@@ -99,7 +100,7 @@ def imf_header_problem(data: bytes) -> str | None:
         return f"a channel status of {max(statuses)} (0-2)"
     if all(status == _STATUS_DISABLED for status in statuses):
         return "every channel is disabled"
-    if len(data) < _HEADER_SIZE + 256 + 4 * n_patterns + _INSTRUMENT_SIZE * n_instruments:
+    if (len(data) if size is None else size) < _HEADER_SIZE + 256 + 4 * n_patterns + _INSTRUMENT_SIZE * n_instruments:
         return "the file ends before its patterns and instruments"
     return None
 
@@ -533,12 +534,12 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo (32-255 BPM) the song starts with."""
-        self._check_range("tempo", bpm, 32, 255)
+        bpm = self._check_range("tempo", bpm, 32, 255)
         self.initial_tempo = bpm
 
     @staticmethod
@@ -556,7 +557,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def set_amplification(self, amplification: int) -> None:
         """Set the mixing amplification, 4-127 (Imago Orpheus's default: 48)."""
-        self._check_range("amplification", amplification, 4, 127)
+        amplification = self._check_range("amplification", amplification, 4, 127)
         self.amplification = amplification
 
     # Channels -------------------------------------------------------------------------
@@ -630,7 +631,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def set_default_channel_panning(self, channel: int, panning: int) -> None:
         """Set a channel's panning at the start of the song: 0 (left) to 255 (right), 128 = centre."""
         self._check_channel(channel)
-        self._check_range("channel panning", panning, 0, 255)
+        panning = self._check_range("channel panning", panning, 0, 255)
         self.channel_panning[channel] = panning
 
     def get_default_channel_panning(self, channel: int) -> int:
@@ -647,13 +648,13 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def set_channel_chorus(self, channel: int, level: int) -> None:
         """Set a channel's chorus level, 0-255 (Imago Orpheus's; stored but not played)."""
         self._check_channel(channel)
-        self._check_range("chorus level", level, 0, 255)
+        level = self._check_range("chorus level", level, 0, 255)
         self.channel_chorus[channel] = level
 
     def set_channel_reverb(self, channel: int, level: int) -> None:
         """Set a channel's reverb level, 0-255 (Imago Orpheus's; stored but not played)."""
         self._check_channel(channel)
-        self._check_range("reverb level", level, 0, 255)
+        level = self._check_range("reverb level", level, 0, 255)
         self.channel_reverb[channel] = level
 
     # Patterns and cells ---------------------------------------------------------------
@@ -662,7 +663,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         return Pattern._from_cells(n_rows, self.n_channels, IMFNote, {})
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid IMF pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -699,6 +700,8 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> IMFNote:
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -720,7 +723,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         volume), which is kept.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         effects = [None if text is None else self._canonical_effect(text) for text in (effect, effect2)]
         cur = self._cell(sequence_idx, channel, row)
         for idx, current in enumerate((cur.effect, cur.effect2)):
@@ -756,13 +759,13 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, with ``Cxx``."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
     def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Release the note (like a key-off note) after ``ticks`` ticks (``Qxx``)."""
-        self._check_range("key-off tick", ticks, 0, 255)
+        ticks = self._check_range("key-off tick", ticks, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks, if_occupied=if_occupied)
 
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
@@ -821,11 +824,12 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         return len(self.instruments)
 
     def copy_instruments_from(self, src: 'IMFSong', instrument_indices: list[int]) -> dict[int, int]:
-        """Append copies of several of another IMF song's instruments; return ``{source number: new number}``."""
-        mapping: dict[int, int] = {}
-        for idx in instrument_indices:
-            mapping[idx] = self.copy_instrument_from(src, idx)
-        return mapping
+        """Append copies of several of another IMF song's instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     @classmethod
     def _check_instrument_name(cls, name: str) -> None:
@@ -838,7 +842,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def set_instrument_fadeout(self, instrument_idx: int, fadeout: int) -> None:
         """Set how fast a released note fades out, 0-4095 (0: no fade)."""
-        self._check_range("fadeout", fadeout, 0, 0xFFF)
+        fadeout = self._check_range("fadeout", fadeout, 0, 0xFFF)
         self.get_instrument(instrument_idx).fadeout = fadeout
 
     def _map_index(self, note: str | int) -> int:
@@ -889,8 +893,15 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
+        points = list(points)
+        old = getattr(inst, f"{kind}_envelope")
+        if (_envelope.same_points(points, old.nodes) and bool(enabled) == old.enabled
+                and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
+            return  # the values it has: keep the envelope as it is
         nodes = _envelope.validate_nodes(points, fmt='IMF', kind=kind, values=(0, self._ENVELOPE_TOP[kind]),
-                                         max_points=16, min_enabled=2, enabled=enabled, max_tick=0xFFFF)
+                                         max_points=16, min_enabled=2, enabled=enabled, max_tick=0xFFFF,
+                                         equal_ticks=True)
         _envelope.refuse_marks_without_points(nodes, sustain, loop)
         env = IMFEnvelope()
         env.enabled, env.nodes = bool(enabled), nodes
@@ -905,6 +916,10 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
     def set_volume_envelope(self, instrument_idx: int, points, *, sustain: int | None = None,
                             loop: tuple[int, int] | None = None, enabled: bool = True) -> None:
         """Shape each note's volume over time: up to 16 ``(tick, volume)`` points, volume 0-64.
+
+        Given the values the envelope already has (none or more points), it is kept as loaded, with
+        what the file stores beyond them, even values these checks refuse; other values are checked
+        and stored clean.
 
         :param sustain: Index of the point held while the note is held, or None.
         :param loop: ``(first, last)`` point indices looped while the note plays, or None.
@@ -970,8 +985,12 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def copy_samples_from(self, src: 'IMFSong', src_instrument_idx: int, src_sample_indices: list[int],
                           instrument_idx: int) -> list[int]:
-        """Append copies of several of another IMF song's samples to an instrument here; return their numbers."""
-        return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
+        """Append copies of several of another IMF song's samples to an instrument here; return their numbers.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
     @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))
     def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
@@ -1007,11 +1026,11 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         :param name: The sample's name (at most 12 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, int):
+        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (IMF: 1 or 2).")
-        self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
+        c5speed = self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
         self._check_text(name, 12, 'Sample name')
         smp = IMFSample()
         smp.name = name
@@ -1038,7 +1057,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
-        """Replace a sample's audio from a WAV path or an ``IMFSample``, keeping its slot and settings.
+        """Replace a sample's audio from a WAV or 8SVX file path or an ``IMFSample``, keeping its slot and settings.
 
         :param keep_tuning: Keep ``c5speed``; ``False`` (default) takes the new audio's rate.
         """
@@ -1058,7 +1077,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def set_sample_volume(self, instrument_idx: int, sample_idx: int, volume: int) -> None:
         """Set a sample's default volume, 0-64."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         self.get_sample(instrument_idx, sample_idx).volume = volume
 
     def set_sample_panning(self, instrument_idx: int, sample_idx: int, panning: int | None) -> None:
@@ -1067,12 +1086,12 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         if panning is None:
             smp.use_panning = False
             return
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         smp.panning, smp.use_panning = panning, True
 
     def set_sample_rate(self, instrument_idx: int, sample_idx: int, c5speed: int) -> None:
         """Set the rate (Hz) at which ``C-5`` plays a sample."""
-        self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
+        c5speed = self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
         self.get_sample(instrument_idx, sample_idx).c5speed = c5speed
 
     def get_sample_rate(self, instrument_idx: int, sample_idx: int) -> int:
@@ -1516,6 +1535,8 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         if smp.loop_type != Sample.LOOP_NONE and smp.repeat_len > 0:
             flags |= _SMP_LOOP | (_SMP_PINGPONG if smp.loop_type == Sample.LOOP_PINGPONG else 0)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
+            _check_field(f"{where} loop start", loop_start // width, 0, 0xFFFFFFFF // width)
+            _check_field(f"{where} loop end", loop_end // width, 0, 0xFFFFFFFF // width)
         self._check_range(f"{where} volume", smp.volume, 0, 255)      # set_sample_volume takes 0-64
         self._check_range(f"{where} panning", smp.panning, 0, 255)
         self._check_range(f"{where} rate", smp.c5speed, 0, 0xFFFFFFFF)
@@ -1523,7 +1544,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         header[32], header[33], header[48] = smp.volume, smp.panning, flags
         return bytes(header) + body
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as an Imago Orpheus module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

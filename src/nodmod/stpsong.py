@@ -32,6 +32,7 @@ versions (0, 1 and 2). ``STPSong`` shares MOD's cells, samples and editing API
 
 from __future__ import annotations
 
+import numbers
 import array
 import copy
 import dataclasses
@@ -44,7 +45,7 @@ from ._effect_helpers import _effect_helper
 from .effects import decode_effect
 from .playback import RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
-from .song import Song, _InvalidNote, _PlaceholderPatterns, _cut_sample_text, _encode_latin1
+from .song import Song, _InvalidNote, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['STPNote', 'STPSample', 'STPSong']
@@ -297,16 +298,16 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
             tick on every fourth row (1), every other row (2) or three rows in four (3).
             ``None`` keeps the current one.
         """
-        self._check_range("speed", speed, 1, 0xFFFF)
+        speed = self._check_range("speed", speed, 1, 0xFFFF)
         if fraction is not None:
-            self._check_range("speed fraction", fraction, 0, 3)
+            fraction = self._check_range("speed fraction", fraction, 0, 3)
             self._speed_frac = (self._speed_frac & ~3) | fraction
         self._speed = speed
         self._on_mutation()
 
     def set_default_tempo(self, bpm: float) -> None:
         """Set the starting tempo (about 6.8-443250 BPM): the CIA timer value becomes ``round(443250 / bpm)``."""
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0:
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float, numbers.Real)) or not bpm > 0:
             raise ValueError(f"Invalid tempo {bpm!r} (expected a positive number of BPM).")
         ratio = _CIA_FACTOR / bpm if math.isfinite(bpm) else 0.0
         timer = round(ratio) if ratio < 0x10000 else 0x10000     # a tiny tempo does not overflow round()
@@ -386,7 +387,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
     @_effect_helper
     def set_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
         """Slide the volume up (positive) or down (negative) on every tick but the first (``0Dxy``: ``x`` down, ``y`` up)."""
-        self._check_range("volume slide", slide, -15, 15)
+        slide = self._check_range("volume slide", slide, -15, 15)
         if not slide:
             raise ValueError("Invalid volume slide 0 (expected -15 to -1 or 1 to 15).")
         value = slide if slide > 0 else -slide << 4
@@ -397,7 +398,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
     def set_fine_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int,
                               *, if_occupied: str = 'replace'):
         """Change the volume once, on the first tick, up (positive) or down (negative): ``1Dxy`` (``x`` down, ``y`` up)."""
-        self._check_range("fine volume slide", slide, -15, 15)
+        slide = self._check_range("fine volume slide", slide, -15, 15)
         if not slide:
             raise ValueError("Invalid fine volume slide 0 (expected -15 to -1 or 1 to 15).")
         value = slide if slide > 0 else -slide << 4
@@ -423,7 +424,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         return Pattern._from_cells(n_rows, self.n_channels, STPNote, {})   # the grid is built when first used
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not 1 <= n_rows <= _MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not 1 <= n_rows <= _MAX_ROWS:
             raise ValueError(f"Invalid row count {n_rows!r} (Soundtracker Pro II patterns have 1-{_MAX_ROWS} rows).")
         if self.version == 0 and n_rows != self._v0_rows():
             raise ValueError(f"Version 0 files give every pattern the same row count ({self._v0_rows()}).")
@@ -599,7 +600,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         """Set a sample's finetune, -16 to 15 sixteenths of a semitone (version 2 files store it)."""
         if self.version < 2 and finetune:
             raise NotImplementedError(f"Version {self.version} files store no finetune (version 2 does).")
-        self._check_range("finetune", finetune, -16, 15)
+        finetune = self._check_range("finetune", finetune, -16, 15)
         self.get_sample(sample_idx).finetune = finetune
 
     def _get_effective_sample_rate(self, smp: Sample, period: str = "C-5") -> int:
@@ -1020,6 +1021,9 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         if not chunk or min(header[4], 64) != smp.volume:
             header[4] = smp.volume
         if (smp.repeat_point, smp.repeat_len) != self._played_loop(len(body), *getattr(old, '_stp_loop', (0, 0))):
+            if smp.repeat_len:
+                _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, 0xFFFFFFFF)
+            _check_field(f"Sample {idx} loop length", smp.repeat_len, 0, 0xFFFFFFFF)
             struct.pack_into('>II', header, 6, smp.repeat_point if smp.repeat_len else 0, smp.repeat_len)
         if self.version == 2 and (not chunk or _finetune(header[18]) != smp.finetune):
             header[18] = smp.finetune & 0xFF
@@ -1091,7 +1095,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
                 out += self._encode_cell(cell, f"Pattern {p_idx}, row {row}, channel {ch}")
         return bytes(out)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a Soundtracker Pro II module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

@@ -22,6 +22,7 @@ editing API; what differs:
 
 from __future__ import annotations
 
+import numbers
 import array
 import copy
 import struct
@@ -33,7 +34,7 @@ from . import scaling as _scaling
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, cell_columns, is_blank, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['FARSong']
@@ -54,11 +55,13 @@ _UNPLAYED = frozenset('0ADE')   # commands that play no effect (a break can go t
 _EMPTY_CELL = ('', 0, -1, '')
 
 
-def far_header_problem(data: bytes, *, partial: bool = False) -> str | None:
+def far_header_problem(data: bytes, *, partial: bool = False, size: int | None = None) -> str | None:
     """Why ``data`` is not a valid FAR module (None if it is).
 
-    ``partial``: ``data`` is the start of a longer file, so a header or order list running past its end
-    is not a problem (format detection checks the first 64 KiB of a file only).
+    ``size``: the file's size, when ``data`` is its start only (format detection reads the first 64 KiB
+    of a file): the header and order list lengths are checked against it. ``partial``: ``data`` is the
+    start of a longer file whose size is not known, so a header or order list running past its end is
+    not a problem.
     """
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 98-byte header"
@@ -69,10 +72,12 @@ def far_header_problem(data: bytes, *, partial: bool = False) -> str | None:
     header_length = struct.unpack_from('<H', data, 47)[0]
     if header_length < _HEADER_SIZE:
         return f"the header length is {header_length} (at least 98)"
-    if len(data) < header_length and not partial:
+    length = len(data) if size is None else size
+    partial = partial and size is None
+    if length < header_length and not partial:
         return "the file ends inside the header"
     message_length = struct.unpack_from('<H', data, 96)[0]
-    if len(data) < _HEADER_SIZE + message_length + _ORDER_HEADER_SIZE and not partial:
+    if length < _HEADER_SIZE + message_length + _ORDER_HEADER_SIZE and not partial:
         return "the file ends inside the order list"
     return None
 
@@ -221,7 +226,7 @@ class FARSong(_ScreamTrackerSong):
         """Set a channel's starting panning, 0 (left) to 255 (right), stored in 16 steps (``channel_panning``)."""
         if not 0 <= channel < 16:
             raise IndexError(f"Invalid channel index {channel} (expected 0-15).")
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         self.channel_panning[channel] = panning >> 4
 
     def get_default_channel_panning(self, channel: int) -> int:
@@ -237,7 +242,7 @@ class FARSong(_ScreamTrackerSong):
 
     @staticmethod
     def _check_rows(n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not 2 <= n_rows <= _MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not 2 <= n_rows <= _MAX_ROWS:
             raise ValueError(f"Invalid row count {n_rows!r} (FAR patterns have 2-{_MAX_ROWS} rows).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -302,14 +307,14 @@ class FARSong(_ScreamTrackerSong):
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the volume, 0-15, of the cell (with its note, or alone)."""
-        self._check_range("volume", volume, 0, 15)
+        volume = self._check_range("volume", volume, 0, 15)
         self.get_note_raw(sequence_idx, row, channel).volume = volume
         self._on_mutation()
 
     @_effect_helper
     def set_panning(self, sequence_idx: int, channel: int, row: int, panning: int, *, if_occupied: str = 'replace'):
         """Set the channel's panning, 0 (left) to 255 (right), with ``B0x`` (16 positions: ``panning >> 4``)."""
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'panning', panning >> 4, if_occupied=if_occupied)
 
     # Speed and tempo -----------------------------------------------------------------
@@ -334,7 +339,7 @@ class FARSong(_ScreamTrackerSong):
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self._speed = speed
         self._on_mutation()
 
@@ -344,7 +349,7 @@ class FARSong(_ScreamTrackerSong):
     @_effect_helper
     def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Set the speed in ticks per row (1-15) with ``F0x``."""
-        self._check_range("ticks per row", ticks, 1, 15)
+        ticks = self._check_range("ticks per row", ticks, 1, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'speed', ticks, if_occupied=if_occupied)
 
     @_effect_helper
@@ -386,7 +391,7 @@ class FARSong(_ScreamTrackerSong):
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set the order-list position the song restarts at (0-255; None: 0)."""
         position = 0 if position is None else position
-        self._check_range("restart position", position, 0, 255)
+        position = self._check_range("restart position", position, 0, 255)
         self.restart_position = position
 
     def _view_restart_position(self) -> int | None:
@@ -409,7 +414,7 @@ class FARSong(_ScreamTrackerSong):
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set the volume notes start with when they use this sample, 0-64 (stored in steps of 4)."""
-        self._check_range("sample volume", volume, 0, 64)
+        volume = self._check_range("sample volume", volume, 0, 64)
         self.get_sample(sample_idx).volume = round(volume / 4) * 4
 
     def load_sample_from_raw(self, raw, sample_width: int, c2spd: int = 8363, name: str = "",
@@ -759,13 +764,16 @@ class FARSong(_ScreamTrackerSong):
             header[37] = volume
         loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
         looped = smp.repeat_len > 0
+        if looped:
+            _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, 0xFFFFFFFF // width)
+            _check_field(f"Sample {idx} loop end", smp.repeat_point + smp.repeat_len, 0, 0xFFFFFFFF // width)
         struct.pack_into('<I', header, 32, len(body))
         struct.pack_into('<II', header, 38, loop_start if looped else 0, loop_end if looped else 0)
         header[46] = (header[46] & ~0x01) | (0x01 if smp.is_16bit else 0)
         header[47] = (header[47] & ~0x08) | (0x08 if looped else 0)
         return bytes(header) + body
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a FAR module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

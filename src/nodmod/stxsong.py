@@ -35,12 +35,13 @@ _NEW_PATTERN_SIZE = 0x1A      # STM2STX 1.1 writes 0x1A where 1.0 wrote the firs
 _MAX_PATTERN_BYTES = 0x840
 
 
-def stx_header_problem(data: bytes) -> str | None:
+def stx_header_problem(data: bytes, size: int | None = None) -> str | None:
     """Why ``data`` is not a valid STX module, or None if it is one.
 
     Checks the ``SCRM`` signature, the pattern size, the global volume, the
     pattern, sample and order counts, the header's fixed fields, the tracker
-    name and that the file holds its tables.
+    name and that the file holds its tables. ``data`` may be only the start of
+    a module of ``size`` bytes (default: all of it), holding its header.
     """
     if len(data) < _HEADER_SIZE or data[60:64] != b'SCRM':
         return "it has no SCRM signature at byte 60"
@@ -58,7 +59,7 @@ def stx_header_problem(data: bytes) -> str | None:
         return "the tracker name (bytes 20-27) is not printable text"
     needed = max((pat_table << 4) + 2 * n_patterns, (smp_table << 4) + 2 * n_samples,
                  (chn_table << 4) + 32 + 5 * n_orders)
-    if len(data) < needed:
+    if (len(data) if size is None else size) < needed:
         return "the file ends inside its tables"
     return None
 
@@ -311,7 +312,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             raw = seq + [255] + raw[stop + 1:] if raw[:stop] == seq else seq + [255]
         return raw[:0x81]   # the entries after the end marker are kept (a Bxx may jump there)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as an STX module (in STM2STX's layout: tables, sample headers, patterns, sample data).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

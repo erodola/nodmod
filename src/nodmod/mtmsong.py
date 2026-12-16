@@ -36,7 +36,7 @@ from typing import Any, Iterable, TypeVar
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong, _first_played_pattern, _is_blank
 from .playback import RULES, TimingSetup, row_cells
-from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _encode_name, _frames_to_load
+from .song import Song, _Padding, _check_fields, _check_loop_end, _cut_sample_text, _saved_volume, _encode_latin1, _encode_name, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['MTMSong']
@@ -51,8 +51,9 @@ _SIGN_FLIP = bytes(b ^ 0x80 for b in range(256))
 _UNPLAYED_EXTENDED = frozenset({0x0, 0x3, 0x4, 0x6, 0x7, 0xF})  # Exy MultiTracker ignores
 
 
-def mtm_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not an MTM module nodmod loads, or None if it is one."""
+def mtm_header_problem(data: bytes, size: int | None = None) -> str | None:
+    """Why ``data`` is not an MTM module nodmod loads, or None if it is one. ``data`` may be only the
+    start of a module of ``size`` bytes (default: all of it), holding its 66-byte header."""
     if len(data) < _HEADER_SIZE or data[:3] != b'MTM':
         return "no MTM signature"
     if data[3] >= 0x20:
@@ -67,7 +68,7 @@ def mtm_header_problem(data: bytes) -> str | None:
         return f"patterns of {rows} rows (at most 64)"
     needed = (_HEADER_SIZE + _SAMPLE_HEADER_SIZE * n_samples + 128 + _TRACK_SIZE * n_tracks
               + 64 * (last_pattern + 1) + comment_size)
-    if len(data) < needed:
+    if (len(data) if size is None else size) < needed:
         return "the file ends before its sample data"
     return None
 
@@ -99,10 +100,11 @@ def _signed_finetune(nibble: int) -> int:
 
 
 def _decode_pcm(raw: bytes, wide: bool) -> array.array:
-    """Unsigned 8-bit, or unsigned 16-bit little-endian, sample data as signed values."""
+    """Unsigned 8-bit, or unsigned 16-bit little-endian, sample data as signed values (a last odd byte of
+    16-bit data is dropped)."""
     if not wide:
         return array.array('b', raw.translate(_SIGN_FLIP))
-    data = bytearray(raw)
+    data = bytearray(raw[:len(raw) & ~1])          # (a file cut inside a frame: its odd byte is dropped)
     data[1::2] = data[1::2].translate(_SIGN_FLIP)
     pcm = array.array('h')
     pcm.frombytes(bytes(data))
@@ -193,7 +195,7 @@ class MTMSong(_ProTrackerSong):
         """Set a channel's starting panning, 0 (left) to 255 (right), stored in 16 steps (``channel_panning``)."""
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         self.channel_panning[channel] = panning >> 4
 
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
@@ -229,7 +231,7 @@ class MTMSong(_ProTrackerSong):
         MTM files store one row count for all patterns; MultiTracker itself
         writes 64, but other counts play as stored.
         """
-        self._check_range("rows per pattern", n_rows, 1, 64)
+        n_rows = self._check_range("rows per pattern", n_rows, 1, 64)
         for pat in self.patterns:
             for column in pat.data:
                 del column[n_rows:]
@@ -611,7 +613,9 @@ class MTMSong(_ProTrackerSong):
         if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and unchanged:
             loop_start, loop_end = loop[:2]
             length = stored         # a 16-bit sample of odd length: one byte less is read
-        elif smp.repeat_len > 2 and smp.repeat_point + smp.repeat_len <= frames:
+        elif smp.repeat_len > 2 and smp.repeat_point < frames:   # a loop starting at or past the end is none
+            _check_fields(lambda: self._sample_label(smp), (('loop start', smp.repeat_point, 0, frames),))
+            _check_loop_end(self._sample_label(smp), smp.repeat_point, smp.repeat_len, frames)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width + 1
         else:
             loop_start = loop_end = 0
@@ -620,9 +624,9 @@ class MTMSong(_ProTrackerSong):
             finetune = _signed_finetune(smp.finetune & 0x0F)
         attribute = getattr(smp, '_mtm_attribute', 0) & ~0x01 | int(wide)
         return (_encode_name(smp.name, 22)
-                + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, max(0, min(64, smp.volume)), attribute))
+                + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, _saved_volume(self._sample_label(smp), smp.volume), attribute))
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a MultiTracker module.
 
         Each distinct track is stored once. Samples of 2 bytes or less are saved

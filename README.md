@@ -176,7 +176,7 @@ A file object is read from its current position (`probe_file` and `detect_format
 
 ## Compressed modules
 
-`load_song`, `load_song_from_bytes`, `probe_file`, `probe_bytes`, `detect_format` and `detect_format_from_bytes` unwrap a module stored in a gzip (`.gz`, and `.mdz`, `.xmz`, `.s3z`, `.itz`), bzip2 (`.bz2`), xz (`.xz`) or single-module zip container, told by its first bytes, so bytes and file objects work too. `ProbeResult.container` names the container. Decompression stops past `max_uncompressed_size` bytes (default 64 MiB) with `ValueError`; `decompress=False` reads the bytes as they are. See the [usage guide](docs/usage.md#compressed-modules) for the details.
+`load_song`, `load_song_from_bytes`, `probe_file`, `probe_bytes`, `detect_format` and `detect_format_from_bytes` unwrap a module stored in a gzip (`.gz`, and `.mdz`, `.xmz`, `.s3z`, `.itz`), bzip2 (`.bz2`), xz (`.xz`) or single-module zip container, told by its first bytes, so bytes and file objects work too. `ProbeResult.container` names the container. Decompression stops past `max_uncompressed_size` bytes (default 64 MiB) with `ValueError`; `decompress=False` reads the bytes as they are. See the [usage guide](https://erodola.github.io/nodmod/usage.html#compressed-modules) for the details.
 
 ```python
 song = load_song("songs/tune.mdz")                       # a gzip-compressed .mod

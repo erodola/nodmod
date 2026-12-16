@@ -110,7 +110,7 @@ from . import scaling as _scaling
 from . import medsynth as _medsynth
 from .medsynth import MEDSynth
 from .effects import EffectInfo, decode_effect
-from .song import (Song, _InvalidNote, _Padding, _PlaceholderPatterns, _frames_to_load, _planar_frames_to_load)
+from .song import (_check_cell_index, Song, _InvalidNote, _Padding, _PlaceholderPatterns, _frames_to_load, _planar_frames_to_load)
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 from .views import CellView, EffectView, SampleView
 
@@ -164,26 +164,45 @@ _EIGHT_CHANNEL_TEMPOS = (179, 164, 152, 141, 131, 123, 116, 110, 104, 99)
 # 0, or a block whose header holds no playable size), so that a small file listing tens of thousands of them is
 # refused. A block, play sequence or play sequence command table whose stored bytes overlap those of one loaded
 # before (pointers that repeat, or point into another's bytes) loads into objects of its own all the same: on
-# top of its bytes, it claims the memory they take: _LOAD_OBJECT bytes for the block or play sequence,
-# _LOAD_CELL for each cell of the block (its notes, once its grid is built) and _LOAD_COMMAND for each command
-# of the table, so that a small file naming one block or play sequence many times is refused.
+# top of its bytes, it claims the memory they take: the most a block takes before its grid is built (see below;
+# an MMDC block: at most as many notes as the bytes it stores as they are), _LOAD_SEQUENCE bytes for the play
+# sequence and _LOAD_ORDER for each of its orders, and _LOAD_COMMAND for each command of the table, so that a
+# small file naming one block or play sequence many times is refused.
 # Every block, and every placeholder standing for one the file lacks (see _PlaceholderPatterns), loads into a
-# pattern whose grid is as wide as the song's widest block once built: each claims _GRID_OBJECT bytes, and for
-# each of the song's channels _GRID_COLUMN bytes and _GRID_CELL for each of its rows, at most 4 times the file's
-# bytes and _LOAD_GRID_SLACK (96 MiB) in all, so that a small file of tens of thousands of distinct tiny blocks
-# next to one wide block, or of a thousand placeholders next to one, is refused (see _grids_claim). The
-# slack lets a file of 2,000 small blocks load, at 4 channels and 64 rows each (67 MB claimed).
+# pattern, and claims the most it takes (see _grids_claim): before its grid is built, at the block's own width,
+# _LAZY_OBJECT bytes, _LAZY_ROW for each row, _LAZY_COLUMN for each channel holding notes and _LAZY_CELL for
+# each note (measured: its object, about 600 to 2,000 bytes with a note, a table of about 240 bytes for each
+# channel holding notes, and 120 to 150 bytes for each note, the cells sharing one string for each effect: see
+# _cell_model; and once its cells are read row by row, as iter_cells, iter_effects and timing do, a list for
+# each row, 56 to 120 bytes, with an entry of 64 for each note: see Pattern._rows_of_cells), at most as many
+# notes as its cells, and for an MMDC block as the bytes it stores as they are (the others are zeros); or once
+# its grid is built, as wide as the song's widest block, _GRID_OBJECT bytes, and _GRID_COLUMN for each of the
+# song's channels and _GRID_CELL for each of its cells (measured: 90 to 115 bytes a cell). The patterns may claim
+# at most 4 times the file's bytes and _LOAD_GRID_SLACK (96 MiB), and on top of that what the blocks' stored
+# bytes earn: _GRID_EARN (73) bytes for each byte a block stores that no block before it does (its header and
+# cells; an MMDC block's packed bytes), up to its own claim (see _grids_too_large). A full-width row claims
+# 14,464 bytes (224 a cell) and stores 192 (MMD0) or 256, about 75 or 57 times as many: with the 4 times the
+# file's bytes, 73 lets a block of 64 rows or more that stores every cell pay for its own grid, however large the
+# file (such files take about 41 times their size in MMD0 and 31 from MMD1 on, 62 and 47 once read row by row),
+# while the slack covers sparse and narrow blocks and placeholders: a small file of thousands of distinct tiny
+# blocks next to one wide block, or of 250 placeholders next to one, is refused, and a file of 2,000 small blocks
+# loads (2,000 4-track, 64-row MMDC blocks, packed empty, claim 67 MB).
 _LOAD_FACTOR = 4
 _LOAD_STORED_SLACK = 1 << 16
 _LOAD_CUT_SLACK = 1 << 18
 _LOAD_CUT_ENTRIES = 1024
-_LOAD_OBJECT = 512
-_LOAD_CELL = 128
+_LOAD_SEQUENCE = 768                # a play sequence (about 700 bytes)
+_LOAD_ORDER = 48                    # each of its orders (up to 46 bytes)
 _LOAD_COMMAND = 64
 _LOAD_GRID_SLACK = 96 << 20
-_GRID_OBJECT = 1536                 # a pattern and the cells stored for it, before its grid is built
-_GRID_COLUMN = 64                   # a channel's list of cells
-_GRID_CELL = 128                    # a cell's note
+_LAZY_OBJECT = 2048                 # a block loaded, before its grid is built (and its stored data)
+_LAZY_ROW = 128                     # a row: its list of notes, once read row by row
+_LAZY_COLUMN = 256                  # a channel holding notes: their table
+_LAZY_CELL = 224                    # a note, and its entry in its row's list
+_GRID_OBJECT = 2048                 # a pattern whose grid is built
+_GRID_COLUMN = 160                  # a channel: its list of cells
+_GRID_CELL = 120                    # a cell: its note
+_GRID_EARN = 73                     # what each byte a block stores earns for the grids
 _DEFAULT_CHANNELS = 4               # a song's channels when it has no block
 _DEFAULT_ROWS = 64                  # a placeholder block's rows
 _UINT32 = 'I' if array.array('I').itemsize == 4 else 'L'
@@ -238,23 +257,61 @@ def _patterns_loaded(n_blocks: int, orders: Iterable[int]) -> int:
     return min(top, max(n_blocks, MEDSong.MAX_PATTERNS) - 1) + 1
 
 
-def _grids_claim(blocks: list[tuple[int, int]], n_patterns: int) -> int:
+def _lazy_memory(tracks: int, rows: int, cells: int | None = None) -> int:
+    """The memory a block of ``tracks`` channels and ``rows`` rows claims before its grid is built (see
+    ``_LOAD_GRID_SLACK``), holding at most ``cells`` cells that are not empty (None: all of them)."""
+    cells = tracks * rows if cells is None else min(cells, tracks * rows)
+    return _LAZY_OBJECT + _LAZY_ROW * rows + _LAZY_COLUMN * min(tracks, cells) + _LAZY_CELL * cells
+
+
+def _built_memory(width: int, rows: int) -> int:
+    """The memory a pattern of ``rows`` rows claims once its grid is built, ``width`` channels wide."""
+    return _GRID_OBJECT + (_GRID_COLUMN + _GRID_CELL * rows) * width
+
+
+def _block_memory(tracks: int, rows: int, cells: int | None = None) -> int:
+    """The memory a block of ``tracks`` channels and ``rows`` rows read again claims (see ``_LOAD_SEQUENCE``),
+    holding at most ``cells`` cells that are not empty (None: all of them): the most it takes before its grid is
+    built."""
+    return _lazy_memory(tracks, rows, cells)
+
+
+def _grids_claim(blocks: list[tuple[int, int]], n_patterns: int, cells: Iterable[int | None] | None = None) -> int:
     """The memory the ``n_patterns`` patterns of a load claim (see ``_LOAD_GRID_SLACK``): ``blocks``, the tracks
-    and rows of each block loaded from the file; the others placeholders, of 64 rows. Each grid is as wide as
-    the widest block."""
+    and rows of each block loaded from the file, holding at most ``cells`` cells that are not empty (None: all of
+    them), each the most it takes before or once its grid is built; the others, placeholders of 64 rows, their
+    grids. Each grid is as wide as the widest block."""
     width = max((tracks for tracks, _ in blocks), default=_DEFAULT_CHANNELS)
-    rows = sum(rows for _, rows in blocks) + _DEFAULT_ROWS * (n_patterns - len(blocks))
-    return (_GRID_OBJECT + _GRID_COLUMN * width) * n_patterns + _GRID_CELL * width * rows
+    return (sum(max(_lazy_memory(tracks, rows, held), _built_memory(width, rows))
+                for (tracks, rows), held in zip(blocks, cells or itertools.repeat(None)))
+            + _built_memory(width, _DEFAULT_ROWS) * (n_patterns - len(blocks)))
 
 
-def _grids_too_large(size: int, claimed: int) -> bool:
-    return claimed > _LOAD_FACTOR * size + _LOAD_GRID_SLACK
+def _grids_too_large(size: int, blocks: list[tuple[int, int]], n_patterns: int,
+                     stored: Callable[[], Iterable[tuple[int, int | None]]]) -> bool:
+    """Whether the ``n_patterns`` patterns of a load of a file of ``size`` bytes claim more memory than it
+    allows (see ``_LOAD_GRID_SLACK``). ``blocks`` as for ``_grids_claim``; ``stored()``: for each of them, the
+    bytes it stores that no block before it does (0 for one whose bytes overlap those of a block before it),
+    and how many of its cells may not be empty (None: all of them; an MMDC block: the bytes it stores as they
+    are), asked for only when the patterns could claim more than the slack allows."""
+    budget = _LOAD_FACTOR * size + _LOAD_GRID_SLACK
+    if _grids_claim(blocks, n_patterns) <= budget:
+        return False
+    width = max((tracks for tracks, _ in blocks), default=_DEFAULT_CHANNELS)
+    claimed = _built_memory(width, _DEFAULT_ROWS) * (n_patterns - len(blocks))
+    earned = 0
+    for (tracks, rows), (kept, cells) in zip(blocks, stored()):
+        claim = max(_lazy_memory(tracks, rows, cells), _built_memory(width, rows))
+        claimed += claim
+        earned += min(_GRID_EARN * kept, claim)
+    return claimed > budget + earned
 
 
 def _grids_too_large_text(size: int) -> str:
     return (f"Not a valid OctaMED module: its blocks claim far more memory than the file's {size} bytes allow once "
             f"loaded (each block's grid as wide as the song's widest block, and placeholders for the blocks the "
-            f"file lacks): more than {_LOAD_FACTOR} times its size plus {_LOAD_GRID_SLACK >> 20} MiB.")
+            f"file lacks): more than {_LOAD_FACTOR} times its size plus {_LOAD_GRID_SLACK >> 20} MiB, and "
+            f"{_GRID_EARN} bytes for each byte its blocks store.")
 
 
 def _instrument_extent(read: Callable[[int, int], bytes], size: int, at: int, length: int,
@@ -417,9 +474,10 @@ def _decode_cell(raw: bytes | bytearray, at: int, version: int) -> tuple[int, in
 
 def _cell_model(note: int, instrument: int, command: int, param: int,
                 names: list[str] = _NOTE_NAMES) -> tuple[str, int, str]:
-    """``(period, instrument, effect)`` as nodmod models a stored cell."""
+    """``(period, instrument, effect)`` as nodmod models a stored cell. The effect is interned: the cells of a
+    loaded song share one string for each effect they hold (see ``_LOAD_GRID_SLACK``)."""
     return (names[note] if note <= 72 else '', instrument,
-            f"{command:02X}{param:02X}" if command or param else '')
+            sys.intern(f"{command:02X}{param:02X}") if command or param else '')
 
 
 def _effect_bytes(effect: str) -> tuple[int, int]:
@@ -1230,13 +1288,13 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed the song starts with (1-32 ticks per row)."""
-        self._check_range("speed", speed, 1, 32)
+        speed = self._check_range("speed", speed, 1, 32)
         self._speed = speed
         self._on_mutation()
 
     def _tempo_value(self, bpm: float, lowest: int = 1) -> int:
         """The tempo value (``lowest``-240) whose tempo is the nearest to ``bpm`` in this song's mode."""
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0 or not math.isfinite(bpm):
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float, numbers.Real)) or not bpm > 0 or not math.isfinite(bpm):
             raise ValueError(f"Invalid tempo {bpm!r} (expected a positive number of BPM).")
         return min(range(lowest, 241), key=lambda value: abs(self.tempo_to_bpm(value) - bpm))
 
@@ -1255,7 +1313,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
         the effect helpers raise ``ValueError`` rather than write one where it would play at 255 BPM (on a
         block's last row, or above a command that takes that place), or write a command that would make one
         play at 255 BPM or that it would keep from playing."""
-        self._check_range("tempo", bpm, 1, self.MAX_TEMPO)
+        bpm = self._check_range("tempo", bpm, 1, self.MAX_TEMPO)
         value = self._tempo_value(bpm, 3)
         return self._write_named_effect(sequence_idx, channel, row, 'tempo', value, if_occupied=if_occupied)
 
@@ -1266,7 +1324,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
                           *, if_occupied: str = 'replace'):
         """After this row, continue at row ``row_target`` of the next block: ``1Dxx`` (the row in hex, 0-255).
         MMD0 cells store only ``0F00`` (row 0)."""
-        self._check_range("pattern break row", row_target, 0, 255)
+        row_target = self._check_range("pattern break row", row_target, 0, 255)
         if self.version == 0:
             if row_target:
                 raise ValueError("MMD0 files break to row 0 only (0F00); MMD1 files store 1Dxx.")
@@ -1280,7 +1338,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
         hexadecimal-volume flag (``flags & 0x10``) is set; then in hex, and in a block with command data
         (MMD3; not in a song saved as MMD0, whose blocks store none) as a 7-bit volume, twice the value
         (``0C7F`` for 64)."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         if not self.flags & FLAG_VOLHEX:
             return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
         value = int(self._volume_effect(volume, self._is_vol7bit(self._get_sequence_pattern(sequence_idx)))[2:], 16)
@@ -1600,12 +1658,12 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def _check_tracks(self, n: int) -> None:
         top = _MAX_TRACKS[self.version]
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= top:
+        if isinstance(n, bool) or not isinstance(n, (int, numbers.Integral)) or not 1 <= n <= top:
             raise ValueError(f"Invalid channel count {n!r} (MMD{self.version} blocks have 1-{top} tracks).")
 
     def add_channel(self, count: int = 1) -> None:
         """Append empty channels to every block (MMD0: up to 16 in all; MMD1: 64)."""
-        if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)) or count <= 0:
             raise ValueError(f"Invalid channel count {count!r} (expected >=1).")
         self._check_tracks(self.n_channels + count)
         for values, empty in ((self._track_vols, 64), (self._track_pans, 0)):
@@ -1624,7 +1682,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def remove_channel(self, channel: int) -> None:
         """Remove a channel from every block (blocks storing it store one track fewer)."""
-        if isinstance(channel, bool) or not isinstance(channel, int):
+        if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
@@ -1707,7 +1765,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def _check_rows(self, n_rows: int) -> None:
         top = _MAX_ROWS[self.version]
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not 1 <= n_rows <= top:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not 1 <= n_rows <= top:
             raise ValueError(f"Invalid row count {n_rows!r} (MMD{self.version} blocks have 1-{top} rows).")
 
     def add_pattern(self, n_rows: int | None = None) -> int:
@@ -1814,6 +1872,8 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
         if self.version == 0 and any(values[column] for column in _PAGE_COLUMNS):
             raise ValueError("MMD0 blocks have no command pages (effect2-effect4).")
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         old = pat.data[channel][row] if 0 <= channel < pat.n_channels and 0 <= row < pat.n_rows else None
         before = list(pat.data[channel]) if old is not None else []
         super().set_note(sequence_idx, channel, row, sample_idx, period, effect)
@@ -1876,12 +1936,12 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set a sample's volume (0-64)."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         self.get_sample(sample_idx).volume = volume
 
     def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:
         """Set a sample's finetune: 0-15, as in MOD (8-15 are -8 to -1)."""
-        self._check_range("finetune", finetune, 0, 15)
+        finetune = self._check_range("finetune", finetune, 0, 15)
         self.get_sample(sample_idx).finetune = finetune
 
     def iter_samples(self, *, include_empty: bool = True) -> Iterator[SampleView]:
@@ -1937,7 +1997,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def set_sample_transpose(self, sample_idx: int, transpose: int) -> None:
         """Set the semitones a sample's notes are moved by (-128 to 127)."""
-        self._check_range("transpose", transpose, -128, 127)
+        transpose = self._check_range("transpose", transpose, -128, 127)
         self.get_sample(sample_idx).transpose = transpose
 
     def _get_effective_sample_rate(self, smp: Sample, period: str | None = "C-5") -> int:

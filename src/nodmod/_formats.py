@@ -25,7 +25,8 @@ class FormatSpec:
     """One module format.
 
     ``extensions`` are the suffixes the extension fallback of detection takes it by (``str.endswith``:
-    a bare ``.mod`` name matches too). ``probe`` is the name of its probe in ``probe.py``, of kind
+    a bare ``.mod`` name matches too); MOD's also name the files detection checks for an untagged
+    15-sample Soundtracker module (``.mod``, ``.stk``, ``.m15``). ``probe`` is the name of its probe in ``probe.py``, of kind
     ``probe_kind``: ``'head'`` (given the module's first 64 KiB, or all of it when its header check fails
     there), ``'seeking'`` (reads the headers the module's tables point to) or ``'whole'`` (given the whole
     module, which it loads, into the Song ``load_song`` returns).
@@ -46,8 +47,8 @@ class FormatSpec:
 
 # In the order the extension fallback of detection tries them.
 FORMATS: tuple[FormatSpec, ...] = (
-    FormatSpec('mod', 'modsong', 'MODSong', ('.mod',), '_probe_mod', 'head'),
-    FormatSpec('xm', 'xmsong', 'XMSong', ('.xm',), '_probe_xm', 'head'),
+    FormatSpec('mod', 'modsong', 'MODSong', ('.mod', '.stk', '.m15'), '_probe_mod', 'head'),
+    FormatSpec('xm', 'xmsong', 'XMSong', ('.xm',), '_probe_xm', 'seeking'),
     FormatSpec('s3m', 's3msong', 'S3MSong', ('.s3m',), '_probe_s3m', 'seeking'),
     FormatSpec('it', 'itsong', 'ITSong', ('.it',), '_probe_it', 'seeking'),
     FormatSpec('mptm', 'mptmsong', 'MPTMSong', ('.mptm',), '_probe_mptm', 'seeking'),

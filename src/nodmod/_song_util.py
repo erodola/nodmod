@@ -2,11 +2,12 @@
 truncated-sample lengths and fixed-width text fields."""
 import bisect
 import functools
+import operator
 import os
 import sys
 import warnings
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -225,6 +226,39 @@ def _planar_frames_to_load(frames: int, bytes_left: int, width: int, channels: i
     return max(0, min(held, (left - (channels - 1) * frames * width) // width))
 
 
+def _check_field(what: str, value: int, lo: int, hi: int) -> int:
+    """Return ``value`` when the file field ``lo``-``hi`` holds it; otherwise raise ValueError naming
+    ``what`` (the sample, and the instrument where the format has them), before a save writes anything."""
+    if not lo <= value <= hi:
+        raise ValueError(f"{what} {value} does not fit the file (expected {lo}-{hi}).")
+    return value
+
+
+def _saved_volume(where: str, volume: int, top: int = 64) -> int:
+    """The sample volume a 0-``top`` field stores: past ``top``, ``top`` with a warning; ValueError naming
+    ``where`` below 0."""
+    _check_field(f"{where} volume", min(volume, top), 0, top)
+    if volume > top:
+        warnings.warn(f"Truncating max sample volume from {volume} to {top}.", UserWarning,
+                      stacklevel=_user_stacklevel())
+    return min(volume, top)
+
+
+def _check_fields(where: Callable[[], str], fields: Iterable[tuple[str, int, int, int]]) -> None:
+    """:func:`_check_field` for each ``(what, value, lo, hi)``; ``where()`` names the sample, called only
+    for a value that does not fit."""
+    for what, value, lo, hi in fields:
+        if not lo <= value <= hi:
+            _check_field(f"{where()} {what}", value, lo, hi)
+
+
+def _check_loop_end(where: str, start: int, length: int, frames: int) -> None:
+    """Raise ValueError naming ``where`` (the sample) when a loop that starts inside a sample of ``frames``
+    frames runs past its end: a writer that stores no such loop refuses it, before a save writes anything."""
+    if start + length > frames:
+        raise ValueError(f"{where} loop ({start}, {length}) runs past the sample's end ({frames} frames).")
+
+
 def _one_based_text(n: int, empty: str) -> str:
     """A 1-based index range in a message: "expected 1-<n>", or ``empty`` (such as "the song has no
     instruments") when there is nothing to name (#305)."""
@@ -267,3 +301,16 @@ def _encode_latin1(text: str, what: str = 'Name') -> bytes:
         warnings.warn(f"{what} {text!r} has characters module files cannot store; they are saved as '?'.",
                       UserWarning, stacklevel=_user_stacklevel())
     return raw
+
+
+def _index(what: str, value: Any) -> int:
+    """``value`` as an ``int``: an int, or an object standing for one (``__index__``: numpy integers and 0-d
+    integer arrays); TypeError (``Invalid {what} ...``) for a bool or anything else."""
+    if value.__class__ is int:
+        return value
+    if isinstance(value, bool):         # (numpy bools have no ``__index__``)
+        raise TypeError(f"Invalid {what} {value!r} (expected an int).")
+    try:
+        return operator.index(value)
+    except TypeError:
+        raise TypeError(f"Invalid {what} {value!r} (expected an int).") from None

@@ -79,6 +79,7 @@ orders naming them as patterns past those stored, so they stay unplayed.
 
 from __future__ import annotations
 
+import numbers
 import dataclasses
 
 import array
@@ -94,7 +95,7 @@ from ._effect_helpers import _effect_helper
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import RULES, TimingSetup, is_blank
-from .song import Song, _Padding, _PlaceholderPatterns
+from .song import _check_cell_index, Song, _Padding, _PlaceholderPatterns
 from .types import FileSource, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
 from ._ams_codec import (
@@ -134,6 +135,15 @@ class _Token:
 
     def __deepcopy__(self, memo):
         return self
+
+
+def _same_curves(curves: object, stored: list[int], n_points: int) -> bool:
+    """Whether a ``curves`` argument (None: all lines) names the curves of an envelope of ``n_points`` points."""
+    expected = (list(stored) + [0] * n_points)[:n_points]
+    if curves is None:
+        return expected == [0] * n_points
+    return (isinstance(curves, (list, tuple)) and all(_envelope._is_int(c) for c in curves)
+            and list(curves) == expected)
 
 
 def _version_text(version: int) -> str:
@@ -191,7 +201,7 @@ def _decode_text(raw: bytes) -> str:
     return raw.decode('latin-1').rstrip(' \x00')
 
 
-def _v1_header_problem(data: bytes) -> str | None:
+def _v1_header_problem(data: bytes, size: int) -> str | None:
     if len(data) < 18:
         return "the file is too short for an Extreme's Tracker header"
     if data[8] != 1:
@@ -199,12 +209,12 @@ def _v1_header_problem(data: bytes) -> str | None:
     n_samples, n_patterns, n_orders, extra = data[10], *struct.unpack_from('<HH', data, 11), \
         struct.unpack_from('<H', data, 16)[0]
     need = 18 + extra + 3 + n_samples * (1 + _V1_SAMPLE_HEADER) + n_orders * 2 + n_patterns * 4
-    if len(data) < need:
-        return f"the file ends after {len(data)} bytes; its header needs at least {need}"
+    if size < need:
+        return f"the file ends after {size} bytes; its header needs at least {need}"
     return None
 
 
-def _v2_header_problem(data: bytes) -> str | None:
+def _v2_header_problem(data: bytes, size: int) -> str | None:
     if len(data) < 8:
         return "the file is too short for a Velvet Studio header"
     at = 8 + data[7]
@@ -216,17 +226,22 @@ def _v2_header_problem(data: bytes) -> str | None:
     n_instruments = data[at + 2]
     n_patterns, n_orders = struct.unpack_from('<HH', data, at + 3)
     need = at + 7 + 36 + 11 + n_instruments * 2 + n_orders * 2 + n_patterns * 4
-    if len(data) < need:
-        return f"the file ends after {len(data)} bytes; its header needs at least {need}"
+    if size < need:
+        return f"the file ends after {size} bytes; its header needs at least {need}"
     return None
 
 
-def ams_header_problem(data: bytes) -> str | None:
-    """Why ``data`` is not an AMS module (Extreme's Tracker 1.x or Velvet Studio 2.x), or None if its header is valid."""
+def ams_header_problem(data: bytes, size: int | None = None) -> str | None:
+    """Why ``data`` is not an AMS module (Extreme's Tracker 1.x or Velvet Studio 2.x), or None if its header is valid.
+
+    ``data`` may be only the start of a module of ``size`` bytes (default: all of it), holding its first
+    263 bytes.
+    """
+    size = len(data) if size is None else size
     if data[:7] == _V1_MAGIC:
-        return _v1_header_problem(data)
+        return _v1_header_problem(data, size)
     if data[:7] == _V2_MAGIC:
-        return _v2_header_problem(data)
+        return _v2_header_problem(data, size)
     return "no 'Extreme' or 'AMShdr' signature"
 
 
@@ -833,7 +848,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with (Extreme's Tracker files: 6 only)."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         if self._v1 and speed != 6:
             self._refuse_v1("a starting speed (they start at speed 6)")
         self.initial_speed = speed
@@ -858,12 +873,12 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def _check_tempo(self, bpm) -> None:
         """Raise ValueError unless the song's version can store ``bpm`` as its starting tempo."""
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not 32 <= bpm < 256:
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float, numbers.Real)) or not 32 <= float(bpm) < 256:
             raise ValueError(f"Invalid tempo {bpm!r} (expected 32-255).")
         if self.version >= 0x202:
-            if round(bpm * 256) > 0xFFFF:
+            if round(float(bpm) * 256) > 0xFFFF:
                 raise ValueError(f"Invalid tempo {bpm!r} (expected 32 to 255.996, in 1/256 BPM steps).")
-        elif bpm != int(bpm) and not self._v1:
+        elif float(bpm) != int(float(bpm)) and not self._v1:
             raise ValueError(f"Velvet Studio {_version_text(self.version)} files store whole tempos (2.02 has "
                              f"fractions); got {bpm}.")
 
@@ -1028,7 +1043,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
                 raise ValueError(f"Invalid AMS pattern row count {n_rows!r} (Extreme's Tracker patterns have 64 "
                                  "rows).")
             return
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid AMS pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def _check_copied_pattern(self, pat, src_pattern_idx: int) -> None:
@@ -1069,7 +1084,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
             self.pattern_names = []
 
     def _check_pattern_idx(self, pattern_idx: int) -> None:
-        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
+        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, (int, numbers.Integral)):
             raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
@@ -1097,9 +1112,8 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> AMSNote:
         pat = self._get_sequence_pattern(sequence_idx)
-        for what, value in (("channel", channel), ("row", row)):
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -1170,10 +1184,10 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         ``('0E31', '3FEE')`` plays a row delay, and ``''`` keeps both.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         given = [None if text is None else self._canonical_effect(text) for text in (effect, effect2, effect3, effect4)]
         if volume is not None:
-            self._check_range("volume", volume, -1, 63)
+            volume = self._check_range("volume", volume, -1, 63)
         cur = self._cell(sequence_idx, channel, row)
         currents = [getattr(cur, column) for column in _EFFECTS]
         if not any(text == '' and current[:2].upper() in _MODIFIERS for text, current in zip(given, currents)):
@@ -1246,7 +1260,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         With ``if_occupied='volume_column'`` an even volume goes into the cell's
         volume (``volume // 2``) when the effect column is taken.
         """
-        self._check_range("volume", volume, 0, 127)
+        volume = self._check_range("volume", volume, 0, 127)
         return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
 
     def _write_in_volume_column(self, sequence_idx: int, channel: int, row: int, name: str, value: int,
@@ -1271,7 +1285,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         if command is None:
             cell.volume = -1
         elif command == 'volume':
-            self._check_range("volume", value, 0, 63)
+            value = self._check_range("volume", value, 0, 63)
             if if_occupied == 'raise' and cell.volume >= 0 and cell.volume != value:
                 raise ValueError(f"Sequence position {sequence_idx}, channel {channel}, row {row} already holds the "
                                  f"volume {cell.volume}; not writing {value}.")
@@ -1285,7 +1299,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
                           *, if_occupied: str = 'replace'):
         """Break to row ``row_target`` (0-255) of the next order: ``0Dxx`` (two decimal digits) up to row 63,
         ``1Dxx`` (Velvet Studio's long break, in hex) from row 64."""
-        self._check_range("pattern break row", row_target, 0, 255)
+        row_target = self._check_range("pattern break row", row_target, 0, 255)
         if row_target < 64:
             return self._write_named_effect(sequence_idx, channel, row, 'pattern_break', row_target, if_occupied)
         self._refuse_v1("breaks to rows past 63")
@@ -1295,14 +1309,14 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
     def set_global_volume(self, sequence_idx: int, channel: int, row: int, volume: int,
                           *, if_occupied: str = 'replace'):
         """Set the global volume, 0-127 (``2Cxx``)."""
-        self._check_range("global volume", volume, 0, 127)
+        volume = self._check_range("global volume", volume, 0, 127)
         return self._write_named_effect(sequence_idx, channel, row, 'global_volume', volume, if_occupied)
 
     @_effect_helper
     def set_channel_volume(self, sequence_idx: int, channel: int, row: int, volume: int,
                            *, if_occupied: str = 'replace'):
         """Set the channel volume, 0-127 (``1Cxx``)."""
-        self._check_range("channel volume", volume, 0, 127)
+        volume = self._check_range("channel volume", volume, 0, 127)
         return self._write_named_effect(sequence_idx, channel, row, 'channel_volume', volume, if_occupied)
 
     # Instruments ----------------------------------------------------------------------
@@ -1373,8 +1387,12 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         return len(self.instruments)
 
     def copy_instruments_from(self, src: 'AMSSong', instrument_indices: list[int]) -> dict[int, int]:
-        """Append copies of several of another AMS song's instruments; return ``{source number: new number}``."""
-        return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
+        """Append copies of several of another AMS song's instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Set an instrument's name (at most 30 characters; Extreme's Tracker files have none)."""
@@ -1387,7 +1405,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def set_instrument_fadeout(self, instrument_idx: int, fadeout: int) -> None:
         """Set how fast a released note fades out, 0-4095 (0: no fade)."""
-        self._check_range("fadeout", fadeout, 0, 0xFFF)
+        fadeout = self._check_range("fadeout", fadeout, 0, 0xFFF)
         inst = self.get_instrument(instrument_idx)
         if fadeout:
             self._refuse_v1("fade-outs")
@@ -1396,7 +1414,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def set_instrument_vibrato_amplify(self, instrument_idx: int, amplify: int) -> None:
         """Scale the vibrato envelope's depth by 1, 2, 4 or 8 (``amplify`` 0-3)."""
-        self._check_range("vibrato amplification", amplify, 0, 3)
+        amplify = self._check_range("vibrato amplification", amplify, 0, 3)
         inst = self.get_instrument(instrument_idx)
         if amplify:
             self._refuse_v1("vibrato envelopes")
@@ -1458,9 +1476,16 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
                       break_loop: bool, curves) -> None:
         inst = self.get_instrument(instrument_idx)
         self._refuse_v1("envelopes")
+        points = list(points)
+        old = getattr(inst, f"{kind}_envelope")
+        if (_envelope.same_points(points, old.nodes) and bool(enabled) == old.enabled
+                and bool(break_loop) == old.break_loop and _same_curves(curves, old.curves, len(old.nodes))
+                and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
+            return  # the values it has: keep the envelope as it is
         nodes = _envelope.validate_nodes(points, fmt='AMS', kind=kind, values=(0, _ENV_TOP[kind]),
                                          max_points=self.MAX_ENVELOPE_POINTS, min_enabled=2, enabled=enabled,
-                                         first_tick=(0, 511), max_step=511)
+                                         first_tick=(0, 511), max_step=511, equal_ticks=True)
         _envelope.refuse_marks_without_points(nodes, sustain, loop)
         if curves is None:
             curves = [0] * len(nodes)
@@ -1468,7 +1493,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         if len(curves) != len(nodes):
             raise ValueError(f"Give one curve per point ({len(nodes)}), not {len(curves)}.")
         for curve in curves:
-            self._check_range("envelope curve", curve, 0, 2)
+            curve = self._check_range("envelope curve", curve, 0, 2)
         env = AMSEnvelope()
         env.nodes, env.curves, env.enabled = nodes, curves, bool(enabled)
         if sustain is not None:
@@ -1486,6 +1511,10 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
                             loop: tuple[int, int] | None = None, enabled: bool = True, break_loop: bool = False,
                             curves: list[int] | None = None) -> None:
         """Shape each note's volume over time: up to 63 ``(tick, volume)`` points, volume 0-127.
+
+        Given the values the envelope already has (none or more points), it is kept as loaded, with
+        what the file stores beyond them, even values these checks refuse; other values are checked
+        and stored clean.
 
         :param sustain: Index of the point held while the note is held, or None.
         :param loop: ``(first, last)`` point indices looped while the note plays, or None.
@@ -1565,8 +1594,12 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def copy_samples_from(self, src: 'AMSSong', src_instrument_idx: int, src_sample_indices: list[int],
                           instrument_idx: int) -> list[int]:
-        """Append copies of several of another AMS song's samples to an instrument here; return their numbers."""
-        return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
+        """Append copies of several of another AMS song's samples to an instrument here; return their numbers.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
     def _check_v1_sample(self, smp: AMSSample, what: str) -> None:
         if not self._v1:
@@ -1609,11 +1642,11 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         :param name: The sample's name (at most 22 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, int):
+        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (AMS: 1 or 2).")
-        self._check_range("sample rate", rate, 1, 0xFFFF)
+        rate = self._check_range("sample rate", rate, 1, 0xFFFF)
         name = self._check_text(name, 22, 'Sample name')
         self._check_room(self.get_instrument(instrument_idx))
         smp = AMSSample()
@@ -1624,7 +1657,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
-        """Replace a sample's audio from a WAV path or an ``AMSSample``, keeping its slot and settings.
+        """Replace a sample's audio from a WAV or 8SVX file path or an ``AMSSample``, keeping its slot and settings.
 
         :param keep_tuning: Keep ``rate``, ``finetune`` and ``relative_note``; ``False`` (default) takes the new
             audio's.
@@ -1655,7 +1688,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def set_sample_volume(self, instrument_idx: int, sample_idx: int, volume: int) -> None:
         """Set a sample's volume, 0-127."""
-        self._check_range("volume", volume, 0, 127)
+        volume = self._check_range("volume", volume, 0, 127)
         self.get_sample(instrument_idx, sample_idx).volume = volume
         self._on_mutation()
 
@@ -1663,19 +1696,19 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         """Give a sample a panning, 1 (left) to 15 (right; 8 is the centre), or None (0) for the channel's."""
         if panning is None:
             panning = 0
-        self._check_range("panning", panning, 0, 15)
+        panning = self._check_range("panning", panning, 0, 15)
         self.get_sample(instrument_idx, sample_idx).panning = panning
         self._on_mutation()
 
     def set_sample_finetune(self, instrument_idx: int, sample_idx: int, finetune: int) -> None:
         """Set a sample's finetune, -8..7 (eighths of a semitone; stored as ProTracker's 0-15)."""
-        self._check_range("finetune", finetune, -8, 7)
+        finetune = self._check_range("finetune", finetune, -8, 7)
         self.get_sample(instrument_idx, sample_idx).finetune = finetune & 0x0F
         self._on_mutation()
 
     def set_sample_relative_note(self, instrument_idx: int, sample_idx: int, semitones: int) -> None:
         """Transpose a sample by ``semitones`` (-128..127; Velvet Studio only)."""
-        self._check_range("relative note", semitones, -128, 127)
+        semitones = self._check_range("relative note", semitones, -128, 127)
         smp = self.get_sample(instrument_idx, sample_idx)
         if semitones:
             self._refuse_v1("relative notes")
@@ -1684,7 +1717,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def set_sample_rate(self, instrument_idx: int, sample_idx: int, rate: int) -> None:
         """Set the rate (Hz, 1-65535) at which ``C-4`` plays a sample."""
-        self._check_range("sample rate", rate, 1, 0xFFFF)
+        rate = self._check_range("sample rate", rate, 1, 0xFFFF)
         self.get_sample(instrument_idx, sample_idx).rate = rate
         self._on_mutation()
 

@@ -5,11 +5,13 @@ Each format passes its own limits; the checks and their messages are the same ev
 
 from __future__ import annotations
 
+import numbers
 from collections.abc import Collection, Iterable
 
 
 def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+    """Whether ``value`` is an integer (a Python or numpy int), not a bool."""
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
 def _article(fmt: str) -> str:
@@ -19,13 +21,14 @@ def _article(fmt: str) -> str:
 def validate_nodes(points: Iterable, *, fmt: str, kind: str, values: tuple[int, int], max_points: int,
                    min_points: int = 0, min_enabled: int = 0, enabled: bool = True,
                    first_tick: tuple[int, int] = (0, 0xFFFF), max_step: int | None = None,
-                   max_tick: int | None = None) -> list[tuple[int, int]]:
+                   max_tick: int | None = None, equal_ticks: bool = False) -> list[tuple[int, int]]:
     """Turn ``points`` into ``(tick, value)`` nodes, or raise ValueError.
 
     A point is a ``(tick, value)`` pair or an object with ``frame`` and ``value``. Ticks and values are
     ints (not bools); values lie in ``values``; the first tick lies in ``first_tick`` and each later one
-    is 1 to ``max_step`` (no limit when None) past the one before, and at most ``max_tick``. There are
-    ``min_points`` to ``max_points`` points, and at least ``min_enabled`` when ``enabled``.
+    is 1 to ``max_step`` (no limit when None) past the one before (0 to ``max_step`` with
+    ``equal_ticks``), and at most ``max_tick``. There are ``min_points`` to ``max_points`` points, and at
+    least ``min_enabled`` when ``enabled``.
     """
     lo, hi = values
     nodes: list[tuple[int, int]] = []
@@ -35,10 +38,12 @@ def validate_nodes(points: Iterable, *, fmt: str, kind: str, values: tuple[int, 
             raise ValueError(f"Invalid {kind} envelope value {value!r} (expected {lo}-{hi}).")
         if not _is_int(tick):
             raise ValueError(f"Invalid envelope tick {tick!r} (expected an int).")
+        tick, value = int(tick), int(value)     # numpy integers: stored, and stepped, as ints
         if nodes:
             prev = nodes[-1][0]
-            if tick <= prev:
-                raise ValueError(f"Envelope ticks must increase from one point to the next "
+            if tick < prev or (tick == prev and not equal_ticks):
+                rule = "must not decrease" if equal_ticks else "must increase"
+                raise ValueError(f"Envelope ticks {rule} from one point to the next "
                                  f"(point {len(nodes)}: {tick} after {prev}).")
             if max_step is not None and tick - prev > max_step:
                 raise ValueError(f"Invalid envelope tick step {tick - prev} at point {len(nodes)} "
@@ -49,7 +54,7 @@ def validate_nodes(points: Iterable, *, fmt: str, kind: str, values: tuple[int, 
             raise ValueError(f"Invalid first envelope tick {tick} (expected {first_tick[0]}-{first_tick[1]}).")
         if max_tick is not None and tick > max_tick:
             raise ValueError(f"Invalid envelope tick {tick} (expected 0-{max_tick}).")
-        nodes.append((tick, value))
+        nodes.append((int(tick), int(value)))
     count = len(nodes)
     if not min_points <= count <= max_points:
         limits = f"{min_points}-{max_points}" if min_points else f"at most {max_points}"
@@ -69,31 +74,61 @@ def point_index(spec: object, n_points: int, what: str) -> int:
     """Check a point index (an int, not a bool) of an envelope of ``n_points`` points."""
     if not _is_int(spec) or not 0 <= spec < n_points:  # type: ignore[operator]
         raise ValueError(f"Invalid {what} point {spec!r} (expected a point index 0-{n_points - 1}).")
-    return spec  # type: ignore[return-value]
+    return int(spec)  # type: ignore[call-overload]
 
 
 def point_range(spec, n_points: int, what: str, *, single: bool = False) -> tuple[int, int]:
     """Check a ``(first, last)`` pair of point indices of an envelope of ``n_points`` points.
 
-    With ``single``, an int index ``i`` also stands for ``(i, i)`` and a bool is a TypeError; the
-    pair's items are then only compared, not type-checked.
+    With ``single``, an int index ``i`` also stands for ``(i, i)`` and a bool is a TypeError.
     """
     if single:
         if isinstance(spec, bool):  # True would silently mean point 1
             raise TypeError(f"{what} takes a point index or a (first, last) pair of point indices, not {spec!r}.")
-        is_index = isinstance(spec, int)
+        is_index = _is_int(spec)
         first, last = (spec, spec) if is_index else spec
-        valid = 0 <= first <= last < n_points
     else:
         is_index = False
         first, last = spec
-        valid = _is_int(first) and _is_int(last) and 0 <= first <= last < n_points
+    valid = _is_int(first) and _is_int(last) and 0 <= first <= last < n_points
     if not valid:
         if is_index:
             raise ValueError(f"Invalid {what} point {spec!r} (expected a point index 0-{n_points - 1}).")
         raise ValueError(f"Invalid {what} {spec!r} (expected a (first, last) pair of point indices "
                          f"0-{n_points - 1}).")
-    return first, last
+    return int(first), int(last)
+
+
+def same_points(points: list, nodes: list) -> bool:
+    """Whether ``points`` (as :func:`validate_nodes` takes them) are the int ``(tick, value)`` pairs ``nodes``."""
+    if len(points) != len(nodes):
+        return False
+    for point, node in zip(points, nodes):
+        if hasattr(point, 'frame'):
+            pair = (point.frame, point.value)
+        elif isinstance(point, (tuple, list)) and len(point) == 2:
+            pair = tuple(point)
+        else:
+            return False
+        if not all(_is_int(item) for item in pair) or pair != tuple(node):
+            return False
+    return True
+
+
+def same_mark(spec: object, on: bool, stored: tuple[int, int] | int, *, single: bool = False) -> bool:
+    """Whether a sustain or loop argument ``spec`` names the mark an envelope stores (``stored`` when ``on``).
+
+    ``stored`` is a point index or a ``(first, last)`` pair; with ``single``, an index ``i`` names the
+    pair ``(i, i)`` too (see :func:`point_range`). None names no mark.
+    """
+    if spec is None or not on:
+        return spec is None and not on
+    if single and _is_int(spec):
+        spec = (spec, spec)
+    if isinstance(stored, tuple):
+        return (isinstance(spec, (tuple, list)) and len(spec) == 2 and all(_is_int(i) for i in spec)
+                and tuple(spec) == stored)
+    return _is_int(spec) and spec == stored
 
 
 def check_kind(kind: object, kinds: Collection[str]) -> None:

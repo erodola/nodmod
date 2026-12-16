@@ -28,7 +28,7 @@ class _MEDWriterMixin(_MEDSongBase):
 
     # Saving --------------------------------------------------------------------------
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as an OctaMED module (MMD0 to MMD3, as ``version`` says).
 
         Unchanged parts keep their stored bytes. While every structure keeps its
@@ -87,14 +87,14 @@ class _MEDWriterMixin(_MEDSongBase):
                                         ("decay", smp.decay, 0, 255), ("default pitch", smp.default_pitch, 0, 255),
                                         ("MIDI channel", smp.midi_channel, 0, 255),
                                         ("MIDI preset", smp.midi_preset, 0, 255)):
-                self._check_range(f"{where}{what}", value, lo, hi)
+                value = self._check_range(f"{where}{what}", value, lo, hi)
             self._check_loop_ints(smp.repeat_point, smp.repeat_len)
             if not (0 <= smp.repeat_point <= 0xFFFFFFFF and 0 <= smp.repeat_len <= 0xFFFFFFFF):
                 raise ValueError(f"{where}invalid loop ({smp.repeat_point}, {smp.repeat_len}).")
             kind = smp.instrument_type
             if isinstance(kind, bool) or not isinstance(kind, int):
                 raise TypeError(f"{where}instrument_type is an int, not {type(kind).__name__}.")
-            self._check_range(f"{where}instrument type", kind, -0x8000, 0x7FFF)
+            kind = self._check_range(f"{where}instrument type", kind, -0x8000, 0x7FFF)
             frames = smp._frame_count()
             right = smp.waveform_right if '_pending' not in smp.__dict__ else None
             if not frames and right is not None and len(right):

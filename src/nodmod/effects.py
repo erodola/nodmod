@@ -18,6 +18,7 @@ from __future__ import annotations
 import functools
 import operator
 from dataclasses import dataclass
+from typing import Any
 
 # Effect commands past a format's last letter (S3M/IT command bytes 27-255, XM
 # effect types 36-255) have no letter, but some trackers store them. They load as
@@ -82,10 +83,18 @@ class EffectInfo:
     value: int | None = None
 
 
+def _as_int(value: Any, error: str) -> int:
+    """``value`` as a Python ``int`` (numpy integers and 0-d integer arrays too, whose own arithmetic would
+    overflow: ``np.int8(15) << 4`` is -16); TypeError ``error`` for anything else."""
+    try:
+        return operator.index(value)
+    except TypeError:
+        raise TypeError(error) from None
+
+
 def split_xy(arg: int) -> tuple[int, int]:
     """Split an 8-bit argument into high and low nibbles."""
-    if not isinstance(arg, int):
-        raise TypeError(f"Invalid arg type {type(arg).__name__} (expected int).")
+    arg = _as_int(arg, f"Invalid arg type {type(arg).__name__} (expected int).")
     if arg < 0 or arg > 255:
         raise ValueError(f"Invalid arg {arg} (expected 0-255).")
     return (arg >> 4) & 0x0F, arg & 0x0F
@@ -93,8 +102,7 @@ def split_xy(arg: int) -> tuple[int, int]:
 
 def merge_xy(x: int, y: int) -> int:
     """Merge high/low nibbles into one 8-bit argument."""
-    if not isinstance(x, int) or not isinstance(y, int):
-        raise TypeError("x and y must be integers.")
+    x, y = _as_int(x, "x and y must be integers."), _as_int(y, "x and y must be integers.")
     if x < 0 or x > 15:
         raise ValueError(f"Invalid x nibble {x} (expected 0-15).")
     if y < 0 or y > 15:
@@ -109,8 +117,7 @@ def encode_mod_effect(command: str, arg: int) -> str:
     cmd = command.strip().upper()
     if len(cmd) != 1 or cmd[0] not in '0123456789ABCDEF':
         raise ValueError(f"Invalid MOD effect command {command!r} (expected one hex character).")
-    if not isinstance(arg, int):
-        raise TypeError(f"Invalid arg type {type(arg).__name__} (expected int).")
+    arg = _as_int(arg, f"Invalid arg type {type(arg).__name__} (expected int).")
     if arg < 0 or arg > 255:
         raise ValueError(f"Invalid arg {arg} (expected 0-255).")
     return f"{cmd}{arg:02X}"

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import numbers
 import array
 import copy
 import os
 import struct
 import sys
 import warnings
-from typing import Any, Callable, Literal, TypeVar, cast
+from typing import Any, Callable, Literal, TypeVar
 
 from . import _envelope, _module_io, _samplefile, _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
@@ -16,10 +17,10 @@ from .types import FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
+from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
-from ._song_util import _one_based_text
+from ._song_util import _check_field, _check_fields, _one_based_text
 from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentListMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
@@ -414,6 +415,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         instrument recalled from channel memory for note cells without one.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -444,7 +447,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         :raises ValueError: IT cannot store the note, effect, instrument number or volume column.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         if effect is not None:
             effect = self._canonical_effect(effect)
         if vol_cmd is not None and vol_val is not None and vol_cmd != '' and vol_val >= 0:
@@ -481,7 +484,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (IT has no set-volume effect)."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         note = self.get_note_raw(sequence_idx, row, channel)
         note.vol_cmd, note.vol_val = 'v', volume
         self._on_mutation()
@@ -674,7 +677,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if panning == 'surround':
             value = 100
         else:
-            self._check_range("channel panning", panning, 0, 64)
+            panning = self._check_range("channel panning", panning, 0, 64)
             assert isinstance(panning, int)        # _check_range checked it
             value = panning
         self.channel_panning[channel] = (self.channel_panning[channel] & 0x80) | value
@@ -682,7 +685,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def set_default_channel_volume(self, channel: int, volume: int) -> None:
         """Set a channel's volume at the start of the song, 0-64."""
         self._check_channel(channel)
-        self._check_range("channel volume", volume, 0, 64)
+        volume = self._check_range("channel volume", volume, 0, 64)
         self.channel_volume[channel] = volume
 
     def set_channel_name(self, channel: int, name: str) -> None:
@@ -699,7 +702,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
 
     def scale_volume(self, factor: float, *, sample=None, instrument=None, channel: int | None = None) -> list[str]:
@@ -734,7 +737,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             inst = self.get_instrument(instrument)
             inst.global_volume = scale(inst.global_volume, 128)
         else:
-            if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
+            if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)) or not 0 <= channel < self.n_channels:
                 raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
             self.channel_volume[channel] = scale(self.channel_volume[channel], 64)
             for pat in self.patterns:
@@ -760,7 +763,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo in BPM (32-255) the song starts with."""
-        self._check_range("tempo", bpm, 32, 255)
+        bpm = self._check_range("tempo", bpm, 32, 255)
         self.initial_tempo = bpm
 
     def set_linear_slides(self, enabled: bool) -> None:
@@ -862,7 +865,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
-        self._check_range("C-5 speed", c5speed, 1, 9_999_999)
+        c5speed = self._check_range("C-5 speed", c5speed, 1, 9_999_999)
         typecode, peak = ('b', 127) if sample_width == 1 else ('h', 32767)
         if isinstance(raw, (list, tuple)):
             pcm = array.array(typecode, (int(max(-1.0, min(1.0, v)) * peak) for v in raw))
@@ -1007,12 +1010,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set the volume notes start with when they use this sample, 0-64."""
-        self._check_range("sample volume", volume, 0, 64)
+        volume = self._check_range("sample volume", volume, 0, 64)
         self.get_sample(sample_idx).volume = volume
 
     def set_sample_global_volume(self, sample_idx: int, volume: int) -> None:
         """Set the sample's global volume, 0-64, which scales every note played with it."""
-        self._check_range("sample global volume", volume, 0, 64)
+        volume = self._check_range("sample global volume", volume, 0, 64)
         self.get_sample(sample_idx).global_volume = volume
 
     def set_sample_panning(self, sample_idx: int, panning: int | None) -> None:
@@ -1021,12 +1024,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if panning is None:
             smp.use_panning = False
             return
-        self._check_range("sample panning", panning, 0, 64)
+        panning = self._check_range("sample panning", panning, 0, 64)
         smp.panning, smp.use_panning = panning, True
 
     def set_sample_rate(self, sample_idx: int, c5speed: int) -> None:
         """Set the playback rate in Hz of the note ``C-5`` (IT's "C5 speed"); it tunes the sample."""
-        self._check_range("C-5 speed", c5speed, 1, 9_999_999)
+        c5speed = self._check_range("C-5 speed", c5speed, 1, 9_999_999)
         self.get_sample(sample_idx).c5speed = c5speed
 
     def get_sample_rate(self, sample_idx: int) -> int:
@@ -1084,11 +1087,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """
         shapes = {'sine': 0, 'ramp': 1, 'square': 2, 'random': 3}
         wave_id = shapes.get(waveform, waveform) if isinstance(waveform, str) else waveform
-        self._check_range("vibrato waveform", wave_id, 0, 3)
+        wave_id = self._check_range("vibrato waveform", wave_id, 0, 3)
         for what, value in (("vibrato speed", speed), ("vibrato depth", depth), ("vibrato rate", rate)):
-            self._check_range(what, value, 0, 64)
+            value = self._check_range(what, value, 0, 64)
         smp = self.get_sample(sample_idx)
-        smp.vibrato_type = cast(int, wave_id)                   # an int: _check_range refused anything else
+        smp.vibrato_type = wave_id
         smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_rate = speed, depth, rate
 
     # ------------------------------------------------------------------
@@ -1157,19 +1160,33 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         return self.add_instrument(copy.deepcopy(self.get_instrument(instrument_idx)))
 
     def copy_instrument_from(self, src: 'ITSong', instrument_idx: int) -> int:
-        """Copy an instrument and the samples it plays from another IT song; return its index here."""
+        """Copy an instrument and the samples it plays from another IT song; return its index here.
+
+        Instrument mode is turned on first (see :meth:`set_instrument_mode`), so a song in sample mode
+        gets one instrument per sample it had before, none for the copied samples. On an error the
+        song is left unchanged.
+        """
         self._check_same_format(src, 'copy_instrument_from')
         inst = copy.deepcopy(src.get_instrument(instrument_idx))
         used = {smp for _, smp in inst.keyboard if smp and smp <= len(src.samples)}
-        if used:                             # checked before any sample is copied
+        if used:                             # checked before the song changes
             self._check_keyboard_sample(len(self.samples) + len(used))
-        new_index: dict[int, int] = {}
-        for note, (play_note, smp) in enumerate(inst.keyboard):
-            if smp and smp <= len(src.samples):
-                if smp not in new_index:
-                    new_index[smp] = self.copy_sample_from(src, smp)
-                inst.keyboard[note] = (play_note, new_index[smp])
-        return self.add_instrument(inst)
+        saved = (list(self.samples), list(self.instruments), self.flags)
+        try:
+            # Instrument mode first: the song's own samples get their instruments, the copied ones none (#337).
+            if not self.uses_instruments:
+                self.set_instrument_mode(True)
+            new_index: dict[int, int] = {}
+            for note, (play_note, smp) in enumerate(inst.keyboard):
+                if smp and smp <= len(src.samples):
+                    if smp not in new_index:
+                        new_index[smp] = self.copy_sample_from(src, smp)
+                    inst.keyboard[note] = (play_note, new_index[smp])
+            return self.add_instrument(inst)
+        except BaseException:                # (a limit of the format: the song is left as it was)
+            self.samples[:], self.instruments[:], self.flags = saved
+            self._on_mutation()
+            raise
 
     # ---- .its sample and .iti instrument files (#236) ------------------------------------------------
 
@@ -1306,7 +1323,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def set_instrument_volume(self, instrument_idx: int, volume: int) -> None:
         """Set the instrument's global volume, 0-128, which scales every note it plays."""
-        self._check_range("instrument volume", volume, 0, 128)
+        volume = self._check_range("instrument volume", volume, 0, 128)
         self.get_instrument(instrument_idx).global_volume = volume
 
     def set_instrument_panning(self, instrument_idx: int, panning: int | None) -> None:
@@ -1315,12 +1332,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if panning is None:
             inst.use_panning = False
             return
-        self._check_range("instrument panning", panning, 0, 64)
+        panning = self._check_range("instrument panning", panning, 0, 64)
         inst.panning, inst.use_panning = panning, True
 
     def set_instrument_fadeout(self, instrument_idx: int, fadeout: int) -> None:
         """Set how fast notes fade after release, 0 (never) to 1024 (fastest)."""
-        self._check_range("fadeout", fadeout, 0, 1024)
+        fadeout = self._check_range("fadeout", fadeout, 0, 1024)
         self.get_instrument(instrument_idx).fadeout = fadeout
 
     def set_instrument_new_note_action(self, instrument_idx: int, action: str) -> None:
@@ -1345,14 +1362,14 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         inst = self.get_instrument(instrument_idx)
         for what, value in (("filter cutoff", cutoff), ("filter resonance", resonance)):
             if value is not None:
-                self._check_range(what, value, 0, 127)
+                value = self._check_range(what, value, 0, 127)
         inst.filter_cutoff, inst.use_filter_cutoff = (cutoff or 0), cutoff is not None
         inst.filter_resonance, inst.use_filter_resonance = (resonance or 0), resonance is not None
 
     def set_instrument_random_variation(self, instrument_idx: int, volume: int = 0, panning: int = 0) -> None:
         """Randomly vary each note's volume (0-100 %) and panning (0-64) for a livelier sound."""
-        self._check_range("random volume", volume, 0, 100)
-        self._check_range("random panning", panning, 0, 64)
+        volume = self._check_range("random volume", volume, 0, 100)
+        panning = self._check_range("random panning", panning, 0, 64)
         inst = self.get_instrument(instrument_idx)
         inst.random_volume, inst.random_panning = volume, panning
 
@@ -1407,11 +1424,19 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, loop, enabled: bool,
                       carry: bool, filter_mode: bool = False) -> None:
         """Validate and store one instrument envelope (see :meth:`set_volume_envelope`)."""
-        # Ticks and values are converted with int() before any check.
-        converted = [(int(tick), int(value)) for tick, value in points]
-        nodes = _envelope.validate_nodes(converted, fmt='IT', kind=kind, values=self._ENVELOPE_RANGES[kind],
+        points = list(points)
+        try:
+            old: ITEnvelope | None = getattr(self.get_instrument(instrument_idx), f"{kind}_envelope")
+        except (TypeError, IndexError):
+            old = None  # refused below, after the points are checked
+        if (old is not None and _envelope.same_points(points, old.nodes)
+                and (bool(enabled), bool(carry), bool(filter_mode)) == (old.enabled, old.carry, old.filter)
+                and _envelope.same_mark(sustain, old.sustain_loop, (old.sustain_start, old.sustain_end), single=True)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end), single=True)):
+            return  # the values it has: keep the envelope as it is, with the flag bits and bytes it was loaded with
+        nodes = _envelope.validate_nodes(points, fmt='IT', kind=kind, values=self._ENVELOPE_RANGES[kind],
                                          min_points=1, max_points=ITEnvelope.MAX_NODES, first_tick=(0, 0),
-                                         max_tick=0xFFFF)
+                                         max_tick=0xFFFF, equal_ticks=True)
         n = len(nodes)
         env = ITEnvelope()
         env.nodes, env.enabled, env.carry, env.filter = nodes, enabled, carry, filter_mode
@@ -1432,7 +1457,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                             carry: bool = False) -> None:
         """Shape each note's volume over time.
 
-        :param points: ``(tick, volume)`` pairs, volume 0-64, first tick 0, at most 25 points.
+        Given the values the envelope already has (none or more points), it is kept as loaded, with
+        what the file stores beyond them, even values these checks refuse; other values are checked
+        and stored clean.
+
+        :param points: ``(tick, volume)`` pairs, volume 0-64, first tick 0, at most 25 points; each tick is
+            at or after the one before.
         :param sustain: Point index (or ``(first, last)`` range) held while the note is held.
         :param loop: ``(first, last)`` point indices looped while the note plays.
         :param enabled: Whether the envelope is active.
@@ -1555,7 +1585,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def get_sample_loop_type(self, sample_idx: int) -> str:
         """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays (its sustain loop aside)."""
         smp = self.get_sample(sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0 or not _samplefile.loop_starts_inside(smp):
             return 'none'
         return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
 
@@ -1673,6 +1703,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         out = bytearray(_INSTRUMENT_SIZE)
         out[0:4] = b'IMPI'
         out[4:16] = self._encode_text(inst.filename, 12)
+        if not 0 <= inst.panning <= 64 and inst.panning != getattr(inst, '_stored_panning', None):
+            number = next((i for i, x in enumerate(self.instruments, start=1) if x is inst), 0)
+            _check_field(f"Instrument {number} panning", inst.panning, 0, 64)
         dfp = (inst.panning & 0x7F) | (0 if inst.use_panning else 0x80)
         struct.pack_into(
             '<BBBHbBBBBBHB', out, 0x11,
@@ -1700,6 +1733,15 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def _encode_sample_header(self, smp: ITSample, data_ptr: int, codec: str | None = None) -> bytes:
         """Encode a sample header: signed PCM, uncompressed or (``codec`` ``'it214'`` / ``'it215'``)
         compressed, or an OpenMPT OPL patch."""
+        _check_fields(lambda: next((f"Sample {i}" for i, s in enumerate(self.samples, start=1) if s is smp), "Sample"), (
+            ('loop start', smp.repeat_point, 0, 0xFFFFFFFF),
+            ('loop end', smp.repeat_point + smp.repeat_len, 0, 0xFFFFFFFF),
+            ('sustain loop start', smp.sustain_loop_start, 0, 0xFFFFFFFF),
+            ('sustain loop end', smp.sustain_loop_start + smp.sustain_loop_len, 0, 0xFFFFFFFF),
+            ('C5 speed', smp.c5speed, 0, 0xFFFFFFFF),
+            ('global volume', smp.global_volume, 0, 0xFF), ('volume', smp.volume, 0, 0xFF), ('panning', smp.panning, 0, 127 if smp.panning == getattr(smp, '_stored_panning', None) else 64),
+            ('vibrato speed', smp.vibrato_speed, 0, 0xFF), ('vibrato depth', smp.vibrato_depth, 0, 0xFF),
+            ('vibrato rate', smp.vibrato_rate, 0, 0xFF), ('vibrato type', smp.vibrato_type, 0, 0xFF)))
         if self._stored_opl_patch(smp) is not None:
             out = bytearray(self._encode_sample_header(_without_opl(smp), 0))
             # The loop bits as for PCM samples (from loop_type and sustain_loop_type); the data bits as stored.
@@ -2278,6 +2320,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
          inst.random_volume, inst.random_panning, inst._tracker_version,
          inst._num_samples) = struct.unpack_from('<BBBHbBBBBBHB', raw, 0x11)
         inst.panning = dfp & 0x7F
+        if inst.panning > 64:
+            inst._stored_panning = inst.panning   # past 64: saved again as stored while unchanged
         inst.use_panning = not (dfp & 0x80)
         ifc, ifr, inst.midi_channel, inst.midi_program = raw[0x3A:0x3E]
         inst.filter_cutoff = ifc & 0x7F
@@ -2312,6 +2356,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             )
             length = _MAX_SAMPLE_LENGTH
         smp.panning = dfp & 0x7F
+        if smp.panning > 64:
+            smp._stored_panning = smp.panning     # past 64: saved again as stored while unchanged
         smp.use_panning = bool(dfp & 0x80)
         smp._flags = flags
         smp._cvt = cvt

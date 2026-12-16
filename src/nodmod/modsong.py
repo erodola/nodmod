@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import numbers
 import dataclasses
 
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
-from .song import Song, _InvalidNote, _Padding, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
+from .song import _check_cell_index, Song, _InvalidNote, _Padding, _check_field, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from .types import FileSource, FileTarget, Sample, Pattern, Note
 import array
 import contextlib
@@ -188,7 +189,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return write
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
             raise ValueError(f"Invalid {self._FORMAT_NAME} {what} {value!r} (expected {lo}-{hi}).")
         pat = _first_played_pattern(self)
         if pat is None:
@@ -499,7 +500,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         audio = _wav.WavAudio(list(smp.waveform), smp.waveform.itemsize, 1, effective_sample_rate)
         if force_sample_rate is not None:
             audio = _wav.resample(audio, force_sample_rate)
-        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
+        _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX,
+                          loop_above=self._SAMPLE_LOOP_ABOVE)
 
     '''
     -------------------------------------
@@ -590,6 +592,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         Use this accessor when byte-level fidelity is required.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
 
@@ -814,7 +818,7 @@ class MODSong(_ProTrackerSong):
         if position is None:
             self._restart_position_raw = 127
             return
-        if not isinstance(position, int) or isinstance(position, bool):
+        if not isinstance(position, (int, numbers.Integral)) or isinstance(position, bool):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position > 255:
             raise ValueError(f"Invalid restart position {position} (expected 0-255).")
@@ -869,6 +873,10 @@ class MODSong(_ProTrackerSong):
             self._stk_version = None
             self._stk_auto_slides = False
             self._order_tail = b''
+            if n_channels is None and _stk.soundfx_header(data):
+                raise NotImplementedError("Not a supported MOD file: it has no format tag at byte 1080, and its "
+                                          "header is a SoundFX one (load it with SFXSong; its 'SONG' signature "
+                                          f"at byte 60 reads {bytes(data[60:64])!r}).")
             if n_channels is None:  # non-standard mod file
                 raise NotImplementedError(f"Not a supported MOD file: the format tag at byte 1080 is {magic_string!r} "
                                           "(supported: 31-sample MODs tagged M.K., M!K!, M&K!, N.T., FLT4, FLT8, "
@@ -1187,7 +1195,7 @@ class MODSong(_ProTrackerSong):
         if tempo is not None and round(tempo) != 125:
             self._set_first_row_f(max(32, min(255, round(tempo))), 32, 255, "tempo")
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """
         Saves the song as a standard MOD file.
 
@@ -1264,6 +1272,11 @@ class MODSong(_ProTrackerSong):
                                  f"MOD samples hold at most {MODSong.MAX_SAMPLE_BYTES}.")
             data += n_words.to_bytes(2, byteorder='big', signed=False)
 
+            where = f"Sample {s + 1}"
+            _check_field(f"{where} finetune", smp.finetune, 0, 15)   # the low nibble: -8..-1 are 8-15
+            _check_field(f"{where} volume", min(smp.volume, 64), 0, 64)   # past 64: saved as 64, with a warning
+            _check_field(f"{where} loop start", smp.repeat_point, 0, 0xFFFF if stk else 0x1FFFF)
+            _check_field(f"{where} loop length", smp.repeat_len, 0, 0x1FFFF)
             data += ((smp.finetune << 4) >> 4).to_bytes(1, byteorder='big', signed=False)
 
             if smp.volume > 64:

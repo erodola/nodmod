@@ -36,7 +36,7 @@ from . import scaling as _scaling
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _check_field, _check_loop_end, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['Composer669Song']
@@ -55,10 +55,12 @@ _NO_LOOP = (0, 0xFFFFF)   # loop points Composer 669 writes for a sample without
 _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOP'
 
 
-def c669_header_problem(data: bytes) -> str | None:
+def c669_header_problem(data: bytes, size: int | None = None) -> str | None:
     """Why ``data`` is not a valid 669 module (None if it is).
 
-    ``if`` is a weak signature, so every header table is checked.
+    ``if`` is a weak signature, so every header table is checked. ``data`` may be only the start of a
+    module of ``size`` bytes (default: all of it), holding its header and sample headers (2,097 bytes
+    at most).
     """
     if len(data) < _HEADER_SIZE:
         return "the file is shorter than the 497-byte header"
@@ -83,7 +85,7 @@ def c669_header_problem(data: bytes) -> str | None:
             return f"entry {idx} of the pattern speeds is {speeds[idx]} (at most 15)"
         if breaks[idx] >= 64:
             return f"entry {idx} of the break rows is {breaks[idx]} (at most 63)"
-    if len(data) < _HEADER_SIZE + n_samples * _SAMPLE_HEADER_SIZE + n_patterns * _PATTERN_BYTES:
+    if (len(data) if size is None else size) < _HEADER_SIZE + n_samples * _SAMPLE_HEADER_SIZE + n_patterns * _PATTERN_BYTES:
         return "the file ends inside the sample headers or the patterns"
     for idx in range(n_samples):
         length = struct.unpack_from('<I', data, _HEADER_SIZE + idx * _SAMPLE_HEADER_SIZE + 13)[0]
@@ -293,7 +295,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     def set_pattern_speed(self, sequence_idx: int, speed: int) -> None:
         """Set the speed (ticks per row, 1-15) the pattern at this order-list position starts with."""
-        self._check_range("speed", speed, 1, 15)
+        speed = self._check_range("speed", speed, 1, 15)
         pat = self._get_sequence_pattern(sequence_idx)
         if speed != getattr(pat, '_c669_speed', _DEFAULT_SPEED):
             pat._c669_speed = speed
@@ -306,7 +308,7 @@ class Composer669Song(_ScreamTrackerSong):
 
     def set_break_row(self, sequence_idx: int, row: int) -> None:
         """Make the pattern at this order-list position end after ``row`` (0-63; 63 plays all of it)."""
-        self._check_range("break row", row, 0, _LAST_ROW)
+        row = self._check_range("break row", row, 0, _LAST_ROW)
         pat = self._get_sequence_pattern(sequence_idx)
         if row != getattr(pat, '_c669_break', _LAST_ROW):
             pat._c669_break = row
@@ -359,7 +361,7 @@ class Composer669Song(_ScreamTrackerSong):
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the volume, 0-15, of the cell (with its note, or alone)."""
-        self._check_range("volume", volume, 0, 15)
+        volume = self._check_range("volume", volume, 0, 15)
         self.get_note_raw(sequence_idx, row, channel).volume = volume
         self._on_mutation()
 
@@ -367,7 +369,7 @@ class Composer669Song(_ScreamTrackerSong):
     def set_vibrato(self, sequence_idx: int, channel: int, row: int, speed: int, depth: int,
                     *, if_occupied: str = 'replace'):
         """Vibrato (``Ex``). A 669 vibrato has one digit, played as both speed and depth, so give them equal (0-15)."""
-        self._check_range("vibrato depth", depth, 0, 15)
+        depth = self._check_range("vibrato depth", depth, 0, 15)
         if speed != depth:
             raise ValueError(f"A 669 vibrato plays at the same speed as its depth: give speed={depth} (got {speed}).")
         return self._write_named_effect(sequence_idx, channel, row, 'vibrato', depth, if_occupied=if_occupied)
@@ -402,7 +404,7 @@ class Composer669Song(_ScreamTrackerSong):
     @_effect_helper
     def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Set the speed in ticks per row (1-15) with ``F0x``."""
-        self._check_range("ticks per row", ticks, 1, 15)
+        ticks = self._check_range("ticks per row", ticks, 1, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'speed', ticks, if_occupied=if_occupied)
 
     @_effect_helper
@@ -444,7 +446,7 @@ class Composer669Song(_ScreamTrackerSong):
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set the order-list position the song restarts at (0-127; None: 0)."""
         position = 0 if position is None else position
-        self._check_range("restart position", position, 0, 127)
+        position = self._check_range("restart position", position, 0, 127)
         self.restart_position = position
 
     def _view_restart_position(self) -> int | None:
@@ -800,12 +802,14 @@ class Composer669Song(_ScreamTrackerSong):
         loop = getattr(smp, '_c669_loop', None)
         if loop is None or _loop_of(length, *loop) != (smp.repeat_point, smp.repeat_len):
             if smp.repeat_len > 0 and smp.repeat_point < length:
-                loop = (smp.repeat_point, min(smp.repeat_point + smp.repeat_len, length))
+                _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
+                _check_loop_end(f"Sample {idx}", smp.repeat_point, smp.repeat_len, length)
+                loop = (smp.repeat_point, smp.repeat_point + smp.repeat_len)
             else:
                 loop = _NO_LOOP
         return name_raw + struct.pack('<3I', length, *loop)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a 669 module (the signature, message and unused table entries are kept).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

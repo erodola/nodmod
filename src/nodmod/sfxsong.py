@@ -22,6 +22,7 @@ and editing API (not ``MODSong`` itself). What differs:
 
 from __future__ import annotations
 
+import numbers
 import array
 import copy
 import struct
@@ -31,7 +32,7 @@ from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cel
 from ._effect_helpers import _effect_helper
 from .playback import RULES, TimingSetup, cell_columns, pattern_notes, row_cells
 from . import scaling as _scaling
-from .song import _Padding, _cut_sample_text, _frames_to_load
+from .song import _Padding, _check_field, _check_loop_end, _cut_sample_text, _index, _saved_volume, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['SFXSong']
@@ -241,7 +242,7 @@ class SFXSong(_ProTrackerSong):
 
     def set_default_tempo(self, bpm: float) -> None:
         """Set the tempo (about 27-9982 BPM): the header's timer value becomes ``round(14565 * 122 / bpm)``."""
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0:
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, float, numbers.Real)) or not bpm > 0:
             raise ValueError(f"Invalid tempo {bpm!r} (expected a positive number of BPM).")
         ratio = _TEMPO_FACTOR / bpm if bpm != float('inf') else 0.0
         timer = round(ratio) if ratio < 0x10000 else 0x10000     # a tiny tempo does not overflow round()
@@ -284,8 +285,7 @@ class SFXSong(_ProTrackerSong):
 
         ``if_occupied`` applies to the whole cell, which ``'brk'`` fills.
         """
-        if isinstance(row_target, bool) or not isinstance(row_target, int):
-            raise TypeError(f"Invalid pattern break row {row_target!r} (expected an int).")
+        row_target = _index('pattern break row', row_target)
         if row_target != 0:
             raise ValueError(f"Invalid pattern break row {row_target!r}: a SoundFX break always goes to row 0.")
         current = self.get_note_raw(sequence_idx, row, channel)
@@ -327,7 +327,7 @@ class SFXSong(_ProTrackerSong):
         ``raw`` is accepted for the MOD signature: SoundFX stores the order itself.
         """
         position = 0 if position is None else position
-        self._check_range("restart position", position, 0, 255)
+        position = self._check_range("restart position", position, 0, 255)
         self._restart_raw = position
         self._on_mutation()
 
@@ -597,7 +597,9 @@ class SFXSong(_ProTrackerSong):
             length = len(body)
             if length > _MAX_LENGTH:
                 raise ValueError(f"Sample {idx} is {length} bytes long (SoundFX: at most {_MAX_LENGTH}).")
-            if smp.repeat_len > 3 and smp.repeat_point + smp.repeat_len <= length:
+            if smp.repeat_len > 3 and smp.repeat_point < length:   # a loop starting at or past the end is none
+                _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
+                _check_loop_end(f"Sample {idx}", smp.repeat_point, smp.repeat_len, length)
                 if smp.repeat_len % 2:
                     raise ValueError(f"Sample {idx} loop ({smp.repeat_point}, {smp.repeat_len}) is not a whole "
                                      "number of words.")
@@ -610,8 +612,10 @@ class SFXSong(_ProTrackerSong):
                     raise ValueError(f"Sample {idx} is {length} bytes long: an unlooped SoundFX sample is a whole "
                                      "number of words, at most 131070 bytes.")
                 loop_start, loop_words, oneshot = 0, 1, length // 2
-        finetune = header[2] if header is not None and header[2] & 0x0F == smp.finetune & 0x0F else smp.finetune & 0x0F
-        volume = header[3] if header is not None and min(header[3], 64) == smp.volume else max(0, min(64, smp.volume))
+        _check_field(f"Sample {idx} finetune", smp.finetune, 0, 15)   # the low nibble: -8..-1 are 8-15
+        finetune = header[2] if header is not None and header[2] & 0x0F == smp.finetune else smp.finetune
+        volume = (header[3] if header is not None and min(header[3], 64) == smp.volume
+                  else _saved_volume(f"Sample {idx}", smp.volume))
         packed = name_raw[:22].ljust(22, b'\x00') + struct.pack('>HBBHH', oneshot, finetune, volume,
                                                                  loop_start, loop_words)
         return length, packed, body
@@ -655,7 +659,7 @@ class SFXSong(_ProTrackerSong):
                 out += self._encode_cell(note, p_idx, row, ch, bond)
         return bytes(out)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a SoundFX module (``SONG`` with 15 samples, ``SO31`` with 31).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).

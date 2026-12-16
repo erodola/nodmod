@@ -5,6 +5,12 @@ call's outcome (accepted with the stored envelope, or the exception type) is com
 ``envelope_outcomes.json``, recorded before the checks moved into ``nodmod._envelope``: the shared
 checks accept and refuse exactly what each format accepted and refused before, with the same
 exception types. Only the messages changed; a few are checked below.
+
+Recorded again for #329 (v1.3.1), changing only these outcomes: IT refuses string, float, bool and
+None ticks and values and non-int sustain and loop pairs (ValueError), and takes ``EnvelopePoint``
+points; MDL refuses a sustain or loop on an envelope without points (ValueError); IT, IMF, DBM and
+AMS take equal consecutive ticks; IT keeps a new song's disabled envelope without points when
+given those values.
 """
 
 from __future__ import annotations
@@ -245,11 +251,11 @@ def test_outcomes_match_the_recorded_ones(fmt: str, outcomes) -> None:
 
 
 @pytest.mark.parametrize(('fmt', 'points', 'message'), [
-    ('it', [(0, 1), (5, 2), (5, 3)], "Envelope ticks must increase from one point to the next (point 2: 5 after 5)."),
-    ('imf', [(0, 1), (5, 2), (5, 3)], "Envelope ticks must increase from one point to the next (point 2: 5 after 5)."),
-    ('dbm', [(0, 1), (5, 2), (4, 3)], "Envelope ticks must increase from one point to the next (point 2: 4 after 5)."),
-    ('mdl', [(0, 1), (5, 2), (4, 3)], "Envelope ticks must increase from one point to the next (point 2: 4 after 5)."),
-    ('ams', [(0, 1), (5, 2), (4, 3)], "Envelope ticks must increase from one point to the next (point 2: 4 after 5)."),
+    ('it', [(0, 1), (5, 2), (4, 3)], "Envelope ticks must not decrease from one point to the next (point 2: 4 after 5)."),
+    ('imf', [(0, 1), (5, 2), (4, 3)], "Envelope ticks must not decrease from one point to the next (point 2: 4 after 5)."),
+    ('dbm', [(0, 1), (5, 2), (4, 3)], "Envelope ticks must not decrease from one point to the next (point 2: 4 after 5)."),
+    ('mdl', [(0, 1), (5, 2), (5, 3)], "Envelope ticks must increase from one point to the next (point 2: 5 after 5)."),
+    ('ams', [(0, 1), (5, 2), (4, 3)], "Envelope ticks must not decrease from one point to the next (point 2: 4 after 5)."),
     ('it', [(3, 1)], "An IT envelope starts at tick 0 (got 3)."),
     ('mdl', [(3, 1)], "An MDL envelope starts at tick 0 (got 3)."),
     ('mdl', [(0, 1), (256, 2)], "Invalid envelope tick step 256 at point 1 (expected 1-255)."),

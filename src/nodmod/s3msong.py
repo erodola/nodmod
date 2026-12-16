@@ -14,7 +14,7 @@ from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import (ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_pattern_repeats, _cut_sample_text, _decode_padded,
+from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_field, _check_pattern_repeats, _saved_volume, _cut_sample_text, _decode_padded,
                    _encode_name, _planar_frames_to_load, _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
@@ -133,6 +133,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         the instrument recalled from channel memory for note cells without one.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -164,7 +166,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         :raises ValueError: S3M cannot store the note, effect, sample number or volume.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         if effect is not None:
             effect = self._canonical_effect(effect)
         if isinstance(volume, bool):
@@ -172,6 +174,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         if volume is not None and not -1 <= volume <= 64:
             raise ValueError(f"Invalid {self._FORMAT_NAME} volume {volume} (expected 0-64, or -1 for none).")
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -206,7 +210,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         self.get_note_raw(sequence_idx, row, channel).volume = volume
         self._on_mutation()
 
@@ -362,7 +366,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             if sample_width in (1, 2):
                 raise ValueError(f"{self._FORMAT_NAME} samples are 8-bit (sample_width=1).")
             raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
-        self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
+        c2spd = self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
         self._check_sample_name(name)
         typecode, peak = ('b', 127) if sample_width == 1 else ('h', 32767)
         if isinstance(raw, (list, tuple)):
@@ -428,7 +432,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set the volume notes start with when they use this sample, 0-64."""
-        self._check_range("sample volume", volume, 0, 64)
+        volume = self._check_range("sample volume", volume, 0, 64)
         self.get_sample(sample_idx).volume = volume
 
     def set_sample_loop(self, sample_idx: int, start: int, length: int) -> None:
@@ -443,7 +447,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
 
     def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
         """Set the rate in Hz the note ``C-4`` plays the sample at (S3M's "C2 speed"); it tunes the sample."""
-        self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
+        c2spd = self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
         self.get_sample(sample_idx).c2spd = c2spd
         self._on_mutation()
 
@@ -629,6 +633,8 @@ class _S3MSampleHeaders:
             if 2 <= inst_type <= 7:
                 sample.opl_registers = bytes(inst[16:28])
                 sample.volume = inst[28]
+                if sample.volume > 64:
+                    sample._stored_volume = sample.volume   # past 64: saved again as stored while unchanged
                 sample.c2spd = struct.unpack_from('<I', inst, 32)[0]
                 sample._adlib_header = bytes(inst)  # the bytes nodmod does not model, kept for saving
                 self.samples[inst_idx - 1] = sample
@@ -645,6 +651,8 @@ class _S3MSampleHeaders:
             loop_start = struct.unpack_from('<I', inst, 20)[0]
             loop_end = struct.unpack_from('<I', inst, 24)[0]
             sample.volume = inst[28]
+            if sample.volume > 64:
+                sample._stored_volume = sample.volume   # past 64: saved again as stored while unchanged
             sample.dsk = inst[29]  # Preserve instrument-header byte 29 ("dsk") for exact round-trip.
             sample.pack = inst[30]
             sample.flags = inst[31]
@@ -757,6 +765,7 @@ class _S3MSampleHeaders:
 
     def _build_instrument_header(self, sample: S3MSample, sample_paragraph: int) -> bytes:
         """Assemble the 80-byte S3M instrument header for one sample slot."""
+        where = next((f"Sample {i}" for i, smp in enumerate(self.samples, start=1) if smp is sample), "Sample")
         header = bytearray(80)
         instrument_type = 1 if self._sample_slot_used(sample) and (sample.instrument_type == 1 or len(sample.waveform) > 0) else 0
         if sample.instrument_type in {2, 3, 4, 5, 6, 7}:
@@ -769,20 +778,24 @@ class _S3MSampleHeaders:
         header[1:13] = self._encode_text(sample.filename, 12)
         if sample.is_adlib:
             header[16:28] = bytes(sample.opl_registers)
-            header[28] = max(0, min(64, sample.volume))
-            struct.pack_into('<I', header, 32, sample.c2spd)
+            header[28] = (sample.volume if sample.volume == sample.__dict__.get('_stored_volume')
+                          else _saved_volume(where, sample.volume))
+            struct.pack_into('<I', header, 32, _check_field(f"{where} C4 rate", sample.c2spd, 0, 0xFFFFFFFF))
         elif instrument_type == 1:
             header[13] = (sample_paragraph >> 16) & 0xFF
             struct.pack_into('<H', header, 14, sample_paragraph & 0xFFFF)
             struct.pack_into('<I', header, 16, _frame_count(sample.waveform, sample.is_16bit))
             loop_start = sample.repeat_point
             loop_end = sample.repeat_point + sample.repeat_len
+            _check_field(f"{where} loop start", loop_start, 0, 0xFFFFFFFF)
+            _check_field(f"{where} loop end", loop_end, 0, 0xFFFFFFFF)
             struct.pack_into('<I', header, 20, loop_start)
             struct.pack_into('<I', header, 24, loop_end)
-            header[28] = max(0, min(64, sample.volume))
-            header[29] = int(getattr(sample, 'dsk', 0)) & 0xFF  # Persist S3M instrument-header byte 29 ("dsk").
+            header[28] = (sample.volume if sample.volume == sample.__dict__.get('_stored_volume')
+                          else _saved_volume(where, sample.volume))
+            header[29] = _check_field(f"{where} dsk byte", int(getattr(sample, 'dsk', 0)), 0, 0xFF)  # header byte 29
             header[30] = sample.pack
-            flags = sample.flags & ~0x07
+            flags = _check_field(f"{where} flags", sample.flags, 0, 0xFF) & ~0x07
             if sample.repeat_len > 0:
                 flags |= 0x01
             if sample.is_stereo:
@@ -790,7 +803,7 @@ class _S3MSampleHeaders:
             if sample.is_16bit:
                 flags |= 0x04
             header[31] = flags
-            struct.pack_into('<I', header, 32, sample.c2spd or 8363)
+            struct.pack_into('<I', header, 32, _check_field(f"{where} C4 rate", sample.c2spd or 8363, 0, 0xFFFFFFFF))
             header[36:48] = getattr(sample, '_internal', b'\x00' * 12)[:12].ljust(12, b'\x00')
             header[76:80] = getattr(sample, '_signature', 'SCRS').encode('latin-1', errors='replace')[:4].ljust(4, b'\x00')
         else:
@@ -1044,7 +1057,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         """Return a deep copy of the song, including S3M-specific header state, of the song's own class."""
         return copy.deepcopy(self)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a standard PCM S3M file.
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).
@@ -1458,13 +1471,13 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         if panning is None:
             self.default_panning[raw] &= ~0x20 & 0xFF
         else:
-            self._check_range("channel panning", panning, 0, 64)
+            panning = self._check_range("channel panning", panning, 0, 64)
             self.default_panning[raw] = 0x20 | round(panning * 15 / 64)
         self.default_pan_flag = 252
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
         self._on_mutation()
 
@@ -1472,7 +1485,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo in BPM (33-255, Scream Tracker 3's range) the song starts with."""
-        self._check_range("tempo", bpm, 33, 255)
+        bpm = self._check_range("tempo", bpm, 33, 255)
         self.initial_tempo = bpm
         self._on_mutation()
 

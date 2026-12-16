@@ -11,7 +11,7 @@ from .xmsong import _is_empty_cell, _XMSongBase
 class _XMWriterMixin(_XMSongBase):
     """XMSong's saving methods; composed into :class:`~nodmod.XMSong`."""
 
-    def save(self, fname: 'FileTarget', verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: 'FileTarget', verbose: bool = False, *, validate_samples: bool = False) -> None:
         """
         Saves the song as a standard XM file.
 
@@ -27,6 +27,8 @@ class _XMWriterMixin(_XMSongBase):
         """The bytes :meth:`save` writes."""
         # The order table holds 256 bytes (#291).
         self._check_order_count(len(self.pattern_seq))
+        if len(self.instruments) > self.MAX_INSTRUMENTS:     # (a list edited directly: load refuses more)
+            raise ValueError(f"XM files hold at most {self.MAX_INSTRUMENTS} instruments.")
         self._check_saved_orders(255)
 
         data = bytearray()
@@ -213,7 +215,7 @@ class _XMWriterMixin(_XMSongBase):
         # Write instrument data
         # ----------------------------
         
-        for inst in self.instruments:
+        for inst_idx, inst in enumerate(self.instruments, start=1):
             n_samples = len(inst.samples)
             
             if n_samples == 0:
@@ -247,8 +249,8 @@ class _XMWriterMixin(_XMSongBase):
                 data += self._encode_instrument_body(inst)
                 
                 # --- Sample headers (40 bytes each) ---
-                for sample in inst.samples:
-                    data += self._encode_sample_header(sample)
+                for sample_idx, sample in enumerate(inst.samples, start=1):
+                    data += self._encode_sample_header(sample, f"Instrument {inst_idx} sample {sample_idx}")
                 
                 # --- Sample data (delta-encoded) ---
                 for sample in inst.samples:

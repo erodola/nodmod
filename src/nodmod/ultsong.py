@@ -45,7 +45,7 @@ from .modsong import _ProTrackerSong, _first_played_pattern
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns
 from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
-from .song import Song, _Padding, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import _check_cell_index, Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, S3MSample, Sample
 from .views import CellView
 
@@ -465,7 +465,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def add_channel(self, count: int = 1) -> None:
         """Append empty channels to every pattern (up to 32)."""
-        if isinstance(count, bool) or not isinstance(count, int):
+        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
@@ -480,7 +480,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def remove_channel(self, channel: int) -> None:
         """Remove a channel from every pattern (its panning goes with it)."""
-        if isinstance(channel, bool) or not isinstance(channel, int):
+        if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
@@ -504,7 +504,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def set_n_channels(self, n: int) -> None:
         """Add or remove channels at the end so the song has ``n`` (1-32)."""
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
+        if isinstance(n, bool) or not isinstance(n, (int, numbers.Integral)) or not 1 <= n <= self.MAX_CHANNELS:
             raise ValueError(f"Invalid channel count {n!r} (ULT supports 1-{self.MAX_CHANNELS}).")
         if n > self.n_channels:
             self.add_channel(n - self.n_channels)
@@ -530,7 +530,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         self._check_int_index("channel", channel)
         if not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         if self.version < 3:
             raise ValueError(f"Version {self.version} ULT files store no channel panning (version 3 and later do).")
         self.channel_panning[channel] = panning >> 4
@@ -555,9 +555,9 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
             raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> ULTNote:
-        self._check_int_index("channel", channel)
-        self._check_int_index("row", row)
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -578,7 +578,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         tempo, pattern break, ``E8x``), which is kept.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         effects = [None if text is None else self._canonical_effect(text) for text in (effect, effect2)]
         cur = self._cell(sequence_idx, channel, row)
         for idx, current in enumerate((cur.effect, cur.effect2)):
@@ -634,14 +634,14 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-255, with ``Cxx``."""
-        self._check_range("volume", volume, 0, 255)
+        volume = self._check_range("volume", volume, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
     def set_sample_offset(self, sequence_idx: int, channel: int, row: int, offset: int,
                           *, if_occupied: str = 'replace'):
         """Start the note's sample at ``offset * 1024`` samples (``9xx``; 0-255)."""
-        self._check_range("sample offset", offset, 0, 255)
+        offset = self._check_range("sample offset", offset, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'sample_offset', offset, if_occupied=if_occupied)
 
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
@@ -680,7 +680,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         self._set_first_row_f(bpm, self._MIN_TEMPO_COMMAND, 255, "tempo")
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
             raise ValueError(f"Invalid ULT {what} {value!r} (expected {lo}-{hi}).")
         pat = _first_played_pattern(self)
         if pat is None:
@@ -772,20 +772,20 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def set_sample_rate(self, sample_idx: int, c2spd: int) -> None:
         """Set the rate in Hz the note ``C-4`` plays the sample at (1-65535; version 4 files store it)."""
-        self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
+        c2spd = self._check_range("c2spd", c2spd, 1, self._MAX_SAMPLE_RATE)
         if self.version < 4 and c2spd != 8363:
             raise ValueError(f"Version {self.version} ULT files play every sample at 8363 Hz (version 4 stores rates).")
         super().set_sample_rate(sample_idx, c2spd)
 
     def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:
         """Set the sample's finetune, in 32768ths of a semitone (-32768 to 32767)."""
-        self._check_range("finetune", finetune, -32768, 32767)
+        finetune = self._check_range("finetune", finetune, -32768, 32767)
         self.get_sample(sample_idx).finetune = finetune
         self._on_mutation()
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set the volume notes start with when they use this sample, 0-255."""
-        self._check_range("sample volume", volume, 0, 255)
+        volume = self._check_range("sample volume", volume, 0, 255)
         self.get_sample(sample_idx).volume = volume
 
     def load_sample_from_raw(self, raw, sample_width: int, c2spd: int = 8363, name: str = "",
@@ -1175,13 +1175,15 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         if kind != Sample.LOOP_NONE:
             flags |= _SMP_LOOP | (_SMP_PINGPONG if kind == Sample.LOOP_PINGPONG else 0)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width
+            _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, 0xFFFFFFFF // width)
+            _check_field(f"Sample {idx} loop end", smp.repeat_point + smp.repeat_len, 0, 0xFFFFFFFF // width)
         if size_start + frames > 0xFFFFFFFF:
             size_start = 0   # past the 32-bit addresses (loading uses only the end minus the start)
         struct.pack_into('<4I', header, 44, loop_start, loop_end, size_start, size_start + frames)
         self._check_range(f"Sample {idx} volume", smp.volume, 0, 255)
         header[60], header[61] = smp.volume, flags
         finetune = getattr(smp, 'finetune', 0)
-        self._check_range(f"Sample {idx} finetune", finetune, -32768, 32767)
+        finetune = self._check_range(f"Sample {idx} finetune", finetune, -32768, 32767)
         if self.version >= 4:
             if not 0 <= smp.c2spd <= 0xFFFF:
                 raise ValueError(f"Sample {idx}: rate {smp.c2spd} Hz (ULT stores 0-65535).")
@@ -1193,7 +1195,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
             struct.pack_into('<h', header, 62, finetune)
         return bytes(header), body
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as an UltraTracker module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

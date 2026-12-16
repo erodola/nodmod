@@ -64,6 +64,8 @@ select = ["E4", "E7", "E9", "F"]
 #   uv run --with mypy==2.4.1 mypy tests/typing_smoke.py         # as a consumer sees nodmod (installed, py.typed)
 # The 21 format modules and their loader, writer and timing mixins (listed below) skip only the attr-defined
 # and override checks: formats add attributes in __init__ and narrow the base class's signatures.
+# Song's mixins (_song_query, _song_timing, _song_edit, _song_samples) are not listed: they get the full checks,
+# through the typed base in _song_base.
 [tool.mypy]
 python_version = "3.10"
 warn_unused_configs = true

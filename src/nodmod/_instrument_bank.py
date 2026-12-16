@@ -11,6 +11,9 @@ mixed in before the format's other bases.
 """
 from __future__ import annotations
 
+import contextlib
+import copy
+import numbers
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from . import _samplefile, _wav
@@ -42,9 +45,36 @@ class _InstrumentListMixin(_Host):
         def copy_instrument_from(self, src: Any, instrument_idx: int) -> int: ...
         def _memory_used_instruments(self, scope: str, resolved: bool) -> list[int]: ...   # InstrumentMemoryMixin
 
+    def _edit_state(self) -> Any:
+        """What a copy between songs can change: the instrument list, and each instrument's samples and
+        note map (formats with more add it, see :meth:`_restore_edit_state`)."""
+        return list(self.instruments), [(inst, list(getattr(inst, 'samples', ())),
+                                         copy.copy(getattr(inst, 'sample_map', None)))
+                                        for inst in self.instruments]
+
+    def _restore_edit_state(self, state: Any) -> None:
+        instruments, contents = state
+        self.instruments[:] = instruments
+        for inst, samples, sample_map in contents:
+            if hasattr(inst, 'samples'):
+                inst.samples[:] = samples
+            if hasattr(inst, 'sample_map'):
+                inst.sample_map = sample_map
+
+    @contextlib.contextmanager
+    def _all_or_nothing(self) -> Iterator[None]:
+        """Leave the song as it was if the edit inside raises (copies of several instruments or samples)."""
+        state = self._edit_state()
+        try:
+            yield
+        except BaseException:
+            self._restore_edit_state(state)
+            self._on_mutation()
+            raise
+
     def get_instrument(self, instrument_idx: int) -> Any:
         """Return the instrument at a 1-based index."""
-        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, int):
+        if isinstance(instrument_idx, bool) or not isinstance(instrument_idx, (int, numbers.Integral)):
             raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
         if not 1 <= instrument_idx <= len(self.instruments):
             raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
@@ -110,7 +140,7 @@ class _InstrumentBankMixin(_InstrumentListMixin):
         def _check_rows(self, n_rows: int) -> None: ...
 
     def _check_channel(self, channel: int) -> None:
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < self.n_channels:
+        if isinstance(channel, bool) or not isinstance(channel, numbers.Integral) or not 0 <= channel < self.n_channels:
             raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
 
     def _channel_settings_lists(self) -> tuple[list[Any], ...]:
@@ -144,7 +174,7 @@ class _InstrumentBankMixin(_InstrumentListMixin):
 
         In-memory mutes of the dropped channels go with them.
         """
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.MAX_CHANNELS:
+        if isinstance(n, bool) or not isinstance(n, (int, numbers.Integral)) or not 1 <= n <= self.MAX_CHANNELS:
             raise ValueError(f"Invalid channel count {n!r} ({self._CHANNEL_COUNT_TEXT.format(max=self.MAX_CHANNELS)}).")
         old = self._n_channels
         if n < old:
@@ -163,7 +193,7 @@ class _InstrumentBankMixin(_InstrumentListMixin):
 
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels."""
-        if isinstance(count, bool) or not isinstance(count, int):
+        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
@@ -266,7 +296,7 @@ class _NestedSamplesMixin(_Host):
         def get_sample(self, instrument_idx: int, sample_idx: int) -> Any: ...
 
     def _local_sample(self, inst: Any, sample_idx: int) -> int:
-        if isinstance(sample_idx, bool) or not isinstance(sample_idx, int):
+        if isinstance(sample_idx, bool) or not isinstance(sample_idx, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
         if not 1 <= sample_idx <= len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
@@ -303,7 +333,7 @@ class _NestedSamplesMixin(_Host):
     def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
         """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
         smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0 or not _samplefile.loop_starts_inside(smp):
             return 'none'
         return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
 

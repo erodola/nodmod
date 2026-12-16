@@ -82,6 +82,7 @@ back byte for byte.
 
 from __future__ import annotations
 
+import numbers
 import dataclasses
 
 import array
@@ -98,7 +99,7 @@ from .effects import format_named_effect
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import RULES, TimingSetup
-from .song import (Song)
+from .song import (_check_cell_index, Song)
 from .types import FileSource, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
 from ._mdl_codec import (
@@ -136,6 +137,11 @@ _ENV_KINDS = ('volume', 'panning', 'pitch')
 
 # The file's chunks ----------------------------------------------------------------------------
 
+# The most chunks a module nodmod loads holds (corpus files: at most 10). Each chunk is kept to save back,
+# so a file of many empty chunks would take far more memory and time than its size.
+MAX_CHUNKS = 1024
+
+
 def _read_chunks(data: bytes) -> tuple[list[tuple[bytes, int, bytes]], bytes]:
     """``[(tag, stored length, payload)]`` and the bytes after the last chunk header (fewer than 6).
 
@@ -152,20 +158,21 @@ def _read_chunks(data: bytes) -> tuple[list[tuple[bytes, int, bytes]], bytes]:
     return chunks, bytes(data[pos:]) if pos < size else b''
 
 
-def _first_chunk(data: bytes, tag: bytes) -> bytes | None:
-    for chunk_tag, _, payload in _read_chunks(data)[0]:
-        if chunk_tag == tag:
-            return payload
-    return None
-
-
 def mdl_header_problem(data: bytes) -> str | None:
     """Why ``data`` is not a Digitrakker module (None if it is)."""
     if len(data) < 5 or data[:4] != _MAGIC:
         return "no 'DMDL' signature"
     if data[4] >= 0x20:
         return f"version byte {data[4]:#04x} (Digitrakker files are 0x00-0x1F)"
-    info = _first_chunk(data, b'IN')
+    info, pos, count = None, 5, 0
+    while pos + 6 <= len(data):                 # (the chunks as _read_chunks reads them; no payload copied)
+        count += 1
+        if count > MAX_CHUNKS:
+            return f"more than {MAX_CHUNKS} chunks"
+        length = struct.unpack_from('<I', data, pos + 2)[0]
+        if info is None and data[pos:pos + 2] == b'IN':
+            info = bytes(data[pos + 6:pos + 6 + length])
+        pos += 6 + length
     if info is None:
         return "no IN (song information) chunk"
     if len(info) < _INFO_SIZE:
@@ -626,6 +633,11 @@ class MDLEnvelope:
     def _fields(self) -> tuple:
         return (tuple(self.nodes), self.sustain, self.sustain_point, self.loop, self.loop_start, self.loop_end)
 
+    def _plays(self) -> tuple:
+        """What playback uses: the points, and the sustain point and loop when they are on."""
+        return (tuple(self.nodes), self.sustain_point if self.sustain else None,
+                (self.loop_start, self.loop_end) if self.loop else None)
+
     def __eq__(self, other) -> bool:
         return isinstance(other, MDLEnvelope) and self._fields() == other._fields()
 
@@ -890,19 +902,19 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     def set_default_speed(self, speed: int) -> None:
         """Set the speed (ticks per row, 1-255) the song starts with."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
         self._on_mutation()
 
     def set_default_tempo(self, bpm: int) -> None:
         """Set the tempo (4-255 BPM) the song starts with."""
-        self._check_range("tempo", bpm, 4, 255)
+        bpm = self._check_range("tempo", bpm, 4, 255)
         self.initial_tempo = bpm
         self._on_mutation()
 
     def set_default_global_volume(self, volume: int) -> None:
         """Set the global volume (0-255) the song starts with."""
-        self._check_range("global volume", volume, 0, 255)
+        volume = self._check_range("global volume", volume, 0, 255)
         self.global_volume = volume
 
     @staticmethod
@@ -946,7 +958,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def set_restart_position(self, position: int | None, *, raw: bool = False) -> None:
         """Set the order-list position the song restarts at (0-254; None: 0)."""
         position = 0 if position is None else position
-        self._check_range("restart position", position, 0, self.MAX_ORDERS - 1)
+        position = self._check_range("restart position", position, 0, self.MAX_ORDERS - 1)
         self.restart_position = position
         self._on_mutation()
 
@@ -1009,7 +1021,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def set_default_channel_panning(self, channel: int, panning: int) -> None:
         """Set a channel's panning at the start of the song: 0 (left) to 127 (right), 64 = centre."""
         self._check_channel(channel)
-        self._check_range("channel panning", panning, 0, 127)
+        panning = self._check_range("channel panning", panning, 0, 127)
         self.channel_panning[channel] = panning
 
     def get_default_channel_panning(self, channel: int) -> int:
@@ -1032,7 +1044,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
             if n_rows != 64:
                 raise ValueError(f"Invalid MDL pattern row count {n_rows!r} (version 0 patterns have 64 rows).")
             return
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid MDL pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -1046,7 +1058,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         return len(self.patterns) - 1
 
     def _check_pattern_index(self, pattern_idx: int) -> None:
-        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int):
+        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, (int, numbers.Integral)):
             raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
@@ -1076,9 +1088,11 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> MDLNote:
         pat = self._get_sequence_pattern(sequence_idx)
-        if isinstance(row, bool) or not isinstance(row, int) or not 0 <= row < pat.n_rows:
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
+        if not 0 <= row < pat.n_rows:
             raise IndexError(f"Invalid row index {row!r} (expected 0-{pat.n_rows - 1}).")
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel < pat.n_channels:
+        if not 0 <= channel < pat.n_channels:
             raise IndexError(f"Invalid channel index {channel!r} (expected 0-{pat.n_channels - 1}).")
         return pat.data[channel][row]
 
@@ -1142,11 +1156,11 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         that would stop such a command.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         effects = [None if text is None else self._column_effect(text, second)
                    for second, text in ((False, effect), (True, effect2))]
         if volume is not None:
-            self._check_range("volume", volume, 0, 255)
+            volume = self._check_range("volume", volume, 0, 255)
         cur = self._cell(sequence_idx, channel, row)
         given = (effects[0], effects[1])
         for idx, current in enumerate((cur.effect, cur.effect2)):
@@ -1281,7 +1295,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         a volume plays only one of its two effects: a volume that would keep the cell's speed, tempo, jump,
         break, loop or row delay from playing raises ``ValueError``.
         """
-        self._check_range("volume", volume, 1, 255)
+        volume = self._check_range("volume", volume, 1, 255)
         cell = self.get_note_raw(sequence_idx, row, channel)
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         if cell.volume and cell.volume != volume and if_occupied not in ('replace',):
@@ -1321,28 +1335,28 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     @_effect_helper
     def set_panning(self, sequence_idx: int, channel: int, row: int, panning: int, *, if_occupied: str = 'replace'):
         """Set the channel panning, 0 (left) to 255 (right): ``8xx`` with 0-127 (the value halved)."""
-        self._check_range("panning", panning, 0, 255)
+        panning = self._check_range("panning", panning, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'panning', panning >> 1, if_occupied)
 
     @_effect_helper
     def set_global_volume(self, sequence_idx: int, channel: int, row: int, volume: int,
                           *, if_occupied: str = 'replace'):
         """Set the global volume, 0-255 (``Cxx``)."""
-        self._check_range("global volume", volume, 0, 255)
+        volume = self._check_range("global volume", volume, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'global_volume', volume, if_occupied)
 
     @_effect_helper
     def set_global_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int,
                                 *, if_occupied: str = 'replace'):
         """Slide the global volume up (positive, ``EAx``) or down (negative, ``EBx``), -15..15."""
-        self._check_range("global volume slide", slide, -15, 15)
+        slide = self._check_range("global volume slide", slide, -15, 15)
         name = 'global_volume_slide_up' if slide >= 0 else 'global_volume_slide_down'
         return self._write_named_effect(sequence_idx, channel, row, name, abs(slide), if_occupied)
 
     @_effect_helper
     def set_panning_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
         """Slide the panning right (positive, ``E2x``) or left (negative, ``E1x``), -15..15."""
-        self._check_range("panning slide", slide, -15, 15)
+        slide = self._check_range("panning slide", slide, -15, 15)
         name = 'panning_slide_right' if slide >= 0 else 'panning_slide_left'
         return self._write_named_effect(sequence_idx, channel, row, name, abs(slide), if_occupied)
 
@@ -1352,7 +1366,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
         Digitrakker's slides are four times finer: ``slide`` is written times 4.
         """
-        self._check_range("volume slide", slide, -15, 15)
+        slide = self._check_range("volume slide", slide, -15, 15)
         name = 'volume_slide_up' if slide >= 0 else 'volume_slide_down'
         return self._write_named_effect(sequence_idx, channel, row, name, abs(slide) * 4, if_occupied)
 
@@ -1369,7 +1383,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         An offset that would keep the second column's speed, tempo, jump, break, loop or row delay from playing
         raises ``ValueError``.
         """
-        self._check_range("sample offset", offset, 0, 0xFFF)
+        offset = self._check_range("sample offset", offset, 0, 0xFFF)
         cell = self.get_note_raw(sequence_idx, row, channel)
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         low = offset & 0xFF
@@ -1471,8 +1485,12 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         return len(self.instruments)
 
     def copy_instruments_from(self, src: 'MDLSong', instrument_indices: list[int]) -> dict[int, int]:
-        """Append copies of several of another MDL song's instruments; return ``{source number: new number}``."""
-        return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
+        """Append copies of several of another MDL song's instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Set an instrument's name (at most 32 characters)."""
@@ -1578,6 +1596,16 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     # Envelopes ------------------------------------------------------------------------
 
+    def _edit_state(self) -> Any:
+        return super()._edit_state(), {kind: dict(self._envelope_table(kind)) for kind in _ENV_KINDS}
+
+    def _restore_edit_state(self, state: Any) -> None:
+        bank, tables = state
+        super()._restore_edit_state(bank)
+        for kind, table in tables.items():
+            self._envelope_table(kind).clear()
+            self._envelope_table(kind).update(table)
+
     def _envelope_table(self, kind: str) -> dict[int, MDLEnvelope]:
         _envelope.check_kind(kind, _ENV_KINDS)
         return getattr(self, f"{kind}_envelopes")
@@ -1615,12 +1643,12 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def _store_envelope(self, kind: str, env: MDLEnvelope, number: int | None) -> int:
         table = self._envelope_table(kind)
         if number is not None:
-            self._check_range("envelope number", number, 0, _MAX_ENVELOPES - 1)
+            number = self._check_range("envelope number", number, 0, _MAX_ENVELOPES - 1)
             table[number] = env
             return number
         for existing, other in sorted(table.items()):
-            if other == env:
-                return existing
+            if other._plays() == env._plays():
+                return existing     # (kept as it is, with the points of a sustain or loop that is off)
         free = next((n for n in range(_MAX_ENVELOPES) if n not in table), None)
         if free is None:
             raise ValueError(f"The song has {_MAX_ENVELOPES} {kind} envelopes, the most an MDL file holds; "
@@ -1632,32 +1660,48 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
                       sample_idx: int | None, number: int | None) -> int:
         inst = self.get_instrument(instrument_idx)
         targets = inst.samples if sample_idx is None else [inst.samples[self._local_sample(inst, sample_idx)]]
-        nodes = _envelope.validate_nodes(points, fmt='MDL', kind=kind, values=(0, 63), max_points=_ENV_POINTS,
-                                         first_tick=(0, 0), max_step=255)
-        env = MDLEnvelope()
-        env.nodes = nodes
-        n = max(1, len(nodes))  # an envelope without points may still name point 0
-        if sustain is not None:
-            env.sustain, env.sustain_point = True, _envelope.point_index(sustain, n, "sustain")
-        if loop is not None:
-            first, last = _envelope.point_range(loop, n, "loop")
-            env.loop, env.loop_start, env.loop_end = True, first, last
-        stored = self._store_envelope(kind, env, number)
+        points = list(points)
+        table = self._envelope_table(kind)
+        named = {getattr(smp, f"{kind}_envelope") for smp in targets} if number is None else {number}
+        old = table.get(next(iter(named))) if len(named) == 1 and _envelope._is_int(next(iter(named))) else None
+        if (old is not None and _envelope.same_points(points, old.nodes)
+                and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
+            stored = next(iter(named))  # the values the table has: keep it as it is
+        else:
+            stored = self._store_envelope(kind, self._new_envelope(kind, points, sustain, loop), number)
         for smp in targets:
             setattr(smp, f"{kind}_envelope", stored)
             setattr(smp, f"{kind}_envelope_enabled", bool(enabled))
         self._on_mutation()
         return stored
 
+    @staticmethod
+    def _new_envelope(kind: str, points: list, sustain, loop) -> MDLEnvelope:
+        nodes = _envelope.validate_nodes(points, fmt='MDL', kind=kind, values=(0, 63), max_points=_ENV_POINTS,
+                                         first_tick=(0, 0), max_step=255)
+        _envelope.refuse_marks_without_points(nodes, sustain, loop)
+        env = MDLEnvelope()
+        env.nodes = nodes
+        n = len(nodes)
+        if sustain is not None:
+            env.sustain, env.sustain_point = True, _envelope.point_index(sustain, n, "sustain")
+        if loop is not None:
+            first, last = _envelope.point_range(loop, n, "loop")
+            env.loop, env.loop_start, env.loop_end = True, first, last
+        return env
+
     def set_volume_envelope(self, instrument_idx: int, points, *, sustain: int | None = None,
                             loop: tuple[int, int] | None = None, enabled: bool = True,
                             sample_idx: int | None = None, number: int | None = None) -> int:
         """Shape the volume of the instrument's notes: up to 15 ``(tick, volume)`` points, volume 0-63.
 
-        The envelope is a table of the song: an equal one is reused, else it is
-        stored as the lowest free number (or as ``number``, replacing that table
-        for every sample naming it). Every sample of the instrument names it, or
-        sample ``sample_idx`` only. Returns the table number.
+        The envelope is a table of the song: one that plays the same (the same points, and the same
+        sustain point and loop where they are on) is reused as it is, else it is stored as the lowest free
+        number (or as ``number``, replacing that table for every sample naming it). Every sample of the
+        instrument names it, or sample ``sample_idx`` only. Returns the table number. Given the values the
+        table its samples name (or ``number``) already has, that table is kept as loaded, even with values
+        these checks refuse.
 
         :param sustain: Index of the point held while the note is held, or None.
         :param loop: ``(first, last)`` point indices looped while the note plays, or None.
@@ -1737,8 +1781,12 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     def copy_samples_from(self, src: 'MDLSong', src_instrument_idx: int, src_sample_indices: list[int],
                           instrument_idx: int) -> list[int]:
-        """Append copies of several of another MDL song's samples to an instrument here; return their numbers."""
-        return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
+        """Append copies of several of another MDL song's samples to an instrument here; return their numbers.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
     @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))
     def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
@@ -1774,7 +1822,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         :param name: The sample's name (at most 32 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, int):
+        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (MDL: 1 or 2).")
@@ -1788,7 +1836,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
-        """Replace a sample's audio from a WAV path or an ``MDLSample``, keeping its slot and settings.
+        """Replace a sample's audio from a WAV or 8SVX file path or an ``MDLSample``, keeping its slot and settings.
 
         :param keep_tuning: Keep ``rate``; ``False`` (default) takes the new audio's rate.
         """
@@ -1825,7 +1873,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         if volume is None:
             smp.use_volume = False
         else:
-            self._check_range("volume", volume, 0, 255)
+            volume = self._check_range("volume", volume, 0, 255)
             smp.volume, smp.use_volume = volume, True
         self._on_mutation()
 
@@ -1835,13 +1883,13 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         if panning is None:
             smp.use_panning = False
         else:
-            self._check_range("panning", panning, 0, 127)
+            panning = self._check_range("panning", panning, 0, 127)
             smp.panning, smp.use_panning = panning, True
         self._on_mutation()
 
     def set_sample_fadeout(self, instrument_idx: int, sample_idx: int, fadeout: int) -> None:
         """Set how fast a released note of the sample fades out, 0-65535 (0: no fade)."""
-        self._check_range("fadeout", fadeout, 0, 0xFFFF)
+        fadeout = self._check_range("fadeout", fadeout, 0, 0xFFFF)
         self.get_sample(instrument_idx, sample_idx).fadeout = fadeout
         self._on_mutation()
 
@@ -1849,8 +1897,8 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
                            waveform: int = 0) -> None:
         """Set a sample's automatic vibrato: speed, depth and sweep 0-255, waveform 0 (sine), 1 (ramp down) or 2 (square)."""
         for what, value in (("vibrato speed", speed), ("vibrato depth", depth), ("vibrato sweep", sweep)):
-            self._check_range(what, value, 0, 255)
-        self._check_range("vibrato waveform", waveform, 0, 2)
+            value = self._check_range(what, value, 0, 255)
+        waveform = self._check_range("vibrato waveform", waveform, 0, 2)
         smp = self.get_sample(instrument_idx, sample_idx)
         smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_sweep, smp.vibrato_type = speed, depth, sweep, waveform
         self._on_mutation()

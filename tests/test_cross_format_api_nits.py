@@ -50,10 +50,20 @@ def test_save_validate_samples_rejects_a_loop_past_the_end(cls, tmp_dir: str) ->
     assert not os.path.exists(out), "a refused save should write no file"
 
 
+# Writers whose files store no loop running past the sample's end refuse one also without the flag
+# (follow-up to #328); the others store it as it is.
+_REFUSE_LOOP_PAST_THE_END = (STMSong, Composer669Song)
+
+
 @pytest.mark.parametrize("cls", _SAVE_WITH_VALIDATION)
 def test_save_without_validate_samples_still_writes(cls, tmp_dir: str) -> None:
     song = _song_with_bad_loop(cls)
     out = os.path.join(tmp_dir, f"plain.{cls.__name__}")
+    if cls in _REFUSE_LOOP_PAST_THE_END:
+        with pytest.raises(ValueError, match=r"^Sample 1 loop \(3, 4\) runs past the sample's end \(4 frames\)\.$"):
+            song.save(out)
+        assert not os.path.exists(out)
+        return
     song.save(out)               # the loop is only checked when the flag asks for it
     assert os.path.exists(out)
 

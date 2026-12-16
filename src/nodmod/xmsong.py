@@ -4,6 +4,7 @@ import array
 import copy
 import itertools
 import math
+import numbers
 import operator
 import sys
 import warnings
@@ -11,8 +12,8 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .effects import _unnamed_effect_command
 from ._effect_helpers import _effect_helper, _renamed_keywords
-from .song import Song, _encode_name
-from ._song_util import _one_based_text
+from .song import _check_cell_index, Song, _encode_name
+from ._song_util import _check_field, _one_based_text
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
@@ -84,6 +85,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
     # Channels: FastTracker 2 plays up to 32; newer trackers write and play XM files with up to 127.
     MAX_CHANNELS = 127
+    # Instruments: FastTracker 2 makes up to 128; XM files with up to 256 load (the header's count).
+    MAX_INSTRUMENTS = 256
     _NOTE_CLASS = XMNote                   # (_InstrumentBankMixin)
     _INSTRUMENT_CLASS = Instrument
     FT2_CHANNELS = 32
@@ -184,9 +187,9 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param speed: Default ticks-per-row value in ``1..31``.
         """
-        if speed < 1 or speed > 31:
-            raise ValueError(f"Invalid default speed {speed} (expected 1-31).")
-        self.default_speed = speed
+        if isinstance(speed, bool) or not isinstance(speed, (int, numbers.Integral)) or not 1 <= speed <= 31:
+            raise ValueError(f"Invalid default speed {speed} (expected 1-31).")    # the file stores an int
+        self.default_speed = int(speed)
 
     @property
     def initial_tempo(self) -> int:
@@ -204,9 +207,9 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param bpm: Default BPM value in ``32..255``.
         """
-        if bpm < 32 or bpm > 255:
-            raise ValueError(f"Invalid default tempo {bpm} (expected 32-255).")
-        self.default_tempo = bpm
+        if isinstance(bpm, bool) or not isinstance(bpm, (int, numbers.Integral)) or not 32 <= bpm <= 255:
+            raise ValueError(f"Invalid default tempo {bpm} (expected 32-255).")      # the file stores an int
+        self.default_tempo = int(bpm)
 
     @property
     def restart_position(self) -> int:
@@ -239,7 +242,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         """
         if position is None:
             position = 0
-        if not isinstance(position, int) or isinstance(position, bool):
+        if not isinstance(position, (int, numbers.Integral)) or isinstance(position, bool):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position >= len(self.pattern_seq):
             raise IndexError(
@@ -391,8 +394,16 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         return bytes(data)
 
     @staticmethod
-    def _encode_sample_header(sample: Any) -> bytes:
-        """A sample's 40-byte header."""
+    def _encode_sample_header(sample: Any, where: str = 'Sample') -> bytes:
+        """A sample's 40-byte header (ValueError naming ``where`` for a value its fields cannot hold)."""
+        width = 2 if sample.is_16bit else 1
+        _check_field(f"{where} loop start", sample.repeat_point, 0, 0xFFFFFFFF // width)
+        _check_field(f"{where} loop length", sample.repeat_len, 0, 0xFFFFFFFF // width)
+        _check_field(f"{where} volume", sample.volume, 0, 0xFF)
+        _check_field(f"{where} finetune", sample.finetune, -0x80, 0xFF)
+        _check_field(f"{where} panning", sample.panning, 0, 0xFF)
+        _check_field(f"{where} relative note", sample.relative_note, -0x80, 0xFF)
+        _check_field(f"{where} loop type", sample.loop_type, 0, 3)
         data = bytearray()
         # Calculate sample length in bytes (data not decoded yet stays so)
         sample_len_bytes = sample.length * (2 if sample.is_16bit else 1)
@@ -628,11 +639,13 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :raises ValueError: XM cannot store the note, effect or instrument number.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         if effect is not None:
             effect = self._canonical_effect(effect)
 
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
 
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
@@ -700,6 +713,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param channel: 0-based channel index to remove.
         """
+        self._check_channel_type(channel)
         if self.n_channels <= 1:
             raise ValueError("Cannot remove last channel (XM requires at least 1).")
         if channel < 0 or channel >= self.n_channels:
@@ -734,6 +748,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param channel: The 0-based channel index to clear.
         """
+        self._check_channel_type(channel)
         if channel < 0 or channel >= self.n_channels:
             raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels-1}).")
         for pat in self.patterns:
@@ -755,6 +770,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :return: The ``XMNote`` object stored at that location.
         """
         pat = self._get_sequence_pattern(sequence_idx)
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
 
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows-1}).")
@@ -783,7 +800,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         To write the ``Cxx`` effect instead, use ``set_effect(..., 'C20')``.
         """
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         note = self.get_note_raw(sequence_idx, row, channel)
         note.vol_cmd, note.vol_val = 'v', volume
         self._on_mutation()
@@ -791,14 +808,14 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     @_effect_helper
     def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Release the note (like a key-off note) after ``ticks`` ticks (XM ``Kxx``)."""
-        self._check_range("key-off tick", ticks, 0, 255)
+        ticks = self._check_range("key-off tick", ticks, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks, if_occupied=if_occupied)
 
     @_effect_helper
     def set_envelope_position(self, sequence_idx: int, channel: int, row: int, pos: int,
                               *, if_occupied: str = 'replace'):
         """Jump the instrument's envelopes to tick ``pos`` (XM ``Lxx``)."""
-        self._check_range("envelope position", pos, 0, 255)
+        pos = self._check_range("envelope position", pos, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'envelope_position', pos, if_occupied=if_occupied)
 
     '''
@@ -807,10 +824,21 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     -------------------------------------
     '''
 
+    def _check_instrument_room(self) -> None:
+        if len(self.instruments) >= self.MAX_INSTRUMENTS:
+            raise ValueError(f"XM files hold at most {self.MAX_INSTRUMENTS} instruments.")
+
+    def _restore_edit_state(self, state: Any) -> None:
+        super()._restore_edit_state(state)
+        self.n_instruments = len(self.instruments)
+
     def new_instrument(self, name: str = "") -> int:
         """
         Creates a new empty instrument and returns its 1-based instrument index.
+
+        :raises ValueError: The song has ``MAX_INSTRUMENTS`` (256) instruments already.
         """
+        self._check_instrument_room()
         inst = Instrument()
         inst.name = name
         self.instruments.append(inst)
@@ -866,6 +894,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
             loop_enabled=loop_enabled,
             raw_type=raw_type,
         )
+        self._on_mutation()
 
     @_inst_idx_keyword
     def set_panning_envelope(
@@ -890,18 +919,21 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
             loop_enabled=loop_enabled,
             raw_type=raw_type,
         )
+        self._on_mutation()
 
     @_inst_idx_keyword
     def clear_volume_envelope(self, instrument_idx: int) -> None:
         """Remove the instrument's volume envelope (no points, disabled)."""
         inst = self.get_instrument(instrument_idx)
         inst.set_volume_envelope([], enabled=False, sustain_enabled=False, loop_enabled=False)
+        self._on_mutation()
 
     @_inst_idx_keyword
     def clear_panning_envelope(self, instrument_idx: int) -> None:
         """Remove the instrument's panning envelope (no points, disabled)."""
         inst = self.get_instrument(instrument_idx)
         inst.set_panning_envelope([], enabled=False, sustain_enabled=False, loop_enabled=False)
+        self._on_mutation()
 
     def clear_envelope(self, instrument_idx: int, kind: str) -> None:
         """Remove an instrument envelope (no points, disabled): ``kind`` is ``'volume'`` or ``'panning'``."""
@@ -1075,7 +1107,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     def get_sample_loop_type(self, instrument_idx: int, sample_idx: int) -> str:
         """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
         smp = self.get_sample(instrument_idx, sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0 or not _samplefile.loop_starts_inside(smp):
             return 'none'
         return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
 
@@ -1124,6 +1156,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         """
         Adds a sample to an instrument and returns its 1-based sample index within that instrument.
         """
+        if not isinstance(sample, XMSample):
+            raise TypeError(f"Expected an XMSample, got {type(sample).__name__}.")
         inst = self.get_instrument(instrument_idx)
         inst.samples.append(sample)
         if not inst.sample_map:
@@ -1203,7 +1237,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :raises ValueError: ``hz`` is outside what XM can express (about 33 Hz to 2 MHz).
         """
-        if isinstance(hz, bool) or not isinstance(hz, (int, float)) or not hz > 0:
+        if isinstance(hz, bool) or not isinstance(hz, (int, float, numbers.Real)) or not hz > 0:
             raise ValueError(f"Invalid sample rate {hz!r} (expected a positive number of Hz).")
         semitones = 12 * math.log2(hz / self.BASE_RATE)
         if not -96.5 <= semitones < 95.5:
@@ -1263,7 +1297,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
                        keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 
-        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param source: A WAV or 8SVX file path (told apart by their header bytes), or a sample object of
+            this format (e.g. from another song).
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (``relative_note`` and ``finetune``); ``False`` (default) tunes it to the
@@ -1428,20 +1463,24 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     ) -> list[int]:
         """
         Copies multiple samples from another song into a destination instrument.
-        Returns the list of new 1-based sample indices.
+        Returns the list of new 1-based sample indices. Nothing is copied unless every one can be.
         """
-        new_indices: list[int] = []
-        for s_idx in src_sample_indices:
-            new_indices.append(self.copy_sample_from(src, src_instrument_idx, s_idx, instrument_idx))
-        return new_indices
+        with self._all_or_nothing():
+            return [self.copy_sample_from(src, src_instrument_idx, s_idx, instrument_idx)
+                    for s_idx in src_sample_indices]
 
     @_inst_idx_keyword
     def copy_instrument_from(self, src: 'XMSong', instrument_idx: int) -> int:
         """
         Copies a single instrument from another XMSong and returns the new index.
+        On an error the song is left unchanged.
         """
         self._check_same_format(src, 'copy_instrument_from')
         inst = src.get_instrument(instrument_idx)
+        with self._all_or_nothing():
+            return self._copy_instrument(inst)
+
+    def _copy_instrument(self, inst: Instrument) -> int:
         new_idx = self.new_instrument(inst.name)
         new_inst = self.get_instrument(new_idx)
 
@@ -1502,12 +1541,10 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     def copy_instruments_from(self, src: 'XMSong', instrument_indices: list[int]) -> dict[int, int]:
         """
         Copies multiple instruments from another XMSong.
-        Returns a mapping from source index to new destination index.
+        Returns a mapping from source index to new destination index. Nothing is copied unless every one can be.
         """
-        mapping: dict[int, int] = {}
-        for idx in instrument_indices:
-            mapping[idx] = self.copy_instrument_from(src, idx)
-        return mapping
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     # ---- .xi instrument files (#236) ----------------------------------------------------------------
 
@@ -1534,8 +1571,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         data += b'\x1a' + _encode_name('FastTracker v2.00', 20, 0x20) + (0x0102).to_bytes(2, 'little')
         data += self._encode_instrument_body(inst)
         data += len(inst.samples).to_bytes(2, 'little')
-        for sample in inst.samples:
-            data += self._encode_sample_header(sample)
+        for sample_idx, sample in enumerate(inst.samples, start=1):
+            data += self._encode_sample_header(sample, f"Instrument {instrument_idx} sample {sample_idx}")
         for sample in inst.samples:
             if sample.length:
                 data += self._sample_data_bytes(sample)
@@ -1546,7 +1583,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         instrument, with its samples, and return its 1-based index.
 
         :param source: A path, an ``os.PathLike`` or a readable binary file object.
-        :raises ValueError: The file is not an ``.xi`` file, or is cut short.
+        :raises ValueError: The file is not an ``.xi`` file, or is cut short, or the song has
+            ``MAX_INSTRUMENTS`` (256) instruments already.
         :raises NotImplementedError: An ``.xi`` version other than 1.02.
         """
         data = _module_io.read(source)
@@ -1560,8 +1598,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         if version != 0x0102:
             raise NotImplementedError(f"{label} is an .xi file of version {version >> 8}.{version & 0xFF:02d}; "
                                       "only version 1.02 can be loaded.")
-        if len(self.instruments) >= 128:
-            raise ValueError("XM songs hold at most 128 instruments.")
+        self._check_instrument_room()
         inst = Instrument()
         inst.name = data[21:43].decode('latin-1').rstrip('\x00')
         self._decode_instrument_body(inst, data[66:296])
@@ -1627,8 +1664,21 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     -------------------------------------
     '''
 
+    @staticmethod
+    def _check_channel_type(channel: object) -> None:
+        """TypeError for a channel index that is not an int (a bool is not one)."""
+        if isinstance(channel, bool) or not isinstance(channel, numbers.Integral):
+            raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
+
+    @staticmethod
+    def _check_row_count_type(n_rows: object) -> None:
+        """TypeError for a row count that is not an int (a bool is not one)."""
+        if isinstance(n_rows, bool) or not isinstance(n_rows, numbers.Integral):
+            raise TypeError(f"Invalid row count {n_rows!r} (expected an int).")
+
     def _check_rows(self, n_rows: int) -> None:
         """The row counts ``resize_pattern`` takes (1-256)."""
+        self._check_row_count_type(n_rows)
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows} (expected 1-256).")
 
@@ -1639,6 +1689,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :param n_rows: Number of rows in the new pattern (default 64, XM supports 1-256).
         :return: The new pattern pool index.
         """
+        self._check_row_count_type(n_rows)
         if n_rows < 1 or n_rows > 256:
             raise ValueError(f"Invalid row count {n_rows}. XM supports 1-256 rows.")
         self._check_new_pattern()

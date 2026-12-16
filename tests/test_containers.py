@@ -7,6 +7,7 @@ import gzip
 import io
 import lzma
 import os
+import random
 import re
 import struct
 import tracemalloc
@@ -311,21 +312,26 @@ def test_a_container_past_the_limit_still_raises_in_detection_and_probes() -> No
 
 
 def test_a_probe_reads_only_what_it_needs_so_a_load_may_still_fail() -> None:
-    # The module is larger than the limit, past the bytes the probe reads: supported, yet not loadable.
-    blob = gzip.compress(XM)
+    # The module is larger than the limit, past the bytes the probe reads: supported, yet not loadable. (A MOD:
+    # its probe reads its head; the big probe reads every pattern header, so the size too, since 1.3.1.)
+    from nodmod import MODSong
+    song = MODSong()
+    song.set_sample_pcm(1, random.Random(0).randbytes(120_000))
+    big = song.to_bytes()
+    blob = gzip.compress(big)
     limit = (1 << 16) + 1
-    assert len(XM) > limit
+    assert len(big) > limit
     assert probe_bytes(blob, max_uncompressed_size=limit).supported
     with pytest.raises(ValueError, match='max_uncompressed_size'):
         load_song_from_bytes(blob, max_uncompressed_size=limit)
     # So may a container cut short past those bytes.
-    cut = gzip.compress(XM)[:-2000]
+    cut = gzip.compress(big)[:-2000]
     assert probe_bytes(cut).supported
     with pytest.raises(ValueError, match='Cannot decompress'):
         load_song_from_bytes(cut)
     # Or a zip member whose checksum is wrong past them.
-    stored = bytearray(_zip({'song.xm': XM}, method=zipfile.ZIP_STORED))
-    stored[stored.index(b'song.xm') + len(b'song.xm') + len(XM) - 10] ^= 0xFF
+    stored = bytearray(_zip({'song.xm': big}, method=zipfile.ZIP_STORED))
+    stored[stored.index(b'song.xm') + len(b'song.xm') + len(big) - 10] ^= 0xFF
     assert probe_bytes(bytes(stored)).supported
     with pytest.raises(ValueError, match='CRC'):
         load_song_from_bytes(bytes(stored))

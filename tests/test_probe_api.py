@@ -170,6 +170,11 @@ def test_weak_signatures_do_not_claim_other_formats(tmp_path) -> None:
         data += bytes(max(0, 1084 - len(data)))
         data[1080:1084] = b'M.K.'
         path.write_bytes(bytes(data))
+        if name.endswith('.stm'):
+            # Bytes 1080-1083 lie in an STM's order list, and 'M.K.' names patterns past 63, which STM load
+            # refuses: the header check refuses them too, so probe and load agree (#331 audit).
+            assert not probe_file(path).supported or probe_file(path).detected_format != 'stm'
+            continue
         assert detect_format(str(path)) == name[-3:]
 
     path = tmp_path / 'd.mtm'
@@ -178,3 +183,30 @@ def test_weak_signatures_do_not_claim_other_formats(tmp_path) -> None:
     data[3] = 0x30                                      # a version nodmod does not load: still reported as MTM
     path.write_bytes(bytes(data))
     assert detect_format(str(path)) == 'mtm' and not probe_file(str(path)).supported
+
+
+def _xm_variants():
+    data = open(os.path.join(os.path.dirname(__file__), '..', 'music', 'catch_22.xm'), 'rb').read()
+    start = 60 + struct.unpack_from('<I', data, 60)[0]                    # the first pattern header
+    variants = {}
+    for label, at, value in (('byte 37', 37, b'\x00'), ('version', 58, b'\x03\x01'),
+                             ('pattern header length', start, struct.pack('<I', 5)),
+                             ('packing type', start + 4, b'\x01')):
+        changed = bytearray(data)
+        changed[at:at + len(value)] = value
+        variants[label] = bytes(changed)
+    return data, variants
+
+
+def test_xm_probe_refuses_what_load_refuses() -> None:
+    # Audit 2: probe_file checked only the length and ID text of an XM file; load also refuses a byte 37
+    # other than 0x1A, a version below 0x0104 and pattern headers it cannot read.
+    from nodmod import load_song_from_bytes, probe_bytes
+    data, variants = _xm_variants()
+    assert probe_bytes(data).supported
+    for label, changed in variants.items():
+        result = probe_bytes(changed)
+        assert not result.supported, label
+        with pytest.raises(NotImplementedError) as refused:
+            load_song_from_bytes(changed)
+        assert str(refused.value).endswith(result.errors[0]), label

@@ -42,7 +42,14 @@ def packed_size(packed: bytes, size: int) -> int | None:
     """How many bytes from the start of ``packed`` pack ``size`` bytes of a block's cells (as
     :func:`unpack_block` reads them), or None when ``packed`` ends first. At most ``2 * size``: runs of one
     byte as it is, each taking two."""
-    at, filled, end = 0, 0, len(packed)
+    counts = packed_counts(packed, size)
+    return None if counts is None else counts[0]
+
+
+def packed_counts(packed: bytes, size: int) -> tuple[int, int] | None:
+    """``(packed_size(packed, size), how many of the cells' bytes are stored as they are)``: only those can
+    hold anything but zero, so a block holds at most that many cells that are not empty."""
+    at, filled, end, literal = 0, 0, len(packed), 0
     while filled < size:
         if at >= end:
             return None
@@ -56,7 +63,8 @@ def packed_size(packed: bytes, size: int) -> int | None:
             return None
         at += count
         filled += count
-    return at
+        literal += count
+    return at, literal
 
 
 def unpack_block(data: bytes, at: int, size: int, idx: int) -> tuple[bytes, int]:

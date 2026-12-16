@@ -32,7 +32,7 @@ from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import Song, _PlaceholderPatterns
+from .song import Song, _PlaceholderPatterns, _check_field, _check_loop_end, _saved_volume
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['OKTSong']
@@ -164,7 +164,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
     def set_default_speed(self, speed: int) -> None:
         """Set the ticks per row the song starts with (1-255)."""
-        self._check_range("speed", speed, 1, 255)
+        speed = self._check_range("speed", speed, 1, 255)
         self.initial_speed = speed
 
     def set_default_tempo(self, bpm: int) -> None:
@@ -257,7 +257,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
     def resize_pattern(self, sequence_idx: int, n_rows: int) -> None:
         """Resize a sequence pattern to 1-128 rows (Oktalyzer's limit), truncating or extending with empty cells."""
-        self._check_range("row count", n_rows, 1, 128)
+        n_rows = self._check_range("row count", n_rows, 1, 128)
         pat = self._get_sequence_pattern(sequence_idx)
         if n_rows != pat.n_rows:       # (a resize to the rows it has changes nothing: the grid is not built)
             for c in range(pat.n_channels):
@@ -312,7 +312,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
     def set_sample_type(self, sample_idx: int, sample_type: int) -> None:
         """Set which channels a sample plays on: 0 split, 1 unsplit, 2 both."""
-        self._check_range("sample type", sample_type, 0, 2)
+        sample_type = self._check_range("sample type", sample_type, 0, 2)
         self.get_sample(sample_idx).sample_type = sample_type
 
     def set_sample_finetune(self, sample_idx: int, finetune: int) -> None:
@@ -563,9 +563,13 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         if name_raw is None or name_raw.split(b'\x00', 1)[0].decode('latin-1') != smp.name:
             name_raw = _encode_name(smp.name, 20)
         raw_length = header[0] if stored is not None else length
-        if header is not None and getattr(smp, '_okt_loop', None) == (smp.repeat_point, smp.repeat_len):
+        # The loop as loaded keeps its stored fields while it is unchanged and still inside the sample.
+        if (header is not None and getattr(smp, '_okt_loop', None) == (smp.repeat_point, smp.repeat_len)
+                and smp.repeat_point + smp.repeat_len <= length):
             loop_start, loop_length = header[1:3]
-        elif smp.repeat_len > 2 and smp.repeat_point + smp.repeat_len <= length:
+        elif smp.repeat_len > 2 and smp.repeat_point < length:   # a loop starting at or past the end is none
+            _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
+            _check_loop_end(f"Sample {idx}", smp.repeat_point, smp.repeat_len, length)
             if smp.repeat_point % 2 or smp.repeat_len % 2:
                 raise ValueError(f"Sample {idx} loop ({smp.repeat_point}, {smp.repeat_len}) is not in whole words.")
             loop_start, loop_length = smp.repeat_point // 2, smp.repeat_len // 2
@@ -573,14 +577,15 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
                 raise ValueError(f"Sample {idx} loop does not fit an Oktalyzer header (at most 131070 bytes).")
         else:
             loop_start = loop_length = 0
-        volume = header[3] if header is not None and min(header[3], 64) == smp.volume else max(0, min(64, smp.volume))
+        volume = (header[3] if header is not None and min(header[3], 64) == smp.volume
+                  else _saved_volume(f"Sample {idx}", smp.volume))
         sample_type = getattr(smp, 'sample_type', 2)
         if not 0 <= sample_type <= 0xFFFF:
             raise ValueError(f"Sample {idx} type {sample_type} (Oktalyzer: 0-2).")
         return name_raw[:20].ljust(20, b'\x00') + struct.pack('>IHHHH', raw_length, loop_start, loop_length,
                                                               volume, sample_type)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as an Oktalyzer module.
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).

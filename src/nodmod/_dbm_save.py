@@ -423,7 +423,7 @@ class _DBMWriterMixin(_DBMSongBase):
             out += entry + struct.pack('>I', len(payload)) + payload
         return bytes(out + self._trailer)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a DigiBooster Pro module.
 
         :param validate_samples: Refuse (ValueError) a sample whose loop runs past its end.

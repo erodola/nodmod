@@ -107,6 +107,7 @@ def test_untagged_soundtracker_song_length_above_128_is_still_refused(tmp_path) 
     data[470] = 129
     with open(path, 'wb') as fh:
         fh.write(data)
-    assert detect_format(path) != 'mod' and not probe_file(path).supported
+    # (.stk is a MOD extension, #331: detected as MOD by its name, then refused as .mod files are)
+    assert not probe_file(path).supported
     with pytest.raises(NotImplementedError):
         MODSong().load(io.BytesIO(bytes(data)))

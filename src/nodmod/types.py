@@ -11,10 +11,21 @@ This module contains all the data classes used across different tracker formats:
 
 import array
 import copy
+import operator
 import os
 from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Protocol, TypeAlias, Union
 
 from .views import CellView
+
+
+def _plain_int(value: Any) -> Any:
+    """``value`` as an ``int`` when it stands for one (a numpy integer, a 0-d integer array); else unchanged."""
+    if value.__class__ is int or isinstance(value, bool) or not hasattr(type(value), '__index__'):
+        return value
+    try:
+        return operator.index(value)
+    except TypeError:
+        return value
 
 __all__ = [
     'Pattern', 'Sample', 'XMSample', 'S3MSample', 'ITSample', 'EnvelopePoint', 'Instrument',
@@ -805,6 +816,7 @@ class ITSample(Sample):
         self.global_volume = 64       # 0-64
         self.volume = 64              # default volume, 0-64
         self.panning = 32             # default panning, 0-64 (only applied when use_panning)
+        self._stored_panning: int | None = None   # a panning past 64 the file stores (saved again while unchanged)
         self.use_panning = False
         self.c5speed = 8363           # playback rate of C-5, in Hz
         self.loop_type = Sample.LOOP_NONE
@@ -825,6 +837,14 @@ class ITSample(Sample):
         self.was_compressed = False
         self._flags: int = 0          # raw IT sample flags byte as loaded
         self._cvt: int = 0            # raw IT convert byte as loaded
+
+    def __setstate__(self, state: dict) -> None:
+        # Pickled before 1.3.1, which had no ``_stored_panning``: a panning past 64 is one the file stored
+        # (a load keeps 0-127), saved again while unchanged.
+        if '_stored_panning' not in state:
+            panning = state.get('panning')
+            state = {**state, '_stored_panning': panning if isinstance(panning, int) and panning > 64 else None}
+        self.__dict__.update(state)
 
     @property
     def has_data(self) -> bool:
@@ -904,6 +924,7 @@ class ITInstrument:
         self.pitch_pan_center = 60        # note index (C-5)
         self.global_volume = 128          # 0-128
         self.panning = 32                 # 0-64 (only applied when use_panning)
+        self._stored_panning: int | None = None   # a panning past 64 the file stores (saved again while unchanged)
         self.use_panning = False
         self.random_volume = 0            # 0-100 (percent)
         self.random_panning = 0           # 0-64
@@ -923,6 +944,14 @@ class ITInstrument:
         self._num_samples: int = 0
         self._old_format: bool = False    # loaded from an IT 1.x (cmwt < 0x200) instrument
         self._padding: bytes = b'\x00' * 4  # trailing bytes (OpenMPT stores extension data here)
+
+    def __setstate__(self, state: dict) -> None:
+        # Pickled before 1.3.1, which had no ``_stored_panning``: a panning past 64 is one the file stored
+        # (a load keeps 0-127), saved again while unchanged.
+        if '_stored_panning' not in state:
+            panning = state.get('panning')
+            state = {**state, '_stored_panning': panning if isinstance(panning, int) and panning > 64 else None}
+        self.__dict__.update(state)
 
     def get_sample_for_note(self, note_idx: int) -> int:
         """Return the 1-based sample index mapped to a note index (0 = none)."""
@@ -1034,7 +1063,7 @@ class Instrument:
             if v < 1 or v > n_samples:
                 raise IndexError(f"Invalid sample index {v} (expected 1-{n_samples}).")
         # Store as the internal 0-based sample_map representation.
-        self.sample_map = [v - 1 for v in map96]
+        self.sample_map = [_plain_int(v) - 1 for v in map96]
 
     def get_sample_map(self) -> list[int]:
         """
@@ -1084,10 +1113,10 @@ class Instrument:
         norm: list[EnvelopePoint] = []
         for p in points:
             if isinstance(p, EnvelopePoint):
-                norm.append(EnvelopePoint(p.frame, p.value))
+                norm.append(EnvelopePoint(_plain_int(p.frame), _plain_int(p.value)))
             else:
                 frame, value = p
-                norm.append(EnvelopePoint(frame, value))
+                norm.append(EnvelopePoint(_plain_int(frame), _plain_int(value)))
         return norm
 
     def set_volume_envelope(
@@ -1117,9 +1146,9 @@ class Instrument:
         self.volume_envelope = self._normalize_envelope_points(points)
         if isinstance(sustain, bool):  # True would silently mean point 1
             raise TypeError(f"sustain takes a point index, not {sustain!r}.")
-        self.volume_sustain_point = sustain if sustain is not None else 0
+        self.volume_sustain_point = _plain_int(sustain) if sustain is not None else 0
         if loop is not None:
-            self.volume_loop_start, self.volume_loop_end = loop
+            self.volume_loop_start, self.volume_loop_end = (_plain_int(i) for i in loop)
         else:
             self.volume_loop_start = 0
             self.volume_loop_end = 0
@@ -1130,7 +1159,7 @@ class Instrument:
             loop_enabled = loop is not None
 
         if raw_type is not None:
-            self.volume_type = raw_type
+            self.volume_type = _plain_int(raw_type)
         else:
             self.volume_type = 0
             if enabled and self.volume_envelope:
@@ -1167,9 +1196,9 @@ class Instrument:
         self.panning_envelope = self._normalize_envelope_points(points)
         if isinstance(sustain, bool):  # True would silently mean point 1
             raise TypeError(f"sustain takes a point index, not {sustain!r}.")
-        self.panning_sustain_point = sustain if sustain is not None else 0
+        self.panning_sustain_point = _plain_int(sustain) if sustain is not None else 0
         if loop is not None:
-            self.panning_loop_start, self.panning_loop_end = loop
+            self.panning_loop_start, self.panning_loop_end = (_plain_int(i) for i in loop)
         else:
             self.panning_loop_start = 0
             self.panning_loop_end = 0
@@ -1180,7 +1209,7 @@ class Instrument:
             loop_enabled = loop is not None
 
         if raw_type is not None:
-            self.panning_type = raw_type
+            self.panning_type = _plain_int(raw_type)
         else:
             self.panning_type = 0
             if enabled and self.panning_envelope:

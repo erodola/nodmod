@@ -23,7 +23,7 @@ import struct
 from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
-from .song import _Padding, _PlaceholderPatterns, _cut_sample_text, _frames_to_load
+from .song import _Padding, _PlaceholderPatterns, _check_field, _check_loop_end, _cut_sample_text, _saved_volume, _frames_to_load
 from .playback import RULES, TimingSetup, cell_columns, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
@@ -66,6 +66,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
     """A DigiBooster 1.x module (``.digi``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'DigiBooster'   # in error messages
+    _SAMPLE_LOOP_ABOVE = 0         # a loop of any length above 0 bytes is on (no loop stores length 0)
 
     MAX_CHANNELS = 8
     MAX_PATTERNS = 256
@@ -317,21 +318,24 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
         if length > self.MAX_SAMPLE_BYTES:
             raise ValueError(f"Sample {idx} is {length} bytes long; DigiBooster samples hold at most 4 GB.")
         loop = getattr(smp, '_digi_loop', None)
-        if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len):
+        # The loop as loaded keeps its stored fields while it is unchanged and still inside the sample.
+        if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and loop[2] + loop[3] <= length:
             loop_start, loop_length = loop[:2]
-        elif smp.repeat_len > 1 and smp.repeat_point < length:
-            loop_start, loop_length = smp.repeat_point, min(smp.repeat_len, length - smp.repeat_point)
+        elif smp.repeat_len > self._SAMPLE_LOOP_ABOVE and smp.repeat_point < length:
+            _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
+            _check_loop_end(f"Sample {idx}", smp.repeat_point, smp.repeat_len, length)
+            loop_start, loop_length = smp.repeat_point, smp.repeat_len
         else:
             loop_start = loop_length = 0
         volume = getattr(smp, '_digi_volume', None)
         if volume is None or min(volume, 64) != smp.volume:
-            volume = max(0, min(64, smp.volume))
+            volume = _saved_volume(f"Sample {idx}", smp.volume)
         finetune = getattr(smp, '_digi_finetune', None)
         if finetune is None or finetune & 0x0F != smp.finetune & 0x0F:
             finetune = smp.finetune & 0x0F
         return length, loop_start, loop_length, volume, finetune
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a DigiBooster 1.x module (patterns packed when ``pack_patterns``).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).

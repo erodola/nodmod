@@ -80,6 +80,7 @@ unchanged file saves back byte for byte.
 
 from __future__ import annotations
 
+import numbers
 import dataclasses
 
 import array
@@ -100,7 +101,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
-from .song import (Song, _PlaceholderPatterns)
+from .song import (_check_cell_index, Song, _PlaceholderPatterns)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -146,13 +147,26 @@ def _read_chunks(data: bytes) -> tuple[list[tuple[bytes, int, bytes]], bytes]:
     return chunks, bytes(data[pos:]) if pos < len(data) else b''
 
 
+# The most chunks a module nodmod loads holds (corpus files: at most 11). Each chunk is kept to save back,
+# so a file of many empty chunks would take far more memory and time than its size.
+MAX_CHUNKS = 1024
+
+
 def dbm_header_problem(data: bytes) -> str | None:
     """Why ``data`` is not a DigiBooster Pro module nodmod loads (None if it is)."""
     if len(data) < 8 or data[:4] != _MAGIC:
         return "no 'DBM0' signature"
     if data[4] > 3:
         return f"tracker version {data[4]} (expected 0-3)"
-    info = next((payload for tag, _, payload in _read_chunks(data)[0] if tag == b'INFO'), None)
+    info, pos, count = None, 8, 0
+    while pos + 8 <= len(data):                 # (the chunks as _read_chunks reads them; no payload copied)
+        count += 1
+        if count > MAX_CHUNKS:
+            return f"more than {MAX_CHUNKS} chunks"
+        length = struct.unpack_from('>I', data, pos + 4)[0]
+        if info is None and data[pos:pos + 4] == b'INFO':
+            info = bytes(data[pos + 8:pos + 8 + length])
+        pos += 8 + length
     if info is None or len(info) < 10:
         return "no INFO chunk"
     n_instruments, _, _, _, n_channels = struct.unpack_from('>5H', info)
@@ -808,7 +822,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return cast('list[DBMNote]', [pat.data[ch][0] for ch in range(pat.n_channels)])
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
             raise ValueError(f"Invalid DBM {what} {value!r} (expected {lo}-{hi}).")
         cells = self._first_row_cells()
         same = [(cell, where) for cell in cells for where in self._EFFECT_COLUMNS
@@ -882,7 +896,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels to every pattern (up to 128)."""
-        if isinstance(count, bool) or not isinstance(count, int):
+        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
             raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
@@ -925,7 +939,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return Pattern._from_cells(n_rows, self.n_channels, DBMNote, {})
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, int) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid DBM pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -970,9 +984,8 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> DBMNote:
         pat = self._get_sequence_pattern(sequence_idx)
-        for what, value in (("channel", channel), ("row", row)):
-            if not _is_int(value):
-                raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
+        if row.__class__ is not int or channel.__class__ is not int:
+            row, channel = _check_cell_index(row, channel)
         if row < 0 or row >= pat.n_rows:
             raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
         if channel < 0 or channel >= pat.n_channels:
@@ -1005,7 +1018,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         volume, echo), which is kept.
         """
         period = self._canonical_note(period)
-        self._check_cell_instrument(instrument_idx)
+        instrument_idx = self._check_cell_instrument(instrument_idx)
         effects = [None if text is None else self._canonical_effect(text) for text in (effect, effect2)]
         cur = self._cell(sequence_idx, channel, row)
         for idx, current in enumerate((cur.effect, cur.effect2)):
@@ -1191,13 +1204,13 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
     @_effect_helper
     def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, with ``Cxx``."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         return self._write_named_effect(sequence_idx, channel, row, 'volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
     def set_key_off(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
         """Release the note (like a key-off note) after ``ticks`` ticks (``Kxx``)."""
-        self._check_range("key-off tick", ticks, 0, 255)
+        ticks = self._check_range("key-off tick", ticks, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'key_off', ticks, if_occupied=if_occupied)
 
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
@@ -1290,8 +1303,12 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return len(self.instruments)
 
     def copy_instruments_from(self, src: 'DBMSong', instrument_indices: list[int]) -> dict[int, int]:
-        """Append copies of several of another DBM song's instruments; return ``{source number: new number}``."""
-        return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
+        """Append copies of several of another DBM song's instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Set an instrument's name (at most 30 characters)."""
@@ -1300,7 +1317,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def set_instrument_panning(self, instrument_idx: int, panning: int) -> None:
         """Set the panning every note of an instrument starts at: -128 (left) to 128 (right), 0 = centre."""
-        self._check_range("instrument panning", panning, -128, 128)
+        panning = self._check_range("instrument panning", panning, -128, 128)
         self.get_instrument(instrument_idx).panning = panning
 
     def _signed_panning(self) -> bool:
@@ -1312,8 +1329,16 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def _set_envelope(self, instrument_idx: int, kind: str, points, sustain, sustain2, loop, enabled: bool) -> None:
         inst = self.get_instrument(instrument_idx)
+        points = list(points)
+        old = getattr(inst, f"{kind}_envelope")
+        if (old is not None and _envelope.same_points(points, old.nodes)
+                and bool(enabled) == old.enabled
+                and _envelope.same_mark(sustain, old.sustain, old.sustain_point)
+                and _envelope.same_mark(sustain2, old.sustain2, old.sustain2_point)
+                and _envelope.same_mark(loop, old.loop, (old.loop_start, old.loop_end))):
+            return  # the values it has: keep the envelope as it is
         nodes = _envelope.validate_nodes(points, fmt='DBM', kind=kind, values=self._envelope_range(kind),
-                                         min_points=1, max_points=_ENV_POINTS, max_tick=0xFFFF)
+                                         min_points=1, max_points=_ENV_POINTS, max_tick=0xFFFF, equal_ticks=True)
         env = DBMEnvelope()
         env.enabled, env.nodes = bool(enabled), nodes
         n = len(nodes)
@@ -1331,6 +1356,10 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
                             sustain2: int | None = None, loop: tuple[int, int] | None = None,
                             enabled: bool = True) -> None:
         """Shape each note's volume over time: 1-32 ``(tick, volume)`` points, volume 0-64.
+
+        Given the values the envelope already has (none or more points), it is kept as loaded, with
+        what the file stores beyond them, even values these checks refuse; other values are checked
+        and stored clean.
 
         :param sustain: Index of a point held while the note is held, or None.
         :param sustain2: Index of a second such point, or None.
@@ -1426,11 +1455,11 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
             the instrument ``instrument_idx`` as it is.
         :param instrument_idx: The instrument whose sample is replaced, or None for a new instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, int):
+        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
             raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (DBM: 1 or 2).")
-        self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
+        rate = self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
         self._check_text(name, _INST_NAME, 'Sample name')
         smp = DBMSample()
         self._set_pcm(smp, raw, sample_width)
@@ -1465,7 +1494,8 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         self._set_pcm(self.get_sample(sample_idx), pcm, sample_width)
 
     def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
-        """Replace a sample's audio from a WAV path or a ``DBMSample``, keeping its instrument and settings.
+        """Replace a sample's audio from a WAV or 8SVX file path or a ``DBMSample``, keeping its instrument
+        and settings.
 
         :param keep_tuning: Keep ``rate``; ``False`` (default) takes the new audio's rate.
         """
@@ -1486,8 +1516,12 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return self._store_sample(copy.deepcopy(smp, memo), instrument_idx, None)
 
     def copy_samples_from(self, src: 'DBMSong', src_sample_indices: list[int]) -> dict[int, int]:
-        """Copy several of another DBM song's samples to new instruments; return ``{source number: new number}``."""
-        return {idx: self.copy_sample_from(src, idx) for idx in src_sample_indices}
+        """Copy several of another DBM song's samples to new instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_sample_from(src, idx) for idx in src_sample_indices}
 
     def set_sample_name(self, sample_idx: int, name: str) -> None:
         """Set a sample's name: its instrument's (at most 30 characters)."""
@@ -1495,12 +1529,12 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
         """Set a sample's default volume, 0-64."""
-        self._check_range("volume", volume, 0, 64)
+        volume = self._check_range("volume", volume, 0, 64)
         self.get_sample(sample_idx).volume = volume
 
     def set_sample_rate(self, sample_idx: int, rate: int) -> None:
         """Set a sample's rate (Hz): ``C-5`` plays it at ``rate * 8303 / 8363``."""
-        self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
+        rate = self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
         self.get_sample(sample_idx).rate = rate
 
     def get_sample_rate(self, sample_idx: int) -> int:
@@ -1537,7 +1571,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
     def get_sample_loop_type(self, sample_idx: int) -> str:
         """``'none'``, ``'forward'`` or ``'pingpong'``: how a sample's loop plays."""
         smp = self.get_sample(sample_idx)
-        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0:
+        if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0 or not _samplefile.loop_starts_inside(smp):
             return 'none'
         return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
 

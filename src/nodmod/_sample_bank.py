@@ -10,6 +10,7 @@ forward and ping-pong loop types of PTM and ULT.
 """
 from __future__ import annotations
 
+import numbers
 import copy
 from typing import TYPE_CHECKING, Any, Callable, cast
 
@@ -42,7 +43,7 @@ class _SampleBankMixin(_Host):
         raise NotImplementedError
 
     def _check_sample_idx(self, sample_idx: int, what: str = '') -> None:
-        if not isinstance(sample_idx, int) or isinstance(sample_idx, bool):
+        if not isinstance(sample_idx, (int, numbers.Integral)) or isinstance(sample_idx, bool):
             raise TypeError(f"Invalid {what}sample index {sample_idx!r} (expected an int).")
         if sample_idx <= 0 or sample_idx > self._bank_size:
             raise IndexError(f"Invalid {what}sample index {sample_idx} (expected 1-{self._bank_size}).")
@@ -86,10 +87,11 @@ class _SampleBankMixin(_Host):
 
     def get_sample_loop_type(self, sample_idx: int) -> str:
         """``'none'`` or ``'forward'``: how a sample's loop plays (formats with ping-pong loops can also give
-        ``'pingpong'``). A loop is on when its length is above 0 in the S3M family, above 1 frame in MED,
-        and above 2 frames (1 word) in the ProTracker family."""
+        ``'pingpong'``). A loop is on when its length is above 0 in the S3M family and DigiBooster, above
+        1 frame in MED, and above 2 frames (1 word) in the rest of the ProTracker family."""
         smp = self.get_sample(sample_idx)
-        return 'forward' if _samplefile._loop_of(smp)[1] > 0 else 'none'
+        on = _samplefile._loop_of(smp, self._SAMPLE_LOOP_ABOVE)[1] > 0 and _samplefile.loop_starts_inside(smp)
+        return 'forward' if on else 'none'
 
     def set_sample(self, sample_idx: int, sample: Sample) -> None:
         """Put ``sample`` in a slot (1-based), replacing what was there.
@@ -238,7 +240,8 @@ class _SampleBankMixin(_Host):
     def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 
-        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param source: A WAV or 8SVX file path (told apart by their header bytes), or a sample object of
+            this format (e.g. from another song).
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (MOD: ``finetune``, a WAV being resampled to the
@@ -328,7 +331,7 @@ class _LoopTypeSamples(_Host):
     def get_sample_loop_type(self, sample_idx: int) -> str:
         """``'none'``, ``'forward'`` or ``'pingpong'``: how the sample's loop plays."""
         smp = self.get_sample(sample_idx)
-        if smp.repeat_len <= 0:
+        if smp.repeat_len <= 0 or not _samplefile.loop_starts_inside(smp):
             return 'none'
         return 'pingpong' if self._loop_type(smp) == Sample.LOOP_PINGPONG else 'forward'
 
