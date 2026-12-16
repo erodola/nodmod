@@ -22,6 +22,7 @@ from __future__ import annotations
 import struct
 
 _CHANNELS_CODE = b'...C'      # "C..." as OpenMPT writes the 32-bit code, little-endian
+_CHANNEL_SETTINGS_CODE = b'SnhC'   # "ChnS": the panning and volume of channels 65 and up
 
 
 def _xtpm_end(tail: bytes, start: int, n_instruments: int) -> int | None:
@@ -100,7 +101,17 @@ class OpenMPTExtensions:
                 return int.from_bytes(self.tail[pos + 6:pos + 6 + size], 'little')
         return None
 
-    def for_save(self, n_instruments: int, n_channels: int) -> tuple[bytes, str | None]:
+    def channel_settings(self) -> bytes:
+        """The (panning, volume) byte pairs of channels 65 and up the ``STPM`` block stores (``ChnS``), or b''."""
+        if self.stpm is None:
+            return b''
+        for pos, code, size in _stpm_entries(self.tail, self.stpm) or ():
+            if code == _CHANNEL_SETTINGS_CODE and size % 2 == 0 and size <= 2 * (127 - 64):
+                return self.tail[pos + 6:pos + 6 + size]
+        return b''
+
+    def for_save(self, n_instruments: int, n_channels: int,
+                 channel_settings: bytes | None = None) -> tuple[bytes, str | None]:
         """The bytes to write after the saved file's data, and a warning if part of them had to be dropped."""
         tail = self.tail
         warning = None
@@ -121,4 +132,14 @@ class OpenMPTExtensions:
                     value = max(n_channels, stored + n_channels - self.n_channels)
                     out[pos + 6:pos + 6 + size] = value.to_bytes(size, 'little')
             tail = bytes(out)
+        if stpm is not None and channel_settings is not None:
+            # New channel settings replace the stored ones (or follow the block's entries).
+            entry = _CHANNEL_SETTINGS_CODE + struct.pack('<H', len(channel_settings)) + channel_settings
+            for pos, code, size in _stpm_entries(tail, stpm) or ():
+                if code == _CHANNEL_SETTINGS_CODE:
+                    tail = tail[:pos] + (entry if channel_settings else b'') + tail[pos + 6 + size:]
+                    break
+            else:
+                if channel_settings:
+                    tail = tail + entry
         return tail, warning

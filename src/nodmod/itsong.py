@@ -270,7 +270,10 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     # What the file layout stores (MPTMSong extends them).
     _VOLUME_COLUMN: tuple[tuple[str, int, int, int], ...] = _VOLUME_COLUMN
-    _CHANNEL_OF_BYTE = tuple((value - 1) & 63 for value in range(256))  # pattern channel byte -> channel
+    # Pattern channel byte -> channel: 7 bits, for files OpenMPT saved with more than 64 channels (Impulse
+    # Tracker writes channels 1-64 only).
+    _CHANNEL_OF_BYTE = tuple((value & 0x7F) - 1 if value & 0x7F else 0 for value in range(256))
+    _EXTENDED_CHANNELS = 127   # the most channels of a file OpenMPT saved with more than 64
     GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'S6', 'V', 'W'})  # see Song.GLOBAL_EFFECTS
     _n_channels: int
 
@@ -2058,8 +2061,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             *((name, value, 0, 0xFFFF) for name, value in (
                 ('created with', created_with), ('compatible with', compatible_with), ('flags', flags),
                 ('special', special))),
-            *((f"channel {ch} panning", value, 0, 0xFF) for ch, value in enumerate(self.channel_panning[:64], start=1)),
-            *((f"channel {ch} volume", value, 0, 0xFF) for ch, value in enumerate(self.channel_volume[:64], start=1))])
+            *((f"channel {ch} panning", value, 0, 0xFF) for ch, value in enumerate(self.channel_panning[:max(64, self.n_channels)], start=1)),
+            *((f"channel {ch} volume", value, 0, 0xFF) for ch, value in enumerate(self.channel_volume[:max(64, self.n_channels)], start=1))])
         header[30], header[31] = self.highlight_minor, self.highlight_major
         struct.pack_into('<8H', header, 0x20, len(orders), n_ins, n_smp, n_pat,
                          created_with, compatible_with, flags, special)
@@ -2185,6 +2188,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             raise NotImplementedError(f"Not an IT module (missing IMPM header): {name}.")
 
         self.load_warnings = []
+        self.__dict__.pop('MAX_CHANNELS', None)      # (up to 127 again only if this file has more than 64)
+        self._loaded_channel_settings: tuple[bytes, list[tuple[int, int]]] | None = None
         self.artist = ""  # IT files store no artist
         self._songname_raw = bytes(data[4:30])     # saved as loaded while it reads as the name
         self.songname = self._decode_text(self._songname_raw)
@@ -2283,6 +2288,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         # The channel count is not stored: use the highest channel with notes, or the
         # number of channel names if that is larger.
         used_channels = max((max(cells, default=-1) + 1 for _, cells in decoded), default=0)
+        if used_channels > self.MAX_CHANNELS:
+            self._allow_extended_channels()
         self._n_channels = max(1, used_channels, min(named_channels, self.MAX_CHANNELS))
         # The grid of each pattern is built when it is first used (see Pattern._from_cells).
         self.patterns = [Pattern._from_cells(n_rows, self._n_channels, ITNote, cells) for n_rows, cells in decoded]
@@ -2556,6 +2563,24 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                 values[i] = acc
         return array.array('h' if is_16bit else 'b', ((v ^ sign) - sign for v in values))
 
+    def _allow_extended_channels(self) -> None:
+        """Let the song have up to 127 channels, as a file OpenMPT saved with more than 64 does."""
+        if self.MAX_CHANNELS < self._EXTENDED_CHANNELS:
+            self.MAX_CHANNELS = self._EXTENDED_CHANNELS
+        self.channel_panning = self.channel_panning + [32] * (self.MAX_CHANNELS - len(self.channel_panning))
+        self.channel_volume = self.channel_volume + [64] * (self.MAX_CHANNELS - len(self.channel_volume))
+
+    def _channel_settings_for_save(self) -> bytes | None:
+        """The panning and volume of channels 65 and up (OpenMPT's ``ChnS`` entry), or None if unchanged."""
+        n = self.n_channels
+        loaded = getattr(self, '_loaded_channel_settings', None)
+        if n <= 64 and loaded is None:
+            return None
+        current = [(self.channel_panning[ch], self.channel_volume[ch]) for ch in range(64, n)]
+        if current == (loaded[1] if loaded is not None else [(32, 64)] * len(current)):
+            return None                  # (a file without the entry gets one only for settings other than the defaults)
+        return bytes(b for pair in current for b in pair)
+
     def _read_header_extra(self, data: bytes, offset: int, min_ptr: int) -> None:
         """Keep the bytes between the header blocks and the first data block (OpenMPT's mix-plugin chunks)."""
         self._plugin_data = b''
@@ -2605,7 +2630,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         ext = getattr(self, '_openmpt_ext', None)
         if ext is None:
             return b''
-        tail, warning = ext.for_save(n_instruments, self.n_channels)
+        tail, warning = ext.for_save(n_instruments, self.n_channels, self._channel_settings_for_save())
         if warning:
             warnings.warn(warning, stacklevel=_user_stacklevel())
         return tail
@@ -2628,6 +2653,15 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             if ext.found:
                 self._openmpt_ext = ext
                 stored = ext.stored_channels()
+                settings = ext.channel_settings()
+                if (stored or 0) > 64 or settings:
+                    self._allow_extended_channels()
+                if settings:
+                    # Channels 65 and up: (panning, volume) pairs; a panning of 0xFF leaves the defaults.
+                    stored = max(stored or 0, 64 + len(settings) // 2)
+                    for i in range(min(len(settings) // 2, self.MAX_CHANNELS - 64)):
+                        if settings[2 * i] != 0xFF:
+                            self.channel_panning[64 + i], self.channel_volume[64 + i] = settings[2 * i], settings[2 * i + 1]
                 if stored is not None and stored > self._n_channels:
                     # The song's channel count, empty channels at the end included.
                     self._n_channels = ext.n_channels = min(stored, self.MAX_CHANNELS)
@@ -2636,6 +2670,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                             pat.n_channels = self._n_channels
                         else:
                             self._resize_pattern_channels(pat, self._n_channels)
+                if settings:
+                    self._loaded_channel_settings = (
+                        settings, [(self.channel_panning[ch], self.channel_volume[ch]) for ch in range(64, self._n_channels)])
                 return
         if tail.strip(b'\x00'):
             self.load_warnings.append(f"{len(tail)} bytes after the sample and pattern data are not kept.")

@@ -241,7 +241,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     MAX_TEMPO = 1000
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*'
     _VOLUME_COLUMN = _VOLUME_COLUMN + (('o', 223, 232, 223),)
-    _CHANNEL_OF_BYTE = tuple((value & 0x7F) - 1 if value & 0x7F else 0 for value in range(256))
     GLOBAL_EFFECTS = ITSong.GLOBAL_EFFECTS | {'#'}
     _FORMAT_NAME = 'MPTM'
     # Mixing rate to time songs in whole samples, as OpenMPT renders them (None: exact durations).
