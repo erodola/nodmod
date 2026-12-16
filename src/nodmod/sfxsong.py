@@ -87,8 +87,10 @@ def sfx_header_problem(data: bytes) -> str | None:
         return "the file ends before the order list"
     if data[orders_at] > 128:
         return f"{data[orders_at]} orders (at most 128)"
+    names_at = orders_at - _SAMPLE_HEADER_SIZE * n_samples     # (each name: the first 22 bytes of its header)
     control = sum(1 for idx in range(n_samples)
-                  for byte in data[orders_at - _SAMPLE_HEADER_SIZE * (n_samples - idx):][:22] if 0 < byte < 32)
+                  for byte in data[names_at + _SAMPLE_HEADER_SIZE * idx:names_at + _SAMPLE_HEADER_SIZE * idx + 22]
+                  if 0 < byte < 32)
     if control >= 128:
         return "its sample names are not text"
     return None
