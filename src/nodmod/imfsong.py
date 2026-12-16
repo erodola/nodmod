@@ -32,11 +32,12 @@ import dataclasses
 
 import copy
 import functools
-import numbers
+import operator
 import struct
 from typing import Any, Iterable, TypeVar, cast
 
 from . import _envelope, _samplefile, _wav
+from ._song_util import _is_index
 from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -663,7 +664,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         return Pattern._from_cells(n_rows, self.n_channels, IMFNote, {})
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if not _is_index(n_rows) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid IMF pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -847,7 +848,8 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def _map_index(self, note: str | int) -> int:
         """The note map entry of a note (``'C-1'`` is 0) or of a 0-based map index (0-119)."""
-        if isinstance(note, int) and not isinstance(note, bool):
+        if not isinstance(note, str) and _is_index(note):   # a numpy int or 0-d array too, as its int
+            note = operator.index(note)
             if not 0 <= note < _MAP_NOTES:
                 raise ValueError(f"Invalid note map index {note} (expected 0-{_MAP_NOTES - 1}).")
             return note
@@ -1560,7 +1562,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         if len(orders) > self.MAX_ORDERS:
             raise ValueError(f"An IMF order list holds at most {self.MAX_ORDERS} orders (got {len(orders)}).")
         for i, order in enumerate(orders):
-            if isinstance(order, bool) or not isinstance(order, numbers.Integral) or not 0 <= order <= 255:
+            if not _is_index(order) or not 0 <= order <= 255:
                 raise ValueError(f"Stored order {i} is {order!r}, which cannot be saved: an IMF order list entry "
                                  f"names a pattern 0-254, or is 255 for +++.")
         n_patterns = self._stored_pattern_count()

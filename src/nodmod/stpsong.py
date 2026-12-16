@@ -46,7 +46,7 @@ from .effects import decode_effect
 from .playback import RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from .song import Song, _InvalidNote, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1
-from ._song_util import _index, _int_in_range
+from ._song_util import _index, _int_in_range, _is_index
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['STPNote', 'STPSample', 'STPSong']
@@ -91,6 +91,7 @@ def stp_header_problem(data: bytes) -> str | None:
 
 def cia_tempo(timer: int) -> float:
     """The tempo (BPM) of a CIA timer value, rounded to 4 decimals."""
+    timer = _index('CIA timer value', timer)   # TypeError for a bool or a non-int
     return math.floor(_CIA_FACTOR / timer * 10000 + 0.5) / 10000
 
 
@@ -425,7 +426,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
         return Pattern._from_cells(n_rows, self.n_channels, STPNote, {})   # the grid is built when first used
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not 1 <= n_rows <= _MAX_ROWS:
+        if not _is_index(n_rows) or not 1 <= n_rows <= _MAX_ROWS:
             raise ValueError(f"Invalid row count {n_rows!r} (Soundtracker Pro II patterns have 1-{_MAX_ROWS} rows).")
         if self.version == 0 and n_rows != self._v0_rows():
             raise ValueError(f"Version 0 files give every pattern the same row count ({self._v0_rows()}).")

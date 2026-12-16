@@ -85,11 +85,13 @@ import dataclasses
 import array
 import copy
 import functools
+import operator
 import struct
 import sys
 from typing import TYPE_CHECKING, Any, Mapping, NamedTuple, TypeVar, cast
 
 from . import _envelope, _samplefile, _wav
+from ._song_util import _is_index
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
@@ -1039,11 +1041,11 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def _check_rows(self, n_rows: int) -> None:
         if self._v1:
-            if n_rows != 64:
+            if not _is_index(n_rows) or n_rows != 64:
                 raise ValueError(f"Invalid AMS pattern row count {n_rows!r} (Extreme's Tracker patterns have 64 "
                                  "rows).")
             return
-        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if not _is_index(n_rows) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid AMS pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def _check_copied_pattern(self, pat, src_pattern_idx: int) -> None:
@@ -1424,7 +1426,8 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def _map_index(self, note: str | int) -> int:
         """The note map entry of a note (``'C-0'`` is 0) or of a 0-based map index (0-119)."""
-        if isinstance(note, int) and not isinstance(note, bool):
+        if not isinstance(note, str) and _is_index(note):   # a numpy int or 0-d array too, as its int
+            note = operator.index(note)
             if not 0 <= note < _MAP_NOTES:
                 raise ValueError(f"Invalid note map index {note} (expected 0-{_MAP_NOTES - 1}).")
             return note

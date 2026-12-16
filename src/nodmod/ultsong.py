@@ -33,11 +33,11 @@ from __future__ import annotations
 import array
 import copy
 import functools
-import numbers
 import struct
 from typing import TypeVar, cast
 
 from . import _samplefile, _wav
+from ._song_util import _is_index
 from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -547,7 +547,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     @staticmethod
     def _check_int_index(what: str, value) -> None:
-        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        if not _is_index(value):
             raise TypeError(f"Invalid {what} index {value!r} (expected an int).")
 
     def _cell(self, sequence_idx: int, channel: int, row: int) -> ULTNote:
@@ -676,7 +676,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         self._set_first_row_f(bpm, self._MIN_TEMPO_COMMAND, 255, "tempo")
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
+        if not _is_index(value) or not lo <= value <= hi:
             raise ValueError(f"Invalid ULT {what} {value!r} (expected {lo}-{hi}).")
         pat = _first_played_pattern(self)
         if pat is None:
