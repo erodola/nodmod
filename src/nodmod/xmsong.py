@@ -85,6 +85,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
     # Channels: FastTracker 2 plays up to 32; newer trackers write and play XM files with up to 127.
     MAX_CHANNELS = 127
+    # Instruments: FastTracker 2 makes up to 128; XM files with up to 256 load (the header's count).
+    MAX_INSTRUMENTS = 256
     _NOTE_CLASS = XMNote                   # (_InstrumentBankMixin)
     _INSTRUMENT_CLASS = Instrument
     FT2_CHANNELS = 32
@@ -822,6 +824,10 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     -------------------------------------
     '''
 
+    def _check_instrument_room(self) -> None:
+        if len(self.instruments) >= self.MAX_INSTRUMENTS:
+            raise ValueError(f"XM files hold at most {self.MAX_INSTRUMENTS} instruments.")
+
     def _restore_edit_state(self, state: Any) -> None:
         super()._restore_edit_state(state)
         self.n_instruments = len(self.instruments)
@@ -829,7 +835,10 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     def new_instrument(self, name: str = "") -> int:
         """
         Creates a new empty instrument and returns its 1-based instrument index.
+
+        :raises ValueError: The song has ``MAX_INSTRUMENTS`` (256) instruments already.
         """
+        self._check_instrument_room()
         inst = Instrument()
         inst.name = name
         self.instruments.append(inst)
@@ -1574,7 +1583,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         instrument, with its samples, and return its 1-based index.
 
         :param source: A path, an ``os.PathLike`` or a readable binary file object.
-        :raises ValueError: The file is not an ``.xi`` file, or is cut short.
+        :raises ValueError: The file is not an ``.xi`` file, or is cut short, or the song has
+            ``MAX_INSTRUMENTS`` (256) instruments already.
         :raises NotImplementedError: An ``.xi`` version other than 1.02.
         """
         data = _module_io.read(source)
@@ -1588,8 +1598,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         if version != 0x0102:
             raise NotImplementedError(f"{label} is an .xi file of version {version >> 8}.{version & 0xFF:02d}; "
                                       "only version 1.02 can be loaded.")
-        if len(self.instruments) >= 128:
-            raise ValueError("XM songs hold at most 128 instruments.")
+        self._check_instrument_room()
         inst = Instrument()
         inst.name = data[21:43].decode('latin-1').rstrip('\x00')
         self._decode_instrument_body(inst, data[66:296])

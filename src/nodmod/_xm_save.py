@@ -27,6 +27,8 @@ class _XMWriterMixin(_XMSongBase):
         """The bytes :meth:`save` writes."""
         # The order table holds 256 bytes (#291).
         self._check_order_count(len(self.pattern_seq))
+        if len(self.instruments) > self.MAX_INSTRUMENTS:     # (a list edited directly: load refuses more)
+            raise ValueError(f"XM files hold at most {self.MAX_INSTRUMENTS} instruments.")
         self._check_saved_orders(255)
 
         data = bytearray()
