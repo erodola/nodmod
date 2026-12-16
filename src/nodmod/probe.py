@@ -254,12 +254,16 @@ def _okt_channel_setup_first(head: bytes) -> bool:
 
 def _okt_channel_setup_in(src: _module_io.Peek, size: int) -> bool:
     """Whether an Oktalyzer module of ``size`` bytes has a channel setup (``CMOD`` chunk), found by
-    reading its chunk headers (in ``_MAX_CHUNK_WALK`` chunks: past them, taken as found)."""
+    reading its chunk headers up to the first that holds another ID, as ``load`` reads them (in
+    ``_MAX_CHUNK_WALK`` chunks: past them, taken as found)."""
+    from .oktsong import CHUNK_IDS
     pos = 8
     for _ in range(_MAX_CHUNK_WALK):
         if pos + 8 > size:
             return False
         raw = src.at(pos, 8)
+        if raw[:4] not in CHUNK_IDS:
+            return False
         length = struct.unpack_from('>I', raw, 4)[0]
         if raw[:4] == b'CMOD' and length >= 8 and pos + 16 <= size:
             return True
