@@ -76,3 +76,40 @@ def test_okt_whose_channel_setup_lies_past_the_head_is_detected() -> None:
         + b'CMOD' + struct.pack('>I', 8) + bytes(8)
     assert detect_format_from_bytes(data) == 'okt'
     assert detect_format(io.BytesIO(data)) == 'okt'
+
+
+class _Pipe(io.RawIOBase):
+    """A stream that cannot seek."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        return self._data.readinto(buffer)
+
+
+@pytest.mark.parametrize('make', [_okt_titled, lambda: _okt_titled(130_000)], ids=['okt', 'okt 130 KB'])
+def test_mod_titled_like_okt_is_a_mod_where_its_size_is_not_known(make, tmp_path) -> None:
+    # In a container or a pipe, the chunks in the head must be Oktalyzer ones: the title's are not.
+    data = make()
+    packed = gzip.compress(data)
+    assert _everyone(packed, tmp_path, 'song.mod.gz') == ('mod',) * 5 + ('MODSong',) * 2
+    for blob, name in ((data, 'song.mod'), (packed, 'song.mod.gz')):
+        assert detect_format(_Pipe(blob), filename=name) == 'mod'
+        assert probe_file(_Pipe(blob), filename=name).detected_format == 'mod'
+        assert type(load_song(_Pipe(blob), filename=name)).__name__ == 'MODSong'
+
+
+def test_okt_whose_channel_setup_lies_past_the_head_of_a_container_is_detected() -> None:
+    # Oktalyzer chunks up to the head's end: taken for Oktalyzer, its size unknown.
+    data = b'OKTASONG' + b'SAMP' + struct.pack('>I', 100_000) + bytes(100_000) \
+        + b'CMOD' + struct.pack('>I', 8) + bytes(8)
+    assert detect_format_from_bytes(gzip.compress(data)) == 'okt'
+    assert detect_format(_Pipe(data)) == 'okt'
+    other = b'OKTASONG' + b'XXXX' + struct.pack('>I', 100_000) + bytes(100_000) \
+        + b'CMOD' + struct.pack('>I', 8) + bytes(8)
+    assert detect_format_from_bytes(other) == 'okt'                           # (its size known: CMOD found)
+    assert detect_format_from_bytes(gzip.compress(other), filename='x') == 'okt'   # (damaged: no other claims it)

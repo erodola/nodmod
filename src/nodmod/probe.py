@@ -212,8 +212,8 @@ def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
     against the file's size (where it cannot be found by seeking, against the bytes up to there). An Oktalyzer module's channel setup (its ``CMOD`` chunk, the first
     chunk in files Oktalyzer writes) is looked for past the head by reading the chunk headers before it.
     Where the size cannot be found without reading the rest (in a container, or a stream that cannot
-    seek), the chunk is not looked for past the head: such a file is taken for Oktalyzer, and probe_file
-    and load check the rest.
+    seek), the chunk is not looked for past the head: such a file is taken for Oktalyzer if every chunk
+    in the head is an Oktalyzer one (:func:`_okt_head_chunks_pass`), and probe_file and load check the rest.
     """
     data = src.head
     if name == 'med':
@@ -229,8 +229,24 @@ def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
     problem = _header_problem(name, data)
     if problem is not None and name == 'okt' and not src.complete and data.startswith(b'OKTASONG'):
         size = src.known_size
-        return size is None or _okt_channel_setup_in(src, size)
+        return _okt_head_chunks_pass(data) if size is None else _okt_channel_setup_in(src, size)
     return problem is None
+
+
+_OKT_CHUNKS = frozenset({b'CMOD', b'SAMP', b'SPEE', b'SLEN', b'PLEN', b'PATT', b'PBOD', b'SBOD'})
+
+
+def _okt_head_chunks_pass(head: bytes) -> bool:
+    """Whether the chunks of an Oktalyzer module that start in ``head`` (its first bytes, of a module
+    whose size is not known) are all Oktalyzer chunks: what the head shows of a module whose channel
+    setup lies past it. A module of another format whose title starts with ``OKTASONG`` fails at its
+    first chunk."""
+    pos = 8
+    while pos + 8 <= len(head):
+        if head[pos:pos + 4] not in _OKT_CHUNKS:
+            return False
+        pos += 8 + struct.unpack_from('>I', head, pos + 4)[0]
+    return pos > 8
 
 
 def _okt_channel_setup_in(src: _module_io.Peek, size: int) -> bool:
