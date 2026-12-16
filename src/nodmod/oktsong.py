@@ -26,7 +26,7 @@ from __future__ import annotations
 import array
 import copy
 import struct
-from typing import Any, TypeVar
+from typing import Any, Iterator, TypeVar
 
 from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
@@ -44,14 +44,29 @@ _DEFAULT_SPEED = 6
 _TEMPO = 125
 
 
-def okt_channel_split(data: bytes) -> tuple[int, ...] | None:
-    """The 4 split flags of the file's ``CMOD`` chunk, or None if it has none."""
+# The chunks of an Oktalyzer module. The chunks are read up to the first header holding another ID (or the end
+# of the file): what follows is not part of the module (#345), and a file of trailing bytes (zeros, say) is not
+# read as countless chunks.
+CHUNK_IDS = frozenset({b'CMOD', b'SAMP', b'SPEE', b'SLEN', b'PLEN', b'PATT', b'PBOD', b'SBOD'})
+
+
+def _chunk_headers(data: bytes) -> Iterator[tuple[bytes, int, int]]:
+    """``(id, offset of the payload, stored length)`` of each chunk of ``data`` (see ``CHUNK_IDS``)."""
     pos = 8
     while pos + 8 <= len(data):
+        cid = bytes(data[pos:pos + 4])
+        if cid not in CHUNK_IDS:
+            return
         size = struct.unpack_from('>I', data, pos + 4)[0]
-        if data[pos:pos + 4] == b'CMOD' and size >= 8 and pos + 16 <= len(data):
-            return struct.unpack_from('>4H', data, pos + 8)
+        yield cid, pos + 8, size
         pos += 8 + size
+
+
+def okt_channel_split(data: bytes) -> tuple[int, ...] | None:
+    """The 4 split flags of the file's ``CMOD`` chunk, or None if it has none."""
+    for cid, at, size in _chunk_headers(data):
+        if cid == b'CMOD' and size >= 8 and at + 8 <= len(data):
+            return struct.unpack_from('>4H', data, at)
     return None
 
 
@@ -380,15 +395,16 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         self.load_warnings = []
         self.artist = ''
         chunks: dict[bytes, list[bytes]] = {}
-        pos = 8
-        while pos + 8 <= len(data):
-            cid = bytes(data[pos:pos + 4])
-            size = struct.unpack_from('>I', data, pos + 4)[0]
-            body = data[pos + 8:pos + 8 + size]
-            pos += 8 + size
+        end = 8
+        for cid, at, size in _chunk_headers(data):
+            body = data[at:at + size]
+            end = at + size
             if len(body) < size:
                 self.load_warnings.append(f"The file ends inside a {cid.decode('latin-1')} chunk.")
             chunks.setdefault(cid, []).append(bytes(body))
+        if end + 8 <= len(data):
+            self.load_warnings.append(f"The {len(data) - end} bytes after the last chunk start with no Oktalyzer "
+                                      "chunk ID; they are ignored.")
 
         self.channel_split = list(struct.unpack_from('>4H', chunks[b'CMOD'][0]))
         self._n_channels = n_channels = 4 + sum(1 for c in self.channel_split if c)

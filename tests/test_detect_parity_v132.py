@@ -303,3 +303,34 @@ def test_a_container_read_ahead_is_decompressed_again_for_other_reads() -> None:
         assert src.read_ahead(250_995, 50) == data[250_995:]
         assert src.at(100_000, 8) == data[100_000:100_008]
         assert src.whole() == data
+
+
+def test_okt_chunks_end_at_the_first_other_id(tmp_path) -> None:
+    # Trailing zeros were read as 1.25 million empty chunks, all kept: twice the file's size (#345 follow-up).
+    song = nodmod.OKTSong()
+    song.load_sample_from_raw([0.1, -0.1] * 500, 1)
+    saved = song.to_bytes()
+    data = saved + bytes(10_000_000)
+    path = tmp_path / 'trailing.okt'
+    path.write_bytes(data)
+    load_song(str(path))                                   # (warm up)
+    loaded, peak = _peak(lambda: load_song(str(path)))
+    assert peak < 1.2 * len(data), peak / len(data)
+    assert loaded.load_warnings == ["The 10000000 bytes after the last chunk start with no Oktalyzer chunk ID; "
+                                    "they are ignored."]
+    assert loaded.to_bytes() == saved
+    assert probe_file(str(path)).supported and detect_format(str(path)) == 'okt'
+
+
+def test_okt_channel_setup_after_another_chunk_id_is_not_found_anywhere(tmp_path) -> None:
+    # Load, probe_file and detection read the chunks alike: a CMOD chunk after one of another ID is not the module's.
+    saved = nodmod.OKTSong().to_bytes()
+    assert saved[8:12] == b'CMOD'
+    data = saved[:8] + b'XXXX' + bytes(4) + saved[8:] + bytes(70_000)
+    assert not probe_bytes(data).supported and not probe_file(io.BytesIO(data)).supported
+    with pytest.raises(NotImplementedError, match='no channel setup'):
+        load_song_from_bytes(data)
+    from nodmod.probe import _head_header_passes
+    for src in (_module_io.Peek.of(data), _module_io.Peek(io.BytesIO(data), 1 << 16),
+                _module_io.Peek(_Pipe(data), 1 << 16)):
+        assert not _head_header_passes('okt', src)
