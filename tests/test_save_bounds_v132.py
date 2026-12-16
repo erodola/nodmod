@@ -346,3 +346,92 @@ def test_it_instrument_and_sample_names_keep_their_stored_bytes() -> None:
     loaded = load_song_from_bytes(data)
     assert loaded.instruments[0].name == "lead"
     assert loaded.to_bytes() == data
+
+
+# ---- follow-ups: S3M internal fields, IT pattern and channel names, MTM message, MOD odd loops --------------
+
+@pytest.mark.parametrize('field,value', [('instrument_count', 10 ** 9), ('instrument_count', -1)])
+def test_s3m_instrument_count_is_a_value_error(field, value) -> None:
+    song = S3MSong()
+    setattr(song, field, value)
+    with pytest.raises(ValueError, match=f"Song instrument count {value}"):
+        song.to_bytes()
+
+
+@pytest.mark.parametrize('value', [-1, 32])
+def test_s3m_raw_channel_map_is_a_value_error(value) -> None:
+    song = S3MSong()
+    song.compact_to_raw_channel[0] = value
+    with pytest.raises(ValueError, match=f"Song channel 1 raw channel {value}"):
+        song.to_bytes()
+
+
+def test_s3m_negative_pack_is_a_value_error() -> None:
+    song = S3MSong()
+    song.load_sample_from_raw([0.1] * 32, 1)
+    song.get_sample(1).pack = -1
+    with pytest.raises(ValueError, match="Sample 1 pack -1"):
+        song.to_bytes()
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+def test_it_pattern_and_channel_names_keep_their_stored_bytes(cls) -> None:
+    song = cls()
+    song.pattern_names = ["intro"]
+    song.channel_names = ["drums"]
+    data = song.to_bytes()
+    for name in (b"intro", b"drums"):
+        at = data.find(name)
+        data = data[:at] + name + b"  " + data[at + len(name) + 2:]
+    loaded = load_song_from_bytes(data)
+    assert loaded.pattern_names[0] == "intro" and loaded.channel_names[0] == "drums"
+    assert loaded.to_bytes() == data
+    loaded.channel_names[0] = "bass"
+    assert b"bass\x00" in loaded.to_bytes()
+
+
+def test_mtm_message_keeps_trailing_spaces_on_an_untouched_save() -> None:
+    song = MTMSong()
+    song.message = "hello"
+    data = song.to_bytes()
+    at = data.find(b"hello")
+    data = data[:at] + b"hello   " + data[at + 8:]
+    loaded = load_song_from_bytes(data)
+    assert loaded.message == "hello"
+    assert loaded.to_bytes() == data
+
+
+@pytest.mark.parametrize('loop', [(1, 6), (2, 7), (3, 5)])
+def test_mod_odd_loops_are_refused(loop) -> None:
+    from nodmod import MODSong
+    song = MODSong()
+    song.load_sample_from_raw([0.1] * 32, 1)
+    with pytest.raises(ValueError, match="is not in whole words"):
+        song.set_sample_loop(1, *loop)
+    with pytest.raises(ValueError, match="is not in whole words"):
+        song.set_sample_loop_bytes(1, *loop)
+    smp = song.get_sample(1)
+    smp.repeat_point, smp.repeat_len = loop
+    with pytest.raises(ValueError, match="Sample 1 loop .* is not in whole words"):
+        song.to_bytes()
+
+
+def test_mod_loop_cut_by_new_data_is_made_whole_words() -> None:
+    from nodmod import MODSong
+    song = MODSong()
+    song.load_sample_from_raw([0.1] * 32, 1)
+    song.set_sample_loop(1, 4, 20)
+    song.set_sample_pcm(1, b"\x10" * 15, sample_width=1)    # the loop is cut to (4, 11) by the new length
+    smp = song.get_sample(1)
+    assert smp.repeat_len % 2 == 0 and smp.repeat_point % 2 == 0
+    song.to_bytes()
+
+
+def test_soundtracker_mod_loop_start_in_bytes_may_be_odd() -> None:
+    from nodmod import MODSong
+    song = MODSong()
+    song.load_sample_from_raw([0.1] * 32, 1)
+    song._stk_version = 0     # a 15-sample Soundtracker module stores its loop starts in bytes
+    song.set_sample_loop(1, 3, 6)
+    with pytest.raises(ValueError, match="loop lengths are even"):
+        song.set_sample_loop(1, 3, 5)

@@ -790,6 +790,30 @@ class MODSong(_ProTrackerSong):
         if not sequence_only:
             self._order_tail = b''  # the patterns the orders past the song length named are gone
 
+    def _odd_loop_text(self, start: int, length: int) -> str | None:
+        """Why a MOD file cannot store the loop ``(start, length)`` (bytes), or None: its length is in words,
+        and its start too but in 15-sample Soundtracker modules, which store it in bytes."""
+        if length % 2 or (start % 2 and self._stk_version is None):
+            where = "loop lengths are even" if self._stk_version is not None else "loop points are even"
+            return f"Loop ({start}, {length}) is not in whole words: MOD {where}."
+        return None
+
+    def _check_loop_points(self, start: int, length: int) -> None:
+        if (problem := self._odd_loop_text(start, length)) is not None:
+            raise ValueError(problem)
+
+    def _pcm_set(self, target: Sample) -> None:
+        self._fit_loop(target)
+
+    def _sample_replaced(self, target: Sample) -> None:
+        self._fit_loop(target)
+
+    def _fit_loop(self, smp: Sample) -> None:
+        """A loop cut by new data, made one a MOD file stores: whole words (else none)."""
+        smp.repeat_len -= smp.repeat_len % 2
+        if smp.repeat_len <= 0 or (smp.repeat_point % 2 and self._stk_version is None):
+            smp.repeat_point, smp.repeat_len = 0, 0
+
     def _refuse_soundtracker(self, what: str) -> None:
         if self._stk_version is not None:
             raise NotImplementedError(f"{what}: Soundtracker effects differ from ProTracker's; "
@@ -1275,6 +1299,8 @@ class MODSong(_ProTrackerSong):
             _check_field(f"{where} volume", min(smp.volume, 64), 0, 64)   # past 64: saved as 64, with a warning
             _check_field(f"{where} loop start", smp.repeat_point, 0, 0xFFFF if stk else 0x1FFFF)
             _check_field(f"{where} loop length", smp.repeat_len, 0, 0x1FFFF)
+            if (problem := self._odd_loop_text(smp.repeat_point, smp.repeat_len)) is not None:
+                raise ValueError(f"{where} {problem[0].lower()}{problem[1:]}")
             data += ((smp.finetune << 4) >> 4).to_bytes(1, byteorder='big', signed=False)
 
             if smp.volume > 64:

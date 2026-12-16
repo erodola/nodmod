@@ -36,12 +36,12 @@ def test_mod_sample_views() -> None:
     song = MODSong()
     song.set_sample_pcm_i8(1, bytes([0, 1, 2]))
     song.set_sample_name(1, "Kick")
-    song.set_sample_loop_bytes(1, 1, 2)
+    song.set_sample_loop_bytes(1, 0, 2)   # (MOD loop points are whole words)
 
     used = list(song.iter_samples(include_empty=False))
     assert_true(len(used) == 1, "include_empty=False should skip empty MOD slots")
     assert_true(used[0].sample_idx == 1 and used[0].name == "Kick", "MOD SampleView metadata mismatch")
-    assert_true(used[0].length == 3 and used[0].loop_start == 1 and used[0].loop_length == 2, "MOD SampleView loop mismatch")
+    assert_true(used[0].length == 3 and used[0].loop_start == 0 and used[0].loop_length == 2, "MOD SampleView loop mismatch")
 
     all_slots = list(song.iter_samples(include_empty=True))
     assert_true(len(all_slots) == 31, "include_empty=True should expose full MOD sample bank")
