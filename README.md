@@ -462,6 +462,14 @@ uv run --with mypy==2.4.1 mypy src/nodmod
 uv run --python 3.12 --with-requirements docs/requirements.txt sphinx-build -W --keep-going -b html docs docs/_build/html
 ```
 
+A change to a loader or writer should also pass the oracle tier, `tests/test_oracle_openmpt.py`, on a folder of real modules in the formats it touches. It is left out of the default run; with `openmpt123` (libopenmpt) installed, run it with `-m oracle`:
+
+```bash
+NODMOD_ORACLE_DIR=~/modules uv run --with pytest python -m pytest -q -m oracle tests/test_oracle_openmpt.py
+```
+
+For every module there, the original and nodmod's untouched save must render to the same PCM bytes (48 kHz, 16-bit stereo, the first 60 seconds: `NODMOD_ORACLE_END_TIME` changes it), and so must IT and MPTM saves with compressed samples; a cell, envelope, sample, channel-count and mute edit must save a file that `openmpt123` plays for as long as the original (give or take what the edit changes in nodmod's own timing, as a stored mute does), gzip, bzip2, xz and zip copies must load as the module does, and `openmpt123 --info` must report the same counts and title for the saved file. `OPENMPT123` names the program when it is not on the `PATH`; without it, only the container checks run. `NODMOD_CORPUS_DIR` serves when `NODMOD_ORACLE_DIR` is not set; `tests/test_local_corpus.py` checks song lengths against `openmpt123` on the same folder.
+
 ## Reference Material
 
 Large collections of legal-to-study modules can be found at [The Mod Archive](https://modarchive.org/) and [Amiga Music Preservation](https://amp.dascene.net/).

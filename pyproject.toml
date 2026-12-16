@@ -51,6 +51,11 @@ where = ["src"]
 [tool.setuptools.package-data]
 nodmod = ["py.typed"]
 
+[tool.pytest.ini_options]
+# The oracle tier (tests/test_oracle_openmpt.py) renders real modules with openmpt123: run it with -m oracle.
+markers = ["oracle: checks against openmpt123 over a folder of modules (NODMOD_ORACLE_DIR); run with -m oracle"]
+addopts = "-m 'not oracle'"
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"
