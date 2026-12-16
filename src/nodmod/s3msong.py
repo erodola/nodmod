@@ -750,6 +750,7 @@ class _S3MSampleHeaders:
             raise ValueError(f"Sample {sample_idx} is an Adlib instrument: opl_registers must be 12 bytes "
                              f"(got {len(sample.opl_registers)}).")
         if sample.pack != 0:
+            _check_field(f"Sample {sample_idx} pack", sample.pack, 0, 0xFF)   # (a value no file stores)
             raise NotImplementedError(f"Packed S3M samples are not supported yet (sample {sample_idx}).")
         self._check_stereo_for_save(sample, sample_idx)
 
@@ -1087,7 +1088,9 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
             *((name.replace('_', ' '), getattr(self, name), 0, 0xFFFF) for name in (
                 'reserved1', 'flags', 'tracker_version', 'sample_type', 'special')),
             *((f"channel {ch} settings", value, 0, 0xFF) for ch, value in enumerate(self.channel_settings[:32], start=1)),
-            *((f"channel {ch} default panning", value, 0, 0xFF) for ch, value in enumerate(self.default_panning[:32], start=1))])
+            *((f"channel {ch} default panning", value, 0, 0xFF) for ch, value in enumerate(self.default_panning[:32], start=1)),
+            ('instrument count', self.instrument_count, 0, len(self.samples)),
+            *((f"channel {ch} raw channel", value, 0, 31) for ch, value in enumerate(self.compact_to_raw_channel, start=1))])
         order_list = self._build_order_list_for_save()
         instrument_count = self._instrument_count_for_save()
         pattern_count = self._stored_pattern_count()

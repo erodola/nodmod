@@ -1922,10 +1922,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         keep_channel_count = self.n_channels > self._highest_used_channel() + 1
         if keep_channel_count and len(channel_names) < self.n_channels:
             channel_names += [''] * (self.n_channels - len(channel_names))
-        for tag, names, size, force in ((b'PNAM', self.pattern_names, _PATTERN_NAME_SIZE, False),
-                                        (b'CNAM', channel_names, _CHANNEL_NAME_SIZE, keep_channel_count)):
+        for tag, names, size, force, raws in (
+                (b'PNAM', self.pattern_names, _PATTERN_NAME_SIZE, False, getattr(self, '_pattern_names_raw', [])),
+                (b'CNAM', channel_names, _CHANNEL_NAME_SIZE, keep_channel_count, getattr(self, '_channel_names_raw', []))):
             if any(names) or (force and names):
-                chunk = b''.join(self._encode_text(name, size) for name in names)
+                chunk = b''.join(_stored_text(raws[i] if i < len(raws) else None, name, size)
+                                 for i, name in enumerate(names))
                 extras += tag + struct.pack('<I', len(chunk)) + chunk
         extras += self._header_extra_bytes() + bytes(self._save_padding)
 
@@ -2189,12 +2191,15 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
         self.pattern_names = []
         self.channel_names = []
-        for tag, size, target in ((b'PNAM', _PATTERN_NAME_SIZE, self.pattern_names),
-                                  (b'CNAM', _CHANNEL_NAME_SIZE, self.channel_names)):
+        self._pattern_names_raw: list[bytes] = []   # the stored names, saved as loaded while they read as the names
+        self._channel_names_raw: list[bytes] = []
+        for tag, size, target, raws in ((b'PNAM', _PATTERN_NAME_SIZE, self.pattern_names, self._pattern_names_raw),
+                                        (b'CNAM', _CHANNEL_NAME_SIZE, self.channel_names, self._channel_names_raw)):
             if data[offset:offset + 4] == tag and offset + 8 <= len(data):
                 chunk_len = struct.unpack_from('<I', data, offset + 4)[0]
                 chunk = data[offset + 8:offset + 8 + chunk_len]
-                target.extend(self._decode_text(chunk[i:i + size]) for i in range(0, len(chunk) - size + 1, size))
+                raws.extend(bytes(chunk[i:i + size]) for i in range(0, len(chunk) - size + 1, size))
+                target.extend(self._decode_text(raw) for raw in raws)
                 self._blocks.append((offset, offset + 8 + chunk_len))
                 offset += 8 + chunk_len
         # The number of channel names counts towards the channel count (see below);
