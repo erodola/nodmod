@@ -117,6 +117,8 @@ __all__ = ['MDLEnvelope', 'MDLInstrument', 'MDLNote', 'MDLSample', 'MDLSong']
 
 _MAGIC = b'DMDL'
 _DEFAULT_VERSION = 0x11
+_V0_SETTINGS = ("has settings version 0 MDL files cannot store (note range, panning, fade-out, vibrato or "
+                "envelopes); only its volume.")
 _INFO_SIZE = 91
 _RANGE_SIZE = 14
 _ENV_SIZE = 33
@@ -881,6 +883,18 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def _v0(self) -> bool:
         return self.version < 0x10
 
+    def _check_v0_sample(self, instrument_idx: int, **fields: Any) -> None:
+        """In a version 0 song, refuse sample settings other than the defaults, which its files cannot
+        store (as save would), before anything changes."""
+        if self._v0:
+            default = MDLSample()
+            if any(getattr(default, name) != value for name, value in fields.items()):
+                raise ValueError(f"Instrument {instrument_idx}'s sample {_V0_SETTINGS}")
+
+    def _check_v0_name(self, instrument_idx: int, name: str) -> None:
+        if self._v0 and name:
+            raise ValueError(f"Instrument {instrument_idx} has a name; version 0 MDL files have no instruments.")
+
     # Song settings --------------------------------------------------------------------
 
     @property
@@ -1442,6 +1456,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def new_instrument(self, name: str = '') -> int:
         """Append an empty instrument (no samples) and return its 1-based index."""
         name = self._check_text(name, 32, 'Instrument name')
+        self._check_v0_name(len(self.instruments) + 1, name)
         if len(self.instruments) >= self.MAX_INSTRUMENTS:
             raise ValueError(f"MDL files hold at most {self.MAX_INSTRUMENTS} instruments.")
         inst = MDLInstrument()
@@ -1501,6 +1516,8 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Set an instrument's name (at most 32 characters)."""
         name = self._check_text(name, 32, 'Instrument name')
+        self.get_instrument(instrument_idx)
+        self._check_v0_name(instrument_idx, name)
         self.get_instrument(instrument_idx).name = name
         self._on_mutation()
 
@@ -1565,7 +1582,9 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         """Set the last note (``'C-5'``, or 0-119 from ``C-0``) a sample plays; it starts after the previous
         sample's last note."""
         smp = self.get_sample(instrument_idx, sample_idx)
-        smp.last_note = self._note_index(note)
+        last_note = self._note_index(note)
+        self._check_v0_sample(instrument_idx, last_note=last_note)
+        smp.last_note = last_note
         self._on_mutation()
 
     def get_sample_note_range(self, instrument_idx: int, sample_idx: int) -> tuple[str, str] | None:
@@ -1598,6 +1617,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         if low != first:
             raise ValueError(f"Sample {sample_idx} starts at note {first} (after the previous sample's range); "
                              f"MDL samples play consecutive note ranges, so it cannot start at {low}.")
+        self._check_v0_sample(instrument_idx, last_note=high)
         inst.samples[local].last_note = high
         self._on_mutation()
 
@@ -1667,6 +1687,8 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
                       sample_idx: int | None, number: int | None) -> int:
         inst = self.get_instrument(instrument_idx)
         targets = inst.samples if sample_idx is None else [inst.samples[self._local_sample(inst, sample_idx)]]
+        if self._v0:
+            raise ValueError(f"Instrument {instrument_idx}'s sample {_V0_SETTINGS}")
         points = list(points)
         table = self._envelope_table(kind)
         named = {getattr(smp, f"{kind}_envelope") for smp in targets} if number is None else {number}
@@ -1761,6 +1783,13 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         inst = self.get_instrument(instrument_idx)
         if len(inst.samples) >= self.MAX_SAMPLES_PER_INSTRUMENT:
             raise ValueError(f"An MDL instrument holds at most {self.MAX_SAMPLES_PER_INSTRUMENT} samples.")
+        if self._v0 and inst.samples:
+            raise ValueError(f"Instrument {instrument_idx} has {len(inst.samples) + 1} samples; version 0 MDL files "
+                             "play one sample per number.")
+        if self._v0:
+            fields, expected = list(sample._range_fields()), list(MDLSample()._range_fields())
+            if fields[:1] + fields[2:] != expected[:1] + expected[2:]:   # (the volume is stored with the sample)
+                raise ValueError(f"Instrument {instrument_idx}'s sample {_V0_SETTINGS}")
         inst.samples.append(sample)
         self._on_mutation()
         return len(inst.samples)
@@ -1877,6 +1906,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         """Set a sample's volume, 0-255, or None to keep the channel's volume (Digitrakker's "volume used" off)."""
         smp = self.get_sample(instrument_idx, sample_idx)
         if volume is None:
+            self._check_v0_sample(instrument_idx, use_volume=False)
             smp.use_volume = False
         else:
             volume = self._check_range("volume", volume, 0, 255)
@@ -1890,13 +1920,16 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
             smp.use_panning = False
         else:
             panning = self._check_range("panning", panning, 0, 127)
+            self._check_v0_sample(instrument_idx, panning=panning, use_panning=True)
             smp.panning, smp.use_panning = panning, True
         self._on_mutation()
 
     def set_sample_fadeout(self, instrument_idx: int, sample_idx: int, fadeout: int) -> None:
         """Set how fast a released note of the sample fades out, 0-65535 (0: no fade)."""
         fadeout = self._check_range("fadeout", fadeout, 0, 0xFFFF)
-        self.get_sample(instrument_idx, sample_idx).fadeout = fadeout
+        smp = self.get_sample(instrument_idx, sample_idx)
+        self._check_v0_sample(instrument_idx, fadeout=fadeout)
+        smp.fadeout = fadeout
         self._on_mutation()
 
     def set_sample_vibrato(self, instrument_idx: int, sample_idx: int, speed: int, depth: int, sweep: int = 0,
@@ -1906,6 +1939,8 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
             value = self._check_range(what, value, 0, 255)
         waveform = self._check_range("vibrato waveform", waveform, 0, 2)
         smp = self.get_sample(instrument_idx, sample_idx)
+        self._check_v0_sample(instrument_idx, vibrato_speed=speed, vibrato_depth=depth, vibrato_sweep=sweep,
+                              vibrato_type=waveform)
         smp.vibrato_speed, smp.vibrato_depth, smp.vibrato_sweep, smp.vibrato_type = speed, depth, sweep, waveform
         self._on_mutation()
 

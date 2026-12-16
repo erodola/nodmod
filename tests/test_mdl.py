@@ -269,11 +269,15 @@ def test_v0_files(tmp_path) -> None:
     assert as_v1.version == 0x11 and as_v1.diff(converted) == [] and as_v1.get_sample(2, 1).volume == 33
     as_v1.version = 0x07                                  # and back
     assert _reload(tmp_path, as_v1).diff(again) == []
-    song.set_instrument_name(1, 'named')
+    with pytest.raises(ValueError, match="no instruments"):   # refused up front, as save refuses it
+        song.set_instrument_name(1, 'named')
+    song.get_instrument(1).name = 'named'
     with pytest.raises(ValueError, match="no instruments"):
         _resave(tmp_path, song)
     song.set_instrument_name(1, '')
-    song.set_sample_panning(1, 1, 10)
+    with pytest.raises(ValueError, match="version 0"):
+        song.set_sample_panning(1, 1, 10)
+    song.get_sample(1, 1).panning, song.get_sample(1, 1).use_panning = 10, True
     with pytest.raises(ValueError, match="version 0"):
         _resave(tmp_path, song)
 
