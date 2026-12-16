@@ -276,7 +276,7 @@ class _XZReader(io.RawIOBase):
         data = b''
         while not self._eof and size > 0 and not data:
             if self._decompressor.eof:
-                block = self._decompressor.unused_data or self._raw.read(_CHUNK)
+                block = self._decompressor.unused_data or self._raw.read(_READ_ON)
                 if not block:
                     self._eof = True
                     break
@@ -287,7 +287,7 @@ class _XZReader(io.RawIOBase):
                     self._eof = True            # not a stream: trailing bytes, ignored
                     break
             else:
-                block = self._raw.read(_CHUNK) if self._decompressor.needs_input else b''
+                block = self._raw.read(_READ_ON) if self._decompressor.needs_input else b''
                 if not block and self._decompressor.needs_input:
                     raise EOFError("The xz stream ends before its end marker.")
                 data = self._decompress(block, size)
