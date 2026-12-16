@@ -146,7 +146,7 @@ _UNKNOWN_SIZE = 1 << 62
 # 771-byte order list header.
 _FAR_HEADER_REACH = 98 + 0xFFFF + 771
 
-# The most chunk headers detection reads looking for a DigiBooster Pro or Digitrakker song information chunk.
+# The most chunk headers detection reads looking for an Oktalyzer channel setup chunk.
 _MAX_CHUNK_WALK = 4096
 
 
@@ -165,17 +165,24 @@ def _sized_header_passes(name: str, src: _module_io.Peek) -> bool:
 def _chunk_header(name: str, src: _module_io.Peek) -> bytes:
     """The start of a DigiBooster Pro (``'dbm'``) or Digitrakker (``'mdl'``) module followed by its song
     information chunk (``INFO`` / ``IN``, at most its first 128 bytes) only, found by reading the chunk
-    headers before it; the start alone if it is not found (in ``_MAX_CHUNK_WALK`` chunks, or the head of
-    a module whose size cannot be found)."""
-    start, tag, length_format = (8, b'INFO', '>I') if name == 'dbm' else (5, b'IN', '<I')
+    headers before it; the start alone if it is not among the first ``MAX_CHUNKS`` chunks (the most a module
+    of these formats holds) or the module ends first.
+
+    The headers are read where they lie, past the head too: where the module's size is not known (in a
+    container, or a stream that cannot seek) by reading on, so that detection decides the same as on the
+    whole module."""
+    from . import dbmsong, mdlsong
+    start, tag, length_format, max_chunks = ((8, b'INFO', '>I', dbmsong.MAX_CHUNKS) if name == 'dbm'
+                                             else (5, b'IN', '<I', mdlsong.MAX_CHUNKS))
     header = len(tag) + 4
     size = src.known_size
-    end = len(src.head) if size is None else size
     pos = start
-    for _ in range(_MAX_CHUNK_WALK):
-        if pos + header > end:
+    for _ in range(max_chunks):
+        if size is not None and pos + header > size:
             break
         raw = src.at(pos, header)
+        if len(raw) < header:                        # (the end of a module whose size is not known)
+            break
         length = struct.unpack_from(length_format, raw, len(tag))[0]
         if raw[:len(tag)] == tag:
             payload = src.at(pos + header, min(length, 128))
@@ -191,14 +198,15 @@ def _start_header_claims(src: _module_io.Peek, dbm: bool, mdl: bool, ams: bool) 
 
 
 def _start_header_passes(name: str, src: _module_io.Peek) -> bool:
-    """Whether a whole header of format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there, for detection:
-    checked on the head; for a DigiBooster Pro or Digitrakker module whose song information chunk lies past
-    the head, on that chunk (:func:`_chunk_header`)."""
+    """Whether a whole header of format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there, for detection.
+
+    A DigiBooster Pro or Digitrakker header is its signature, version and song information chunk, the first
+    one among the chunks (:func:`_chunk_header`), wherever it lies: detection decides the same from a path,
+    a container, a stream that cannot seek and the whole module (#341). The chunk count past it is left to
+    ``probe_file`` and ``load``, which refuse a module of more than ``MAX_CHUNKS`` chunks: counting them all
+    would mean reading the whole module where its size is not known."""
     if name == 'ams':
         return _sized_header_passes(name, src)
-    problem = _header_problem(name, src.head)
-    if problem is None or src.complete or (name == 'dbm' and _dbm_info_in(src.head)):
-        return problem is None
     return _header_problem(name, _chunk_header(name, src)) is None
 
 
@@ -1696,6 +1704,8 @@ def _probe(resolved, src: _module_io.Peek, name: str | None = None, song: Song |
     if detected in _SEEKING_PROBES:
         return _SEEKING_PROBES[detected](resolved, src)
     if detected in _WHOLE_PROBES:
+        if song is not None and type(song).__name__ != _formats.BY_NAME[str(detected)].song_class:
+            song = None                                  # (a song of another format is not loaded into)
         return _WHOLE_PROBES[detected](resolved, src.whole(), song)
     return ProbeResult(
         path=resolved,
