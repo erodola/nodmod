@@ -538,7 +538,7 @@ class STMSong(_ScreamTracker2Song):
         # the entries after the end marker are kept (a Bxx may jump there), as many as the file holds
         return (raw + [_ORDER_END] * n_orders)[:n_orders]
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a Scream Tracker 2 module (the file's version and header bytes are kept).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

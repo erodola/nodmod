@@ -581,7 +581,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         return name_raw[:20].ljust(20, b'\x00') + struct.pack('>IHHHH', raw_length, loop_start, loop_length,
                                                               volume, sample_type)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as an Oktalyzer module.
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).

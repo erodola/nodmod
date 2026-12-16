@@ -690,7 +690,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
             return pending[1][0] is body
         return smp.waveform.tobytes() == _decode_pcm(body, bool(smp._ptm_header[0] & _SMP_16BIT)).tobytes()
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a PTM module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

@@ -11,7 +11,7 @@ from .xmsong import _is_empty_cell, _XMSongBase
 class _XMWriterMixin(_XMSongBase):
     """XMSong's saving methods; composed into :class:`~nodmod.XMSong`."""
 
-    def save(self, fname: 'FileTarget', verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: 'FileTarget', verbose: bool = False, *, validate_samples: bool = False) -> None:
         """
         Saves the song as a standard XM file.
 

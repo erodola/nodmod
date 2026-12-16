@@ -545,7 +545,7 @@ class _AMSWriterMixin(_AMSSongBase):
             out += data
         return bytes(out)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a Velvet Studio or Extreme's Tracker module, as ``version`` says (unchanged parts
         keep their stored bytes).
 

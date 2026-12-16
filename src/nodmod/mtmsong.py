@@ -625,7 +625,7 @@ class MTMSong(_ProTrackerSong):
         return (_encode_name(smp.name, 22)
                 + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, _saved_volume(self._sample_label(smp), smp.volume), attribute))
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a MultiTracker module.
 
         Each distinct track is stored once. Samples of 2 bytes or less are saved

@@ -658,7 +658,7 @@ class SFXSong(_ProTrackerSong):
                 out += self._encode_cell(note, p_idx, row, ch, bond)
         return bytes(out)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a SoundFX module (``SONG`` with 15 samples, ``SO31`` with 31).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).

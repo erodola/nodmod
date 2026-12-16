@@ -28,7 +28,7 @@ class _MEDWriterMixin(_MEDSongBase):
 
     # Saving --------------------------------------------------------------------------
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as an OctaMED module (MMD0 to MMD3, as ``version`` says).
 
         Unchanged parts keep their stored bytes. While every structure keeps its

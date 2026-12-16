@@ -769,7 +769,7 @@ class FARSong(_ScreamTrackerSong):
         header[47] = (header[47] & ~0x08) | (0x08 if looped else 0)
         return bytes(header) + body
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a FAR module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

@@ -1057,7 +1057,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         """Return a deep copy of the song, including S3M-specific header state, of the song's own class."""
         return copy.deepcopy(self)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a standard PCM S3M file.
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

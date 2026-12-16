@@ -1095,7 +1095,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong):
                 out += self._encode_cell(cell, f"Pattern {p_idx}, row {row}, channel {ch}")
         return bytes(out)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a Soundtracker Pro II module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

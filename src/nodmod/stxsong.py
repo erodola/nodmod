@@ -312,7 +312,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             raw = seq + [255] + raw[stop + 1:] if raw[:stop] == seq else seq + [255]
         return raw[:0x81]   # the entries after the end marker are kept (a Bxx may jump there)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as an STX module (in STM2STX's layout: tables, sample headers, patterns, sample data).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

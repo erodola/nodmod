@@ -808,7 +808,7 @@ class Composer669Song(_ScreamTrackerSong):
                 loop = _NO_LOOP
         return name_raw + struct.pack('<3I', length, *loop)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a 669 module (the signature, message and unused table entries are kept).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

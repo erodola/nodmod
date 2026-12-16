@@ -1195,7 +1195,7 @@ class MODSong(_ProTrackerSong):
         if tempo is not None and round(tempo) != 125:
             self._set_first_row_f(max(32, min(255, round(tempo))), 32, 255, "tempo")
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """
         Saves the song as a standard MOD file.
 

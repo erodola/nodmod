@@ -240,7 +240,8 @@ class _SampleBankMixin(_Host):
     def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 
-        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param source: A WAV or 8SVX file path (told apart by their header bytes), or a sample object of
+            this format (e.g. from another song).
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (MOD: ``finetune``, a WAV being resampled to the

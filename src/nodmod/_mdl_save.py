@@ -449,7 +449,7 @@ class _MDLWriterMixin(_MDLSongBase):
                           "Latin-1 bytes and may look different there.", UserWarning, stacklevel=_user_stacklevel())
         return bytes(out + self._trailer)
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a Digitrakker module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

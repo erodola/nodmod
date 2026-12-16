@@ -333,7 +333,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
             finetune = smp.finetune & 0x0F
         return length, loop_start, loop_length, volume, finetune
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as a DigiBooster 1.x module (patterns packed when ``pack_patterns``).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
