@@ -1440,6 +1440,10 @@ def _probe_med(path: str, src: _module_io.Peek) -> ProbeResult:
             entry = src.at(at, 12)
             stored += min(12 + struct.unpack_from('>I', entry, 8)[0], src.size - at)
             at = struct.unpack_from('>I', entry)[0]
+    smplarr = struct.unpack_from('>I', head, 24)[0]
+    if smplarr and n_slots:
+        # The instruments' pointers, zeros for those the end of the file cuts off (see MEDSong._read_pointers).
+        cut += 4 * n_slots - max(0, min(4 * n_slots, src.size - smplarr))
     if _med_past_budget(stored, cut, src.size):
         return too_large
     problem = _instruments_problem(src.at, src.size, struct.unpack_from('>I', head, 24)[0], n_slots)
