@@ -20,7 +20,7 @@ from ._effect_helpers import _effect_helper
 from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
-from ._song_util import _check_field, _check_fields, _one_based_text
+from ._song_util import _check_field, _check_fields, _one_based_text, _stored_text
 from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentListMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
@@ -952,7 +952,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (``c5speed``); ``False`` (default) tunes it to the
-            WAV's rate, so the new audio plays at its own pitch.
+            new audio's rate, so it plays at its own pitch.
         """
         target = self.get_sample(sample_idx)
         loaded = None
@@ -1683,10 +1683,13 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         return bytes(out)
 
     @staticmethod
-    def _encode_envelope(env: ITEnvelope) -> bytes:
-        """Encode an envelope into its 82-byte IT block."""
+    def _encode_envelope(env: ITEnvelope, where: Callable[[], str] = lambda: 'Envelope') -> bytes:
+        """Encode an envelope into its 82-byte IT block (ValueError naming ``where`` for a point index its
+        bytes cannot hold)."""
         if len(env.nodes) > ITEnvelope.MAX_NODES:
             raise ValueError(f"IT envelopes support at most {ITEnvelope.MAX_NODES} nodes (got {len(env.nodes)}).")
+        _check_fields(where, ((name.replace('_', ' '), getattr(env, name), 0, 0xFF)
+                                      for name in ('loop_start', 'loop_end', 'sustain_start', 'sustain_end')))
         flags = (
             (0x01 if env.enabled else 0) | (0x02 if env.loop else 0) | (0x04 if env.sustain_loop else 0)
             | (0x08 if env.carry else 0) | (0x80 if env.filter else 0) | (env._flags_extra & 0x70)
@@ -1702,18 +1705,25 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """Encode an instrument into its 554-byte IT 2.x block."""
         out = bytearray(_INSTRUMENT_SIZE)
         out[0:4] = b'IMPI'
-        out[4:16] = self._encode_text(inst.filename, 12)
+        out[4:16] = _stored_text(getattr(inst, '_it_filename_raw', None), inst.filename, 12)
+        def label() -> str:   # (only for an error)
+            return f"Instrument {next((i for i, x in enumerate(self.instruments, start=1) if x is inst), 0)}"
         if not 0 <= inst.panning <= 64 and inst.panning != getattr(inst, '_stored_panning', None):
-            number = next((i for i, x in enumerate(self.instruments, start=1) if x is inst), 0)
-            _check_field(f"Instrument {number} panning", inst.panning, 0, 64)
+            _check_field(f"{label()} panning", inst.panning, 0, 64)
         dfp = (inst.panning & 0x7F) | (0 if inst.use_panning else 0x80)
+        _check_fields(label, [
+            *((name.replace('_', ' '), getattr(inst, name), 0, 0xFF) for name in (
+                'new_note_action', 'duplicate_check_type', 'duplicate_check_action', 'pitch_pan_center',
+                'global_volume', 'random_volume', 'random_panning', 'midi_channel', 'midi_program')),
+            ('pitch pan separation', inst.pitch_pan_separation, -0x80, 0x7F),
+            ('fadeout', inst.fadeout, 0, 0xFFFF), ('midi bank', inst.midi_bank, 0, 0xFFFF)])
         struct.pack_into(
             '<BBBHbBBBBBHB', out, 0x11,
             inst.new_note_action, inst.duplicate_check_type, inst.duplicate_check_action, inst.fadeout,
             inst.pitch_pan_separation, inst.pitch_pan_center, inst.global_volume, dfp,
             inst.random_volume, inst.random_panning, inst._tracker_version, inst._num_samples,
         )
-        out[0x20:0x3A] = self._encode_text(inst.name, 26)
+        out[0x20:0x3A] = _stored_text(getattr(inst, '_it_name_raw', None), inst.name, 26)
         out[0x3A] = (inst.filter_cutoff & 0x7F) | (0x80 if inst.use_filter_cutoff else 0)
         out[0x3B] = (inst.filter_resonance & 0x7F) | (0x80 if inst.use_filter_resonance else 0)
         out[0x3C], out[0x3D] = inst.midi_channel, inst.midi_program
@@ -1724,9 +1734,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             raise ValueError(f"Instrument {inst.name!r}: a note map can name samples 1-255.")
         for i, (note, sample_idx) in enumerate(inst.keyboard):
             out[0x40 + 2 * i], out[0x41 + 2 * i] = note, sample_idx
-        out[0x130:0x182] = self._encode_envelope(inst.volume_envelope)
-        out[0x182:0x1D4] = self._encode_envelope(inst.panning_envelope)
-        out[0x1D4:0x226] = self._encode_envelope(inst.pitch_envelope)
+        out[0x130:0x182] = self._encode_envelope(inst.volume_envelope, lambda: f"{label()} volume envelope")
+        out[0x182:0x1D4] = self._encode_envelope(inst.panning_envelope, lambda: f"{label()} panning envelope")
+        out[0x1D4:0x226] = self._encode_envelope(inst.pitch_envelope, lambda: f"{label()} pitch envelope")
         out[0x226:_INSTRUMENT_SIZE] = bytes(inst._padding).ljust(4, b'\x00')[:4]
         return bytes(out)
 
@@ -1771,9 +1781,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             flags |= smp._flags & _SMP_BIDI_SUSTAIN
         out = bytearray(_SAMPLE_HEADER_SIZE)
         out[0:4] = b'IMPS'
-        out[4:16] = self._encode_text(smp.filename, 12)
+        out[4:16] = _stored_text(getattr(smp, '_it_filename_raw', None), smp.filename, 12)
         out[0x11], out[0x12], out[0x13] = smp.global_volume, flags, smp.volume
-        out[0x14:0x2E] = self._encode_text(smp.name, 26)
+        out[0x14:0x2E] = _stored_text(getattr(smp, '_it_name_raw', None), smp.name, 26)
         out[0x2E] = _CVT_SIGNED | (_CVT_DELTA if frames and codec == 'it215' else 0)
         out[0x2F] = (smp.panning & 0x7F) | (0x80 if smp.use_panning else 0)
         struct.pack_into(
@@ -1970,11 +1980,22 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
         header = bytearray(_HEADER_SIZE)
         header[0:4] = b'IMPM'
-        header[4:30] = self._encode_text(self.songname, 26)
+        header[4:30] = _stored_text(getattr(self, '_songname_raw', None), self.songname, 26)
+        speed, tempo = self._header_speed_tempo()
+        _check_fields(lambda: "Song", [
+            *((name, value, 0, 0xFF) for name, value in (
+                ('highlight minor', self.highlight_minor), ('highlight major', self.highlight_major),
+                ('global volume', self.global_volume), ('mix volume', self.mix_volume), ('initial speed', speed),
+                ('initial tempo', tempo), ('panning separation', self.panning_separation),
+                ('pitch wheel depth', self.pitch_wheel_depth))),
+            *((name, value, 0, 0xFFFF) for name, value in (
+                ('created with', created_with), ('compatible with', compatible_with), ('flags', flags),
+                ('special', special))),
+            *((f"channel {ch} panning", value, 0, 0xFF) for ch, value in enumerate(self.channel_panning[:64], start=1)),
+            *((f"channel {ch} volume", value, 0, 0xFF) for ch, value in enumerate(self.channel_volume[:64], start=1))])
         header[30], header[31] = self.highlight_minor, self.highlight_major
         struct.pack_into('<8H', header, 0x20, len(orders), n_ins, n_smp, n_pat,
                          created_with, compatible_with, flags, special)
-        speed, tempo = self._header_speed_tempo()
         struct.pack_into('<6B', header, 0x30, self.global_volume, self.mix_volume, speed,
                          tempo, self.panning_separation, self.pitch_wheel_depth)
         struct.pack_into('<HI', header, 0x36, len(message_bytes), message_offset)
@@ -2098,7 +2119,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
         self.load_warnings = []
         self.artist = ""  # IT files store no artist
-        self.songname = self._decode_text(data[4:30])
+        self._songname_raw = bytes(data[4:30])     # saved as loaded while it reads as the name
+        self.songname = self._decode_text(self._songname_raw)
         self.highlight_minor = data[30]
         self.highlight_major = data[31]
         (order_count, instrument_count, sample_count, pattern_count,
@@ -2282,8 +2304,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             return inst
         raw = bytes(data[ptr:ptr + _INSTRUMENT_SIZE]).ljust(_INSTRUMENT_SIZE, b'\x00')
         self._blocks.append((ptr, ptr + _INSTRUMENT_SIZE))
-        inst.filename = self._decode_text(raw[4:16])
-        inst.name = self._decode_text(raw[0x20:0x3A])
+        inst._it_filename_raw, inst._it_name_raw = raw[4:16], raw[0x20:0x3A]   # saved as loaded
+        inst.filename = self._decode_text(inst._it_filename_raw)
+        inst.name = self._decode_text(inst._it_name_raw)
         keyboard = []
         for i in range(120):
             note, sample_idx = raw[0x40 + 2 * i], raw[0x41 + 2 * i]
@@ -2343,9 +2366,10 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             return smp
         raw = bytes(data[ptr:ptr + _SAMPLE_HEADER_SIZE]).ljust(_SAMPLE_HEADER_SIZE, b'\x00')
         self._blocks.append((ptr, ptr + _SAMPLE_HEADER_SIZE))
-        smp.filename = self._decode_text(raw[4:16])
+        smp._it_filename_raw, smp._it_name_raw = raw[4:16], raw[0x14:0x2E]   # saved as loaded
+        smp.filename = self._decode_text(smp._it_filename_raw)
         smp.global_volume, flags, smp.volume = raw[0x11:0x14]
-        smp.name = self._decode_text(raw[0x14:0x2E])
+        smp.name = self._decode_text(smp._it_name_raw)
         cvt, dfp = raw[0x2E], raw[0x2F]
         (length, loop_begin, loop_end, smp.c5speed, sus_begin, sus_end,
          data_ptr) = struct.unpack_from('<7I', raw, 0x30)

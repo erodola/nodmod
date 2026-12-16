@@ -36,7 +36,7 @@ from typing import Any, Iterable, TypeVar
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong, _first_played_pattern, _is_blank
 from .playback import RULES, TimingSetup, row_cells
-from .song import Song, _Padding, _check_fields, _check_loop_end, _cut_sample_text, _saved_volume, _encode_latin1, _encode_name, _frames_to_load
+from .song import Song, _Padding, _check_field, _check_fields, _check_loop_end, _cut_sample_text, _saved_volume, _encode_latin1, _encode_name, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['MTMSong']
@@ -141,6 +141,10 @@ class MTMSong(_ProTrackerSong):
     @staticmethod
     def _sample_can_be_16bit(sample: Sample) -> bool:
         return True   # MTM samples are 8- or 16-bit (the waveform's type says which)
+
+    def _sample_loop_above(self, smp: Any) -> int:
+        """A loop is on when it is above 4 bytes: 4 frames of an 8-bit sample, 2 of a 16-bit one."""
+        return 2 if smp.waveform.typecode == 'h' else 4
 
     @staticmethod
     def _sample_is_16bit(sample: Sample) -> bool:
@@ -613,15 +617,15 @@ class MTMSong(_ProTrackerSong):
         if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and unchanged:
             loop_start, loop_end = loop[:2]
             length = stored         # a 16-bit sample of odd length: one byte less is read
-        elif smp.repeat_len > 2 and smp.repeat_point < frames:   # a loop starting at or past the end is none
+        elif smp.repeat_len > self._sample_loop_above(smp) and smp.repeat_point < frames:   # (one starting at or past the end is none)
             _check_fields(lambda: self._sample_label(smp), (('loop start', smp.repeat_point, 0, frames),))
             _check_loop_end(self._sample_label(smp), smp.repeat_point, smp.repeat_len, frames)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width + 1
         else:
             loop_start = loop_end = 0
         finetune = getattr(smp, '_mtm_finetune', None)
-        if finetune is None or finetune & 0x0F != smp.finetune:
-            finetune = _signed_finetune(smp.finetune & 0x0F)
+        if finetune is None or finetune & 0x0F != smp.finetune:   # the low nibble: -8..-1 are 8-15
+            finetune = _signed_finetune(_check_field(f"{self._sample_label(smp)} finetune", smp.finetune, 0, 15))
         attribute = getattr(smp, '_mtm_attribute', 0) & ~0x01 | int(wide)
         return (_encode_name(smp.name, 22)
                 + struct.pack('<IIIbBB', length, loop_start, loop_end, finetune, _saved_volume(self._sample_label(smp), smp.volume), attribute))

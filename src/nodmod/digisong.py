@@ -50,6 +50,15 @@ def digi_header_problem(data: bytes) -> str | None:
     return None
 
 
+def _loop_played(loop_start: int, loop_length: int, length: int) -> tuple[int, int]:
+    """``(repeat_point, repeat_len)`` played for stored loop fields in a sample of ``length`` bytes: a loop
+    of any length above 0, cut at the sample's end; ``(0, 0)`` for none, or one starting at or past the end."""
+    end = min(loop_start + loop_length, length)
+    if loop_length and loop_start < end:
+        return loop_start, end - loop_start
+    return 0, 0
+
+
 def _cell_key(note: Note) -> tuple:
     return note.period, note.instrument_idx, note.effect
 
@@ -233,10 +242,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
                                               "the missing part is silent.")
                 raw += bytes(length - len(raw))
             smp.waveform = array.array('b', raw)
-            start, end = loop_starts[idx], loop_starts[idx] + loop_lengths[idx]
-            end = min(end, length)
-            if loop_lengths[idx] and start < end:
-                smp.repeat_point, smp.repeat_len = start, end - start
+            smp.repeat_point, smp.repeat_len = _loop_played(loop_starts[idx], loop_lengths[idx], length)
             smp._digi_loop = (loop_starts[idx], loop_lengths[idx], smp.repeat_point, smp.repeat_len)
         if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
             self.artist, self.songname = named
@@ -318,8 +324,9 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
         if length > self.MAX_SAMPLE_BYTES:
             raise ValueError(f"Sample {idx} is {length} bytes long; DigiBooster samples hold at most 4 GB.")
         loop = getattr(smp, '_digi_loop', None)
-        # The loop as loaded keeps its stored fields while it is unchanged and still inside the sample.
-        if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and loop[2] + loop[3] <= length:
+        # The loop as loaded keeps its stored fields while they play as the sample's loop at its length
+        # (one the loader dropped or cut stays so when the sample is lengthened).
+        if loop is not None and _loop_played(loop[0], loop[1], length) == (smp.repeat_point, smp.repeat_len):
             loop_start, loop_length = loop[:2]
         elif smp.repeat_len > self._SAMPLE_LOOP_ABOVE and smp.repeat_point < length:
             _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
@@ -331,8 +338,8 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
         if volume is None or min(volume, 64) != smp.volume:
             volume = _saved_volume(f"Sample {idx}", smp.volume)
         finetune = getattr(smp, '_digi_finetune', None)
-        if finetune is None or finetune & 0x0F != smp.finetune & 0x0F:
-            finetune = smp.finetune & 0x0F
+        if finetune is None or finetune & 0x0F != smp.finetune:   # the low nibble: -8..-1 are 8-15
+            finetune = _check_field(f"Sample {idx} finetune", smp.finetune, 0, 15)
         return length, loop_start, loop_length, volume, finetune
 
     def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:

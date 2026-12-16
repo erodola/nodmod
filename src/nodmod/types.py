@@ -1143,31 +1143,7 @@ class Instrument:
         :param loop_enabled: Explicit loop-flag override.
         :param raw_type: Optional raw XM envelope-type bitfield.
         """
-        self.volume_envelope = self._normalize_envelope_points(points)
-        if isinstance(sustain, bool):  # True would silently mean point 1
-            raise TypeError(f"sustain takes a point index, not {sustain!r}.")
-        self.volume_sustain_point = _plain_int(sustain) if sustain is not None else 0
-        if loop is not None:
-            self.volume_loop_start, self.volume_loop_end = (_plain_int(i) for i in loop)
-        else:
-            self.volume_loop_start = 0
-            self.volume_loop_end = 0
-
-        if sustain_enabled is None:
-            sustain_enabled = sustain is not None
-        if loop_enabled is None:
-            loop_enabled = loop is not None
-
-        if raw_type is not None:
-            self.volume_type = _plain_int(raw_type)
-        else:
-            self.volume_type = 0
-            if enabled and self.volume_envelope:
-                self.volume_type |= 0x01
-            if sustain_enabled:
-                self.volume_type |= 0x02
-            if loop_enabled:
-                self.volume_type |= 0x04
+        self._set_envelope('volume', points, sustain, loop, enabled, sustain_enabled, loop_enabled, raw_type)
 
     def set_panning_envelope(
         self,
@@ -1193,32 +1169,35 @@ class Instrument:
         :param loop_enabled: Explicit loop-flag override.
         :param raw_type: Optional raw XM envelope-type bitfield.
         """
-        self.panning_envelope = self._normalize_envelope_points(points)
+        self._set_envelope('panning', points, sustain, loop, enabled, sustain_enabled, loop_enabled, raw_type)
+
+    def _set_envelope(self, kind: str, points: list[EnvelopePoint | tuple[int, int]], sustain: int | None,
+                      loop: tuple[int, int] | None, enabled: bool, sustain_enabled: bool | None,
+                      loop_enabled: bool | None, raw_type: int | None) -> None:
+        """Check and store one envelope (see :meth:`set_volume_envelope`); nothing changes on an error."""
+        from . import _envelope
         if isinstance(sustain, bool):  # True would silently mean point 1
             raise TypeError(f"sustain takes a point index, not {sustain!r}.")
-        self.panning_sustain_point = _plain_int(sustain) if sustain is not None else 0
-        if loop is not None:
-            self.panning_loop_start, self.panning_loop_end = (_plain_int(i) for i in loop)
-        else:
-            self.panning_loop_start = 0
-            self.panning_loop_end = 0
-
+        nodes = _envelope.validate_nodes(list(points), fmt='XM', kind=kind, values=(0, 64), max_points=12,
+                                         max_tick=0xFFFF, equal_ticks=True)
+        _envelope.refuse_marks_without_points(nodes, sustain, loop)
+        sustain_point = 0 if sustain is None else _envelope.point_index(sustain, len(nodes), "sustain")
+        loop_points = (0, 0) if loop is None else _envelope.point_range(loop, len(nodes), "loop")
+        if raw_type is not None and (not _envelope._is_int(raw_type) or not 0 <= raw_type <= 0xFF):
+            raise ValueError(f"Invalid raw envelope type {raw_type!r} (expected 0-255).")
         if sustain_enabled is None:
             sustain_enabled = sustain is not None
         if loop_enabled is None:
             loop_enabled = loop is not None
-
         if raw_type is not None:
-            self.panning_type = _plain_int(raw_type)
+            env_type = int(raw_type)
         else:
-            self.panning_type = 0
-            if enabled and self.panning_envelope:
-                self.panning_type |= 0x01
-            if sustain_enabled:
-                self.panning_type |= 0x02
-            if loop_enabled:
-                self.panning_type |= 0x04
-
+            env_type = (0x01 if enabled and nodes else 0) | (0x02 if sustain_enabled else 0) | (0x04 if loop_enabled else 0)
+        setattr(self, f"{kind}_envelope", [EnvelopePoint(tick, value) for tick, value in nodes])
+        setattr(self, f"{kind}_sustain_point", sustain_point)
+        setattr(self, f"{kind}_loop_start", loop_points[0])
+        setattr(self, f"{kind}_loop_end", loop_points[1])
+        setattr(self, f"{kind}_type", env_type)
 
     def _validate_envelope(self, points: list[EnvelopePoint], sustain: int, loop_start: int, loop_end: int, name: str) -> None:
         """Validate one XM envelope against point-count and index constraints."""

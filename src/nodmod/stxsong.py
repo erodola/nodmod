@@ -25,6 +25,7 @@ from typing import TypeVar, cast
 from .s3msong import _S3MSampleHeaders, _ScreamTrackerSong
 from .playback import RULES, cell_columns
 from .stmsong import _ORDER_END, _ScreamTracker2Song
+from ._song_util import _stored_text
 from .types import FileSource, FileTarget, Pattern, S3MNote
 
 __all__ = ['STXSong']
@@ -133,7 +134,8 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             raise NotImplementedError(f"Not an STX module: {problem}.")
         self.load_warnings = []
         self.artist = ''
-        self.songname = self._decode_text(data[:20])
+        self._songname_raw = bytes(data[:20])     # saved as loaded while it reads as the name
+        self.songname = self._decode_text(self._songname_raw)
         self.tracker_name = data[20:28].decode('latin-1')
         (self._pattern_size_raw, _, pat_table, smp_table, chn_table, _, self.global_volume, self.tempo_byte, _,
          n_patterns, n_samples, n_orders) = struct.unpack_from('<HHHHHIBBIHHH', data, 28)
@@ -377,7 +379,7 @@ class STXSong(_S3MSampleHeaders, _ScreamTracker2Song):
             header = self._sample_header(smp, para)
             out[headers_at + idx * _SAMPLE_HEADER_SIZE:headers_at + (idx + 1) * _SAMPLE_HEADER_SIZE] = header
 
-        out[:20] = self._encode_text(self.songname, 20)
+        out[:20] = _stored_text(getattr(self, '_songname_raw', None), self.songname, 20)
         out[20:28] = self.tracker_name.encode('latin-1', errors='replace')[:8].ljust(8, b' ')
         struct.pack_into('<HHHHHIBBIHHH', out, 28, pattern_size, 0, pat_table, smp_table, chn_table, 0,
                          self.global_volume & 0xFF, self.tempo_byte & 0xFF, 1, n_patterns, n_samples, len(orders))

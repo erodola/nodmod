@@ -289,6 +289,15 @@ def _encode_name(text: str, length: int, pad: int = 0) -> bytes:
     return _encode_latin1(text)[:length].ljust(length, bytes([pad]))
 
 
+def _stored_text(raw: bytes | None, text: str, length: int) -> bytes:
+    """A fixed-width text field read by :func:`_decode_padded`: the bytes loaded (``raw``, with their
+    trailing spaces and any bytes after the first 0) while they still read as ``text``, else ``text``
+    encoded by :func:`_encode_name`."""
+    if raw is not None and len(raw) == length and _decode_padded(raw) == text:
+        return bytes(raw)
+    return _encode_name(text, length)
+
+
 def _decode_padded(raw: bytes | bytearray) -> str:
     """Decode a fixed-width text field: it ends at its first 0 byte, and trailing spaces are dropped."""
     return raw.split(b'\x00', 1)[0].decode('latin-1').rstrip(' ')

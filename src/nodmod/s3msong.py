@@ -14,9 +14,10 @@ from . import scaling as _scaling
 from .types import FileSource, FileTarget, Note, Pattern, S3MNote, S3MSample
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter, _unnamed_effect_command
 from ._effect_helpers import _effect_helper
-from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_field, _check_pattern_repeats, _saved_volume, _cut_sample_text, _decode_padded,
+from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _PlaceholderPatterns, _check_field, _check_fields, _check_pattern_repeats, _saved_volume, _cut_sample_text, _decode_padded,
                    _encode_name, _planar_frames_to_load, _rebuild_order_list)
 from .instrument_memory import InstrumentMemoryMixin
+from ._song_util import _stored_text
 from ._sample_bank import _SampleBankMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
 
@@ -622,8 +623,9 @@ class _S3MSampleHeaders:
             inst_type = inst[0]
             sample = S3MSample()
             sample.instrument_type = inst_type
-            sample.filename = self._decode_text(inst[1:13])
-            sample.name = self._decode_text(inst[48:76])
+            sample._s3m_filename_raw, sample._s3m_name_raw = bytes(inst[1:13]), bytes(inst[48:76])   # saved as loaded
+            sample.filename = self._decode_text(sample._s3m_filename_raw)
+            sample.name = self._decode_text(sample._s3m_name_raw)
             sample._signature = inst[76:80].decode('latin-1', errors='replace')
 
             if inst_type == 0:
@@ -775,7 +777,7 @@ class _S3MSampleHeaders:
             if not getattr(sample, '_adlib_header', b''):
                 header[76:80] = b'SCRI'
         header[0] = instrument_type
-        header[1:13] = self._encode_text(sample.filename, 12)
+        header[1:13] = _stored_text(getattr(sample, '_s3m_filename_raw', None), sample.filename, 12)
         if sample.is_adlib:
             header[16:28] = bytes(sample.opl_registers)
             header[28] = (sample.volume if sample.volume == sample.__dict__.get('_stored_volume')
@@ -808,7 +810,7 @@ class _S3MSampleHeaders:
             header[76:80] = getattr(sample, '_signature', 'SCRS').encode('latin-1', errors='replace')[:4].ljust(4, b'\x00')
         else:
             header[76:80] = getattr(sample, '_signature', 'SCRS').encode('latin-1', errors='replace')[:4].ljust(4, b'\x00')
-        header[48:76] = self._encode_text(sample.name, 28)
+        header[48:76] = _stored_text(getattr(sample, '_s3m_name_raw', None), sample.name, 28)
         return bytes(header)
 
     def _encode_sample_data(self, sample: S3MSample, sample_idx: int = 0) -> bytes:
@@ -1072,6 +1074,14 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         """The bytes :meth:`save` writes (the header fields that describe them are set once they are
         written: see :meth:`_write_module`)."""
         self._check_saved_orders(0xFD, "S3M orders name patterns 0-253 (254 and 255 are +++ and ---)")   # (#291)
+        _check_fields(lambda: "Song", [
+            *((name.replace('_', ' '), getattr(self, name), 0, 0xFF) for name in (
+                'sig1', 'song_type', 'global_volume', 'initial_speed', 'initial_tempo', 'master_volume',
+                'ultra_click_removal')),
+            *((name.replace('_', ' '), getattr(self, name), 0, 0xFFFF) for name in (
+                'reserved1', 'flags', 'tracker_version', 'sample_type', 'special')),
+            *((f"channel {ch} settings", value, 0, 0xFF) for ch, value in enumerate(self.channel_settings[:32], start=1)),
+            *((f"channel {ch} default panning", value, 0, 0xFF) for ch, value in enumerate(self.default_panning[:32], start=1))])
         order_list = self._build_order_list_for_save()
         instrument_count = self._instrument_count_for_save()
         pattern_count = self._stored_pattern_count()
@@ -1127,7 +1137,7 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
             pos = instrument_header_positions[sample_idx - 1]
             payload[pos:pos + 80] = header
 
-        payload[0:28] = self._encode_text(self.songname, 28)
+        payload[0:28] = _stored_text(getattr(self, '_songname_raw', None), self.songname, 28)
         payload[28] = self.sig1
         payload[29] = self.song_type
         struct.pack_into('<H', payload, 30, self.reserved1)
@@ -1206,7 +1216,8 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         self.load_warnings = []
 
         self.artist = ""  # S3M files store no artist
-        self.songname = self._decode_text(data[:28])
+        self._songname_raw = bytes(data[:28])     # saved as loaded while it reads as the name
+        self.songname = self._decode_text(self._songname_raw)
 
         # Byte 28 is a DOS EOF marker (normally 0x1A). Some real-world modules store
         # 0x00 here; 'SCRM' (checked below) is the identifying magic, so accept any

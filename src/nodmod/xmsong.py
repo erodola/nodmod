@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from .effects import _unnamed_effect_command
 from ._effect_helpers import _effect_helper, _renamed_keywords
 from .song import _check_cell_index, Song, _encode_name
-from ._song_util import _check_field, _one_based_text
+from ._song_util import _check_field, _check_fields, _one_based_text
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
@@ -336,9 +336,20 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         return f"{kind} {first} is" if first == last else f"{kind}s {first}-{last} are"
 
     @staticmethod
-    def _encode_instrument_body(inst: Instrument) -> bytes:
+    def _encode_instrument_body(inst: Instrument, where: str = 'Instrument') -> bytes:
         """The 230 bytes of an instrument header from its sample map to its reserved bytes
-        (in XM files after the sample header size; in .xi files after the version)."""
+        (in XM files after the sample header size; in .xi files after the version); ValueError naming
+        ``where`` for a value its fields cannot hold."""
+        _check_fields(lambda: where, [
+            *((f"note {note} sample", value, 0, 0xFF) for note, value in enumerate(inst.sample_map[:96])),
+            *((f"{kind} envelope point {i} {what}", value, 0, 0xFFFF)
+              for kind, envelope in (('volume', inst.volume_envelope), ('panning', inst.panning_envelope))
+              for i, point in enumerate(envelope[:12]) for what, value in (('tick', point.frame), ('value', point.value))),
+            *((name.replace('_', ' '), getattr(inst, name), 0, 0xFF) for name in (
+                'volume_sustain_point', 'volume_loop_start', 'volume_loop_end', 'panning_sustain_point',
+                'panning_loop_start', 'panning_loop_end', 'volume_type', 'panning_type', 'vibrato_type',
+                'vibrato_sweep', 'vibrato_depth', 'vibrato_rate')),
+            ('volume fadeout', inst.volume_fadeout, 0, 0xFFFF)])
         data = bytearray()
         # Internal 0-based sample_map as stored in XM instrument headers (96 bytes)
         sample_map = bytearray(96)
@@ -877,13 +888,17 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         """Shape each note's volume over time with the instrument's volume envelope.
 
         :param instrument_idx: Instrument number (1-based).
-        :param points: Up to 12 ``(tick, volume)`` points (or ``EnvelopePoint``), volume 0-64, ticks increasing from 0.
+        :param points: Up to 12 ``(tick, volume)`` points (or ``EnvelopePoint``), volume 0-64, ticks 0-65535,
+            each at or after the one before (ticks and values are ints; others raise ValueError).
         :param sustain: Index of the point held while the note is held (until note off), or ``None``.
         :param loop: ``(first, last)`` point indices looped while the note plays, or ``None``.
         :param enabled: Whether the envelope is active.
         :param sustain_enabled: Override the sustain flag (default: on when ``sustain`` is given).
         :param loop_enabled: Override the loop flag (default: on when ``loop`` is given).
-        :param raw_type: Raw envelope type byte, for exact round trips (overrides the three flags)."""
+        :param raw_type: Raw envelope type byte 0-255, for exact round trips (overrides the three flags).
+
+        A sustain or loop on an envelope without points, or naming a point it lacks, raises ValueError
+        (a bool ``sustain``: TypeError); nothing changes then."""
         inst = self.get_instrument(instrument_idx)
         inst.set_volume_envelope(
             points,
@@ -1302,7 +1317,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (``relative_note`` and ``finetune``); ``False`` (default) tunes it to the
-            WAV's rate, so the new audio plays at its own pitch.
+            new audio's rate, so it plays at its own pitch.
         """
         target = self.get_sample(instrument_idx, sample_idx)
 
@@ -1488,25 +1503,12 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         new_inst._type = inst._type
         new_inst._header_size = inst._header_size
 
-        # Envelopes (preserve raw flags for fidelity)
-        new_inst.set_volume_envelope(
-            [(p.frame, p.value) for p in inst.volume_envelope],
-            sustain=inst.volume_sustain_point,
-            loop=(inst.volume_loop_start, inst.volume_loop_end),
-            enabled=(inst.volume_type & 0x01) != 0,
-            sustain_enabled=(inst.volume_type & 0x02) != 0,
-            loop_enabled=(inst.volume_type & 0x04) != 0,
-            raw_type=inst.volume_type,
-        )
-        new_inst.set_panning_envelope(
-            [(p.frame, p.value) for p in inst.panning_envelope],
-            sustain=inst.panning_sustain_point,
-            loop=(inst.panning_loop_start, inst.panning_loop_end),
-            enabled=(inst.panning_type & 0x01) != 0,
-            sustain_enabled=(inst.panning_type & 0x02) != 0,
-            loop_enabled=(inst.panning_type & 0x04) != 0,
-            raw_type=inst.panning_type,
-        )
+        # Envelopes, as they are (a loaded one may hold values the setters refuse)
+        for kind in ('volume', 'panning'):
+            setattr(new_inst, f"{kind}_envelope",
+                    [EnvelopePoint(p.frame, p.value) for p in getattr(inst, f"{kind}_envelope")])
+            for field in ('sustain_point', 'loop_start', 'loop_end', 'type'):
+                setattr(new_inst, f"{kind}_{field}", getattr(inst, f"{kind}_{field}"))
 
         new_inst.vibrato_type = inst.vibrato_type
         new_inst.vibrato_sweep = inst.vibrato_sweep

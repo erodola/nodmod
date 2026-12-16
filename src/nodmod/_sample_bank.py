@@ -37,6 +37,10 @@ class _SampleBankMixin(_Host):
 
         def _memory_used_instruments(self, scope: str, resolved: bool) -> list[int]: ...   # InstrumentMemoryMixin
 
+    def _sample_loop_above(self, smp: Any) -> int | None:
+        """The length (frames) a sample's loop must be above to be on; None: by the sample's family."""
+        return self._SAMPLE_LOOP_ABOVE
+
     @property
     def _bank_size(self) -> int:
         """The number of sample slots (``SAMPLES`` in MOD, ``MAX_SAMPLES`` in S3M)."""
@@ -88,9 +92,10 @@ class _SampleBankMixin(_Host):
     def get_sample_loop_type(self, sample_idx: int) -> str:
         """``'none'`` or ``'forward'``: how a sample's loop plays (formats with ping-pong loops can also give
         ``'pingpong'``). A loop is on when its length is above 0 in the S3M family and DigiBooster, above
-        1 frame in MED, and above 2 frames (1 word) in the rest of the ProTracker family."""
+        1 frame in MED (cut at the sample's end), above 4 bytes in MTM (4 frames of an 8-bit sample, 2 of a
+        16-bit one), and above 2 frames (1 word) in the rest of the ProTracker family."""
         smp = self.get_sample(sample_idx)
-        on = _samplefile._loop_of(smp, self._SAMPLE_LOOP_ABOVE)[1] > 0 and _samplefile.loop_starts_inside(smp)
+        on = _samplefile._loop_of(smp, self._sample_loop_above(smp))[1] > 0 and _samplefile.loop_starts_inside(smp)
         return 'forward' if on else 'none'
 
     def set_sample(self, sample_idx: int, sample: Sample) -> None:
@@ -245,8 +250,8 @@ class _SampleBankMixin(_Host):
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (MOD: ``finetune``, a WAV being resampled to the
-            ``C-5`` rate; S3M: ``c2spd``); ``False`` (default) tunes it to the WAV's rate, so
-            the new audio plays at its own pitch.
+            ``C-5`` rate; S3M: ``c2spd``); ``False`` (default) tunes it to the new audio's rate,
+            so it plays at its own pitch.
         """
         target = self.get_sample(sample_idx)
         self._check_pcm_slot(target, sample_idx)
