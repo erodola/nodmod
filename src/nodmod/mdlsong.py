@@ -99,7 +99,7 @@ from .effects import format_named_effect
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import RULES, TimingSetup
-from .song import (_check_cell_index, Song)
+from .song import (_check_cell_index, Song, _index)
 from .types import FileSource, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
 from ._mdl_codec import (
@@ -1057,20 +1057,21 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         self._on_mutation()
         return len(self.patterns) - 1
 
-    def _check_pattern_index(self, pattern_idx: int) -> None:
-        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, (int, numbers.Integral)):
-            raise TypeError(f"Invalid pattern index {pattern_idx!r} (expected an int).")
+    def _check_pattern_index(self, pattern_idx: int) -> int:
+        """``pattern_idx`` as an ``int``: TypeError for a bool or a non-int, IndexError past the patterns."""
+        pattern_idx = _index('pattern index', pattern_idx)
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern index {pattern_idx} ({self._patterns_text('expected')}).")
+        return pattern_idx
 
     def get_pattern_name(self, pattern_idx: int) -> str:
         """A pattern's name ('' if it has none)."""
-        self._check_pattern_index(pattern_idx)
+        pattern_idx = self._check_pattern_index(pattern_idx)
         return self.pattern_names[pattern_idx] if pattern_idx < len(self.pattern_names) else ''
 
     def set_pattern_name(self, pattern_idx: int, name: str) -> None:
         """Name a pattern (at most 16 characters)."""
-        self._check_pattern_index(pattern_idx)
+        pattern_idx = self._check_pattern_index(pattern_idx)
         name = self._check_text(name, 16, 'Pattern name')
         self.pattern_names.extend([''] * (pattern_idx + 1 - len(self.pattern_names)))
         self.pattern_names[pattern_idx] = name
@@ -1225,6 +1226,8 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         """
         new = format_named_effect('mdl', name, value)
         note = self.get_note_raw(sequence_idx, row, channel)
+        if channel.__class__ is not int:
+            channel = _index('channel index', channel)   # returned below: a numpy int as its int
         where = f"Sequence position {sequence_idx}, channel {channel}, row {row}"
         if new[0] not in _COLUMN2_LETTERS:
             kind = self._global_effect_kind(new)
@@ -1822,8 +1825,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         :param name: The sample's name (at most 32 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
-            raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (MDL: 1 or 2).")
         self._check_rate(rate)

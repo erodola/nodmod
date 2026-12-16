@@ -20,7 +20,7 @@ from ._effect_helpers import _effect_helper
 from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
-from ._song_util import _check_field, _check_fields, _one_based_text
+from ._song_util import _check_field, _check_fields, _index, _one_based_text
 from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentListMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
@@ -450,6 +450,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         instrument_idx = self._check_cell_instrument(instrument_idx)
         if effect is not None:
             effect = self._canonical_effect(effect)
+        if vol_val is not None and vol_val.__class__ is not int:
+            vol_val = _index('volume-column value', vol_val)   # TypeError for a bool or a non-int
         if vol_cmd is not None and vol_val is not None and vol_cmd != '' and vol_val >= 0:
             _encode_volume_column(vol_cmd, vol_val, self._VOLUME_COLUMN)  # raises ValueError if not stored
         cur_note = self.get_note_raw(sequence_idx, row, channel)
@@ -495,8 +497,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def get_instrument(self, instrument_idx: int) -> ITInstrument:
         """Return an instrument by 1-based index."""
-        if isinstance(instrument_idx, bool):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
+        instrument_idx = _index('instrument index', instrument_idx)   # TypeError for a bool or a non-int
         if instrument_idx < 1 or instrument_idx > len(self.instruments):
             raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         return self.instruments[instrument_idx - 1]
@@ -507,8 +508,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def get_sample(self, sample_idx: int) -> ITSample:
         """Return a sample by 1-based index."""
-        if isinstance(sample_idx, bool):
-            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
+        sample_idx = _index('sample index', sample_idx)   # TypeError for a bool or a non-int
         if sample_idx < 1 or sample_idx > len(self.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(self.samples), 'the song has no samples')}).")
         return self.samples[sample_idx - 1]
@@ -863,6 +863,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         :param c5speed: Playback rate of the note ``C-5``, in Hz.
         :param name: Sample name.
         """
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
         c5speed = self._check_range("C-5 speed", c5speed, 1, 9_999_999)

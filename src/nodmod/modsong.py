@@ -240,8 +240,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
                  - the index of the added sample, 1 to ``SAMPLES``
                  - the corresponding sample object
         """
-        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        if sample_idx is not None:
+            sample_idx = self._check_sample_idx(sample_idx)   # TypeError for a bool or a non-int; IndexError
         
         if sample_idx is None:
             for i in range(self.SAMPLES):
@@ -295,8 +295,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
                  - the index of the added sample, 1 to ``SAMPLES``
                  - the corresponding sample object
         """
-        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        if sample_idx is not None:
+            sample_idx = self._check_sample_idx(sample_idx)   # TypeError for a bool or a non-int; IndexError
         
         if sample_idx is None:
             for i in range(self.SAMPLES):
@@ -456,8 +456,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :raises ValueError: The sample is empty, or ``period`` is not a note of the
             format (that error is also a ``KeyError``, as before).
         """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        sample_idx = self._check_sample_idx(sample_idx)   # TypeError for a bool or a non-int; IndexError
 
         smp = self.samples[sample_idx - 1]
 
@@ -488,8 +487,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :return: None.
         """
         kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        sample_idx = self._check_sample_idx(sample_idx)   # TypeError for a bool or a non-int; IndexError
 
         smp = self.samples[sample_idx - 1]
 

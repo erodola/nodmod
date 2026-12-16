@@ -32,7 +32,7 @@ from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import Song, _PlaceholderPatterns, _check_field, _check_loop_end, _saved_volume
+from .song import Song, _PlaceholderPatterns, _check_field, _check_loop_end, _index, _saved_volume
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['OKTSong']
@@ -219,6 +219,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         Splitting adds an empty channel after the hardware channel's first one;
         joining removes the second, which must be empty in every pattern.
         """
+        hardware_channel = _index('hardware channel', hardware_channel)   # TypeError for a bool or a non-int
         if not 0 <= hardware_channel < 4:
             raise IndexError(f"Invalid hardware channel {hardware_channel} (expected 0-3).")
         first = hardware_channel + sum(1 for c in self.channel_split[:hardware_channel] if c)

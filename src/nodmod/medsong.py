@@ -110,7 +110,7 @@ from . import scaling as _scaling
 from . import medsynth as _medsynth
 from .medsynth import MEDSynth
 from .effects import EffectInfo, decode_effect
-from .song import (_check_cell_index, Song, _InvalidNote, _Padding, _PlaceholderPatterns, _frames_to_load, _planar_frames_to_load)
+from .song import (_check_cell_index, Song, _InvalidNote, _Padding, _PlaceholderPatterns, _frames_to_load, _index, _planar_frames_to_load)
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 from .views import CellView, EffectView, SampleView
 
@@ -1261,7 +1261,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
         """The tempo (BPM) a tempo value (the header's, or a ``0Fxx`` parameter) plays at in this song's
         tempo mode (see :func:`nodmod.medsong.tempo_to_bpm`). ``0Fxx`` commands play it rounded to the
         whole BPM."""
-        return tempo_to_bpm(value, self.flags, self.flags2)
+        return tempo_to_bpm(_index('tempo value', value), self.flags, self.flags2)   # TypeError for a bool or a non-int
 
     @property
     def default_speed(self) -> int:
@@ -1663,7 +1663,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def add_channel(self, count: int = 1) -> None:
         """Append empty channels to every block (MMD0: up to 16 in all; MMD1: 64)."""
-        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)) or count <= 0:
+        if count <= 0:
             raise ValueError(f"Invalid channel count {count!r} (expected >=1).")
         self._check_tracks(self.n_channels + count)
         for values, empty in ((self._track_vols, 64), (self._track_pans, 0)):
@@ -1682,8 +1682,6 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def remove_channel(self, channel: int) -> None:
         """Remove a channel from every block (blocks storing it store one track fewer)."""
-        if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)):
-            raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
         if not 0 <= channel < self.n_channels:
@@ -2035,9 +2033,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
                     force_sample_rate: int | None = None, *, file_format: str | None = None) -> None:
         """See :meth:`MODSong.save_sample`: a stereo sample is saved as a two-channel WAV (8-bit or 16-bit, as
         the sample is). 8SVX files (``file_format``) hold 8-bit mono samples only."""
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-        smp = self.samples[sample_idx - 1]
+        smp = self.get_sample(sample_idx)   # TypeError for a bool or a non-int, IndexError outside 1-SAMPLES
         right = smp.waveform_right
         if right is None or not len(right) or not len(smp.waveform):
             return super().save_sample(sample_idx, fname, period, force_sample_rate, file_format=file_format)

@@ -101,7 +101,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
-from .song import (_check_cell_index, Song, _PlaceholderPatterns)
+from .song import (_check_cell_index, Song, _PlaceholderPatterns, _index)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -1455,8 +1455,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
             the instrument ``instrument_idx`` as it is.
         :param instrument_idx: The instrument whose sample is replaced, or None for a new instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
-            raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (DBM: 1 or 2).")
         rate = self._check_range("sample rate", rate, 1, 0xFFFFFFFF)
