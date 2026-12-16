@@ -34,13 +34,13 @@ def test_pcm_i8_reset_meta_and_loop_bytes() -> None:
     song.set_sample_name(1, "Kick")
     song.set_sample_volume(1, 40)
     song.set_sample_finetune(1, 7)
-    song.set_sample_loop(1, 3, 5)
+    song.set_sample_loop(1, 2, 6)   # (MOD loop points are whole words)
 
     song.set_sample_pcm_i8(1, bytes([0, 1, 2, 3]), reset_meta=False)
     smp = song.get_sample(1)
     assert_true(smp.name == "Kick", "reset_meta=False should preserve sample metadata")
     assert_true(smp.volume == 40 and smp.finetune == 7, "reset_meta=False should keep volume/finetune")
-    assert_true(smp.repeat_point == 3 and smp.repeat_len == 5, "reset_meta=False should keep loop metadata")
+    assert_true(smp.repeat_point == 2 and smp.repeat_len == 6, "reset_meta=False should keep loop metadata")
 
     song.set_sample_pcm_i8(1, bytes([0, 1]), reset_meta=True)
     smp = song.get_sample(1)

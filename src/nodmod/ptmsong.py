@@ -724,6 +724,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
             header[:28] = name.ljust(28, b'\x00')
         else:
             header[:28] = self._name_raw
+        _check_field("Song version", self.version, 0, 0xFFFF)
         header[29], header[30] = self.version & 0xFF, self.version >> 8
         struct.pack_into('<5H', header, 32, n_orders, n_samples, n_patterns, n_channels, 0)
         if any(not 0 <= p <= 255 for p in self.channel_panning[:32]):

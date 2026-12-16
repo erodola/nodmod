@@ -3,7 +3,7 @@
 import warnings
 
 from .playback import cell_columns
-from .song import _encode_name, _user_stacklevel
+from .song import _check_fields, _encode_name, _user_stacklevel
 from .types import FileTarget, XMNote
 from .xmsong import _is_empty_cell, _XMSongBase
 
@@ -94,6 +94,8 @@ class _XMWriterMixin(_XMSongBase):
         # Song length in pattern order table (2 bytes)
         data += len(self.pattern_seq).to_bytes(2, byteorder='little')
         
+        _check_fields(lambda: "Song", ((name.replace('_', ' '), getattr(self, name), 0, 0xFFFF)
+                                       for name in ('song_restart', 'flags', 'default_speed', 'default_tempo')))
         # Restart position (2 bytes)
         data += self.song_restart.to_bytes(2, byteorder='little')
         
@@ -246,7 +248,7 @@ class _XMWriterMixin(_XMSongBase):
                 sample_header_size = 40
                 data += sample_header_size.to_bytes(4, byteorder='little')
                 
-                data += self._encode_instrument_body(inst)
+                data += self._encode_instrument_body(inst, f"Instrument {inst_idx}")
                 
                 # --- Sample headers (40 bytes each) ---
                 for sample_idx, sample in enumerate(inst.samples, start=1):

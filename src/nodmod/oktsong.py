@@ -471,9 +471,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
                 smp._okt_body = body
             elif n:
                 self.load_warnings.append(f"Sample {idx + 1} has no data in the file; it is empty.")
-            n = len(smp.waveform)
-            if loop_length * 2 > 2 and loop_start * 2 + loop_length * 2 <= n:
-                smp.repeat_point, smp.repeat_len = loop_start * 2, loop_length * 2
+            smp.repeat_point, smp.repeat_len = self._loop_played(loop_start, loop_length, len(smp.waveform))
             smp._okt_loop = (smp.repeat_point, smp.repeat_len)
         if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
             self.artist = named[0]   # Oktalyzer stores no title
@@ -568,6 +566,14 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
     def _chunk(cid: bytes, body: bytes) -> bytes:
         return cid + struct.pack('>I', len(body)) + body
 
+    @staticmethod
+    def _loop_played(loop_start: int, loop_length: int, length: int) -> tuple[int, int]:
+        """``(repeat_point, repeat_len)`` played for stored loop fields (in words) in a sample of ``length``
+        bytes: ``(0, 0)`` for a loop of 1 word or less, or one past the sample's end."""
+        if loop_length * 2 > 2 and loop_start * 2 + loop_length * 2 <= length:
+            return loop_start * 2, loop_length * 2
+        return 0, 0
+
     def _sample_header(self, smp: Sample, idx: int) -> bytes:
         length = len(smp.waveform)
         if length > self.MAX_SAMPLE_BYTES:
@@ -580,9 +586,9 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         if name_raw is None or name_raw.split(b'\x00', 1)[0].decode('latin-1') != smp.name:
             name_raw = _encode_name(smp.name, 20)
         raw_length = header[0] if stored is not None else length
-        # The loop as loaded keeps its stored fields while it is unchanged and still inside the sample.
-        if (header is not None and getattr(smp, '_okt_loop', None) == (smp.repeat_point, smp.repeat_len)
-                and smp.repeat_point + smp.repeat_len <= length):
+        # The loop as loaded keeps its stored fields while they play as the sample's loop at its length
+        # (one the loader dropped stays dropped when the sample is lengthened).
+        if header is not None and self._loop_played(header[1], header[2], length) == (smp.repeat_point, smp.repeat_len):
             loop_start, loop_length = header[1:3]
         elif smp.repeat_len > 2 and smp.repeat_point < length:   # a loop starting at or past the end is none
             _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
@@ -621,7 +627,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
         speed = getattr(self, '_speed_raw', b'')
         if len(speed) < 2 or min(max(struct.unpack_from('>H', speed)[0], 1), 255) != self.initial_speed:
-            speed = struct.pack('>H', self.initial_speed)
+            speed = struct.pack('>H', _check_field("Song initial speed", self.initial_speed, 0, 0xFFFF))
         n_patterns = self._n_patterns_raw if self._n_patterns_raw == len(stored) else len(stored)
 
         out = bytearray(_MAGIC)

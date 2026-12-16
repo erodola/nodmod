@@ -45,7 +45,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, RULES, TimingSetup, is_blank
-from .song import (_check_cell_index, Song, _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load,
+from .song import (_check_cell_index, Song, _Padding, _PlaceholderPatterns, _check_field, _check_fields, _cut_sample_text, _encode_latin1, _frames_to_load,
                    _index, _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
@@ -1512,6 +1512,9 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             at = 352 + 8 * kind_idx
             flags = header[at + 4] & ~(_ENV_ON | _ENV_SUSTAIN | _ENV_LOOP) & 0xFF
             flags |= (_ENV_ON if env.enabled else 0) | (_ENV_SUSTAIN if env.sustain else 0) | (_ENV_LOOP if env.loop else 0)
+            kind = ('volume', 'panning', 'filter')[kind_idx]
+            _check_fields(lambda: f"Instrument {idx} {kind} envelope",
+                          ((name.replace('_', ' '), getattr(env, name), 0, 0xFF) for name in ('sustain_point', 'loop_start', 'loop_end')))
             header[at:at + 5] = bytes([len(env.nodes), env.sustain_point, env.loop_start, env.loop_end, flags])
         self._check_range(f"Instrument {idx} fadeout", inst.fadeout, 0, 0xFFFF)
         struct.pack_into('<2H', header, 376, inst.fadeout, len(inst.samples))

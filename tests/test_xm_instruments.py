@@ -1,7 +1,7 @@
 import array
 import os
 from nodmod import XMSong
-from nodmod.types import XMSample
+from nodmod.types import EnvelopePoint, XMSample
 from .test_helpers import assert_true, with_temp_wav
 
 
@@ -167,9 +167,11 @@ def test_xm_validation_helpers() -> None:
     song.validate_sample_loop(inst_idx, 1)
 
     inst = song.get_instrument(inst_idx)
-    inst.set_volume_envelope([(0, 65)])
+    assert_raises_msg(ValueError, "value", inst.set_volume_envelope, [(0, 65)])   # (#342: the setter refuses it)
+    inst.volume_envelope = [EnvelopePoint(0, 65)]
     assert_raises_msg(ValueError, "value", inst.validate_volume_envelope)
-    inst.set_volume_envelope([(1, 10), (0, 20)])
+    assert_raises_msg(ValueError, "decrease", inst.set_volume_envelope, [(1, 10), (0, 20)])
+    inst.volume_envelope = [EnvelopePoint(1, 10), EnvelopePoint(0, 20)]
     assert_raises_msg(ValueError, "non-decreasing", inst.validate_volume_envelope)
 
 

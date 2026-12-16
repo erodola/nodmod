@@ -54,7 +54,7 @@ def test_modsong_save_validate_samples_flag(tmp_dir: str) -> None:
     song = MODSong()
     idx, _ = song.load_sample_from_raw([0.0, 0.1, -0.1, 0.0])
     smp = song.get_sample(idx)
-    smp.repeat_point = 3
+    smp.repeat_point = 2   # whole words, past the end: saved without strict validation
     smp.repeat_len = 4
 
     legacy_path = os.path.join(tmp_dir, "legacy_loop.mod")
