@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nodmod import ITSong, XMSong, load_song
+from nodmod import ITSong, XMSong, load_song, load_song_from_bytes
 from .test_helpers import assert_true
 
 
@@ -103,3 +103,21 @@ def test_unknown_it_tail_is_reported(tmp_path: Path) -> None:
     assert_true(any("9 bytes after the sample and pattern data" in w for w in back.load_warnings), back.load_warnings)
     padding, _ = _with_tail(_it_song(), tmp_path, bytes(16), 'it')
     assert_true(load_song(str(padding)).load_warnings == [], "zero padding is not worth a warning")
+
+
+@pytest.mark.parametrize('width', [2, 4])
+def test_it_channel_count_stored_by_openmpt_is_the_songs(tmp_path: Path, width: int) -> None:
+    """An IT file's ``C...`` entry (2 or 4 bytes) counts its empty last channels, as OpenMPT reads it (#340)."""
+    song = _it_song()
+    song.set_n_channels(2)                  # notes in channel 1 only
+    n = song.n_channels
+    tail = b'STPM' + _entry(b'...C', (n + 3).to_bytes(width, 'little'))
+    path, _ = _with_tail(song, tmp_path, tail, 'it')
+    back = load_song(str(path))
+    assert_true(back.n_channels == n + 3, f"{back.n_channels} channels")
+    assert_true(back.to_bytes() == path.read_bytes(), "saved as loaded (no channel names are added)")
+    back.remove_channel(n + 2)
+    again = load_song_from_bytes(back.to_bytes())
+    assert_true(again.n_channels == n + 2, f"{again.n_channels} channels after removing one")
+    again.add_channel(4)
+    assert_true(load_song_from_bytes(again.to_bytes()).n_channels == n + 6, "and after adding four")

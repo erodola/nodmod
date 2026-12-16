@@ -32,11 +32,12 @@ import dataclasses
 
 import copy
 import functools
-import numbers
+import operator
 import struct
 from typing import Any, Iterable, TypeVar, cast
 
 from . import _envelope, _samplefile, _wav
+from ._song_util import _is_index
 from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -44,8 +45,8 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin, _NestedSamplesMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_SKIP, RULES, TimingSetup, is_blank
-from .song import (_check_cell_index, Song, _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load,
-                   _rebuild_order_list)
+from .song import (_check_cell_index, Song, _Padding, _PlaceholderPatterns, _check_field, _check_fields, _cut_sample_text, _encode_latin1, _frames_to_load,
+                   _index, _rebuild_order_list)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView
 
@@ -663,7 +664,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         return Pattern._from_cells(n_rows, self.n_channels, IMFNote, {})
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if not _is_index(n_rows) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid IMF pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -847,7 +848,8 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def _map_index(self, note: str | int) -> int:
         """The note map entry of a note (``'C-1'`` is 0) or of a 0-based map index (0-119)."""
-        if isinstance(note, int) and not isinstance(note, bool):
+        if not isinstance(note, str) and _is_index(note):   # a numpy int or 0-d array too, as its int
+            note = operator.index(note)
             if not 0 <= note < _MAP_NOTES:
                 raise ValueError(f"Invalid note map index {note} (expected 0-{_MAP_NOTES - 1}).")
             return note
@@ -1026,8 +1028,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         :param name: The sample's name (at most 12 characters).
         :return: The sample's number within the instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
-            raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (IMF: 1 or 2).")
         c5speed = self._check_range("sample rate", c5speed, 1, 0xFFFFFFFF)
@@ -1511,6 +1512,9 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
             at = 352 + 8 * kind_idx
             flags = header[at + 4] & ~(_ENV_ON | _ENV_SUSTAIN | _ENV_LOOP) & 0xFF
             flags |= (_ENV_ON if env.enabled else 0) | (_ENV_SUSTAIN if env.sustain else 0) | (_ENV_LOOP if env.loop else 0)
+            kind = ('volume', 'panning', 'filter')[kind_idx]
+            _check_fields(lambda: f"Instrument {idx} {kind} envelope",
+                          ((name.replace('_', ' '), getattr(env, name), 0, 0xFF) for name in ('sustain_point', 'loop_start', 'loop_end')))
             header[at:at + 5] = bytes([len(env.nodes), env.sustain_point, env.loop_start, env.loop_end, flags])
         self._check_range(f"Instrument {idx} fadeout", inst.fadeout, 0, 0xFFFF)
         struct.pack_into('<2H', header, 376, inst.fadeout, len(inst.samples))
@@ -1561,7 +1565,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         if len(orders) > self.MAX_ORDERS:
             raise ValueError(f"An IMF order list holds at most {self.MAX_ORDERS} orders (got {len(orders)}).")
         for i, order in enumerate(orders):
-            if isinstance(order, bool) or not isinstance(order, numbers.Integral) or not 0 <= order <= 255:
+            if not _is_index(order) or not 0 <= order <= 255:
                 raise ValueError(f"Stored order {i} is {order!r}, which cannot be saved: an IMF order list entry "
                                  f"names a pattern 0-254, or is 255 for +++.")
         n_patterns = self._stored_pattern_count()

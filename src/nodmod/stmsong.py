@@ -28,6 +28,7 @@ from .playback import ORDER_END, RULES, TimingSetup, cell_columns, row_cells, st
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _check_fields, _check_loop_end, _cut_sample_text, _saved_volume, _frames_to_load
+from ._song_util import _stored_text
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['STMSong']
@@ -397,7 +398,8 @@ class STMSong(_ScreamTracker2Song):
             raise NotImplementedError(f"Not a Scream Tracker 2 module: {problem}.")
         self.load_warnings = []
         self.artist = ""
-        self.songname = self._decode_text(data[:20])
+        self._songname_raw = bytes(data[:20])     # saved as loaded while it reads as the name
+        self.songname = self._decode_text(self._songname_raw)
         self.tracker_name = data[20:28].decode('latin-1')
         (self.dos_eof, self.file_type, self.version_major, self.version_minor,
          self.tempo_byte, n_patterns, self.global_volume) = data[28:35]
@@ -477,7 +479,8 @@ class STMSong(_ScreamTracker2Song):
 
     def _read_sample(self, data: bytes, header: bytes, idx: int, padding: _Padding | None = None) -> S3MSample:
         smp = S3MSample()
-        smp.name = self._decode_text(header[:12])
+        smp._stm_name_raw = bytes(header[:12])
+        smp.name = self._decode_text(smp._stm_name_raw)
         smp.filename = ''
         smp._stm_zero, smp._stm_disk = header[12], header[13]
         smp.volume = min(header[22], 64)
@@ -565,8 +568,10 @@ class STMSong(_ScreamTracker2Song):
             if not 0 <= smp.c2spd <= 0xFFFF:
                 raise ValueError(f"Sample {idx} rate {smp.c2spd} does not fit an STM header (at most 65535 Hz).")
 
+        _check_fields(lambda: "Song", ((name.replace('_', ' '), getattr(self, name), 0, 0xFF)
+                                       for name in ('dos_eof', 'file_type', 'version_major', 'version_minor')))
         out = bytearray()
-        out += self._encode_text(self.songname, 20)
+        out += _stored_text(getattr(self, '_songname_raw', None), self.songname, 20)
         out += self.tracker_name.encode('latin-1', errors='replace')[:8].ljust(8, b' ')
         out += bytes([self.dos_eof, self.file_type, self.version_major, self.version_minor,
                       self.tempo_byte & 0xFF, n_patterns, self.global_volume & 0xFF])
@@ -620,9 +625,12 @@ class STMSong(_ScreamTracker2Song):
             _check_fields(lambda: self._sample_label(smp), (('loop start', smp.repeat_point, 0, length),))
             _check_loop_end(self._sample_label(smp), smp.repeat_point, smp.repeat_len, length)
             loop_start, loop_end = smp.repeat_point, smp.repeat_point + smp.repeat_len
+            if loop_end == _NO_LOOP_END:   # the field's no-loop mark: a loop ends at frame 65534 at most
+                raise ValueError(f"{self._sample_label(smp)} loop ({smp.repeat_point}, {smp.repeat_len}) ends at "
+                                 f"frame {_NO_LOOP_END}, which STM files store as no loop (at most 65534).")
         else:
             loop_start, loop_end = 0, _NO_LOOP_END
-        return (self._encode_text(smp.name, 12)
+        return (_stored_text(getattr(smp, '_stm_name_raw', None), smp.name, 12)
                 + bytes([getattr(smp, '_stm_zero', 0), getattr(smp, '_stm_disk', 0)])
                 + struct.pack('<4H', offset_para, length, loop_start, loop_end)
                 + bytes([_saved_volume(self._sample_label(smp), smp.volume), getattr(smp, '_stm_reserved', 0)])

@@ -80,7 +80,6 @@ unchanged file saves back byte for byte.
 
 from __future__ import annotations
 
-import numbers
 import dataclasses
 
 import array
@@ -94,6 +93,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterator, NamedTuple, TypeVar, cast
 
 from . import _envelope, _samplefile, _wav
+from ._song_util import _is_index
 from . import scaling as _scaling
 from ._effect_helpers import _cell_place, _effect_helper, _timing_kind
 from ._sequences import _MultiSequenceMixin
@@ -101,7 +101,7 @@ from .effects import _UNNAMED_EFFECT_BASE, _unnamed_effect_command
 from ._instrument_bank import _InstrumentBankMixin
 from .instrument_memory import InstrumentMemoryMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
-from .song import (_check_cell_index, Song, _PlaceholderPatterns)
+from .song import (_check_cell_index, Song, _PlaceholderPatterns, _index)
 from .types import FileSource, FileTarget, Note, Pattern, Sample, normalize_loop_type
 from .views import CellView, SampleView
 
@@ -822,7 +822,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return cast('list[DBMNote]', [pat.data[ch][0] for ch in range(pat.n_channels)])
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
+        if not _is_index(value) or not lo <= value <= hi:
             raise ValueError(f"Invalid DBM {what} {value!r} (expected {lo}-{hi}).")
         cells = self._first_row_cells()
         same = [(cell, where) for cell in cells for where in self._EFFECT_COLUMNS
@@ -896,7 +896,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     def add_channel(self, count: int = 1) -> None:
         """Append ``count`` empty channels to every pattern (up to 128)."""
-        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)):
+        if not _is_index(count):
             raise TypeError(f"Invalid channel count {count!r} (expected an int).")
         if count <= 0:
             raise ValueError(f"Invalid channel count {count} (expected >=1).")
@@ -939,7 +939,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return Pattern._from_cells(n_rows, self.n_channels, DBMNote, {})
 
     def _check_rows(self, n_rows: int) -> None:
-        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if not _is_index(n_rows) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid DBM pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -1455,8 +1455,7 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
             the instrument ``instrument_idx`` as it is.
         :param instrument_idx: The instrument whose sample is replaced, or None for a new instrument.
         """
-        if isinstance(sample_width, bool) or not isinstance(sample_width, (int, numbers.Integral)):
-            raise TypeError(f"Invalid sample_width {sample_width!r} (expected an int).")
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (DBM: 1 or 2).")
         rate = self._check_range("sample rate", rate, 1, 0xFFFFFFFF)

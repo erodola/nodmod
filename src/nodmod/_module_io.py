@@ -97,7 +97,29 @@ def _steps_back(stream, origin: int) -> bool:
         return False
     if not isinstance(here, int) or here <= origin:
         return isinstance(here, int)
-    return try_seek(stream, origin) and try_seek(stream, here)
+    if try_seek(stream, origin) and try_seek(stream, here):
+        return True
+    _return_to(stream, here)
+    return False
+
+
+def _return_to(stream, here: int) -> None:
+    """Put ``stream`` back at ``here`` after a seek that failed (#341): it is left there, or moved there by
+    reading on from where the failure left it (before ``here``); else ``OSError``, as the bytes read from it
+    next would not be the module's."""
+    try:
+        now = stream.tell()
+    except (OSError, ValueError, AttributeError):
+        now = None
+    if isinstance(now, int) and now <= here:
+        while now < here:
+            part = stream.read(min(_STREAM_CHUNK, here - now))
+            if not part:
+                break
+            now += len(part)
+        if now == here:
+            return
+    raise OSError(f"{type(stream).__name__} could not come back to byte {here} after a seek back failed.")
 
 
 def seeks_back(stream) -> bool:
@@ -369,6 +391,23 @@ class Peek:
             out += more
         return out
 
+    def read_ahead(self, offset: int, length: int) -> bytes:
+        """The ``length`` bytes at ``offset``, for reads at offsets that never decrease (detection's chunk
+        walks, #341): in a stream read forward (:attr:`reads_forward`), those past the bytes kept are read
+        without keeping them, the bytes up to ``offset`` too, as :meth:`read_forward` reads; elsewhere, as
+        :meth:`at` reads them."""
+        if not self.reads_forward or offset + length <= self._kept_end() or self._dropped is not None:
+            return self.at(offset, length)
+        assert self._stream is not None
+        position = self._kept_end() + self._passed
+        while position < offset:
+            part = _read_up_to(self._stream, min(_STREAM_CHUNK, offset - position))
+            if not part:
+                return b''
+            self._passed += len(part)
+            position += len(part)
+        return self.read_forward(offset, length)
+
     def end(self, length: int, keep: bool = True) -> tuple[int, bytes]:
         """The module's size and its last ``length`` bytes.
 
@@ -424,7 +463,10 @@ class Peek:
         if self._stream is not None and self._reads_forward():
             self._read_on(None)
         elif self._stream is not None and self.size > len(self.head):
-            self.head += self.at(len(self.head), self.size - len(self.head))
+            size, stream = self.size, self._stream
+            if self._origin is None or not try_seek(stream, self._origin + len(self.head)):
+                raise OSError(f"{type(stream).__name__} could seek to its end, but not to byte {len(self.head)}.")
+            self.head = _read_after(stream, self.head, size)
         self._stream = None
         return self.head
 
@@ -474,6 +516,38 @@ def _sized_reader(reader: BinaryReader) -> io.IOBase | mmap.mmap | None:
     return None
 
 
+def _read_after(stream, head: bytes, size: int) -> bytes:
+    """``head`` and the bytes after it in ``stream`` (from where it is) up to ``size`` bytes in all (fewer at
+    its end), read into one buffer of that size that becomes the bytes returned (``getvalue`` shares them):
+    about ``size`` at the peak, where the head and the rest joined took twice it (#341)."""
+    buffer = io.BytesIO()
+    buffer.write(head)
+    if size > len(head):
+        buffer.seek(size - 1)
+        buffer.write(b'\x00')                        # (sized at once)
+    filled = len(head)
+    readinto = getattr(stream, 'readinto', None)
+    view = buffer.getbuffer()
+    try:
+        while filled < size:
+            if readinto is not None:
+                part = view[filled:]
+                count = readinto(part)
+                del part
+            else:
+                data = as_read_bytes(stream.read(min(_STREAM_CHUNK, size - filled)), stream)
+                count = len(data)
+                view[filled:filled + count] = data
+                del data
+            if not count:
+                break
+            filled += count
+    finally:
+        view.release()
+    buffer.truncate(filled)
+    return buffer.getvalue()
+
+
 def _read_up_to(stream, size: int | None) -> bytes:
     """``size`` bytes of ``stream`` (all that is left if None), or fewer at its end: a raw stream can
     return fewer bytes than asked for, so it is read again until it ends."""
@@ -511,3 +585,52 @@ def as_payload(data) -> bytes:
     if isinstance(data, (bytes, bytearray, memoryview)):
         return bytes(data)
     raise TypeError(f"Expected the module's bytes (bytes, bytearray or memoryview), got {type(data).__name__}.")
+
+
+def payload_reader(data) -> io.IOBase:
+    """A seekable binary file object over the bytes of an in-memory module (``bytes``, ``bytearray`` or
+    ``memoryview``) that does not copy them: reads copy only the bytes they return (#341)."""
+    if isinstance(data, bytes):
+        return io.BytesIO(data)                      # (shares the bytes until written to)
+    if isinstance(data, (bytearray, memoryview)):
+        view = memoryview(data)
+        return _ViewReader(view.cast('B') if view.c_contiguous else memoryview(bytes(view)))
+    raise TypeError(f"Expected the module's bytes (bytes, bytearray or memoryview), got {type(data).__name__}.")
+
+
+class _ViewReader(io.RawIOBase):
+    """A seekable binary file over a byte ``memoryview``, read without copying the whole of it."""
+
+    def __init__(self, view: memoryview) -> None:
+        super().__init__()
+        self._view, self._pos = view, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def read(self, size: int | None = -1) -> bytes:
+        end = len(self._view) if size is None or size < 0 else min(len(self._view), self._pos + size)
+        out = bytes(self._view[self._pos:end]) if end > self._pos else b''
+        self._pos = max(self._pos, end)
+        return out
+
+    def readall(self) -> bytes:
+        return self.read()
+
+    def readinto(self, buffer) -> int:
+        out = self.read(len(buffer))
+        memoryview(buffer).cast('B')[:len(out)] = out
+        return len(out)
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._pos, io.SEEK_END: len(self._view)}[whence]
+        if base + offset < 0:
+            raise ValueError(f"negative seek position {base + offset}")
+        self._pos = base + offset
+        return self._pos
+
+    def tell(self) -> int:
+        return self._pos

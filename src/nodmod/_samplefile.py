@@ -76,8 +76,8 @@ def _loop_of(smp, above: int | None = None) -> tuple[int, int]:
         on = length > above
     elif hasattr(smp, 'c2spd'):            # S3M family: a loop is on when its length is above 0
         on = length > 0
-    elif _is_med_sample(smp):               # MED: a loop of 2 frames (1 word) or more is on
-        on = length > 1
+    elif _is_med_sample(smp):               # MED: a loop of 2 frames (1 word) or more, cut at the sample's end, is on
+        on = min(length, smp._loop_frames() - start) > 1
     else:                                   # ProTracker family: 2 frames or fewer is no loop
         on = length > 2
     return (start, length) if on else (0, 0)

@@ -1,18 +1,17 @@
 """Song's queries: metadata, views, diffs, iteration over cells, rows, effects and samples, used resources and
 effect parsing. A mixin of :class:`~nodmod.Song`."""
 
-import numbers
 from typing import TYPE_CHECKING, Any, Iterator
 
 from .effects import EffectInfo, decode_effect
 from . import effects as _effects
 from . import _diff
 from .views import CellView, EffectView, RowView, SampleView, SongDifference, SongView
-from ._song_util import _rebuild_order_list
+from ._song_util import _is_index, _rebuild_order_list
 from ._song_base import _SongBase
 
 if TYPE_CHECKING:
-    from .song import Song   # at run time, song.py binds Song here once it is defined
+    from .song import Song
 
 
 class _SongQueryMixin(_SongBase):
@@ -91,7 +90,7 @@ class _SongQueryMixin(_SongBase):
         """
         if type(other) is not type(self):
             raise TypeError(f"Cannot diff {type(self).__name__} with {type(other).__name__}.")
-        if max_differences is not None and (isinstance(max_differences, bool) or not isinstance(max_differences, (int, numbers.Integral))
+        if max_differences is not None and (not _is_index(max_differences)
                                             or max_differences < 1):
             raise ValueError(f"Invalid max_differences {max_differences!r} (expected an integer >= 1, or None).")
         return _diff.diff_songs(self, other, waveforms=waveforms, max_differences=max_differences)
@@ -343,9 +342,9 @@ class _SongQueryMixin(_SongBase):
         """The effect texts of a cell (each of its columns) or of one effect."""
         if hasattr(note_or_effect, 'effect'):
             # Every column the cell has: a CellView has all four, None where the format has no such column.
-            return [Song._effect_text(getattr(note_or_effect, column)) for column in ('effect', 'effect2', 'effect3', 'effect4')
+            return [_SongQueryMixin._effect_text(getattr(note_or_effect, column)) for column in ('effect', 'effect2', 'effect3', 'effect4')
                     if getattr(note_or_effect, column, None) is not None]
-        return [Song._effect_text(note_or_effect)]
+        return [_SongQueryMixin._effect_text(note_or_effect)]
 
     @staticmethod
     def _effect_text(note_or_effect) -> str:
@@ -369,7 +368,7 @@ class _SongQueryMixin(_SongBase):
         :param effect_str: A note object or effect string such as ``F06`` or ``E6F``.
         :return: A tuple ``(command, value)``. Empty effects return ``('', None)``.
         """
-        effect = Song._effect_text(effect_str)
+        effect = _SongQueryMixin._effect_text(effect_str)
         if effect == '':
             return '', None
         if len(effect) < 2:
@@ -390,7 +389,7 @@ class _SongQueryMixin(_SongBase):
         :param note_or_effect: A note object or effect string.
         :return: The BPM value, or ``None`` if the input does not encode BPM.
         """
-        effect_name, value = Song.parse_effect(note_or_effect)
+        effect_name, value = _SongQueryMixin.parse_effect(note_or_effect)
         if effect_name == 'F' and value is not None and value >= 32:
             return value
         return None
@@ -405,7 +404,7 @@ class _SongQueryMixin(_SongBase):
         :param note_or_effect: A note object or effect string.
         :return: The ticks-per-row value, or ``None`` if the input does not encode speed.
         """
-        effect_name, value = Song.parse_effect(note_or_effect)
+        effect_name, value = _SongQueryMixin.parse_effect(note_or_effect)
         if effect_name == 'F' and value is not None and 1 <= value <= 31:
             return value
         return None
@@ -413,7 +412,7 @@ class _SongQueryMixin(_SongBase):
     @staticmethod
     def _letter_effect(note_or_effect) -> tuple[str, int | None]:
         """Split an S3M / IT effect such as ``T96`` into ``('T', 0x96)`` (``('', None)`` if empty)."""
-        effect = Song._effect_text(note_or_effect).strip().upper()
+        effect = _SongQueryMixin._effect_text(note_or_effect).strip().upper()
         if effect == '':
             return '', None
         if len(effect) != 3:

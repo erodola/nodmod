@@ -102,6 +102,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Sequence, TypeVar, cast
 
 from .modsong import _ProTrackerSong, _PAL_CLOCK
+from ._song_util import _is_index
 from ._effect_helpers import _effect_helper
 from ._sequences import _MultiSequenceMixin
 from .playback import RULES
@@ -110,7 +111,7 @@ from . import scaling as _scaling
 from . import medsynth as _medsynth
 from .medsynth import MEDSynth
 from .effects import EffectInfo, decode_effect
-from .song import (_check_cell_index, Song, _InvalidNote, _Padding, _PlaceholderPatterns, _frames_to_load, _planar_frames_to_load)
+from .song import (_check_cell_index, Song, _InvalidNote, _Padding, _PlaceholderPatterns, _frames_to_load, _index, _planar_frames_to_load)
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 from .views import CellView, EffectView, SampleView
 
@@ -414,6 +415,8 @@ def tempo_to_bpm(value: int, flags: int = 0, flags2: int = 0) -> float:
     123, 116, 110, 104 and 99 BPM (higher values as 10). With software
     mixing (``flags2 & 0x80``) values below 8 play at 157.86 BPM.
     """
+    # TypeError for a bool or a non-int; numpy ints as ints
+    value, flags, flags2 = _index('tempo value', value), _index('flags', flags), _index('flags2', flags2)
     eight = bool(flags & FLAG_8CHANNEL)
     if flags2 & FLAG2_BPM and not eight:
         return 111.5 if value < 7 else value * ((flags2 & FLAG2_BEAT_MASK) + 1) / 4
@@ -1027,8 +1030,8 @@ def _is_sequence(values: Any) -> bool:
 
 
 def _is_int(value: Any) -> bool:
-    """Whether ``value`` is an int (a NumPy int too; not a bool)."""
-    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+    """Whether ``value`` is an int (a NumPy int or 0-d integer array too; not a bool)."""
+    return _is_index(value)
 
 
 def _ints_within(values: Any, lo: int, hi: int) -> bool:
@@ -1261,7 +1264,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
         """The tempo (BPM) a tempo value (the header's, or a ``0Fxx`` parameter) plays at in this song's
         tempo mode (see :func:`nodmod.medsong.tempo_to_bpm`). ``0Fxx`` commands play it rounded to the
         whole BPM."""
-        return tempo_to_bpm(value, self.flags, self.flags2)
+        return tempo_to_bpm(_index('tempo value', value), self.flags, self.flags2)   # TypeError for a bool or a non-int
 
     @property
     def default_speed(self) -> int:
@@ -1658,12 +1661,12 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def _check_tracks(self, n: int) -> None:
         top = _MAX_TRACKS[self.version]
-        if isinstance(n, bool) or not isinstance(n, (int, numbers.Integral)) or not 1 <= n <= top:
+        if not _is_index(n) or not 1 <= n <= top:
             raise ValueError(f"Invalid channel count {n!r} (MMD{self.version} blocks have 1-{top} tracks).")
 
     def add_channel(self, count: int = 1) -> None:
         """Append empty channels to every block (MMD0: up to 16 in all; MMD1: 64)."""
-        if isinstance(count, bool) or not isinstance(count, (int, numbers.Integral)) or count <= 0:
+        if count <= 0:
             raise ValueError(f"Invalid channel count {count!r} (expected >=1).")
         self._check_tracks(self.n_channels + count)
         for values, empty in ((self._track_vols, 64), (self._track_pans, 0)):
@@ -1682,8 +1685,6 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def remove_channel(self, channel: int) -> None:
         """Remove a channel from every block (blocks storing it store one track fewer)."""
-        if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)):
-            raise TypeError(f"Invalid channel index {channel!r} (expected an int).")
         if self.n_channels <= 1:
             raise ValueError("Cannot remove the last channel.")
         if not 0 <= channel < self.n_channels:
@@ -1765,7 +1766,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def _check_rows(self, n_rows: int) -> None:
         top = _MAX_ROWS[self.version]
-        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not 1 <= n_rows <= top:
+        if not _is_index(n_rows) or not 1 <= n_rows <= top:
             raise ValueError(f"Invalid row count {n_rows!r} (MMD{self.version} blocks have 1-{top} rows).")
 
     def add_pattern(self, n_rows: int | None = None) -> int:
@@ -2035,9 +2036,7 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
                     force_sample_rate: int | None = None, *, file_format: str | None = None) -> None:
         """See :meth:`MODSong.save_sample`: a stereo sample is saved as a two-channel WAV (8-bit or 16-bit, as
         the sample is). 8SVX files (``file_format``) hold 8-bit mono samples only."""
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
-        smp = self.samples[sample_idx - 1]
+        smp = self.get_sample(sample_idx)   # TypeError for a bool or a non-int, IndexError outside 1-SAMPLES
         right = smp.waveform_right
         if right is None or not len(right) or not len(smp.waveform):
             return super().save_sample(sample_idx, fname, period, force_sample_rate, file_format=file_format)

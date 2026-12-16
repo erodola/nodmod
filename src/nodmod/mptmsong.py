@@ -14,6 +14,7 @@ of plugins. Layouts are the ones OpenMPT reads and writes.
 from __future__ import annotations
 
 import numbers
+import operator
 import dataclasses
 import struct
 import warnings
@@ -21,6 +22,7 @@ from typing import Any, Literal
 from dataclasses import dataclass, field
 
 from . import _ssb
+from ._song_util import _is_index
 from ._sequences import _MultiSequenceMixin, sequence_attribute
 from .itsong import ITSong, _VOLUME_COLUMN
 from .effects import _unnamed_effect_command
@@ -239,7 +241,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     MAX_TEMPO = 1000
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*'
     _VOLUME_COLUMN = _VOLUME_COLUMN + (('o', 223, 232, 223),)
-    _CHANNEL_OF_BYTE = tuple((value & 0x7F) - 1 if value & 0x7F else 0 for value in range(256))
     GLOBAL_EFFECTS = ITSong.GLOBAL_EFFECTS | {'#'}
     _FORMAT_NAME = 'MPTM'
     # Mixing rate to time songs in whole samples, as OpenMPT renders them (None: exact durations).
@@ -255,7 +256,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         self.rows_per_beat = _DEFAULT_ROWS_PER_BEAT
         self.rows_per_measure = _DEFAULT_ROWS_PER_MEASURE
         self.tempo_swing: list[int] = []
-        self._plugin_data = b''
         self._xtpm: tuple[bytes, int] | None = None
         self._stpm: list[tuple[bytes, bytes]] = [(_BEHAVIOUR, _DEFAULT_BEHAVIOUR),
                                                  (_MIX_LEVELS, struct.pack('<i', 3))]
@@ -296,7 +296,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         """
         if position is None:
             position = 0
-        if not isinstance(position, (int, numbers.Integral)) or isinstance(position, bool):
+        if not _is_index(position):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position >= max(len(self.pattern_seq), 1):
             raise IndexError(f"Invalid restart position {position} (expected 0-{max(len(self.pattern_seq), 1) - 1}).")
@@ -372,7 +372,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     @staticmethod
     def _check_signature(rows_per_beat: int, rows_per_measure: int) -> None:
         for value in (rows_per_beat, rows_per_measure):
-            if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not 1 <= value <= 65536:
+            if not _is_index(value) or not 1 <= value <= 65536:
                 raise ValueError(f"Invalid time signature {rows_per_beat}/{rows_per_measure} (expected 1-65536).")
         if rows_per_measure < rows_per_beat:
             raise ValueError("A measure cannot be shorter than a beat.")
@@ -381,15 +381,20 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _checked_swing(factors) -> list[int]:
         factors = list(factors)
         for f in factors:
-            if isinstance(f, bool) or not isinstance(f, (int, numbers.Integral)) or not 0 < int(f) <= 0xFFFFFFFF:
+            if not _is_index(f) or not 0 < int(f) <= 0xFFFFFFFF:
                 raise ValueError(f"Invalid swing factor {f!r} (expected a positive int, {SWING_UNITY} = 1).")
         if len(factors) > 0xFFFF:
             raise ValueError("Too many swing factors.")
         return [int(f) for f in factors]     # numpy integers: scaled, and stored, as ints
 
     def _check_pattern_idx(self, pattern_idx: int) -> Pattern:
-        if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, (int, numbers.Integral)):
-            raise TypeError(f"A pattern index must be an int (got {pattern_idx!r}).")
+        if pattern_idx.__class__ is not int:
+            if isinstance(pattern_idx, bool) or not hasattr(type(pattern_idx), '__index__'):
+                raise TypeError(f"A pattern index must be an int (got {pattern_idx!r}).")
+            try:
+                pattern_idx = operator.index(pattern_idx)   # a numpy int or 0-d integer array, as its int
+            except TypeError:
+                raise TypeError(f"A pattern index must be an int (got {pattern_idx!r}).") from None
         if not 0 <= pattern_idx < len(self.patterns):
             raise IndexError(f"Invalid pattern {pattern_idx} ({self._patterns_text('expected')}).")
         return self.patterns[pattern_idx]
@@ -466,7 +471,8 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         return super().add_sample(sample)
 
     def add_instrument(self, instrument) -> int:
-        if len(self.instruments) >= self.MAX_INSTRUMENTS:
+        # Counting the instruments a song in sample mode gets first (one per sample), before anything changes.
+        if len(self.instruments) + self._instruments_created_on_adding() >= self.MAX_INSTRUMENTS:
             raise ValueError(f"MPTM songs hold at most {self.MAX_INSTRUMENTS} instruments.")
         return super().add_instrument(instrument)
 
@@ -600,12 +606,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
             self._finish_load()
         finally:
             self.__dict__.pop('_loading', None)
-
-    def _read_header_extra(self, data: bytes, offset: int, min_ptr: int) -> None:
-        """Keep the mix-plugin data OpenMPT stores after the channel names."""
-        self._plugin_data = b''
-        if offset < min_ptr <= len(data) and data[offset:min_ptr].strip(b'\x00'):
-            self._plugin_data = bytes(data[offset:min_ptr])
 
     def _read_openmpt_extensions(self, data: bytes, data_blocks: list[tuple[int, int]]) -> None:
         ssb_at = None
@@ -886,9 +886,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _header_speed_tempo(self) -> tuple[int, int]:
         seq = self._seq()
         return min(255, seq.initial_speed), min(255, _tempo_raw(seq.initial_tempo) // _TEMPO_FRACTION)
-
-    def _header_extra_bytes(self) -> bytes:
-        return self._plugin_data
 
     def _check_saveable(self) -> None:
         """Raise ValueError for what an MPTM file cannot store."""

@@ -85,7 +85,11 @@ class EffectInfo:
 
 def _as_int(value: Any, error: str) -> int:
     """``value`` as a Python ``int`` (numpy integers and 0-d integer arrays too, whose own arithmetic would
-    overflow: ``np.int8(15) << 4`` is -16); TypeError ``error`` for anything else."""
+    overflow: ``np.int8(15) << 4`` is -16); TypeError ``error`` for a bool or anything else."""
+    if value.__class__ is int:
+        return value
+    if isinstance(value, bool):
+        raise TypeError(error)
     try:
         return operator.index(value)
     except TypeError:

@@ -8,10 +8,11 @@ import pstats
 import random
 import struct
 import sys
+import warnings
 
 import pytest
 
-from nodmod import ITSample, ITSong, MPTMSong, load_song
+from nodmod import ITSample, ITSong, MPTMSong, load_song, load_song_from_bytes
 from nodmod._it_codec import _compress_it_channel, _decompress_it_channel
 from .test_it_load import _encode_channel, build_it, sample_header, write
 
@@ -97,18 +98,47 @@ def test_encoder_codes_every_width_change(bits: int, it215: bool) -> None:
     assert list(decoded) == values and end == len(stream)
 
 
-@pytest.mark.parametrize('mode, version', [('it214', 0x214), ('it215', 0x215), (True, 0x215)])
-def test_versions_are_raised_for_compressed_samples(mode, version: int) -> None:
+@pytest.mark.parametrize('mode', ['it215', True])
+def test_it215_samples_raise_only_compatible_with_and_warn(mode) -> None:
+    """Readers take the IT 2.15 flag from files compatible with 0x0215; created_with is kept (#340)."""
     song = ITSong()
     song.created_with = song.compatible_with = 0x200
     song.samples.append(_sample(array.array('b', [1, 2, 3])))
     assert _versions(song.to_bytes()) == (0x200, 0x200)
-    assert _versions(song.to_bytes(compress_samples=mode)) == (version, version)
-    song.created_with = song.compatible_with = 0x217            # newer versions are kept
-    assert _versions(song.to_bytes(compress_samples=mode)) == (0x217, 0x217)
-    song.samples[0].waveform = array.array('b')                 # nothing compressed: nothing raised
-    song.created_with = song.compatible_with = 0x200
-    assert _versions(song.to_bytes(compress_samples=mode)) == (0x200, 0x200)
+    with pytest.warns(UserWarning, match='raised from 0x0200 to 0x0215, and its Zxx filter macros'):
+        assert _versions(song.to_bytes(compress_samples=mode)) == (0x200, 0x215)
+    for versions in ((0x217, 0x200), (0x214, 0x202)):            # ModPlug Tracker's versions
+        song.created_with, song.compatible_with = versions
+        with pytest.warns(UserWarning, match='no longer played as a ModPlug Tracker file'):
+            assert _versions(song.to_bytes(compress_samples=mode)) == (versions[0], 0x215)
+    song.created_with = song.compatible_with = 0x214
+    song._reserved = b'CHBI'
+    with pytest.warns(UserWarning, match='ChibiTracker'):
+        assert _versions(song.to_bytes(compress_samples=mode)) == (0x214, 0x215)
+    song._reserved = bytes(4)                                   # a plain IT 2.14 file: raised, silently
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert _versions(song.to_bytes(compress_samples=mode)) == (0x214, 0x215)
+    song.created_with = song.compatible_with = 0x217            # compatible with IT 2.15 already: kept, silently
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert _versions(song.to_bytes(compress_samples=mode)) == (0x217, 0x217)
+        song.samples[0].waveform = array.array('b')             # nothing compressed: nothing raised
+        song.created_with = song.compatible_with = 0x200
+        assert _versions(song.to_bytes(compress_samples=mode)) == (0x200, 0x200)
+
+
+@pytest.mark.parametrize('versions', [(0x200, 0x200), (0x217, 0x200), (0x100, 0x100), (0x217, 0x216), (0x5122, 0x215)])
+def test_it214_samples_keep_both_versions(versions) -> None:
+    """IT 2.14 samples are read by their flag alone, so the versions are kept as loaded, silently (#340)."""
+    song = ITSong()
+    song.created_with, song.compatible_with = versions
+    song.samples.append(_sample(array.array('b', [1, 2, 3])))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        data = song.to_bytes(compress_samples='it214')
+    assert _versions(data) == versions
+    assert list(load_song_from_bytes(data).samples[0].waveform) == [1, 2, 3]
 
 
 @pytest.mark.parametrize('value', [0, 1, None, 'IT215', 'it216', 'yes', b'it215', 1.0])

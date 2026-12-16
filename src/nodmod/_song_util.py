@@ -23,6 +23,10 @@ def _parse_effect(effect: str, upper: bool) -> tuple[str, int] | None:
     except ValueError:
         return None
 
+# The note names of an octave, C to B (``Song.PERIOD_SEQ`` is this list).
+PERIOD_SEQ = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-']
+_PITCH_NAMES = frozenset(PERIOD_SEQ)   # to test whether a text is one
+
 ORDER_SKIP_MARKER = 0xFE  # S3M/IT "+++": an order entry that is skipped when playing
 ORDER_END_MARKER = 0xFF   # S3M/IT "---": the end of the song
 
@@ -289,6 +293,15 @@ def _encode_name(text: str, length: int, pad: int = 0) -> bytes:
     return _encode_latin1(text)[:length].ljust(length, bytes([pad]))
 
 
+def _stored_text(raw: bytes | None, text: str, length: int) -> bytes:
+    """A fixed-width text field read by :func:`_decode_padded`: the bytes loaded (``raw``, with their
+    trailing spaces and any bytes after the first 0) while they still read as ``text``, else ``text``
+    encoded by :func:`_encode_name`."""
+    if raw is not None and len(raw) == length and _decode_padded(raw) == text:
+        return bytes(raw)
+    return _encode_name(text, length)
+
+
 def _decode_padded(raw: bytes | bytearray) -> str:
     """Decode a fixed-width text field: it ends at its first 0 byte, and trailing spaces are dropped."""
     return raw.split(b'\x00', 1)[0].decode('latin-1').rstrip(' ')
@@ -314,3 +327,36 @@ def _index(what: str, value: Any) -> int:
         return operator.index(value)
     except TypeError:
         raise TypeError(f"Invalid {what} {value!r} (expected an int).") from None
+
+
+def _int_in_range(what: str, value: Any, lo: int, hi: int) -> int:
+    """``value`` as an ``int`` (see :func:`_index`: TypeError for a bool or a non-int), ValueError
+    (``Invalid {what} {value} (expected {lo}-{hi}).``) outside ``lo``-``hi``."""
+    value = _index(what, value)
+    if not lo <= value <= hi:
+        raise ValueError(f"Invalid {what} {value} (expected {lo}-{hi}).")
+    return value
+
+
+def _check_index(what: str, value: object) -> None:
+    """TypeError for an index that is a bool or not an int (numpy ints pass); callers skip it for an ``int``."""
+    _index(f'{what} index', value)
+
+
+def _check_cell_index(row: Any, channel: Any) -> tuple[int, int]:
+    """A cell's row and channel as ints (see :func:`_index`); TypeError for a bool or a non-int."""
+    return _index('row index', row), _index('channel index', channel)
+
+
+def _is_index(value: Any) -> bool:
+    """Whether ``value`` stands for an int (see :func:`_index`): an int, a numpy integer or a 0-d integer
+    array, not a bool."""
+    if value.__class__ is int:
+        return True
+    if isinstance(value, bool):
+        return False
+    try:
+        operator.index(value)
+    except TypeError:
+        return False
+    return True

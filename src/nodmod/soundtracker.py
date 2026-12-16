@@ -14,6 +14,8 @@ Ultimate Soundtracker 1.8 and later read as the tempo (120 = the default),
 
 from __future__ import annotations
 
+from ._song_util import _index
+
 HEADER_SIZE = 600
 PATTERN_SIZE = 64 * 4 * 4
 DEFAULT_TEMPO_BYTE = 0x78  # 120: no tempo change (VBlank timing at 125 BPM)
@@ -118,13 +120,23 @@ def looks_like_soundtracker(data: bytes | bytearray) -> bool:
 
 
 def soundfx_header(data: bytes | bytearray) -> bool:
-    """Whether ``data`` starts with a valid 15-sample SoundFX header once its ``SONG`` signature (bytes
-    60-63) is put back: a SoundFX module, whose signature may be damaged, and no Soundtracker module (in
-    one, bytes 0-59 are the title and the first sample header: text, read as SoundFX sample lengths,
-    gives lengths SoundFX refuses).
+    """Whether ``data`` starts with a valid SoundFX header once its signature is put back (see
+    :func:`soundfx_samples`): a SoundFX module, whose signature may be damaged, and no Soundtracker module."""
+    return soundfx_samples(data) is not None
+
+
+def soundfx_samples(data: bytes | bytearray) -> int | None:
+    """15 or 31 if ``data`` starts with a valid SoundFX header once its signature is put back (``SONG`` at bytes
+    60-63 for 15 samples, ``SO31`` at bytes 124-127 for 31, #344), else None. In a Soundtracker module, bytes
+    0-59 and 0-123 are the title and the first sample headers: text, read as SoundFX sample lengths, gives
+    lengths SoundFX refuses.
     """
     from .sfxsong import sfx_header_problem
-    return len(data) >= 64 and sfx_header_problem(bytes(data[:60]) + b'SONG' + bytes(data[64:])) is None
+    if len(data) >= 64 and sfx_header_problem(bytes(data[:60]) + b'SONG' + bytes(data[64:])) is None:
+        return 15
+    if len(data) >= 128 and sfx_header_problem(bytes(data[:124]) + b'SO31' + bytes(data[128:])) is None:
+        return 31
+    return None
 
 
 def pattern_count(data: bytes | bytearray, total_sample_bytes: int, size: int | None = None) -> int | None:
@@ -234,6 +246,7 @@ def guess_version(data: bytes | bytearray, n_patterns: int) -> tuple[int, bool]:
 
 def cia_tempo(tempo_byte: int, title: bytes = b'') -> float:
     """The tempo (BPM) a Soundtracker tempo byte gives: 125 for the default byte, else CIA timing."""
+    tempo_byte = _index('tempo byte', tempo_byte)   # TypeError for a bool or a non-int
     if tempo_byte == 0 or title[:6] == b'jjk55\x00':
         tempo_byte = DEFAULT_TEMPO_BYTE
     if tempo_byte == DEFAULT_TEMPO_BYTE:
@@ -249,6 +262,7 @@ def played_effect(effect: str, version: int, auto_slides: bool) -> str:
     (SoundTracker 2.0-2.2: a pattern break), only ``Fxx``'s low nibble, and
     ``Exy`` as an auto volume slide in some files (played here as ``Axy``).
     """
+    version = _index('version', version)   # TypeError for a bool or a non-int
     if len(effect) != 3:
         return ''
     command, param = int(effect[0], 16), int(effect[1:], 16)

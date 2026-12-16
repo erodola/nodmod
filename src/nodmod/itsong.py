@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import numbers
 import array
 import copy
 import os
+import operator
 import struct
 import sys
 import warnings
@@ -20,7 +20,7 @@ from ._effect_helpers import _effect_helper
 from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
 from ._openmpt_ext import OpenMPTExtensions
-from ._song_util import _check_field, _check_fields, _one_based_text
+from ._song_util import _check_field, _check_fields, _index, _is_index, _one_based_text, _stored_text
 from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentListMixin
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, row_cells
@@ -216,6 +216,21 @@ def _without_opl(smp: ITSample) -> ITSample:
 _ITSongT = TypeVar('_ITSongT', bound='ITSong')   # copy() returns the song's own class (MPTMSong)
 
 
+def _version_raise_text(created_with: int, compatible_with: int, reserved: bytes) -> str | None:
+    """How raising ``compatible_with`` to 0x0215 changes the way players treat the file, or None if it does not."""
+    if created_with < 0x214 and compatible_with < 0x214:
+        effect = "its Zxx filter macros, ignored in files made with and compatible with versions below 0x0214, now play"
+    elif (compatible_with, created_with) in ((0x200, 0x202), (0x200, 0x214), (0x200, 0x217), (0x202, 0x214)):
+        effect = "it is no longer played as a ModPlug Tracker file"
+    elif created_with == compatible_with == 0x214 and reserved == b'CHBI':
+        effect = "it is no longer played as a ChibiTracker file"
+    else:
+        return None
+    return (f"IT 2.15 compressed samples need a file compatible with IT 2.15: compatible_with is raised from "
+            f"0x{compatible_with:04X} to 0x0215, and {effect}. Save with compress_samples='it214' (or False) "
+            "to keep the versions.")
+
+
 class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     """Impulse Tracker song.
 
@@ -255,8 +270,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     # What the file layout stores (MPTMSong extends them).
     _VOLUME_COLUMN: tuple[tuple[str, int, int, int], ...] = _VOLUME_COLUMN
-    _CHANNEL_OF_BYTE = tuple((value - 1) & 63 for value in range(256))  # pattern channel byte -> channel
+    # Pattern channel byte -> channel: 7 bits, for files OpenMPT saved with more than 64 channels (Impulse
+    # Tracker writes channels 1-64 only).
+    _CHANNEL_OF_BYTE = tuple((value & 0x7F) - 1 if value & 0x7F else 0 for value in range(256))
+    _EXTENDED_CHANNELS = 127   # the most channels of a file OpenMPT saved with more than 64
     GLOBAL_EFFECTS = frozenset({'A', 'B', 'C', 'T', 'SB', 'SE', 'S6', 'V', 'W'})  # see Song.GLOBAL_EFFECTS
+    _n_channels: int
 
     @property
     def default_speed(self) -> int:
@@ -291,6 +310,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """Resize all patterns to ``n`` channels (1-64; MPTM: 1-127)."""
         if n < 1 or n > self.MAX_CHANNELS:
             raise ValueError(f"Invalid channel count {n} (expected 1-{self.MAX_CHANNELS}).")
+        old = self._n_channels
+        if self._plugin_data and n != old:
+            def reset(values: list[int]) -> None:     # dropped and new channels play through no plugin
+                values[min(old, n):max(old, n)] = [0] * len(values[min(old, n):max(old, n)])
+            self._remap_plugin_channels(reset)
         self._n_channels = n
         for pat in self.patterns:
             self._resize_pattern_channels(pat, n)
@@ -347,6 +371,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         self.samples: list[ITSample] = []
         self.load_warnings: list[str] = []
         self._reserved = b'\x00' * 4
+        self._plugin_data = b''   # the header data after the channel names (OpenMPT's mix-plugin chunks)
 
         self._n_channels = 16
         self.add_pattern()
@@ -373,6 +398,13 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def _swap_channel_settings(self, ch1: int, ch2: int) -> None:
         for values in (self.channel_panning, self.channel_volume):
             values[ch1], values[ch2] = values[ch2], values[ch1]
+        if self._plugin_data:
+            def swap(plugins: list[int]) -> None:
+                n = len(plugins)
+                plugins += [0] * (max(ch1, ch2) + 1 - n)
+                plugins[ch1], plugins[ch2] = plugins[ch2], plugins[ch1]
+                del plugins[n:]
+            self._remap_plugin_channels(swap)
         names = self.channel_names + [''] * (max(ch1, ch2) + 1 - len(self.channel_names))
         names[ch1], names[ch2] = names[ch2], names[ch1]
         while names and not names[-1]:
@@ -450,6 +482,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         instrument_idx = self._check_cell_instrument(instrument_idx)
         if effect is not None:
             effect = self._canonical_effect(effect)
+        if vol_val is not None and vol_val.__class__ is not int:
+            vol_val = _index('volume-column value', vol_val)   # TypeError for a bool or a non-int
         if vol_cmd is not None and vol_val is not None and vol_cmd != '' and vol_val >= 0:
             _encode_volume_column(vol_cmd, vol_val, self._VOLUME_COLUMN)  # raises ValueError if not stored
         cur_note = self.get_note_raw(sequence_idx, row, channel)
@@ -495,8 +529,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def get_instrument(self, instrument_idx: int) -> ITInstrument:
         """Return an instrument by 1-based index."""
-        if isinstance(instrument_idx, bool):
-            raise TypeError(f"Invalid instrument index {instrument_idx!r} (expected an int).")
+        instrument_idx = _index('instrument index', instrument_idx)   # TypeError for a bool or a non-int
         if instrument_idx < 1 or instrument_idx > len(self.instruments):
             raise IndexError(f"Invalid instrument index {instrument_idx} ({_one_based_text(len(self.instruments), 'the song has no instruments')}).")
         return self.instruments[instrument_idx - 1]
@@ -507,8 +540,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def get_sample(self, sample_idx: int) -> ITSample:
         """Return a sample by 1-based index."""
-        if isinstance(sample_idx, bool):
-            raise TypeError(f"Invalid sample index {sample_idx!r} (expected an int).")
+        sample_idx = _index('sample index', sample_idx)   # TypeError for a bool or a non-int
         if sample_idx < 1 or sample_idx > len(self.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(self.samples), 'the song has no samples')}).")
         return self.samples[sample_idx - 1]
@@ -595,8 +627,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     def _check_channel(self, channel: int) -> None:
         """Raise IndexError unless ``channel`` is a valid 0-based channel."""
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        if not _is_index(channel) or not 0 <= channel < self.n_channels:   # (a bool is not an index)
+            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
 
     def _highest_used_channel(self) -> int:
         """Return the highest 0-based channel with a non-empty cell in any pattern (-1 if none)."""
@@ -635,6 +667,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             settings.append(default)
         if channel < len(self.channel_names):
             self.channel_names.pop(channel)
+        if self._plugin_data:
+            def remove(values: list[int]) -> None:
+                if channel < len(values):
+                    values[channel:channel + 1] = []
+                    values.append(0)
+            self._remap_plugin_channels(remove)
         self._n_channels -= 1
         self._on_mutation()
 
@@ -737,7 +775,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             inst = self.get_instrument(instrument)
             inst.global_volume = scale(inst.global_volume, 128)
         else:
-            if isinstance(channel, bool) or not isinstance(channel, (int, numbers.Integral)) or not 0 <= channel < self.n_channels:
+            if channel is None or not _is_index(channel) or not 0 <= channel < self.n_channels:
                 raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
             self.channel_volume[channel] = scale(self.channel_volume[channel], 64)
             for pat in self.patterns:
@@ -784,9 +822,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """
         if enabled and not self.instruments:
             if create_instruments is None:
-                create_instruments = any(
-                    note.instrument_idx for pat in self.patterns for column in pat.data for note in column
-                )
+                create_instruments = self._notes_name_samples()
             if create_instruments:
                 if len(self.samples) > 255:
                     raise ValueError("Cannot create one instrument per sample: an instrument's note map "
@@ -798,6 +834,18 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                     self.instruments.append(inst)
         self.flags = (self.flags | 0x04) if enabled else (self.flags & ~0x04)
         self._on_mutation()
+
+    def _notes_name_samples(self) -> bool:
+        """Whether a note cell names a sample (or instrument) number."""
+        return any(note.instrument_idx for pat in self.patterns for column in pat.data for note in column)
+
+    def _instruments_created_on_adding(self) -> int:
+        """How many instruments adding one creates first: switching a song in sample mode, without
+        instruments, to instrument mode creates one per sample when a note names one (see
+        :meth:`set_instrument_mode`)."""
+        if self.uses_instruments or self.instruments or not self._notes_name_samples():
+            return 0
+        return len(self.samples)
 
     # ------------------------------------------------------------------
     # samples
@@ -863,6 +911,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         :param c5speed: Playback rate of the note ``C-5``, in Hz.
         :param name: Sample name.
         """
+        sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int
         if sample_width not in (1, 2):
             raise ValueError(f"Invalid sample_width {sample_width} (expected 1 or 2).")
         c5speed = self._check_range("C-5 speed", c5speed, 1, 9_999_999)
@@ -952,7 +1001,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (``c5speed``); ``False`` (default) tunes it to the
-            WAV's rate, so the new audio plays at its own pitch.
+            new audio's rate, so it plays at its own pitch.
         """
         target = self.get_sample(sample_idx)
         loaded = None
@@ -1382,7 +1431,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     @staticmethod
     def _note_arg(note: str | int) -> int:
         """Return an IT note number (0-119) from ``'C-5'``-style text or a number."""
-        if isinstance(note, int) and not isinstance(note, bool):
+        if not isinstance(note, str) and _is_index(note):   # a numpy int or 0-d array too, as its int
+            note = operator.index(note)
             if not 0 <= note < 120:
                 raise ValueError(f"Invalid IT note number {note} (expected 0-119).")
             return note
@@ -1515,14 +1565,21 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         Empty samples and OPL patches are never compressed. A compressed sample whose data has not been
         read since loading, stored whole, is written as loaded when its compression is kept (``'preserve'``,
         or the same IT version), without decoding it. Writing compressed samples raises the header's
-        ``created_with`` and ``compatible_with`` to at least 0x0214 (0x0215 with IT 2.15 samples), the
-        versions that decode them. Any other ``compress_samples`` raises ``ValueError``.
+        ``compatible_with`` to 0x0215 if it is lower and a sample is written IT 2.15 compressed: readers
+        take a sample's IT 2.15 flag only from a file compatible with IT 2.15. ``created_with`` is kept,
+        and so are both versions for IT 2.14 samples, which readers decode by their flag alone. Players
+        tell trackers apart by these versions, so raising ``compatible_with`` can change how a file plays
+        (a file made with and compatible with versions below 0x0214 has its ``Zxx`` filter macros ignored;
+        one compatible with 0x0200 and made with 0x0202, 0x0214 or 0x0217, or compatible with 0x0202 and
+        made with 0x0214, is played as a ModPlug Tracker file, and one made with and compatible with 0x0214 and marked ``CHBI`` as a ChibiTracker file): the
+        save warns when it does. Any other ``compress_samples`` raises ``ValueError``.
 
         The order list is written as loaded (keeping ``+++`` markers) when
         ``pattern_seq`` is unchanged, and rebuilt from ``pattern_seq``
-        otherwise. OpenMPT's extension data after the samples is saved back as
-        loaded; other data nodmod does not model (e.g. ModPlug plugin
-        settings, see ``load_warnings``) is not saved.
+        otherwise. OpenMPT's extension data after the samples, and the header data
+        after the channel names (OpenMPT's mix-plugin settings), are saved back as
+        loaded; the channels' plugin assignments follow ``remove_channel``,
+        ``swap_channels`` and channel count changes (dropped and new channels get none).
 
         ``fname`` is a path or a writable binary file object (see also :meth:`to_bytes`).
         """
@@ -1683,10 +1740,13 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         return bytes(out)
 
     @staticmethod
-    def _encode_envelope(env: ITEnvelope) -> bytes:
-        """Encode an envelope into its 82-byte IT block."""
+    def _encode_envelope(env: ITEnvelope, where: Callable[[], str] = lambda: 'Envelope') -> bytes:
+        """Encode an envelope into its 82-byte IT block (ValueError naming ``where`` for a point index its
+        bytes cannot hold)."""
         if len(env.nodes) > ITEnvelope.MAX_NODES:
             raise ValueError(f"IT envelopes support at most {ITEnvelope.MAX_NODES} nodes (got {len(env.nodes)}).")
+        _check_fields(where, ((name.replace('_', ' '), getattr(env, name), 0, 0xFF)
+                                      for name in ('loop_start', 'loop_end', 'sustain_start', 'sustain_end')))
         flags = (
             (0x01 if env.enabled else 0) | (0x02 if env.loop else 0) | (0x04 if env.sustain_loop else 0)
             | (0x08 if env.carry else 0) | (0x80 if env.filter else 0) | (env._flags_extra & 0x70)
@@ -1702,18 +1762,25 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """Encode an instrument into its 554-byte IT 2.x block."""
         out = bytearray(_INSTRUMENT_SIZE)
         out[0:4] = b'IMPI'
-        out[4:16] = self._encode_text(inst.filename, 12)
+        out[4:16] = _stored_text(getattr(inst, '_it_filename_raw', None), inst.filename, 12)
+        def label() -> str:   # (only for an error)
+            return f"Instrument {next((i for i, x in enumerate(self.instruments, start=1) if x is inst), 0)}"
         if not 0 <= inst.panning <= 64 and inst.panning != getattr(inst, '_stored_panning', None):
-            number = next((i for i, x in enumerate(self.instruments, start=1) if x is inst), 0)
-            _check_field(f"Instrument {number} panning", inst.panning, 0, 64)
+            _check_field(f"{label()} panning", inst.panning, 0, 64)
         dfp = (inst.panning & 0x7F) | (0 if inst.use_panning else 0x80)
+        _check_fields(label, [
+            *((name.replace('_', ' '), getattr(inst, name), 0, 0xFF) for name in (
+                'new_note_action', 'duplicate_check_type', 'duplicate_check_action', 'pitch_pan_center',
+                'global_volume', 'random_volume', 'random_panning', 'midi_channel', 'midi_program')),
+            ('pitch pan separation', inst.pitch_pan_separation, -0x80, 0x7F),
+            ('fadeout', inst.fadeout, 0, 0xFFFF), ('midi bank', inst.midi_bank, 0, 0xFFFF)])
         struct.pack_into(
             '<BBBHbBBBBBHB', out, 0x11,
             inst.new_note_action, inst.duplicate_check_type, inst.duplicate_check_action, inst.fadeout,
             inst.pitch_pan_separation, inst.pitch_pan_center, inst.global_volume, dfp,
             inst.random_volume, inst.random_panning, inst._tracker_version, inst._num_samples,
         )
-        out[0x20:0x3A] = self._encode_text(inst.name, 26)
+        out[0x20:0x3A] = _stored_text(getattr(inst, '_it_name_raw', None), inst.name, 26)
         out[0x3A] = (inst.filter_cutoff & 0x7F) | (0x80 if inst.use_filter_cutoff else 0)
         out[0x3B] = (inst.filter_resonance & 0x7F) | (0x80 if inst.use_filter_resonance else 0)
         out[0x3C], out[0x3D] = inst.midi_channel, inst.midi_program
@@ -1724,9 +1791,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             raise ValueError(f"Instrument {inst.name!r}: a note map can name samples 1-255.")
         for i, (note, sample_idx) in enumerate(inst.keyboard):
             out[0x40 + 2 * i], out[0x41 + 2 * i] = note, sample_idx
-        out[0x130:0x182] = self._encode_envelope(inst.volume_envelope)
-        out[0x182:0x1D4] = self._encode_envelope(inst.panning_envelope)
-        out[0x1D4:0x226] = self._encode_envelope(inst.pitch_envelope)
+        out[0x130:0x182] = self._encode_envelope(inst.volume_envelope, lambda: f"{label()} volume envelope")
+        out[0x182:0x1D4] = self._encode_envelope(inst.panning_envelope, lambda: f"{label()} panning envelope")
+        out[0x1D4:0x226] = self._encode_envelope(inst.pitch_envelope, lambda: f"{label()} pitch envelope")
         out[0x226:_INSTRUMENT_SIZE] = bytes(inst._padding).ljust(4, b'\x00')[:4]
         return bytes(out)
 
@@ -1771,9 +1838,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             flags |= smp._flags & _SMP_BIDI_SUSTAIN
         out = bytearray(_SAMPLE_HEADER_SIZE)
         out[0:4] = b'IMPS'
-        out[4:16] = self._encode_text(smp.filename, 12)
+        out[4:16] = _stored_text(getattr(smp, '_it_filename_raw', None), smp.filename, 12)
         out[0x11], out[0x12], out[0x13] = smp.global_volume, flags, smp.volume
-        out[0x14:0x2E] = self._encode_text(smp.name, 26)
+        out[0x14:0x2E] = _stored_text(getattr(smp, '_it_name_raw', None), smp.name, 26)
         out[0x2E] = _CVT_SIGNED | (_CVT_DELTA if frames and codec == 'it215' else 0)
         out[0x2F] = (smp.panning & 0x7F) | (0x80 if smp.use_panning else 0)
         struct.pack_into(
@@ -1881,9 +1948,13 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if self.instruments:                 # written in the IT 2.x layout, which needs 0x200
             compatible_with = max(compatible_with, 0x200)
         blobs = [self._encode_sample_blob(smp, compress) for smp in self.samples]
-        codecs = {codec for _, codec in blobs}
-        version = 0x215 if 'it215' in codecs else 0x214 if 'it214' in codecs else 0
-        created_with, compatible_with = max(created_with, version), max(compatible_with, version)
+        if compatible_with < 0x215 and any(codec == 'it215' for _, codec in blobs):
+            # Readers take a sample's IT 2.15 flag only from a file compatible with IT 2.15 (IT 2.14 samples
+            # are read by their flag alone, whatever the versions).
+            changed = _version_raise_text(created_with, compatible_with, bytes(self._reserved))
+            if changed:
+                warnings.warn(changed, stacklevel=_user_stacklevel())
+            compatible_with = 0x215
 
         extras = bytearray()
         if special & 0x02:
@@ -1898,13 +1969,22 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         # or the number of channel names if that is larger. Empty trailing
         # channels are kept by writing a name (possibly empty) for every channel.
         channel_names = list(self.channel_names)
+        # OpenMPT's channel count, when the extension data stores one, is written back following the song's
+        # (see OpenMPTExtensions.for_save): then the names are written as many as the file had.
         keep_channel_count = self.n_channels > self._highest_used_channel() + 1
-        if keep_channel_count and len(channel_names) < self.n_channels:
-            channel_names += [''] * (self.n_channels - len(channel_names))
-        for tag, names, size, force in ((b'PNAM', self.pattern_names, _PATTERN_NAME_SIZE, False),
-                                        (b'CNAM', channel_names, _CHANNEL_NAME_SIZE, keep_channel_count)):
+        named = self.n_channels
+        ext = getattr(self, '_openmpt_ext', None)
+        if ext is not None and ext.stored_channels() is not None:
+            named = min(named, len(getattr(self, '_channel_names_raw', [])))
+            keep_channel_count = keep_channel_count and named > 0
+        if keep_channel_count and len(channel_names) < named:
+            channel_names += [''] * (named - len(channel_names))
+        for tag, names, size, force, raws in (
+                (b'PNAM', self.pattern_names, _PATTERN_NAME_SIZE, False, getattr(self, '_pattern_names_raw', [])),
+                (b'CNAM', channel_names, _CHANNEL_NAME_SIZE, keep_channel_count, getattr(self, '_channel_names_raw', []))):
             if any(names) or (force and names):
-                chunk = b''.join(self._encode_text(name, size) for name in names)
+                chunk = b''.join(_stored_text(raws[i] if i < len(raws) else None, name, size)
+                                 for i, name in enumerate(names))
                 extras += tag + struct.pack('<I', len(chunk)) + chunk
         extras += self._header_extra_bytes() + bytes(self._save_padding)
 
@@ -1970,11 +2050,22 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
         header = bytearray(_HEADER_SIZE)
         header[0:4] = b'IMPM'
-        header[4:30] = self._encode_text(self.songname, 26)
+        header[4:30] = _stored_text(getattr(self, '_songname_raw', None), self.songname, 26)
+        speed, tempo = self._header_speed_tempo()
+        _check_fields(lambda: "Song", [
+            *((name, value, 0, 0xFF) for name, value in (
+                ('highlight minor', self.highlight_minor), ('highlight major', self.highlight_major),
+                ('global volume', self.global_volume), ('mix volume', self.mix_volume), ('initial speed', speed),
+                ('initial tempo', tempo), ('panning separation', self.panning_separation),
+                ('pitch wheel depth', self.pitch_wheel_depth))),
+            *((name, value, 0, 0xFFFF) for name, value in (
+                ('created with', created_with), ('compatible with', compatible_with), ('flags', flags),
+                ('special', special))),
+            *((f"channel {ch} panning", value, 0, 0xFF) for ch, value in enumerate(self.channel_panning[:max(64, self.n_channels)], start=1)),
+            *((f"channel {ch} volume", value, 0, 0xFF) for ch, value in enumerate(self.channel_volume[:max(64, self.n_channels)], start=1))])
         header[30], header[31] = self.highlight_minor, self.highlight_major
         struct.pack_into('<8H', header, 0x20, len(orders), n_ins, n_smp, n_pat,
                          created_with, compatible_with, flags, special)
-        speed, tempo = self._header_speed_tempo()
         struct.pack_into('<6B', header, 0x30, self.global_volume, self.mix_volume, speed,
                          tempo, self.panning_separation, self.pitch_wheel_depth)
         struct.pack_into('<HI', header, 0x36, len(message_bytes), message_offset)
@@ -2097,8 +2188,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             raise NotImplementedError(f"Not an IT module (missing IMPM header): {name}.")
 
         self.load_warnings = []
+        self.__dict__.pop('MAX_CHANNELS', None)      # (up to 127 again only if this file has more than 64)
+        self._loaded_channel_settings: tuple[bytes, list[tuple[int, int]]] | None = None
         self.artist = ""  # IT files store no artist
-        self.songname = self._decode_text(data[4:30])
+        self._songname_raw = bytes(data[4:30])     # saved as loaded while it reads as the name
+        self.songname = self._decode_text(self._songname_raw)
         self.highlight_minor = data[30]
         self.highlight_major = data[31]
         (order_count, instrument_count, sample_count, pattern_count,
@@ -2156,12 +2250,15 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
         self.pattern_names = []
         self.channel_names = []
-        for tag, size, target in ((b'PNAM', _PATTERN_NAME_SIZE, self.pattern_names),
-                                  (b'CNAM', _CHANNEL_NAME_SIZE, self.channel_names)):
+        self._pattern_names_raw: list[bytes] = []   # the stored names, saved as loaded while they read as the names
+        self._channel_names_raw: list[bytes] = []
+        for tag, size, target, raws in ((b'PNAM', _PATTERN_NAME_SIZE, self.pattern_names, self._pattern_names_raw),
+                                        (b'CNAM', _CHANNEL_NAME_SIZE, self.channel_names, self._channel_names_raw)):
             if data[offset:offset + 4] == tag and offset + 8 <= len(data):
                 chunk_len = struct.unpack_from('<I', data, offset + 4)[0]
                 chunk = data[offset + 8:offset + 8 + chunk_len]
-                target.extend(self._decode_text(chunk[i:i + size]) for i in range(0, len(chunk) - size + 1, size))
+                raws.extend(bytes(chunk[i:i + size]) for i in range(0, len(chunk) - size + 1, size))
+                target.extend(self._decode_text(raw) for raw in raws)
                 self._blocks.append((offset, offset + 8 + chunk_len))
                 offset += 8 + chunk_len
         # The number of channel names counts towards the channel count (see below);
@@ -2191,6 +2288,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         # The channel count is not stored: use the highest channel with notes, or the
         # number of channel names if that is larger.
         used_channels = max((max(cells, default=-1) + 1 for _, cells in decoded), default=0)
+        if used_channels > self.MAX_CHANNELS:
+            self._allow_extended_channels()
         self._n_channels = max(1, used_channels, min(named_channels, self.MAX_CHANNELS))
         # The grid of each pattern is built when it is first used (see Pattern._from_cells).
         self.patterns = [Pattern._from_cells(n_rows, self._n_channels, ITNote, cells) for n_rows, cells in decoded]
@@ -2282,8 +2381,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             return inst
         raw = bytes(data[ptr:ptr + _INSTRUMENT_SIZE]).ljust(_INSTRUMENT_SIZE, b'\x00')
         self._blocks.append((ptr, ptr + _INSTRUMENT_SIZE))
-        inst.filename = self._decode_text(raw[4:16])
-        inst.name = self._decode_text(raw[0x20:0x3A])
+        inst._it_filename_raw, inst._it_name_raw = raw[4:16], raw[0x20:0x3A]   # saved as loaded
+        inst.filename = self._decode_text(inst._it_filename_raw)
+        inst.name = self._decode_text(inst._it_name_raw)
         keyboard = []
         for i in range(120):
             note, sample_idx = raw[0x40 + 2 * i], raw[0x41 + 2 * i]
@@ -2343,9 +2443,10 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             return smp
         raw = bytes(data[ptr:ptr + _SAMPLE_HEADER_SIZE]).ljust(_SAMPLE_HEADER_SIZE, b'\x00')
         self._blocks.append((ptr, ptr + _SAMPLE_HEADER_SIZE))
-        smp.filename = self._decode_text(raw[4:16])
+        smp._it_filename_raw, smp._it_name_raw = raw[4:16], raw[0x14:0x2E]   # saved as loaded
+        smp.filename = self._decode_text(smp._it_filename_raw)
         smp.global_volume, flags, smp.volume = raw[0x11:0x14]
-        smp.name = self._decode_text(raw[0x14:0x2E])
+        smp.name = self._decode_text(smp._it_name_raw)
         cvt, dfp = raw[0x2E], raw[0x2F]
         (length, loop_begin, loop_end, smp.c5speed, sus_begin, sus_end,
          data_ptr) = struct.unpack_from('<7I', raw, 0x30)
@@ -2462,17 +2563,53 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                 values[i] = acc
         return array.array('h' if is_16bit else 'b', ((v ^ sign) - sign for v in values))
 
+    def _allow_extended_channels(self) -> None:
+        """Let the song have up to 127 channels, as a file OpenMPT saved with more than 64 does."""
+        if self.MAX_CHANNELS < self._EXTENDED_CHANNELS:
+            self.MAX_CHANNELS = self._EXTENDED_CHANNELS
+        self.channel_panning = self.channel_panning + [32] * (self.MAX_CHANNELS - len(self.channel_panning))
+        self.channel_volume = self.channel_volume + [64] * (self.MAX_CHANNELS - len(self.channel_volume))
+
+    def _channel_settings_for_save(self) -> bytes | None:
+        """The panning and volume of channels 65 and up (OpenMPT's ``ChnS`` entry), or None if unchanged."""
+        n = self.n_channels
+        loaded = getattr(self, '_loaded_channel_settings', None)
+        if n <= 64 and loaded is None:
+            return None
+        current = [(self.channel_panning[ch], self.channel_volume[ch]) for ch in range(64, n)]
+        if current == (loaded[1] if loaded is not None else [(32, 64)] * len(current)):
+            return None                  # (a file without the entry gets one only for settings other than the defaults)
+        return bytes(b for pair in current for b in pair)
+
     def _read_header_extra(self, data: bytes, offset: int, min_ptr: int) -> None:
-        """Handle the bytes between the header blocks and the first data block (IT: reported, not kept)."""
+        """Keep the bytes between the header blocks and the first data block (OpenMPT's mix-plugin chunks)."""
+        self._plugin_data = b''
         if offset < min_ptr <= len(data) and data[offset:min_ptr].strip(b'\x00'):
-            self.load_warnings.append(
-                f"{min_ptr - offset} bytes of extra header data (e.g. ModPlug/OpenMPT plugin settings) "
-                "are ignored and not saved."
-            )
+            self._plugin_data = bytes(data[offset:min_ptr])
 
     def _header_extra_bytes(self) -> bytes:
-        """Bytes to store after the channel names (IT: none)."""
-        return b''
+        """Bytes to store after the channel names: the header data kept as loaded."""
+        return self._plugin_data
+
+    def _remap_plugin_channels(self, edit: Callable[[list[int]], None]) -> None:
+        """Make the channels' mix plugins (the ``CHFX`` chunk of the kept header data) follow a channel edit.
+
+        ``edit`` changes the list of the channels' plugin numbers in place, keeping its length.
+        """
+        data = self._plugin_data
+        pos = 0
+        while pos + 9 <= len(data):       # the chunks are read while 9 bytes are left
+            code = data[pos:pos + 4]
+            size = struct.unpack_from('<I', data, pos + 4)[0]
+            if code in (b'IMPI', b'IMPS', b'XTPM', b'STPM') or pos + 8 + size > len(data):
+                return                    # not a chunk: readers stop here
+            if code == b'CHFX' and size >= 4:
+                values = list(struct.unpack_from(f'<{size // 4}I', data, pos + 8))
+                edit(values)
+                out = bytearray(data)
+                struct.pack_into(f'<{size // 4}I', out, pos + 8, *values)
+                data = self._plugin_data = bytes(out)
+            pos += 8 + size
 
     def _header_speed_tempo(self) -> tuple[int, int]:
         """The speed and tempo bytes of the file header."""
@@ -2491,9 +2628,18 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     def _extension_tail(self, n_instruments: int, position: int) -> bytes:
         """OpenMPT's extension data to store after the sample and pattern data, which ends at ``position``."""
         ext = getattr(self, '_openmpt_ext', None)
+        settings = self._channel_settings_for_save()
+        if settings and (ext is None or ext.stpm is None):
+            # Only the extension data's song properties (STPM) hold channels 65 and up; adding them to a
+            # file that has none would change how players treat the whole file.
+            dropped = [str(ch + 1) for ch in range(64, self.n_channels)
+                       if (self.channel_panning[ch], self.channel_volume[ch]) != (32, 64)]
+            warnings.warn(f"Channel{'s' if len(dropped) > 1 else ''} {', '.join(dropped)} panning and volume "
+                          "are not saved: an IT file without OpenMPT's song properties (STPM) stores those of "
+                          "channels 1-64 only.", stacklevel=_user_stacklevel())
         if ext is None:
             return b''
-        tail, warning = ext.for_save(n_instruments, self.n_channels)
+        tail, warning = ext.for_save(n_instruments, self.n_channels, settings)
         if warning:
             warnings.warn(warning, stacklevel=_user_stacklevel())
         return tail
@@ -2515,6 +2661,27 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             ext = OpenMPTExtensions(tail, len(self.instruments), self._n_channels)
             if ext.found:
                 self._openmpt_ext = ext
+                stored = ext.stored_channels()
+                settings = ext.channel_settings()
+                if (stored or 0) > 64 or settings:
+                    self._allow_extended_channels()
+                if settings:
+                    # Channels 65 and up: (panning, volume) pairs; a panning of 0xFF leaves the defaults.
+                    stored = max(stored or 0, 64 + len(settings) // 2)
+                    for i in range(min(len(settings) // 2, self.MAX_CHANNELS - 64)):
+                        if settings[2 * i] != 0xFF:
+                            self.channel_panning[64 + i], self.channel_volume[64 + i] = settings[2 * i], settings[2 * i + 1]
+                if stored is not None and stored > self._n_channels:
+                    # The song's channel count, empty channels at the end included.
+                    self._n_channels = ext.n_channels = min(stored, self.MAX_CHANNELS)
+                    for pat in self.patterns:
+                        if pat._stored_cells() is not None:
+                            pat.n_channels = self._n_channels
+                        else:
+                            self._resize_pattern_channels(pat, self._n_channels)
+                if settings:
+                    self._loaded_channel_settings = (
+                        settings, [(self.channel_panning[ch], self.channel_volume[ch]) for ch in range(64, self._n_channels)])
                 return
         if tail.strip(b'\x00'):
             self.load_warnings.append(f"{len(tail)} bytes after the sample and pattern data are not kept.")

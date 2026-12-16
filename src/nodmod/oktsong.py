@@ -26,13 +26,13 @@ from __future__ import annotations
 import array
 import copy
 import struct
-from typing import Any, TypeVar
+from typing import Any, Iterator, TypeVar
 
 from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import Song, _PlaceholderPatterns, _check_field, _check_loop_end, _saved_volume
+from .song import Song, _PlaceholderPatterns, _check_field, _check_loop_end, _index, _saved_volume
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['OKTSong']
@@ -44,14 +44,29 @@ _DEFAULT_SPEED = 6
 _TEMPO = 125
 
 
-def okt_channel_split(data: bytes) -> tuple[int, ...] | None:
-    """The 4 split flags of the file's ``CMOD`` chunk, or None if it has none."""
+# The chunks of an Oktalyzer module. The chunks are read up to the first header holding another ID (or the end
+# of the file): what follows is not part of the module (#345), and a file of trailing bytes (zeros, say) is not
+# read as countless chunks.
+CHUNK_IDS = frozenset({b'CMOD', b'SAMP', b'SPEE', b'SLEN', b'PLEN', b'PATT', b'PBOD', b'SBOD'})
+
+
+def _chunk_headers(data: bytes) -> Iterator[tuple[bytes, int, int]]:
+    """``(id, offset of the payload, stored length)`` of each chunk of ``data`` (see ``CHUNK_IDS``)."""
     pos = 8
     while pos + 8 <= len(data):
+        cid = bytes(data[pos:pos + 4])
+        if cid not in CHUNK_IDS:
+            return
         size = struct.unpack_from('>I', data, pos + 4)[0]
-        if data[pos:pos + 4] == b'CMOD' and size >= 8 and pos + 16 <= len(data):
-            return struct.unpack_from('>4H', data, pos + 8)
+        yield cid, pos + 8, size
         pos += 8 + size
+
+
+def okt_channel_split(data: bytes) -> tuple[int, ...] | None:
+    """The 4 split flags of the file's ``CMOD`` chunk, or None if it has none."""
+    for cid, at, size in _chunk_headers(data):
+        if cid == b'CMOD' and size >= 8 and at + 8 <= len(data):
+            return struct.unpack_from('>4H', data, at)
     return None
 
 
@@ -219,6 +234,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         Splitting adds an empty channel after the hardware channel's first one;
         joining removes the second, which must be empty in every pattern.
         """
+        hardware_channel = _index('hardware channel', hardware_channel)   # TypeError for a bool or a non-int
         if not 0 <= hardware_channel < 4:
             raise IndexError(f"Invalid hardware channel {hardware_channel} (expected 0-3).")
         first = hardware_channel + sum(1 for c in self.channel_split[:hardware_channel] if c)
@@ -379,15 +395,16 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         self.load_warnings = []
         self.artist = ''
         chunks: dict[bytes, list[bytes]] = {}
-        pos = 8
-        while pos + 8 <= len(data):
-            cid = bytes(data[pos:pos + 4])
-            size = struct.unpack_from('>I', data, pos + 4)[0]
-            body = data[pos + 8:pos + 8 + size]
-            pos += 8 + size
+        end = 8
+        for cid, at, size in _chunk_headers(data):
+            body = data[at:at + size]
+            end = at + size
             if len(body) < size:
                 self.load_warnings.append(f"The file ends inside a {cid.decode('latin-1')} chunk.")
             chunks.setdefault(cid, []).append(bytes(body))
+        if end + 8 <= len(data):
+            self.load_warnings.append(f"The {len(data) - end} bytes after the last chunk start with no Oktalyzer "
+                                      "chunk ID; they are ignored.")
 
         self.channel_split = list(struct.unpack_from('>4H', chunks[b'CMOD'][0]))
         self._n_channels = n_channels = 4 + sum(1 for c in self.channel_split if c)
@@ -454,9 +471,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
                 smp._okt_body = body
             elif n:
                 self.load_warnings.append(f"Sample {idx + 1} has no data in the file; it is empty.")
-            n = len(smp.waveform)
-            if loop_length * 2 > 2 and loop_start * 2 + loop_length * 2 <= n:
-                smp.repeat_point, smp.repeat_len = loop_start * 2, loop_length * 2
+            smp.repeat_point, smp.repeat_len = self._loop_played(loop_start, loop_length, len(smp.waveform))
             smp._okt_loop = (smp.repeat_point, smp.repeat_len)
         if metadata_from_filename and (named := self._filename_metadata(fname, filename)):
             self.artist = named[0]   # Oktalyzer stores no title
@@ -551,6 +566,14 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
     def _chunk(cid: bytes, body: bytes) -> bytes:
         return cid + struct.pack('>I', len(body)) + body
 
+    @staticmethod
+    def _loop_played(loop_start: int, loop_length: int, length: int) -> tuple[int, int]:
+        """``(repeat_point, repeat_len)`` played for stored loop fields (in words) in a sample of ``length``
+        bytes: ``(0, 0)`` for a loop of 1 word or less, or one past the sample's end."""
+        if loop_length * 2 > 2 and loop_start * 2 + loop_length * 2 <= length:
+            return loop_start * 2, loop_length * 2
+        return 0, 0
+
     def _sample_header(self, smp: Sample, idx: int) -> bytes:
         length = len(smp.waveform)
         if length > self.MAX_SAMPLE_BYTES:
@@ -563,9 +586,9 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         if name_raw is None or name_raw.split(b'\x00', 1)[0].decode('latin-1') != smp.name:
             name_raw = _encode_name(smp.name, 20)
         raw_length = header[0] if stored is not None else length
-        # The loop as loaded keeps its stored fields while it is unchanged and still inside the sample.
-        if (header is not None and getattr(smp, '_okt_loop', None) == (smp.repeat_point, smp.repeat_len)
-                and smp.repeat_point + smp.repeat_len <= length):
+        # The loop as loaded keeps its stored fields while they play as the sample's loop at its length
+        # (one the loader dropped stays dropped when the sample is lengthened).
+        if header is not None and self._loop_played(header[1], header[2], length) == (smp.repeat_point, smp.repeat_len):
             loop_start, loop_length = header[1:3]
         elif smp.repeat_len > 2 and smp.repeat_point < length:   # a loop starting at or past the end is none
             _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
@@ -604,7 +627,7 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
 
         speed = getattr(self, '_speed_raw', b'')
         if len(speed) < 2 or min(max(struct.unpack_from('>H', speed)[0], 1), 255) != self.initial_speed:
-            speed = struct.pack('>H', self.initial_speed)
+            speed = struct.pack('>H', _check_field("Song initial speed", self.initial_speed, 0, 0xFFFF))
         n_patterns = self._n_patterns_raw if self._n_patterns_raw == len(stored) else len(stored)
 
         out = bytearray(_MAGIC)

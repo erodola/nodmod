@@ -36,7 +36,7 @@ from . import scaling as _scaling
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
-from .song import Song, _Padding, _check_field, _check_loop_end, _cut_sample_text, _encode_latin1, _frames_to_load
+from .song import Song, _Padding, _check_field, _check_loop_end, _cut_sample_text, _encode_latin1, _frames_to_load, _index
 from .types import FileSource, FileTarget, Pattern, S3MNote, S3MSample
 
 __all__ = ['Composer669Song']
@@ -340,6 +340,8 @@ class Composer669Song(_ScreamTrackerSong):
         which can still hold a volume. See :meth:`S3MSong.set_note`, whose cells 669 shares.
         """
         period = self._canonical_note(period)
+        if volume is not None and volume.__class__ is not int:
+            volume = self._cell_volume(volume)   # TypeError for a bool or a non-int
         if volume is not None and not -1 <= volume <= 15:
             raise ValueError(f"Invalid 669 volume {volume} (expected 0-15, or -1 for none).")
         if period and not instrument_idx:
@@ -370,6 +372,7 @@ class Composer669Song(_ScreamTrackerSong):
                     *, if_occupied: str = 'replace'):
         """Vibrato (``Ex``). A 669 vibrato has one digit, played as both speed and depth, so give them equal (0-15)."""
         depth = self._check_range("vibrato depth", depth, 0, 15)
+        speed = self._check_range("vibrato speed", speed, 0, 15)
         if speed != depth:
             raise ValueError(f"A 669 vibrato plays at the same speed as its depth: give speed={depth} (got {speed}).")
         return self._write_named_effect(sequence_idx, channel, row, 'vibrato', depth, if_occupied=if_occupied)
@@ -483,7 +486,7 @@ class Composer669Song(_ScreamTrackerSong):
 
         ``c2spd`` is accepted for the S3M signature; 669 samples all play at 8363 Hz.
         """
-        if sample_width != 1:
+        if _index('sample_width', sample_width) != 1:   # TypeError for a bool or a non-int
             raise ValueError("669 samples are 8-bit (sample_width=1).")
         idx = super().load_sample_from_raw(raw, 1, c2spd, name, sample_idx)
         self._fix_sample(self.get_sample(idx))

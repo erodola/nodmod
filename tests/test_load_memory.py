@@ -973,6 +973,10 @@ def test_med_blocks_read_without_their_grids_take_no_more_than_their_claim(read:
     # within the claim (and with no slack, within what dense blocks earn: see the test below).
     from nodmod.medsong import _grids_claim
     data = _dense_med(fmt, n, tracks, rows, played=True)
+    # Warm up first: the first read of these effects fills process-wide tables that every later song shares
+    # (what interning this file's 700 distinct effect strings allocates, about 1 MB here, and the effect decoding
+    # cache, at most 4,096 entries), which the earlier tests fill when the file runs whole.
+    _READS[read](_load_med(data))
     song, peak = _peak_built(data, read)
     assert isinstance(song, MEDSong) and len(song.patterns) == n, song
     assert peak < _grids_claim([(tracks, rows)] * n, n) + (256 << 10), peak
@@ -1024,3 +1028,17 @@ def test_it_16_bit_sample_cut_inside_a_frame_is_silent_from_there() -> None:
         # Plain signed data keeps the cut frame's low byte; the others are silent from it (an unsigned sample
         # read -32752 there, its missing byte padded before the conversion).
         assert wave == [16] * (501 if cvt == 0x01 else 500) + [0] * (499 if cvt == 0x01 else 500), cvt
+
+
+@pytest.mark.parametrize('cls_name, most', [('MODSong', 1.2), ('XMSong', 2.2)])
+def test_load_of_a_module_with_trailing_data_does_not_copy_the_file(cls_name: str, most: float, tmp_path) -> None:
+    # MOD and XM loads copied the whole file into a bytearray, and XM sliced the bytes after its header and
+    # after its patterns too: 2 and 6 times the size of a module with 10 MB of trailing data. XM keeps what
+    # follows its last sample to save it back (as SoundFX, FAR, IT and others do), so it holds that once more.
+    data = getattr(nodmod, cls_name)().to_bytes() + bytes(10 * 1000 * 1000)
+    path = tmp_path / 'trailing.bin'
+    path.write_bytes(data)
+    load_song(str(path))                                   # (warm up: imports and tables)
+    loaded, peak = _peak(lambda: load_song(str(path)))
+    assert type(loaded).__name__ == cls_name
+    assert peak < most * len(data), peak / len(data)

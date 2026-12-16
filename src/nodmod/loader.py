@@ -8,7 +8,7 @@ import os
 from . import _containers, _formats, _module_io
 from .types import FileSource
 from .song import Song
-from .probe import _detect_format_from_data, _probe_data
+from .probe import ProbeResult, _detect_format_from_data, _probe_data
 
 __all__ = ["load_song", "load_song_from_bytes"]
 
@@ -60,15 +60,22 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
     if detected is None:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")
 
-    song = _SONG_TYPES[detected]()
-    # The Digitrakker and AMS probes load the module: into ``song``, which is not loaded again (#199).
-    loaded_by_probe = _formats.BY_NAME[detected].probe_kind == 'whole'
-    probe = _probe_data(label, data, name, song=song if loaded_by_probe else None)
+    song, probe = _probed_song(detected, label, data, name)
+    if probe.detected_format != detected:
+        # The probe detects on the whole module. Detection on its head decides the same (#341); should they
+        # still differ, the probe's format is loaded (an empty song of the other format is never returned).
+        detected = probe.detected_format
+        if detected is None:
+            raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")
+        song, probe = _probed_song(detected, label, data, name)
+        if probe.detected_format != detected:
+            raise RuntimeError(f"Format detection of {label!r} is not stable: {detected!r}, then "
+                               f"{probe.detected_format!r}.")
     if not probe.supported:
         fmt = detected.upper()
         details = "; ".join(probe.errors) if probe.errors else "unsupported module variant."
         raise NotImplementedError(f"Unsupported {fmt} module: {details}")
-    if loaded_by_probe:
+    if _formats.BY_NAME[detected].probe_kind == 'whole':
         if verbose:
             print(f'Loading {song._module_label(path, filename)}... done.')   # as load() prints it
         return song
@@ -79,6 +86,14 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
     finally:
         song.__dict__.pop('_preloaded', None)
     return song
+
+
+def _probed_song(detected: str, label: str, data: bytes, name: str) -> tuple[Song, ProbeResult]:
+    """An empty song of format ``detected`` and the probe of ``data``. The Digitrakker and AMS probes load the
+    module: into that song, which is not loaded again (#199), when the probe detects that format."""
+    song = _SONG_TYPES[detected]()
+    loaded_by_probe = _formats.BY_NAME[detected].probe_kind == 'whole'
+    return song, _probe_data(label, data, name, song=song if loaded_by_probe else None)
 
 
 # The Song class of each format, from the registry of formats.

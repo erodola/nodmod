@@ -33,10 +33,16 @@ from . import scaling as _scaling  # noqa: F401
 from . import _diff  # noqa: F401
 from . import _module_io
 from ._effect_helpers import _EffectHelpersMixin, _renamed_keywords  # noqa: F401
+# Song's mixins, by concern.
+from ._song_query import _SongQueryMixin
+from ._song_timing import _SongTimingMixin
+from ._song_edit import _SongEditMixin
+from ._song_samples import _SongSamplesMixin
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView  # noqa: F401
 # The module helpers, in _song_util: the format modules (and tests) import them from here.
 from ._song_util import (
-    _index as _index, ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
+    PERIOD_SEQ, _PITCH_NAMES, _index as _index, _check_index as _check_index, _check_cell_index as _check_cell_index,
+    _int_in_range as _int_in_range, ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
     _MAX_TRUNCATED_SAMPLE_FRAMES as _MAX_TRUNCATED_SAMPLE_FRAMES, _PADDING_SLACK as _PADDING_SLACK,
     _PATTERN_REPEAT_SLACK as _PATTERN_REPEAT_SLACK, _check_pattern_repeats as _check_pattern_repeats,
     _check_field as _check_field, _check_fields as _check_fields, _check_loop_end as _check_loop_end,
@@ -83,16 +89,6 @@ _INT_ARGUMENT_METHODS: tuple[str, ...] = (
 _NOT_GIVEN = object()
 
 
-def _check_index(what: str, value: object) -> None:
-    """TypeError for an index that is a bool or not an int (numpy ints pass); callers skip it for an ``int``."""
-    _index(f'{what} index', value)
-
-
-def _check_cell_index(row: Any, channel: Any) -> tuple[int, int]:
-    """A cell's row and channel as ints (see :func:`_index`); TypeError for a bool or a non-int."""
-    return _index('row index', row), _index('channel index', channel)
-
-
 def _checking_int_arguments(func: Callable[..., Any]) -> Callable[..., Any] | None:
     """``func`` raising TypeError, before it runs, for a bool or non-int given to one of its
     :data:`_INT_ARGUMENTS`, and passing a numpy (or other ``numbers.Integral``) int on as an ``int``;
@@ -101,15 +97,18 @@ def _checking_int_arguments(func: Callable[..., Any]) -> Callable[..., Any] | No
         params = list(inspect.signature(func).parameters.values())[1:]
     except (TypeError, ValueError):
         return None
-    checked = [(i, p.name, _INT_ARGUMENTS[p.name], p.default is None) for i, p in enumerate(params)
-               if p.name in _INT_ARGUMENTS and p.kind is not inspect.Parameter.VAR_POSITIONAL]
+    by_position = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    # Keyword-only parameters are looked up by name only (-1): extra positional arguments are func's to refuse.
+    checked = [(i if p.kind in by_position else -1, p.name, _INT_ARGUMENTS[p.name], p.default is None)
+               for i, p in enumerate(params)
+               if p.name in _INT_ARGUMENTS and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)]
     if not checked:
         return None
 
     @functools.wraps(func)
     def method(self, *args, **kwargs):
         for i, name, what, none_ok in checked:
-            positional = i < len(args)
+            positional = 0 <= i < len(args)
             value = args[i] if positional else kwargs.get(name, _NOT_GIVEN)
             if value.__class__ is int or value is _NOT_GIVEN or (value is None and none_ok):
                 continue
@@ -167,6 +166,25 @@ _CELL_METHODS = frozenset({
     'clear_note_rc'})
 
 
+# Parameter annotations that never hold an int: a method taking only these (or nothing) is not wrapped.
+_NO_INT_ANNOTATIONS = frozenset({
+    'str', 'bool', 'str | None', 'bool | None', 'None', 'FileSource', 'FileTarget', "'FileSource'", "'FileTarget'",
+    'FileSource | None', 'FileTarget | None', 'Song', "'Song'", 'os.PathLike', 'bytes', 'bytes | bytearray'})
+
+
+def _may_take_an_int(func: Callable[..., Any]) -> bool:
+    """Whether ``func`` has a parameter (past ``self``) that may be given an int: one not annotated as
+    a string, a bool, a file or a song (or not annotated); True when its signature cannot be read."""
+    try:
+        params = list(inspect.signature(func).parameters.values())[1:]
+    except (TypeError, ValueError):
+        return True
+    def text(annotation: Any) -> str:   # a class (``str``) by its name, other annotations as written
+        return annotation.__name__ if isinstance(annotation, type) else str(annotation)
+    return any(p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) or p.annotation is inspect.Parameter.empty
+               or text(p.annotation) not in _NO_INT_ANNOTATIONS for p in params)
+
+
 def _is_cell_method(func: Callable[..., Any]) -> bool:
     """Whether ``func`` writes one cell (it takes a ``channel`` and a ``row``), or its signature cannot be read."""
     try:
@@ -187,12 +205,6 @@ def _taking_numpy_ints(func: Callable[..., Any]) -> Callable[..., Any]:
     return method
 
 
-# Song's mixins, by concern: imported here, as they import the names above.
-from ._song_query import _SongQueryMixin  # noqa: E402
-from ._song_timing import _SongTimingMixin  # noqa: E402
-from ._song_edit import _SongEditMixin  # noqa: E402
-from ._song_samples import _SongSamplesMixin  # noqa: E402
-
 
 class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin, _EffectHelpersMixin, ABC):
     """
@@ -209,8 +221,8 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
     does not compare it.
     """
 
-    PERIOD_SEQ = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-']
-    _PITCH_NAMES = frozenset(PERIOD_SEQ)   # to test whether a text is one
+    PERIOD_SEQ = PERIOD_SEQ
+    _PITCH_NAMES = _PITCH_NAMES   # to test whether a text is one
     # Effects that act on the whole song rather than on their channel: song
     # timing and order (speed, tempo, jumps, breaks, pattern loops, row delays)
     # and global settings (global volume, the Amiga filter). They survive note
@@ -273,7 +285,7 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
                     wrapped = _checking_int_arguments(func) or _taking_numpy_ints(func)
                 elif (not name.startswith('_') and not name.startswith(_READER_PREFIXES)
                       and name not in _CELL_METHODS and func.__module__ != 'nodmod._effect_helpers'
-                      and not _is_cell_method(func)):
+                      and not _is_cell_method(func) and _may_take_an_int(func)):
                     wrapped = _taking_numpy_ints(func)
                 if wrapped is not None:
                     setattr(klass, name, wrapped)
@@ -339,8 +351,8 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
         """
         Converts a note string like C-4 or F#3 to a 0-95 index.
         """
-        if isinstance(note, int):
-            return note
+        if not isinstance(note, str):
+            return _index('note index', note)   # TypeError for a bool or a non-int; numpy ints as ints
         s = note.strip().upper()
         if len(s) != 3 or s[1] not in ("-", "#"):
             raise ValueError(f"Invalid note format {note}. Expected like C-4 or F#3.")
@@ -361,6 +373,7 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
         """
         Converts a 0-95 note index to a note string like C-4.
         """
+        idx = _index('note index', idx)   # TypeError for a bool or a non-int
         if idx < 0 or idx >= 96:
             raise IndexError(f"Invalid note index {idx} (expected 0-95).")
         octave = idx // 12 + 1
@@ -672,7 +685,10 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
         """
         def number(note: str | int) -> int:
             # Integers are note_to_index() values (C-1 = 0); notes may be C-0 to B-9.
-            return note + 12 if isinstance(note, int) else Song._note_number(note)
+            # A bool is refused (TypeError); other values that are not ints are notes (ValueError if not one).
+            if isinstance(note, str) or not (isinstance(note, bool) or hasattr(type(note), '__index__')):
+                return Song._note_number(note)
+            return _index('note index', note) + 12
 
         return number(lo) <= number(note_str) <= number(hi)
 
@@ -848,13 +864,6 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
         effect = self._effect_text(effect)
         return effect if self._global_effect_kind(effect) else ''
 
-
-# The query and edit mixins name Song in their code (``Song.parse_effect``, ``Song.PERIOD_SEQ``): bound in
-# their modules once it is defined.
-from . import _song_edit, _song_query  # noqa: E402
-for _module in (_song_query, _song_edit):
-    setattr(_module, 'Song', Song)
-del _module
 
 # _PlaceholderPatterns subclasses Song: imported once Song is defined (re-exported for the format modules).
 from ._placeholders import _PlaceholderPatterns as _PlaceholderPatterns  # noqa: E402

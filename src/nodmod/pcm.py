@@ -24,6 +24,7 @@ from __future__ import annotations
 import array
 import math
 import numbers
+import operator
 import sys
 from collections.abc import Iterable
 
@@ -34,9 +35,11 @@ _SCALE = {'b': 128, 'h': 32768}
 
 
 def _check_width(sample_width: int) -> str:
-    if sample_width not in _TYPECODES:
+    # A bool or a float is no width; a numpy int (or 0-d integer array) is taken as its int.
+    if (isinstance(sample_width, bool) or not hasattr(type(sample_width), '__index__')
+            or operator.index(sample_width) not in _TYPECODES):
         raise ValueError(f"Invalid sample_width {sample_width!r} (expected 1 for 8-bit or 2 for 16-bit).")
-    return _TYPECODES[sample_width]
+    return _TYPECODES[operator.index(sample_width)]
 
 
 def _numpy():
@@ -173,6 +176,7 @@ def as_pcm(data, sample_width: int | None = None) -> array.array:
     """
     if sample_width is not None:
         _check_width(sample_width)
+        sample_width = operator.index(sample_width)   # a numpy int as its int
     if _ndarray(data) is not None:
         return _numpy_to_pcm(data, sample_width)
     if isinstance(data, array.array) and data.typecode in _SCALE:

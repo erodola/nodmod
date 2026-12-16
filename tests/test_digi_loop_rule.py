@@ -91,7 +91,7 @@ def test_loop_past_the_end_is_none(cls, addr, start: int) -> None:
     out = io.BytesIO()
     song.save_sample(*addr, out, file_format='8svx')
     assert _iff8svx.read(out.getvalue()).loop_length == 0
-    smp.repeat_point = 15
+    smp.repeat_point = 14 if cls is MEDSong else 15   # MED cuts the loop at the end: 1 frame is none
     assert song.get_sample_loop_type(*addr) == 'forward'
 
 

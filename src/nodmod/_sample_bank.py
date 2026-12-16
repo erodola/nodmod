@@ -10,12 +10,12 @@ forward and ping-pong loop types of PTM and ULT.
 """
 from __future__ import annotations
 
-import numbers
 import copy
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 from . import _samplefile
 from .types import Sample, normalize_loop_type
+from ._song_util import _index, _is_index
 
 if TYPE_CHECKING:
     from .song import Song
@@ -37,16 +37,21 @@ class _SampleBankMixin(_Host):
 
         def _memory_used_instruments(self, scope: str, resolved: bool) -> list[int]: ...   # InstrumentMemoryMixin
 
+    def _sample_loop_above(self, smp: Any) -> int | None:
+        """The length (frames) a sample's loop must be above to be on; None: by the sample's family."""
+        return self._SAMPLE_LOOP_ABOVE
+
     @property
     def _bank_size(self) -> int:
         """The number of sample slots (``SAMPLES`` in MOD, ``MAX_SAMPLES`` in S3M)."""
         raise NotImplementedError
 
-    def _check_sample_idx(self, sample_idx: int, what: str = '') -> None:
-        if not isinstance(sample_idx, (int, numbers.Integral)) or isinstance(sample_idx, bool):
-            raise TypeError(f"Invalid {what}sample index {sample_idx!r} (expected an int).")
+    def _check_sample_idx(self, sample_idx: int, what: str = '') -> int:
+        """``sample_idx`` as an ``int``: TypeError for a bool or a non-int, IndexError outside the slots."""
+        sample_idx = _index(f'{what}sample index', sample_idx)
         if sample_idx <= 0 or sample_idx > self._bank_size:
             raise IndexError(f"Invalid {what}sample index {sample_idx} (expected 1-{self._bank_size}).")
+        return sample_idx
 
     # -- hooks ------------------------------------------------------------
 
@@ -75,8 +80,7 @@ class _SampleBankMixin(_Host):
         :param sample_idx: The 1-based sample index (1 to the format's slot count, e.g. 31 in MOD, 99 in S3M).
         :return: The sample object (an :class:`S3MSample` in S3M, STM, STX, 669, PTM, FAR and ULT; an :class:`STPSample` in STP).
         """
-        self._check_sample_idx(sample_idx)
-        return self.samples[sample_idx - 1]
+        return self.samples[self._check_sample_idx(sample_idx) - 1]
 
     def list_samples(self) -> list[Sample]:
         """Return the sample bank: every slot, in order, empty ones included.
@@ -88,9 +92,10 @@ class _SampleBankMixin(_Host):
     def get_sample_loop_type(self, sample_idx: int) -> str:
         """``'none'`` or ``'forward'``: how a sample's loop plays (formats with ping-pong loops can also give
         ``'pingpong'``). A loop is on when its length is above 0 in the S3M family and DigiBooster, above
-        1 frame in MED, and above 2 frames (1 word) in the rest of the ProTracker family."""
+        1 frame in MED (cut at the sample's end), above 4 bytes in MTM (4 frames of an 8-bit sample, 2 of a
+        16-bit one), and above 2 frames (1 word) in the rest of the ProTracker family."""
         smp = self.get_sample(sample_idx)
-        on = _samplefile._loop_of(smp, self._SAMPLE_LOOP_ABOVE)[1] > 0 and _samplefile.loop_starts_inside(smp)
+        on = _samplefile._loop_of(smp, self._sample_loop_above(smp))[1] > 0 and _samplefile.loop_starts_inside(smp)
         return 'forward' if on else 'none'
 
     def set_sample(self, sample_idx: int, sample: Sample) -> None:
@@ -245,8 +250,8 @@ class _SampleBankMixin(_Host):
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (MOD: ``finetune``, a WAV being resampled to the
-            ``C-5`` rate; S3M: ``c2spd``); ``False`` (default) tunes it to the WAV's rate, so
-            the new audio plays at its own pitch.
+            ``C-5`` rate; S3M: ``c2spd``); ``False`` (default) tunes it to the new audio's rate,
+            so it plays at its own pitch.
         """
         target = self.get_sample(sample_idx)
         self._check_pcm_slot(target, sample_idx)
@@ -268,8 +273,8 @@ class _SampleBankMixin(_Host):
         self._on_mutation()
 
     def _check_channel(self, channel: int) -> None:
-        if channel < 0 or channel >= self.n_channels:
-            raise IndexError(f"Invalid channel index {channel} (expected 0-{self.n_channels - 1}).")
+        if not _is_index(channel) or not 0 <= channel < self.n_channels:   # (a bool is not an index)
+            raise IndexError(f"Invalid channel index {channel!r} (expected 0-{self.n_channels - 1}).")
 
     def clear_channel(self, channel: int) -> None:
         """Clear a channel in every pattern, global effects included (to keep them, see :meth:`clear_channel_notes`).

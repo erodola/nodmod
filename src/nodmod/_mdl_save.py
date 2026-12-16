@@ -12,7 +12,7 @@ from .song import _decode_padded as _decode_text, _user_stacklevel
 from .types import FileTarget, Pattern, Sample
 from .mdlsong import (
     _BankEntry, _cell_key, _decode_bank_data, _EMPTY_CELL, _ENV_KINDS, _ENV_POINTS, _ENV_TAGS, _info_channels,
-    _INFO_SIZE, _MAGIC, _MAX_ENVELOPES, _MDLSongBase, _MODELLED, _ORDER_V0, _ORDER_V1, _padded, _RANGE_SIZE,
+    _INFO_SIZE, _MAGIC, _MAX_ENVELOPES, _MDLSongBase, _MODELLED, _ORDER_V0, _ORDER_V1, _padded, _RANGE_SIZE, _V0_SETTINGS,
     MDLEnvelope, MDLInstrument, MDLNote, MDLSample
 )
 
@@ -369,8 +369,7 @@ class _MDLWriterMixin(_MDLSongBase):
                 fields, expected = list(smp._range_fields()), list(default._range_fields())
                 fields[1] = expected[1]                      # the volume: stored with the sample
                 if fields != expected:
-                    raise ValueError(f"Instrument {number}'s sample has settings version 0 MDL files cannot store "
-                                     "(note range, panning, fade-out, vibrato or envelopes); only its volume.")
+                    raise ValueError(f"Instrument {number}'s sample {_V0_SETTINGS}")
         if any(self._envelope_table(kind) for kind in _ENV_KINDS):
             raise ValueError("Version 0 MDL files have no envelopes.")
 

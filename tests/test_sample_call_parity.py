@@ -59,7 +59,7 @@ def test_get_sample_loop_type_one_word_loop_is_none_in_the_protracker_family(cls
     smp = song.get_sample(*addr)
     smp.repeat_point, smp.repeat_len = 0, 2            # how such files store "no loop"
     assert song.get_sample_loop_type(*addr) == 'none'
-    smp.repeat_len = 4
+    smp.repeat_len = 6 if cls is MTMSong else 4        # MTM: a loop of 4 bytes or fewer is none
     assert song.get_sample_loop_type(*addr) == 'forward'
 
 

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import numbers
 import dataclasses
 
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
 from .song import _check_cell_index, Song, _InvalidNote, _Padding, _check_field, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
+from ._song_util import _int_in_range, _is_index
 from .types import FileSource, FileTarget, Sample, Pattern, Note
 import array
 import contextlib
@@ -189,7 +189,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return write
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
+        if not _is_index(value) or not lo <= value <= hi:
             raise ValueError(f"Invalid {self._FORMAT_NAME} {what} {value!r} (expected {lo}-{hi}).")
         pat = _first_played_pattern(self)
         if pat is None:
@@ -240,8 +240,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
                  - the index of the added sample, 1 to ``SAMPLES``
                  - the corresponding sample object
         """
-        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        if sample_idx is not None:
+            sample_idx = self._check_sample_idx(sample_idx)   # TypeError for a bool or a non-int; IndexError
         
         if sample_idx is None:
             for i in range(self.SAMPLES):
@@ -295,8 +295,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
                  - the index of the added sample, 1 to ``SAMPLES``
                  - the corresponding sample object
         """
-        if sample_idx is not None and (sample_idx <= 0 or sample_idx > self.SAMPLES):
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        if sample_idx is not None:
+            sample_idx = self._check_sample_idx(sample_idx)   # TypeError for a bool or a non-int; IndexError
         
         if sample_idx is None:
             for i in range(self.SAMPLES):
@@ -384,9 +384,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         smp.name = name
 
     def set_sample_volume(self, sample_idx: int, volume: int) -> None:
-        """Set the volume of one MOD sample slot."""
-        if volume < 0 or volume > 64:
-            raise ValueError(f"Invalid volume {volume} (expected 0-64).")
+        """Set the volume of one MOD sample slot (TypeError for a bool or a non-int; ValueError outside 0-64)."""
+        volume = _int_in_range('volume', volume, 0, 64)
         smp = self.get_sample(sample_idx)
         smp.volume = volume
 
@@ -396,8 +395,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 
         MOD stores finetune as 0-15, where 8-15 correspond to musical values -8 to -1.
         """
-        if finetune < 0 or finetune > 15:
-            raise ValueError(f"Invalid finetune {finetune} (expected 0-15).")
+        finetune = _int_in_range('finetune', finetune, 0, 15)   # TypeError for a bool or a non-int
         smp = self.get_sample(sample_idx)
         smp.finetune = finetune
 
@@ -456,8 +454,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :raises ValueError: The sample is empty, or ``period`` is not a note of the
             format (that error is also a ``KeyError``, as before).
         """
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        sample_idx = self._check_sample_idx(sample_idx)   # TypeError for a bool or a non-int; IndexError
 
         smp = self.samples[sample_idx - 1]
 
@@ -488,8 +485,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         :return: None.
         """
         kind = _samplefile.resolve(fname, file_format, ('wav', '8svx'), 'save_sample')
-        if sample_idx <= 0 or sample_idx > self.SAMPLES:
-            raise IndexError(f"Invalid sample index {sample_idx} (expected 1-{self.SAMPLES}).")
+        sample_idx = self._check_sample_idx(sample_idx)   # TypeError for a bool or a non-int; IndexError
 
         smp = self.samples[sample_idx - 1]
 
@@ -501,7 +497,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         if force_sample_rate is not None:
             audio = _wav.resample(audio, force_sample_rate)
         _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX,
-                          loop_above=self._SAMPLE_LOOP_ABOVE)
+                          loop_above=self._sample_loop_above(smp))
 
     '''
     -------------------------------------
@@ -794,6 +790,30 @@ class MODSong(_ProTrackerSong):
         if not sequence_only:
             self._order_tail = b''  # the patterns the orders past the song length named are gone
 
+    def _odd_loop_text(self, start: int, length: int) -> str | None:
+        """Why a MOD file cannot store the loop ``(start, length)`` (bytes), or None: its length is in words,
+        and its start too but in 15-sample Soundtracker modules, which store it in bytes."""
+        if length % 2 or (start % 2 and self._stk_version is None):
+            where = "loop lengths are even" if self._stk_version is not None else "loop points are even"
+            return f"Loop ({start}, {length}) is not in whole words: MOD {where}."
+        return None
+
+    def _check_loop_points(self, start: int, length: int) -> None:
+        if (problem := self._odd_loop_text(start, length)) is not None:
+            raise ValueError(problem)
+
+    def _pcm_set(self, target: Sample) -> None:
+        self._fit_loop(target)
+
+    def _sample_replaced(self, target: Sample) -> None:
+        self._fit_loop(target)
+
+    def _fit_loop(self, smp: Sample) -> None:
+        """A loop cut by new data, made one a MOD file stores: whole words (else none)."""
+        smp.repeat_len -= smp.repeat_len % 2
+        if smp.repeat_len <= 0 or (smp.repeat_point % 2 and self._stk_version is None):
+            smp.repeat_point, smp.repeat_len = 0, 0
+
     def _refuse_soundtracker(self, what: str) -> None:
         if self._stk_version is not None:
             raise NotImplementedError(f"{what}: Soundtracker effects differ from ProTracker's; "
@@ -818,7 +838,7 @@ class MODSong(_ProTrackerSong):
         if position is None:
             self._restart_position_raw = 127
             return
-        if not isinstance(position, (int, numbers.Integral)) or isinstance(position, bool):
+        if not _is_index(position):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position > 255:
             raise ValueError(f"Invalid restart position {position} (expected 0-255).")
@@ -848,7 +868,7 @@ class MODSong(_ProTrackerSong):
 
         self.load_warnings = []
         self._flt8_order_bytes = b''
-        with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
+        with contextlib.nullcontext(self._read_module(fname)) as data:
             if len(data) < 1084 and not _stk.looks_like_soundtracker(data):
                 raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
 
@@ -873,10 +893,12 @@ class MODSong(_ProTrackerSong):
             self._stk_version = None
             self._stk_auto_slides = False
             self._order_tail = b''
-            if n_channels is None and _stk.soundfx_header(data):
+            sfx_samples = _stk.soundfx_samples(data) if n_channels is None else None
+            if sfx_samples is not None:
+                signature, sig_at = ('SONG', 60) if sfx_samples == 15 else ('SO31', 124)
                 raise NotImplementedError("Not a supported MOD file: it has no format tag at byte 1080, and its "
-                                          "header is a SoundFX one (load it with SFXSong; its 'SONG' signature "
-                                          f"at byte 60 reads {bytes(data[60:64])!r}).")
+                                          f"header is a SoundFX one (load it with SFXSong; its {signature!r} "
+                                          f"signature at byte {sig_at} reads {bytes(data[sig_at:sig_at + 4])!r}).")
             if n_channels is None:  # non-standard mod file
                 raise NotImplementedError(f"Not a supported MOD file: the format tag at byte 1080 is {magic_string!r} "
                                           "(supported: 31-sample MODs tagged M.K., M!K!, M&K!, N.T., FLT4, FLT8, "
@@ -1277,6 +1299,8 @@ class MODSong(_ProTrackerSong):
             _check_field(f"{where} volume", min(smp.volume, 64), 0, 64)   # past 64: saved as 64, with a warning
             _check_field(f"{where} loop start", smp.repeat_point, 0, 0xFFFF if stk else 0x1FFFF)
             _check_field(f"{where} loop length", smp.repeat_len, 0, 0x1FFFF)
+            if (problem := self._odd_loop_text(smp.repeat_point, smp.repeat_len)) is not None:
+                raise ValueError(f"{where} {problem[0].lower()}{problem[1:]}")
             data += ((smp.finetune << 4) >> 4).to_bytes(1, byteorder='big', signed=False)
 
             if smp.volume > 64:
