@@ -81,7 +81,7 @@ class _XMLoaderMixin(_XMSongBase):
         if verbose:
             print(f'Loading {self._module_label(fname, filename)}... ', end='', flush=True)
 
-        with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
+        with contextlib.nullcontext(self._read_module(fname)) as data:
             problem = xm_header_problem(data)       # (what probe_file checks too)
             if problem is None:
                 problem = xm_pattern_problem(lambda at, n: data[at:at + n], 60 + int.from_bytes(data[60:64], 'little'),
@@ -309,7 +309,7 @@ class _XMLoaderMixin(_XMSongBase):
             self.patterns = []
 
             # Pattern data starts at offset 60 + header_size
-            pattern_data = data[60 + header_size:]
+            pattern_data = memoryview(data)[60 + header_size:]   # (not copied: small parts are, below)
             cur_pat_idx = 0
 
             for p in range(n_unique_patterns):
@@ -339,7 +339,7 @@ class _XMLoaderMixin(_XMSongBase):
                 chunk_end = chunk_start + pattern_data_size
                 if chunk_end > len(pattern_data):
                     self.load_warnings.append(f"The file ends inside pattern {p}; the rest of it is empty.")
-                chunk = pattern_data[chunk_start:chunk_end]
+                chunk = bytes(pattern_data[chunk_start:chunk_end])
                 chunk_len = len(chunk)
                 pos = 0  # where the next cell starts
                 # A cell is at most 5 bytes; bytes past the packed size read as 0, as in FT2.
@@ -415,7 +415,7 @@ class _XMLoaderMixin(_XMSongBase):
                     self.instruments[i]._header_size = inst_header_size
                 
                     # Instrument name (22 bytes at offset +4)
-                    name_bytes = instrument_data[cur_inst_idx + 4:cur_inst_idx + 26]
+                    name_bytes = bytes(instrument_data[cur_inst_idx + 4:cur_inst_idx + 26])
                     self.instruments[i].name = name_bytes.decode('latin-1').rstrip('\x00')
                 
                     # Instrument type at offset +26 (officially "always 0", but often random)
@@ -443,7 +443,7 @@ class _XMLoaderMixin(_XMSongBase):
                             byteorder='little', signed=False
                         )
                     
-                        self._decode_instrument_body(self.instruments[i], instrument_data[ext_offset + 4:ext_offset + 234])
+                        self._decode_instrument_body(self.instruments[i], bytes(instrument_data[ext_offset + 4:ext_offset + 234]))
 
                         # ----------------------------
                         # Load sample data
@@ -466,7 +466,7 @@ class _XMLoaderMixin(_XMSongBase):
                             sample_hdr_offset = sample_headers_start + s * sample_header_size
                         
                             header_sample, sample_length, is_16bit = self._decode_sample_header(
-                                instrument_data[sample_hdr_offset:sample_hdr_offset + 40])
+                                bytes(instrument_data[sample_hdr_offset:sample_hdr_offset + 40]))
                             self.instruments[i].samples[s] = header_sample
 
                             sample_lengths.append(sample_length)

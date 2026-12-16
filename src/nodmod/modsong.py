@@ -848,7 +848,7 @@ class MODSong(_ProTrackerSong):
 
         self.load_warnings = []
         self._flt8_order_bytes = b''
-        with contextlib.nullcontext(bytearray(self._read_module(fname))) as data:
+        with contextlib.nullcontext(self._read_module(fname)) as data:
             if len(data) < 1084 and not _stk.looks_like_soundtracker(data):
                 raise NotImplementedError(f"Invalid MOD file (truncated header, {len(data)} bytes).")
 
