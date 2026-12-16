@@ -91,6 +91,15 @@ class OpenMPTExtensions:
         """True if the data holds an ``XTPM`` or ``STPM`` block that parses."""
         return self.xtpm is not None or self.stpm is not None
 
+    def stored_channels(self) -> int | None:
+        """The channel count the ``STPM`` block stores (OpenMPT's ``C...`` entry), or None."""
+        if self.stpm is None:
+            return None
+        for pos, code, size in _stpm_entries(self.tail, self.stpm) or ():
+            if code == _CHANNELS_CODE and size in (2, 4):     # written in 2 or 4 bytes
+                return int.from_bytes(self.tail[pos + 6:pos + 6 + size], 'little')
+        return None
+
     def for_save(self, n_instruments: int, n_channels: int) -> tuple[bytes, str | None]:
         """The bytes to write after the saved file's data, and a warning if part of them had to be dropped."""
         tail = self.tail
@@ -107,8 +116,9 @@ class OpenMPTExtensions:
             entries = _stpm_entries(tail, stpm)
             out = bytearray(tail)
             for pos, code, size in entries or ():
-                if code == _CHANNELS_CODE and size == 2:
-                    stored = struct.unpack_from('<H', out, pos + 6)[0]
-                    struct.pack_into('<H', out, pos + 6, max(n_channels, stored + n_channels - self.n_channels))
+                if code == _CHANNELS_CODE and size in (2, 4):
+                    stored = int.from_bytes(out[pos + 6:pos + 6 + size], 'little')
+                    value = max(n_channels, stored + n_channels - self.n_channels)
+                    out[pos + 6:pos + 6 + size] = value.to_bytes(size, 'little')
             tail = bytes(out)
         return tail, warning

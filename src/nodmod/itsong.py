@@ -1966,9 +1966,16 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         # or the number of channel names if that is larger. Empty trailing
         # channels are kept by writing a name (possibly empty) for every channel.
         channel_names = list(self.channel_names)
+        # OpenMPT's channel count, when the extension data stores one, is written back following the song's
+        # (see OpenMPTExtensions.for_save): then the names are written as many as the file had.
         keep_channel_count = self.n_channels > self._highest_used_channel() + 1
-        if keep_channel_count and len(channel_names) < self.n_channels:
-            channel_names += [''] * (self.n_channels - len(channel_names))
+        named = self.n_channels
+        ext = getattr(self, '_openmpt_ext', None)
+        if ext is not None and ext.stored_channels() is not None:
+            named = min(named, len(getattr(self, '_channel_names_raw', [])))
+            keep_channel_count = keep_channel_count and named > 0
+        if keep_channel_count and len(channel_names) < named:
+            channel_names += [''] * (named - len(channel_names))
         for tag, names, size, force, raws in (
                 (b'PNAM', self.pattern_names, _PATTERN_NAME_SIZE, False, getattr(self, '_pattern_names_raw', [])),
                 (b'CNAM', channel_names, _CHANNEL_NAME_SIZE, keep_channel_count, getattr(self, '_channel_names_raw', []))):
@@ -2620,6 +2627,15 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             ext = OpenMPTExtensions(tail, len(self.instruments), self._n_channels)
             if ext.found:
                 self._openmpt_ext = ext
+                stored = ext.stored_channels()
+                if stored is not None and stored > self._n_channels:
+                    # The song's channel count, empty channels at the end included.
+                    self._n_channels = ext.n_channels = min(stored, self.MAX_CHANNELS)
+                    for pat in self.patterns:
+                        if pat._stored_cells() is not None:
+                            pat.n_channels = self._n_channels
+                        else:
+                            self._resize_pattern_channels(pat, self._n_channels)
                 return
         if tail.strip(b'\x00'):
             self.load_warnings.append(f"{len(tail)} bytes after the sample and pattern data are not kept.")
