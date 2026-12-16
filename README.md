@@ -443,6 +443,8 @@ nodmod reads, edits, writes and times 21 tracker formats with one API: editing c
 
 ## Contributing
 
+Before starting on an issue, see [CONTRIBUTING.md](https://github.com/erodola/nodmod/blob/main/CONTRIBUTING.md): it explains how to check that nobody is already working on it.
+
 Useful contributions include:
 
 - bug reports with a module that loads, saves, times or renders wrong (`tests/test_local_corpus.py` runs the round-trip and length checks on a folder of your own files)
