@@ -11,6 +11,8 @@ mixed in before the format's other bases.
 """
 from __future__ import annotations
 
+import contextlib
+import copy
 import numbers
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
@@ -42,6 +44,33 @@ class _InstrumentListMixin(_Host):
 
         def copy_instrument_from(self, src: Any, instrument_idx: int) -> int: ...
         def _memory_used_instruments(self, scope: str, resolved: bool) -> list[int]: ...   # InstrumentMemoryMixin
+
+    def _edit_state(self) -> Any:
+        """What a copy between songs can change: the instrument list, and each instrument's samples and
+        note map (formats with more add it, see :meth:`_restore_edit_state`)."""
+        return list(self.instruments), [(inst, list(getattr(inst, 'samples', ())),
+                                         copy.copy(getattr(inst, 'sample_map', None)))
+                                        for inst in self.instruments]
+
+    def _restore_edit_state(self, state: Any) -> None:
+        instruments, contents = state
+        self.instruments[:] = instruments
+        for inst, samples, sample_map in contents:
+            if hasattr(inst, 'samples'):
+                inst.samples[:] = samples
+            if hasattr(inst, 'sample_map'):
+                inst.sample_map = sample_map
+
+    @contextlib.contextmanager
+    def _all_or_nothing(self) -> Iterator[None]:
+        """Leave the song as it was if the edit inside raises (copies of several instruments or samples)."""
+        state = self._edit_state()
+        try:
+            yield
+        except BaseException:
+            self._restore_edit_state(state)
+            self._on_mutation()
+            raise
 
     def get_instrument(self, instrument_idx: int) -> Any:
         """Return the instrument at a 1-based index."""

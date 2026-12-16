@@ -1387,8 +1387,12 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         return len(self.instruments)
 
     def copy_instruments_from(self, src: 'AMSSong', instrument_indices: list[int]) -> dict[int, int]:
-        """Append copies of several of another AMS song's instruments; return ``{source number: new number}``."""
-        return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
+        """Append copies of several of another AMS song's instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Set an instrument's name (at most 30 characters; Extreme's Tracker files have none)."""
@@ -1590,8 +1594,12 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def copy_samples_from(self, src: 'AMSSong', src_instrument_idx: int, src_sample_indices: list[int],
                           instrument_idx: int) -> list[int]:
-        """Append copies of several of another AMS song's samples to an instrument here; return their numbers."""
-        return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
+        """Append copies of several of another AMS song's samples to an instrument here; return their numbers.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
     def _check_v1_sample(self, smp: AMSSample, what: str) -> None:
         if not self._v1:
@@ -1649,7 +1657,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
 
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
-        """Replace a sample's audio from a WAV path or an ``AMSSample``, keeping its slot and settings.
+        """Replace a sample's audio from a WAV or 8SVX file path or an ``AMSSample``, keeping its slot and settings.
 
         :param keep_tuning: Keep ``rate``, ``finetune`` and ``relative_note``; ``False`` (default) takes the new
             audio's.

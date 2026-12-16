@@ -1485,8 +1485,12 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         return len(self.instruments)
 
     def copy_instruments_from(self, src: 'MDLSong', instrument_indices: list[int]) -> dict[int, int]:
-        """Append copies of several of another MDL song's instruments; return ``{source number: new number}``."""
-        return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
+        """Append copies of several of another MDL song's instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Set an instrument's name (at most 32 characters)."""
@@ -1591,6 +1595,16 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         self._on_mutation()
 
     # Envelopes ------------------------------------------------------------------------
+
+    def _edit_state(self) -> Any:
+        return super()._edit_state(), {kind: dict(self._envelope_table(kind)) for kind in _ENV_KINDS}
+
+    def _restore_edit_state(self, state: Any) -> None:
+        bank, tables = state
+        super()._restore_edit_state(bank)
+        for kind, table in tables.items():
+            self._envelope_table(kind).clear()
+            self._envelope_table(kind).update(table)
 
     def _envelope_table(self, kind: str) -> dict[int, MDLEnvelope]:
         _envelope.check_kind(kind, _ENV_KINDS)
@@ -1767,8 +1781,12 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     def copy_samples_from(self, src: 'MDLSong', src_instrument_idx: int, src_sample_indices: list[int],
                           instrument_idx: int) -> list[int]:
-        """Append copies of several of another MDL song's samples to an instrument here; return their numbers."""
-        return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
+        """Append copies of several of another MDL song's samples to an instrument here; return their numbers.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
     @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))
     def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
@@ -1818,7 +1836,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
-        """Replace a sample's audio from a WAV path or an ``MDLSample``, keeping its slot and settings.
+        """Replace a sample's audio from a WAV or 8SVX file path or an ``MDLSample``, keeping its slot and settings.
 
         :param keep_tuning: Keep ``rate``; ``False`` (default) takes the new audio's rate.
         """

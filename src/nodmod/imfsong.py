@@ -824,11 +824,12 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         return len(self.instruments)
 
     def copy_instruments_from(self, src: 'IMFSong', instrument_indices: list[int]) -> dict[int, int]:
-        """Append copies of several of another IMF song's instruments; return ``{source number: new number}``."""
-        mapping: dict[int, int] = {}
-        for idx in instrument_indices:
-            mapping[idx] = self.copy_instrument_from(src, idx)
-        return mapping
+        """Append copies of several of another IMF song's instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     @classmethod
     def _check_instrument_name(cls, name: str) -> None:
@@ -984,8 +985,12 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def copy_samples_from(self, src: 'IMFSong', src_instrument_idx: int, src_sample_indices: list[int],
                           instrument_idx: int) -> list[int]:
-        """Append copies of several of another IMF song's samples to an instrument here; return their numbers."""
-        return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
+        """Append copies of several of another IMF song's samples to an instrument here; return their numbers.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return [self.copy_sample_from(src, src_instrument_idx, idx, instrument_idx) for idx in src_sample_indices]
 
     @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))
     def load_sample(self, instrument_idx: int, fname: FileSource, name: str | None = None) -> int:
@@ -1052,7 +1057,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
 
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
                        keep_tuning: bool = False) -> None:
-        """Replace a sample's audio from a WAV path or an ``IMFSample``, keeping its slot and settings.
+        """Replace a sample's audio from a WAV or 8SVX file path or an ``IMFSample``, keeping its slot and settings.
 
         :param keep_tuning: Keep ``c5speed``; ``False`` (default) takes the new audio's rate.
         """
@@ -1539,7 +1544,7 @@ class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, 
         header[32], header[33], header[48] = smp.volume, smp.panning, flags
         return bytes(header) + body
 
-    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False):
+    def save(self, fname: FileTarget, verbose: bool = False, *, validate_samples: bool = False) -> None:
         """Save the song as an Imago Orpheus module (unchanged parts keep their stored bytes).
 
         :param fname: Complete file path, or a writable binary file object (see also :meth:`to_bytes`).

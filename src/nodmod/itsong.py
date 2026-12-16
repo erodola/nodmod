@@ -1160,19 +1160,33 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         return self.add_instrument(copy.deepcopy(self.get_instrument(instrument_idx)))
 
     def copy_instrument_from(self, src: 'ITSong', instrument_idx: int) -> int:
-        """Copy an instrument and the samples it plays from another IT song; return its index here."""
+        """Copy an instrument and the samples it plays from another IT song; return its index here.
+
+        Instrument mode is turned on first (see :meth:`set_instrument_mode`), so a song in sample mode
+        gets one instrument per sample it had before, none for the copied samples. On an error the
+        song is left unchanged.
+        """
         self._check_same_format(src, 'copy_instrument_from')
         inst = copy.deepcopy(src.get_instrument(instrument_idx))
         used = {smp for _, smp in inst.keyboard if smp and smp <= len(src.samples)}
-        if used:                             # checked before any sample is copied
+        if used:                             # checked before the song changes
             self._check_keyboard_sample(len(self.samples) + len(used))
-        new_index: dict[int, int] = {}
-        for note, (play_note, smp) in enumerate(inst.keyboard):
-            if smp and smp <= len(src.samples):
-                if smp not in new_index:
-                    new_index[smp] = self.copy_sample_from(src, smp)
-                inst.keyboard[note] = (play_note, new_index[smp])
-        return self.add_instrument(inst)
+        saved = (list(self.samples), list(self.instruments), self.flags)
+        try:
+            # Instrument mode first: the song's own samples get their instruments, the copied ones none (#337).
+            if not self.uses_instruments:
+                self.set_instrument_mode(True)
+            new_index: dict[int, int] = {}
+            for note, (play_note, smp) in enumerate(inst.keyboard):
+                if smp and smp <= len(src.samples):
+                    if smp not in new_index:
+                        new_index[smp] = self.copy_sample_from(src, smp)
+                    inst.keyboard[note] = (play_note, new_index[smp])
+            return self.add_instrument(inst)
+        except BaseException:                # (a limit of the format: the song is left as it was)
+            self.samples[:], self.instruments[:], self.flags = saved
+            self._on_mutation()
+            raise
 
     # ---- .its sample and .iti instrument files (#236) ------------------------------------------------
 

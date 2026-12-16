@@ -1303,8 +1303,12 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return len(self.instruments)
 
     def copy_instruments_from(self, src: 'DBMSong', instrument_indices: list[int]) -> dict[int, int]:
-        """Append copies of several of another DBM song's instruments; return ``{source number: new number}``."""
-        return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
+        """Append copies of several of another DBM song's instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     def set_instrument_name(self, instrument_idx: int, name: str) -> None:
         """Set an instrument's name (at most 30 characters)."""
@@ -1490,7 +1494,8 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         self._set_pcm(self.get_sample(sample_idx), pcm, sample_width)
 
     def replace_sample(self, sample_idx: int, source, *, keep_loop: bool = True, keep_tuning: bool = False) -> None:
-        """Replace a sample's audio from a WAV path or a ``DBMSample``, keeping its instrument and settings.
+        """Replace a sample's audio from a WAV or 8SVX file path or a ``DBMSample``, keeping its instrument
+        and settings.
 
         :param keep_tuning: Keep ``rate``; ``False`` (default) takes the new audio's rate.
         """
@@ -1511,8 +1516,12 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
         return self._store_sample(copy.deepcopy(smp, memo), instrument_idx, None)
 
     def copy_samples_from(self, src: 'DBMSong', src_sample_indices: list[int]) -> dict[int, int]:
-        """Copy several of another DBM song's samples to new instruments; return ``{source number: new number}``."""
-        return {idx: self.copy_sample_from(src, idx) for idx in src_sample_indices}
+        """Copy several of another DBM song's samples to new instruments; return ``{source number: new number}``.
+
+        Nothing is copied unless every one can be.
+        """
+        with self._all_or_nothing():
+            return {idx: self.copy_sample_from(src, idx) for idx in src_sample_indices}
 
     def set_sample_name(self, sample_idx: int, name: str) -> None:
         """Set a sample's name: its instrument's (at most 30 characters)."""

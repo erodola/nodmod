@@ -822,6 +822,10 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     -------------------------------------
     '''
 
+    def _restore_edit_state(self, state: Any) -> None:
+        super()._restore_edit_state(state)
+        self.n_instruments = len(self.instruments)
+
     def new_instrument(self, name: str = "") -> int:
         """
         Creates a new empty instrument and returns its 1-based instrument index.
@@ -1143,6 +1147,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         """
         Adds a sample to an instrument and returns its 1-based sample index within that instrument.
         """
+        if not isinstance(sample, XMSample):
+            raise TypeError(f"Expected an XMSample, got {type(sample).__name__}.")
         inst = self.get_instrument(instrument_idx)
         inst.samples.append(sample)
         if not inst.sample_map:
@@ -1282,7 +1288,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
                        keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 
-        :param source: A WAV file path, or a sample object of this format (e.g. from another song).
+        :param source: A WAV or 8SVX file path (told apart by their header bytes), or a sample object of
+            this format (e.g. from another song).
         :param keep_loop: Keep the loop points (cut to the new length); ``False`` takes the
             new sample's (none, for a WAV).
         :param keep_tuning: Keep the tuning (``relative_note`` and ``finetune``); ``False`` (default) tunes it to the
@@ -1447,20 +1454,24 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     ) -> list[int]:
         """
         Copies multiple samples from another song into a destination instrument.
-        Returns the list of new 1-based sample indices.
+        Returns the list of new 1-based sample indices. Nothing is copied unless every one can be.
         """
-        new_indices: list[int] = []
-        for s_idx in src_sample_indices:
-            new_indices.append(self.copy_sample_from(src, src_instrument_idx, s_idx, instrument_idx))
-        return new_indices
+        with self._all_or_nothing():
+            return [self.copy_sample_from(src, src_instrument_idx, s_idx, instrument_idx)
+                    for s_idx in src_sample_indices]
 
     @_inst_idx_keyword
     def copy_instrument_from(self, src: 'XMSong', instrument_idx: int) -> int:
         """
         Copies a single instrument from another XMSong and returns the new index.
+        On an error the song is left unchanged.
         """
         self._check_same_format(src, 'copy_instrument_from')
         inst = src.get_instrument(instrument_idx)
+        with self._all_or_nothing():
+            return self._copy_instrument(inst)
+
+    def _copy_instrument(self, inst: Instrument) -> int:
         new_idx = self.new_instrument(inst.name)
         new_inst = self.get_instrument(new_idx)
 
@@ -1521,12 +1532,10 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     def copy_instruments_from(self, src: 'XMSong', instrument_indices: list[int]) -> dict[int, int]:
         """
         Copies multiple instruments from another XMSong.
-        Returns a mapping from source index to new destination index.
+        Returns a mapping from source index to new destination index. Nothing is copied unless every one can be.
         """
-        mapping: dict[int, int] = {}
-        for idx in instrument_indices:
-            mapping[idx] = self.copy_instrument_from(src, idx)
-        return mapping
+        with self._all_or_nothing():
+            return {idx: self.copy_instrument_from(src, idx) for idx in instrument_indices}
 
     # ---- .xi instrument files (#236) ----------------------------------------------------------------
 
