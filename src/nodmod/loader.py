@@ -14,7 +14,7 @@ __all__ = ["load_song", "load_song_from_bytes"]
 
 
 def load_song(path: FileSource, *, verbose: bool = False, filename: str | None = "", decompress: bool = True,
-              max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> Song:
+              max_uncompressed_size: int = 64 * 1024 * 1024) -> Song:
     """Detect file format, instantiate the matching Song subtype, and load it.
 
     A module in a compressed container is unwrapped first: gzip (``.gz``, and
@@ -96,7 +96,7 @@ def __getattr__(name: str) -> type[Song]:
 
 
 def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", verbose: bool = False,
-                         decompress: bool = True, max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> Song:
+                         decompress: bool = True, max_uncompressed_size: int = 64 * 1024 * 1024) -> Song:
     """:func:`load_song` for a module held in memory.
 
     :param data: The module's bytes.

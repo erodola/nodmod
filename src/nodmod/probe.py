@@ -56,13 +56,22 @@ class ProbeResult:
     """
 
     path: str
+    """The probed path, or the file name a file object or bytes go by ('' if none)."""
     detected_format: str | None
+    """The detected format's name (``'mod'``, ``'xm'``...), or None."""
     supported: bool
+    """Whether the module can be loaded."""
     loader: str | None
+    """The name of the class that loads it (``'MODSong'``...), or None."""
     warnings: tuple[str, ...]
+    """What is unusual about the module, though it loads (a missing format tag, a value read as another)."""
     errors: tuple[str, ...]
+    """Why the module cannot be loaded (empty if it can)."""
     metadata: dict[str, object]
+    """What the header says (title, channel, pattern and sample counts...); the keys depend on the format."""
     container: str | None = None
+    """The compressed container the module was found in (``'gzip'``, ``'bzip2'``, ``'xz'`` or
+    ``'zip'``), or None."""
 
 
 def _looks_like_mod_tag(tag: bytes) -> bool:
@@ -447,7 +456,7 @@ def _sfx_signature(data: bytes) -> bool:
 
 
 def detect_format(path: FileSource, *, filename: str | None = "", decompress: bool = True,
-                  max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
+                  max_uncompressed_size: int = 64 * 1024 * 1024) -> str | None:
     """Detect likely tracker format from lightweight file signatures.
 
     Reads the first 64 KiB of the module, its size (where seeking finds it) and a
@@ -490,7 +499,7 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
 
 def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "",
                              decompress: bool = True,
-                             max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> str | None:
+                             max_uncompressed_size: int = 64 * 1024 * 1024) -> str | None:
     """:func:`detect_format` for a module held in memory (``filename``, ``decompress`` and
     ``max_uncompressed_size``: as there)."""
     limit = _containers.check_limit(max_uncompressed_size)
@@ -1580,7 +1589,7 @@ def _probe_mtm(path: str, data: bytes) -> ProbeResult:
 
 
 def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool = True,
-               max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> ProbeResult:
+               max_uncompressed_size: int = 64 * 1024 * 1024) -> ProbeResult:
     """Probe module format, support, and lightweight metadata without full song loading.
 
     Only headers are read: the start of the file and, for some formats, the headers it points
@@ -1628,7 +1637,7 @@ def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool 
 
 
 def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", decompress: bool = True,
-                max_uncompressed_size: int = _containers.DEFAULT_LIMIT) -> ProbeResult:
+                max_uncompressed_size: int = 64 * 1024 * 1024) -> ProbeResult:
     """:func:`probe_file` for a module held in memory (``filename``, ``decompress`` and
     ``max_uncompressed_size``: as there; ``path`` is ``filename``, or '')."""
     limit = _containers.check_limit(max_uncompressed_size)
