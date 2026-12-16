@@ -391,6 +391,23 @@ class Peek:
             out += more
         return out
 
+    def read_ahead(self, offset: int, length: int) -> bytes:
+        """The ``length`` bytes at ``offset``, for reads at offsets that never decrease (detection's chunk
+        walks, #341): in a stream read forward (:attr:`reads_forward`), those past the bytes kept are read
+        without keeping them, the bytes up to ``offset`` too, as :meth:`read_forward` reads; elsewhere, as
+        :meth:`at` reads them."""
+        if not self.reads_forward or offset + length <= self._kept_end() or self._dropped is not None:
+            return self.at(offset, length)
+        assert self._stream is not None
+        position = self._kept_end() + self._passed
+        while position < offset:
+            part = _read_up_to(self._stream, min(_STREAM_CHUNK, offset - position))
+            if not part:
+                return b''
+            self._passed += len(part)
+            position += len(part)
+        return self.read_forward(offset, length)
+
     def end(self, length: int, keep: bool = True) -> tuple[int, bytes]:
         """The module's size and its last ``length`` bytes.
 

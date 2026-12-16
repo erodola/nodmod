@@ -282,3 +282,24 @@ def test_damaged_31_sample_soundfx_is_refused_as_15_sample_ones_are() -> None:
     for name in ('song.mod', 'song.sfx'):
         with pytest.raises(NotImplementedError):
             load_song_from_bytes(data, filename=name)
+
+
+def test_chunk_walk_past_the_head_of_a_container_or_a_pipe_keeps_nothing() -> None:
+    # A DigiBooster Pro signature and a first chunk of 30 MB: the walk reads on to its end without keeping it.
+    data = b'DBM0\x02\x00\x00\x00' + b'NAME' + struct.pack('>I', 30_000_000) + bytes(30_000_000)
+    packed = gzip.compress(data, 1)
+    for fn in (lambda: detect_format_from_bytes(packed), lambda: detect_format(_Pipe(data))):
+        fmt, peak = _peak(fn)
+        assert fmt == 'dbm' and peak < 8_000_000, peak          # (damaged: no INFO chunk; 60 MB kept before)
+
+
+def test_a_container_read_ahead_is_decompressed_again_for_other_reads() -> None:
+    from nodmod import _containers
+    data = bytes(range(251)) * 1000
+    with _containers.unwrap(_module_io.Peek.of(gzip.compress(data)), 'x.gz', 1 << 26) as inner:
+        src = inner.src
+        assert src.read_ahead(65_530, 12) == data[65_530:65_542]
+        assert src.read_ahead(200_000, 8) == data[200_000:200_008]
+        assert src.read_ahead(250_995, 50) == data[250_995:]
+        assert src.at(100_000, 8) == data[100_000:100_008]
+        assert src.whole() == data

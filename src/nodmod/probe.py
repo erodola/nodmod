@@ -162,7 +162,7 @@ def _sized_header_passes(name: str, src: _module_io.Peek) -> bool:
     return _header_problem(name, src.head, _detection_size(src)) is None
 
 
-def _chunk_header(name: str, src: _module_io.Peek) -> bytes:
+def _chunk_header(name: str, src: _module_io.Peek, keep: bool = True) -> bytes:
     """The start of a DigiBooster Pro (``'dbm'``) or Digitrakker (``'mdl'``) module followed by its song
     information chunk (``INFO`` / ``IN``, at most its first 128 bytes) only, found by reading the chunk
     headers before it; the start alone if it is not among the first ``MAX_CHUNKS`` chunks (the most a module
@@ -170,34 +170,36 @@ def _chunk_header(name: str, src: _module_io.Peek) -> bytes:
 
     The headers are read where they lie, past the head too: where the module's size is not known (in a
     container, or a stream that cannot seek) by reading on, so that detection decides the same as on the
-    whole module."""
+    whole module; with ``keep`` False (``src`` is used for detection only), without keeping what lies past
+    the head (:meth:`~nodmod._module_io.Peek.read_ahead`)."""
     from . import dbmsong, mdlsong
     start, tag, length_format, max_chunks = ((8, b'INFO', '>I', dbmsong.MAX_CHUNKS) if name == 'dbm'
                                              else (5, b'IN', '<I', mdlsong.MAX_CHUNKS))
     header = len(tag) + 4
     size = src.known_size
+    read = src.read_ahead if size is None and not keep else src.at
     pos = start
     for _ in range(max_chunks):
         if size is not None and pos + header > size:
             break
-        raw = src.at(pos, header)
+        raw = read(pos, header)
         if len(raw) < header:                        # (the end of a module whose size is not known)
             break
         length = struct.unpack_from(length_format, raw, len(tag))[0]
         if raw[:len(tag)] == tag:
-            payload = src.at(pos + header, min(length, 128))
+            payload = read(pos + header, min(length, 128))
             return src.head[:start] + tag + struct.pack(length_format, len(payload)) + payload
         pos += header + length
     return src.head[:start]
 
 
-def _start_header_claims(src: _module_io.Peek, dbm: bool, mdl: bool, ams: bool) -> bool:
+def _start_header_claims(src: _module_io.Peek, dbm: bool, mdl: bool, ams: bool, keep: bool = True) -> bool:
     """Whether a whole DigiBooster Pro, Digitrakker or AMS header (whose signature is at the start) is there."""
-    return any(signature and _start_header_passes(name, src)
+    return any(signature and _start_header_passes(name, src, keep)
                for name, signature in (('dbm', dbm), ('mdl', mdl), ('ams', ams)))
 
 
-def _start_header_passes(name: str, src: _module_io.Peek) -> bool:
+def _start_header_passes(name: str, src: _module_io.Peek, keep: bool = True) -> bool:
     """Whether a whole header of format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there, for detection.
 
     A DigiBooster Pro or Digitrakker header is its signature, version and song information chunk, the first
@@ -207,7 +209,7 @@ def _start_header_passes(name: str, src: _module_io.Peek) -> bool:
     would mean reading the whole module where its size is not known."""
     if name == 'ams':
         return _sized_header_passes(name, src)
-    return _header_problem(name, _chunk_header(name, src)) is None
+    return _header_problem(name, _chunk_header(name, src, keep)) is None
 
 
 def _head_header_passes(name: str, src: _module_io.Peek) -> bool:
@@ -356,7 +358,7 @@ class _Clues:
     def signature_passes(self, name: str) -> bool:
         """Whether the signature of start-header format ``name`` (``'dbm'``, ``'mdl'`` or ``'ams'``) is there
         with a whole header."""
-        return bool(getattr(self, f'{name}_signature')) and _start_header_passes(name, self.src)
+        return bool(getattr(self, f'{name}_signature')) and _start_header_passes(name, self.src, self.keep)
 
 
 def _s3m_rule(c: _Clues) -> bool:
@@ -366,7 +368,7 @@ def _s3m_rule(c: _Clues) -> bool:
     # their signature fails their header checks. Without the type byte the file is still taken for a
     # damaged S3M, but only after the signatures at the start of the file.
     return c.s3m_signature and c.data[29] == 0x10 and not _start_header_claims(
-        c.src, c.dbm_signature, c.mdl_signature, c.ams_signature)
+        c.src, c.dbm_signature, c.mdl_signature, c.ams_signature, c.keep)
 
 
 def _mod_tag_rule(c: _Clues) -> bool:
