@@ -252,6 +252,13 @@ def _check_fields(where: Callable[[], str], fields: Iterable[tuple[str, int, int
             _check_field(f"{where()} {what}", value, lo, hi)
 
 
+def _check_loop_end(where: str, start: int, length: int, frames: int) -> None:
+    """Raise ValueError naming ``where`` (the sample) when a loop that starts inside a sample of ``frames``
+    frames runs past its end: a writer that stores no such loop refuses it, before a save writes anything."""
+    if start + length > frames:
+        raise ValueError(f"{where} loop ({start}, {length}) runs past the sample's end ({frames} frames).")
+
+
 def _one_based_text(n: int, empty: str) -> str:
     """A 1-based index range in a message: "expected 1-<n>", or ``empty`` (such as "the song has no
     instruments") when there is nothing to name (#305)."""

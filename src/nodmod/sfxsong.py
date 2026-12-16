@@ -32,7 +32,7 @@ from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cel
 from ._effect_helpers import _effect_helper
 from .playback import RULES, TimingSetup, cell_columns, pattern_notes, row_cells
 from . import scaling as _scaling
-from .song import _Padding, _check_field, _cut_sample_text, _index, _saved_volume, _frames_to_load
+from .song import _Padding, _check_field, _check_loop_end, _cut_sample_text, _index, _saved_volume, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['SFXSong']
@@ -597,8 +597,9 @@ class SFXSong(_ProTrackerSong):
             length = len(body)
             if length > _MAX_LENGTH:
                 raise ValueError(f"Sample {idx} is {length} bytes long (SoundFX: at most {_MAX_LENGTH}).")
-            if smp.repeat_len > 3 and smp.repeat_point + smp.repeat_len <= length:
+            if smp.repeat_len > 3 and smp.repeat_point < length:   # a loop starting at or past the end is none
                 _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
+                _check_loop_end(f"Sample {idx}", smp.repeat_point, smp.repeat_len, length)
                 if smp.repeat_len % 2:
                     raise ValueError(f"Sample {idx} loop ({smp.repeat_point}, {smp.repeat_len}) is not a whole "
                                      "number of words.")

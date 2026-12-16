@@ -36,7 +36,7 @@ from typing import Any, Iterable, TypeVar
 from ._effect_helpers import _old_pattern_keyword
 from .modsong import _ProTrackerSong, _first_played_pattern, _is_blank
 from .playback import RULES, TimingSetup, row_cells
-from .song import Song, _Padding, _check_fields, _cut_sample_text, _saved_volume, _encode_latin1, _encode_name, _frames_to_load
+from .song import Song, _Padding, _check_fields, _check_loop_end, _cut_sample_text, _saved_volume, _encode_latin1, _encode_name, _frames_to_load
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['MTMSong']
@@ -613,8 +613,9 @@ class MTMSong(_ProTrackerSong):
         if loop is not None and loop[2:] == (smp.repeat_point, smp.repeat_len) and unchanged:
             loop_start, loop_end = loop[:2]
             length = stored         # a 16-bit sample of odd length: one byte less is read
-        elif smp.repeat_len > 2 and smp.repeat_point + smp.repeat_len <= frames:
+        elif smp.repeat_len > 2 and smp.repeat_point < frames:   # a loop starting at or past the end is none
             _check_fields(lambda: self._sample_label(smp), (('loop start', smp.repeat_point, 0, frames),))
+            _check_loop_end(self._sample_label(smp), smp.repeat_point, smp.repeat_len, frames)
             loop_start, loop_end = smp.repeat_point * width, (smp.repeat_point + smp.repeat_len) * width + 1
         else:
             loop_start = loop_end = 0

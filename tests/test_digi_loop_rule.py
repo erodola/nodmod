@@ -1,4 +1,4 @@
-"""DIGI's loop rule and XM envelope edits (#330, v1.3.1)."""
+"""DIGI's loop rule, XM envelope edits (#330), and loops running past the sample's end at save (v1.3.1)."""
 
 from __future__ import annotations
 
@@ -109,3 +109,50 @@ def test_opl_sample_loop_is_not_checked_against_frames() -> None:
     smp = song.get_sample(1)
     smp.waveform, smp.opl_patch = smp.waveform[:0], bytes(12)      # an FM patch: no frames
     assert song.get_sample_loop_type(1) == 'forward'
+
+
+# ---- a loop starting inside the sample but running past its end (follow-up to #328) -------------------------
+# These writers store no such loop: save refuses it, naming the sample, where it dropped or cut it silently
+# while get_sample_loop_type said 'forward'.
+
+_STORE_NO_LOOP_PAST_THE_END = [DIGISong, MTMSong, Composer669Song, OKTSong, SFXSong, STMSong]
+
+
+def _looped(cls):
+    song = cls()
+    song.load_sample_from_raw([0.1] * 64, 1)
+    song.set_sample_loop(1, 8, 32)
+    return song
+
+
+@pytest.mark.parametrize('cls', _STORE_NO_LOOP_PAST_THE_END, ids=lambda c: c.__name__)
+@pytest.mark.parametrize('length', [58, 1000, 10**12])
+def test_loop_running_past_the_end_is_refused(cls, length: int) -> None:
+    song = _looped(cls)
+    song.get_sample(1).repeat_len = length
+    assert song.get_sample_loop_type(1) == 'forward'
+    with pytest.raises(ValueError, match=rf"^Sample 1 loop \(8, {length}\) runs past the sample's end \(64 frames\)\.$"):
+        song.to_bytes()
+
+
+@pytest.mark.parametrize('cls', _STORE_NO_LOOP_PAST_THE_END, ids=lambda c: c.__name__)
+def test_loop_ending_at_the_end_is_saved(cls) -> None:
+    song = _looped(cls)
+    song.get_sample(1).repeat_len = 56
+    back = cls()
+    back.load(io.BytesIO(song.to_bytes()))
+    smp = back.get_sample(1)
+    assert (smp.repeat_point, smp.repeat_len) == (8, 56)
+    assert back.get_sample_loop_type(1) == 'forward'
+
+
+@pytest.mark.parametrize('cls', _STORE_NO_LOOP_PAST_THE_END, ids=lambda c: c.__name__)
+@pytest.mark.parametrize(('start', 'length'), [(64, 10**12), (10**12, 10**12), (8, 0), (8, -5), (10**12, -5)])
+def test_loop_that_is_none_is_still_dropped(cls, start: int, length: int) -> None:
+    song = _looped(cls)
+    smp = song.get_sample(1)
+    smp.repeat_point, smp.repeat_len = start, length
+    assert song.get_sample_loop_type(1) == 'none'
+    back = cls()
+    back.load(io.BytesIO(song.to_bytes()))
+    assert back.get_sample_loop_type(1) == 'none'

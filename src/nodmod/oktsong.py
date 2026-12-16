@@ -32,7 +32,7 @@ from .modsong import _ProTrackerSong, _encode_name
 from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
-from .song import Song, _PlaceholderPatterns, _saved_volume
+from .song import Song, _PlaceholderPatterns, _check_field, _check_loop_end, _saved_volume
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
 __all__ = ['OKTSong']
@@ -565,7 +565,9 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
         raw_length = header[0] if stored is not None else length
         if header is not None and getattr(smp, '_okt_loop', None) == (smp.repeat_point, smp.repeat_len):
             loop_start, loop_length = header[1:3]
-        elif smp.repeat_len > 2 and smp.repeat_point + smp.repeat_len <= length:
+        elif smp.repeat_len > 2 and smp.repeat_point < length:   # a loop starting at or past the end is none
+            _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
+            _check_loop_end(f"Sample {idx}", smp.repeat_point, smp.repeat_len, length)
             if smp.repeat_point % 2 or smp.repeat_len % 2:
                 raise ValueError(f"Sample {idx} loop ({smp.repeat_point}, {smp.repeat_len}) is not in whole words.")
             loop_start, loop_length = smp.repeat_point // 2, smp.repeat_len // 2

@@ -23,7 +23,7 @@ import struct
 from typing import Any, TypeVar
 
 from .modsong import MODSong, _ProTrackerSong, _encode_name   # MODSong: its cell codec
-from .song import _Padding, _PlaceholderPatterns, _check_field, _cut_sample_text, _saved_volume, _frames_to_load
+from .song import _Padding, _PlaceholderPatterns, _check_field, _check_loop_end, _cut_sample_text, _saved_volume, _frames_to_load
 from .playback import RULES, TimingSetup, cell_columns, row_cells
 from .types import FileSource, FileTarget, Note, Pattern, Sample
 
@@ -322,7 +322,8 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
             loop_start, loop_length = loop[:2]
         elif smp.repeat_len > self._SAMPLE_LOOP_ABOVE and smp.repeat_point < length:
             _check_field(f"Sample {idx} loop start", smp.repeat_point, 0, length)
-            loop_start, loop_length = smp.repeat_point, min(smp.repeat_len, length - smp.repeat_point)
+            _check_loop_end(f"Sample {idx}", smp.repeat_point, smp.repeat_len, length)
+            loop_start, loop_length = smp.repeat_point, smp.repeat_len
         else:
             loop_start = loop_length = 0
         volume = getattr(smp, '_digi_volume', None)
