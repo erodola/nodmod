@@ -172,9 +172,12 @@ def test_pattern_and_channel_names(tmp_path) -> None:
     compare_it_songs(song, _roundtrip(song, tmp_path))
 
 
-def test_unknown_header_data_warns(tmp_path) -> None:
-    song = load_song(write(tmp_path, build_it(extra_after_tables=b"FX00" + bytes(range(1, 40)))), verbose=False)
-    assert_true(len(song.load_warnings) == 1 and "not saved" in song.load_warnings[0], "plugin data is reported")
+def test_unknown_header_data_is_kept(tmp_path) -> None:
+    """The header data after the tables (plugin settings) is kept and saved back, without a warning (#340)."""
+    extra = b"FX00" + bytes(range(1, 40))
+    song = load_song(write(tmp_path, build_it(extra_after_tables=extra)), verbose=False)
+    assert_true(song.load_warnings == [], f"nothing reported: {song.load_warnings}")
+    assert_true(extra in song.to_bytes(), "plugin data is saved back")
 
 
 def _song_with_note(**kw) -> ITSong:

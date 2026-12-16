@@ -107,9 +107,10 @@ def test_it215_samples_raise_only_compatible_with_and_warn(mode) -> None:
     assert _versions(song.to_bytes()) == (0x200, 0x200)
     with pytest.warns(UserWarning, match='raised from 0x0200 to 0x0215, and its Zxx filter macros'):
         assert _versions(song.to_bytes(compress_samples=mode)) == (0x200, 0x215)
-    song.created_with, song.compatible_with = 0x217, 0x200     # ModPlug Tracker's versions
-    with pytest.warns(UserWarning, match='no longer played as a ModPlug Tracker file'):
-        assert _versions(song.to_bytes(compress_samples=mode)) == (0x217, 0x215)
+    for versions in ((0x217, 0x200), (0x214, 0x202)):            # ModPlug Tracker's versions
+        song.created_with, song.compatible_with = versions
+        with pytest.warns(UserWarning, match='no longer played as a ModPlug Tracker file'):
+            assert _versions(song.to_bytes(compress_samples=mode)) == (versions[0], 0x215)
     song.created_with = song.compatible_with = 0x214
     song._reserved = b'CHBI'
     with pytest.warns(UserWarning, match='ChibiTracker'):

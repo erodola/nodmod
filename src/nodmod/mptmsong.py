@@ -257,7 +257,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         self.rows_per_beat = _DEFAULT_ROWS_PER_BEAT
         self.rows_per_measure = _DEFAULT_ROWS_PER_MEASURE
         self.tempo_swing: list[int] = []
-        self._plugin_data = b''
         self._xtpm: tuple[bytes, int] | None = None
         self._stpm: list[tuple[bytes, bytes]] = [(_BEHAVIOUR, _DEFAULT_BEHAVIOUR),
                                                  (_MIX_LEVELS, struct.pack('<i', 3))]
@@ -609,12 +608,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         finally:
             self.__dict__.pop('_loading', None)
 
-    def _read_header_extra(self, data: bytes, offset: int, min_ptr: int) -> None:
-        """Keep the mix-plugin data OpenMPT stores after the channel names."""
-        self._plugin_data = b''
-        if offset < min_ptr <= len(data) and data[offset:min_ptr].strip(b'\x00'):
-            self._plugin_data = bytes(data[offset:min_ptr])
-
     def _read_openmpt_extensions(self, data: bytes, data_blocks: list[tuple[int, int]]) -> None:
         ssb_at = None
         if len(data) >= 4:
@@ -894,9 +887,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _header_speed_tempo(self) -> tuple[int, int]:
         seq = self._seq()
         return min(255, seq.initial_speed), min(255, _tempo_raw(seq.initial_tempo) // _TEMPO_FRACTION)
-
-    def _header_extra_bytes(self) -> bytes:
-        return self._plugin_data
 
     def _check_saveable(self) -> None:
         """Raise ValueError for what an MPTM file cannot store."""

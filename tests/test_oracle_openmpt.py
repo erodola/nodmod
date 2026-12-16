@@ -174,17 +174,17 @@ IT_FILES = [p for p in FILES if p.suffix.lower() in (".it", ".mptm")]
 def test_compressed_it_save_renders_identically(path: Path, compress: str, tmp_path: Path) -> None:
     """IT and MPTM samples saved IT 2.14 or 2.15 compressed (or as loaded) play as the original's.
 
-    Compressing raises the header's created-with and compatible-with versions to at least 0x0214 (0x0215),
-    and libopenmpt tells trackers apart by them (IT 2.17 / compatible 2.00 is ModPlug Tracker, below 2.14
-    has no Zxx filter macros), so the original's versions are put back before rendering: what is compared
-    is the compressed sample data.
+    IT 2.15 samples need a file compatible with IT 2.15: the save raises ``compatible_with`` to 0x0215, and
+    warns when that changes how players treat the file (libopenmpt tells trackers apart by the versions).
+    Then the original's versions are put back before rendering, so the compressed sample data is compared.
     """
     song = _load(path)
     saved = tmp_path / f"{compress}.{song.file_extension}"
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         data = bytearray(song.to_bytes(compress_samples=compress))
-    data[0x28:0x2C] = path.read_bytes()[0x28:0x2C]
+    if any("compatible_with is raised" in str(w.message) for w in caught):
+        data[0x28:0x2C] = path.read_bytes()[0x28:0x2C]
     saved.write_bytes(bytes(data))
     _assert_same_render(song, path, saved, tmp_path)
 
@@ -210,7 +210,11 @@ def test_metadata_matches_openmpt_info(path: Path, tmp_path: Path) -> None:
     assert not changed, f"openmpt123 --info differs after saving (original, saved): {changed}"
     if not (song.file_extension == "ams" and original.get("Type", "").endswith("(Velvet Studio)")):
         # openmpt123 gives every Velvet Studio module 32 channels; nodmod counts those the file stores.
-        assert int(original["Channels"]) == song.n_channels, \
+        # openmpt123 also counts the channels an IT file's mix-plugin chunk (CHFX) names
+        plugins = getattr(song, "_plugin_data", b"")
+        at = plugins.find(b"CHFX")
+        named = struct.unpack_from("<I", plugins, at + 4)[0] // 4 if 0 <= at <= len(plugins) - 8 else 0
+        assert int(original["Channels"]) in (song.n_channels, max(song.n_channels, min(named, 127))), \
             f"{song.n_channels} channels, openmpt123: {original['Channels']}"
     if original.get("Title"):
         # nodmod keeps a name's bytes as Latin-1 text, NULs inside it included; openmpt123 shows some formats'
