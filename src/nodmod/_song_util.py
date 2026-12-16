@@ -346,3 +346,17 @@ def _check_index(what: str, value: object) -> None:
 def _check_cell_index(row: Any, channel: Any) -> tuple[int, int]:
     """A cell's row and channel as ints (see :func:`_index`); TypeError for a bool or a non-int."""
     return _index('row index', row), _index('channel index', channel)
+
+
+def _is_index(value: Any) -> bool:
+    """Whether ``value`` stands for an int (see :func:`_index`): an int, a numpy integer or a 0-d integer
+    array, not a bool."""
+    if value.__class__ is int:
+        return True
+    if isinstance(value, bool):
+        return False
+    try:
+        operator.index(value)
+    except TypeError:
+        return False
+    return True

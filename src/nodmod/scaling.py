@@ -23,6 +23,8 @@ import operator
 from collections.abc import Callable
 from typing import Any
 
+from ._song_util import _index
+
 from .effects import _EXTRA_NAMES, _FINE_SLIDES_IN_COMMAND, EFFECT_CODES, decode_effect, format_named_effect
 
 __all__: list[str] = []
@@ -59,6 +61,7 @@ _VOLUME_SLIDES = frozenset({'volume_slide', 'tone_portamento_volume_slide', 'vib
 
 def scale_rate(rate: int, factor: float, top: int = 15) -> int:
     """A slide speed scaled: 0 (repeat the last) stays 0, others stay within 1..top."""
+    rate, top = _index('slide speed', rate), _index('top', top)   # TypeError for a bool or a non-int
     return min(top, max(1, scaled(rate, factor))) if rate else 0
 
 
@@ -69,6 +72,7 @@ def scale_slide_arg(arg: int, factor: float, st3_style: bool, extended: bool = F
     slide up by 15, so a fine slide down stays below 15). ``extended``: MOD/XM
     ``EAx`` / ``EBx``, whose speed is the low nibble.
     """
+    arg = _index('slide parameter', arg)   # TypeError for a bool or a non-int
     x, y = arg >> 4, arg & 0x0F
     if extended:
         return x << 4 | scale_rate(y, factor)

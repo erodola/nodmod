@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import numbers
 import dataclasses
 
 from .instrument_memory import InstrumentMemoryMixin
 from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
 from .song import _check_cell_index, Song, _InvalidNote, _Padding, _check_field, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
-from ._song_util import _int_in_range
+from ._song_util import _int_in_range, _is_index
 from .types import FileSource, FileTarget, Sample, Pattern, Note
 import array
 import contextlib
@@ -190,7 +189,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
         return write
 
     def _set_first_row_f(self, value: int, lo: int, hi: int, what: str) -> None:
-        if isinstance(value, bool) or not isinstance(value, (int, numbers.Integral)) or not lo <= value <= hi:
+        if not _is_index(value) or not lo <= value <= hi:
             raise ValueError(f"Invalid {self._FORMAT_NAME} {what} {value!r} (expected {lo}-{hi}).")
         pat = _first_played_pattern(self)
         if pat is None:
@@ -815,7 +814,7 @@ class MODSong(_ProTrackerSong):
         if position is None:
             self._restart_position_raw = 127
             return
-        if not isinstance(position, (int, numbers.Integral)) or isinstance(position, bool):
+        if not _is_index(position):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position > 255:
             raise ValueError(f"Invalid restart position {position} (expected 0-255).")

@@ -2,12 +2,11 @@
 mixin of :class:`~nodmod.Song`."""
 
 import copy
-import numbers
 from typing import TYPE_CHECKING, Any, Iterable
 
 from . import scaling as _scaling
 from ._effect_helpers import _renamed_keywords
-from ._song_util import ORDER_END_MARKER, ORDER_SKIP_MARKER, PERIOD_SEQ, _PITCH_NAMES
+from ._song_util import _is_index, ORDER_END_MARKER, ORDER_SKIP_MARKER, PERIOD_SEQ, _PITCH_NAMES
 from ._song_util import _check_cell_index, _check_index, _index
 from ._song_base import _SongBase
 
@@ -34,7 +33,7 @@ class _SongEditMixin(_SongBase):
     def _check_loop_ints(start, length) -> None:
         """Raise TypeError unless a loop's start and length are integers (``True`` / ``False`` are not 1 / 0)."""
         for value in (start, length):
-            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            if not _is_index(value):
                 raise TypeError(f"Invalid loop ({start!r}, {length!r}): start and length are integers, not "
                                 f"{type(value).__name__}.")
 
@@ -51,7 +50,7 @@ class _SongEditMixin(_SongBase):
         "<format> orders name patterns 0-<top>"); ``where`` a prefix, such as the sequence. An order that is not
         an int (``True``, ``1.5``, ``'x'``, ``None``) raises TypeError (#311)."""
         for i, x in enumerate(self.pattern_seq if orders is None else orders):
-            if isinstance(x, bool) or not isinstance(x, numbers.Integral):
+            if not _is_index(x):
                 raise TypeError(f"{where}{'order' if where else 'Order'} {i} is {x!r}, which cannot be saved: "
                                 f"an order names a pattern by its index, an int.")
             if not 0 <= x <= top:
@@ -508,7 +507,7 @@ class _SongEditMixin(_SongBase):
             ``ValueError`` before anything changes, ``'clamp'`` uses the lowest /
             highest note, ``'skip'`` leaves that note as it is.
         """
-        if isinstance(semitones, bool) or not isinstance(semitones, (int, numbers.Integral)):
+        if not _is_index(semitones):
             raise TypeError(f"semitones must be an int (got {semitones!r}).")
         if out_of_range not in ('raise', 'clamp', 'skip'):
             raise ValueError(f"Invalid out_of_range {out_of_range!r} (expected 'raise', 'clamp' or 'skip').")

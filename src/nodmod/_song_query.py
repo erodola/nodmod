@@ -1,14 +1,13 @@
 """Song's queries: metadata, views, diffs, iteration over cells, rows, effects and samples, used resources and
 effect parsing. A mixin of :class:`~nodmod.Song`."""
 
-import numbers
 from typing import TYPE_CHECKING, Any, Iterator
 
 from .effects import EffectInfo, decode_effect
 from . import effects as _effects
 from . import _diff
 from .views import CellView, EffectView, RowView, SampleView, SongDifference, SongView
-from ._song_util import _rebuild_order_list
+from ._song_util import _is_index, _rebuild_order_list
 from ._song_base import _SongBase
 
 if TYPE_CHECKING:
@@ -91,7 +90,7 @@ class _SongQueryMixin(_SongBase):
         """
         if type(other) is not type(self):
             raise TypeError(f"Cannot diff {type(self).__name__} with {type(other).__name__}.")
-        if max_differences is not None and (isinstance(max_differences, bool) or not isinstance(max_differences, (int, numbers.Integral))
+        if max_differences is not None and (not _is_index(max_differences)
                                             or max_differences < 1):
             raise ValueError(f"Invalid max_differences {max_differences!r} (expected an integer >= 1, or None).")
         return _diff.diff_songs(self, other, waveforms=waveforms, max_differences=max_differences)

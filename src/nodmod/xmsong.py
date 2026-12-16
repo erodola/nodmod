@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from .effects import _unnamed_effect_command
 from ._effect_helpers import _effect_helper, _renamed_keywords
 from .song import _check_cell_index, Song, _encode_name
-from ._song_util import _check_field, _check_fields, _index, _one_based_text
+from ._song_util import _check_field, _check_fields, _index, _is_index, _one_based_text
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
 from .types import FileSource, FileTarget   # quoted below, so the docs show their names
 from .instrument_memory import InstrumentMemoryMixin
@@ -187,7 +187,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param speed: Default ticks-per-row value in ``1..31``.
         """
-        if isinstance(speed, bool) or not isinstance(speed, (int, numbers.Integral)) or not 1 <= speed <= 31:
+        if not _is_index(speed) or not 1 <= speed <= 31:
             raise ValueError(f"Invalid default speed {speed} (expected 1-31).")    # the file stores an int
         self.default_speed = int(speed)
 
@@ -207,7 +207,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         :param bpm: Default BPM value in ``32..255``.
         """
-        if isinstance(bpm, bool) or not isinstance(bpm, (int, numbers.Integral)) or not 32 <= bpm <= 255:
+        if not _is_index(bpm) or not 32 <= bpm <= 255:
             raise ValueError(f"Invalid default tempo {bpm} (expected 32-255).")      # the file stores an int
         self.default_tempo = int(bpm)
 
@@ -242,7 +242,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         """
         if position is None:
             position = 0
-        if not isinstance(position, (int, numbers.Integral)) or isinstance(position, bool):
+        if not _is_index(position):
             raise TypeError(f"Invalid restart position type {type(position).__name__} (expected int or None).")
         if position < 0 or position >= len(self.pattern_seq):
             raise IndexError(
@@ -1672,7 +1672,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     @staticmethod
     def _check_row_count_type(n_rows: object) -> None:
         """TypeError for a row count that is not an int (a bool is not one)."""
-        if isinstance(n_rows, bool) or not isinstance(n_rows, numbers.Integral):
+        if not _is_index(n_rows):
             raise TypeError(f"Invalid row count {n_rows!r} (expected an int).")
 
     def _check_rows(self, n_rows: int) -> None:

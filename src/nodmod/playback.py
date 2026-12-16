@@ -31,6 +31,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Sequence
 
+from ._song_util import _index
+
 if TYPE_CHECKING:
     from .types import Note, Pattern
 
@@ -258,6 +260,7 @@ def st2_tempo(param: int) -> float:
     ST2 ties the tick length to the speed: it divides its mixing rate, 23863 Hz,
     by ``50`` minus a factor of ``x`` times ``y``. ``A60`` is about 125 BPM.
     """
+    param = _index('tempo parameter', param)   # TypeError for a bool or a non-int
     rate = 23863
     divisor = 50 - ((_ST2_TEMPO_FACTOR[param >> 4] * (param & 0x0F)) >> 4)
     # The tick length is unsigned 16-bit: a divisor of 0 or less gives 0 samples, which wraps to 65536.

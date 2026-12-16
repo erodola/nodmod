@@ -82,17 +82,18 @@ back byte for byte.
 
 from __future__ import annotations
 
-import numbers
 import dataclasses
 
 import array
 import copy
 import functools
+import operator
 import struct
 import sys
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast
 
 from . import _envelope, _samplefile, _wav
+from ._song_util import _is_index
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .effects import format_named_effect
@@ -1041,10 +1042,10 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
 
     def _check_rows(self, n_rows: int) -> None:
         if self._v0:
-            if n_rows != 64:
+            if not _is_index(n_rows) or n_rows != 64:
                 raise ValueError(f"Invalid MDL pattern row count {n_rows!r} (version 0 patterns have 64 rows).")
             return
-        if isinstance(n_rows, bool) or not isinstance(n_rows, (int, numbers.Integral)) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
+        if not _is_index(n_rows) or not self.MIN_ROWS <= n_rows <= self.MAX_ROWS:
             raise ValueError(f"Invalid MDL pattern row count {n_rows!r} (expected {self.MIN_ROWS}-{self.MAX_ROWS}).")
 
     def add_pattern(self, n_rows: int = ROWS) -> int:
@@ -1550,7 +1551,8 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         return None
 
     def _note_index(self, note: str | int) -> int:
-        if isinstance(note, int) and not isinstance(note, bool):
+        if not isinstance(note, str) and _is_index(note):   # a numpy int or 0-d array too, as its int
+            note = operator.index(note)
             if not 0 <= note < _ALL_NOTES:
                 raise ValueError(f"Invalid note number {note} (expected 0-{_ALL_NOTES - 1}, 0 = C-0).")
             return note
