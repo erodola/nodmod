@@ -19,7 +19,7 @@ from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
-from ._openmpt_ext import OpenMPTExtensions
+from ._openmpt_ext import OpenMPTExtensions, instrument_block
 from ._song_util import _check_field, _check_fields, _index, _is_index, _one_based_text, _stored_text
 from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentListMixin
@@ -1172,7 +1172,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         return self.add_instrument(inst)
 
     def _remove_unused_sounds(self) -> None:
-        if self.uses_instruments and not self._stores_data_per_instrument():
+        if self.uses_instruments:
             self.remove_unused_instruments()
         self.remove_unused_samples()
 
@@ -2082,7 +2082,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         header[0x40:0x80] = bytes(self.channel_panning[:64])   # the header holds 64 channels
         header[0x80:0xC0] = bytes(self.channel_volume[:64])
 
-        body += self._extension_tail(n_ins, pos)   # after the last sample and pattern data, where readers look for it
+        body += self._extension_tail(pos)   # after the last sample and pattern data, where readers look for it
 
         tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
         return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
@@ -2628,11 +2628,20 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     _save_padding = 0   # zero bytes after the header's extra data (MPTM: so its block starts at 0x100 or later)
 
+    @staticmethod
+    def _openmpt_settings(inst: ITInstrument) -> dict[bytes, int]:
+        """The OpenMPT properties an instrument's own settings give (see ``_openmpt_ext.instrument_block``)."""
+        to_plugin = inst.midi_channel >= 0x80
+        return {b'...P': 4 * inst.panning, b'..VG': inst.global_volume // 2, b'..OF': inst.fadeout << 5,
+                b'..CM': 0 if to_plugin else inst.midi_channel, b'.PiM': inst.midi_channel & 0x7F if to_plugin else 0,
+                b'..PM': 0 if inst.midi_program == 0xFF else inst.midi_program,
+                b'..BM': 0 if inst.midi_bank == 0xFFFF else inst.midi_bank}
+
     def _has_extension_tail(self) -> bool:
         """True if :meth:`_extension_tail` writes something."""
         return getattr(self, '_openmpt_ext', None) is not None
 
-    def _extension_tail(self, n_instruments: int, position: int) -> bytes:
+    def _extension_tail(self, position: int) -> bytes:
         """OpenMPT's extension data to store after the sample and pattern data, which ends at ``position``."""
         ext = getattr(self, '_openmpt_ext', None)
         settings = self._channel_settings_for_save()
@@ -2645,8 +2654,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                           "are not saved: an IT file without OpenMPT's song properties (STPM) stores those of "
                           "channels 1-64 only.", stacklevel=_user_stacklevel())
         if ext is None:
+            warning = instrument_block(self.instruments, None, self._openmpt_settings, can_add=False)[1]
+            if warning:                      # (instruments copied from a song that has the properties)
+                warnings.warn(warning, stacklevel=_user_stacklevel())
             return b''
-        tail, warning = ext.for_save(n_instruments, self.n_channels, settings)
+        tail, warning = ext.for_save(self.instruments, self.n_channels, self._openmpt_settings, settings)
         if warning:
             warnings.warn(warning, stacklevel=_user_stacklevel())
         return tail
@@ -2668,6 +2680,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             ext = OpenMPTExtensions(tail, len(self.instruments), self._n_channels)
             if ext.found:
                 self._openmpt_ext = ext
+                if ext.properties is not None:
+                    ext.properties.attach(self.instruments)
                 stored = ext.stored_channels()
                 settings = ext.channel_settings()
                 if (stored or 0) > 64 or settings:

@@ -26,6 +26,7 @@ from . import _ssb
 from ._song_util import _is_index
 from ._sequences import _MultiSequenceMixin, sequence_attribute
 from .itsong import ITSong, _VOLUME_COLUMN
+from ._openmpt_ext import OTHER_LIST, InstrumentProperties, instrument_block, tuning_map
 from .effects import _unnamed_effect_command
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
 from ._effect_helpers import _renamed_keywords
@@ -257,7 +258,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         self.rows_per_beat = _DEFAULT_ROWS_PER_BEAT
         self.rows_per_measure = _DEFAULT_ROWS_PER_MEASURE
         self.tempo_swing: list[int] = []
-        self._xtpm: tuple[bytes, int] | None = None
+        self._instrument_properties: InstrumentProperties | None = None
         self._stpm: list[tuple[bytes, bytes]] = [(_BEHAVIOUR, _DEFAULT_BEHAVIOUR),
                                                  (_MIX_LEVELS, struct.pack('<i', 3))]
         self._mptm_extra: list[tuple[bytes, bytes]] = []
@@ -624,12 +625,10 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         if 0x88A < self.created_with <= 0x88D:
             raise NotImplementedError("MPTM files of OpenMPT 1.17.02.46-48 (an older order-list layout) are not supported.")
         ext, self._openmpt_ext = self._openmpt_ext, None
-        self._xtpm = None
+        self._instrument_properties = None
         self._stpm = []
         if ext is not None:
-            if ext.xtpm is not None:
-                start, end = ext.xtpm
-                self._xtpm = (ext.tail[start:end], len(self.instruments))
+            self._instrument_properties = ext.properties
             if ext.stpm is not None:
                 pos = ext.stpm + 4
                 tail = ext.tail
@@ -721,6 +720,11 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                     current = self._read_sequences(value, sequences, legacy)
                 elif key not in (b'2',):
                     self._mptm_extra.append((key, value))
+            tunings = next((value for key, value in self._mptm_extra if key == b'1'), None)
+            if tunings is not None:
+                block = self._instrument_properties.block if self._instrument_properties is not None else b''
+                self._instrument_properties = InstrumentProperties(block, len(self.instruments), tunings)
+                self._instrument_properties.attach(self.instruments)
         for seq in sequences:
             raw = seq.order_list_raw
             while raw and raw[-1] == ORDER_END_MPTM:
@@ -981,33 +985,45 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _has_extension_tail(self) -> bool:
         return True                      # the song properties and the "228" block
 
-    def _extension_tail(self, n_instruments: int, position: int) -> bytes:
-        out = bytearray()
-        keep_instrument_data = True
-        if self._xtpm is not None:
-            xtpm, n_loaded = self._xtpm
-            if n_loaded == n_instruments:
-                out += xtpm
-            else:
-                keep_instrument_data = False
-                warnings.warn(f"OpenMPT's instrument properties (the XTPM block) were stored for {n_loaded} "
-                              f"instruments and the song now has {n_instruments}: they are not saved.",
-                              stacklevel=_user_stacklevel())
+    def __setstate__(self, state: dict) -> None:
+        # Pickled before 1.3.3: the XTPM block and the tuning map, for the instrument count loaded.
+        state = dict(state)
+        if '_xtpm' in state:
+            instruments = state.get('instruments', [])
+            block, n_loaded = state.pop('_xtpm') or (b'', len(instruments))
+            tunings = next((value for key, value in state.get('_mptm_extra', ()) if key == b'1'), None)
+            properties = None
+            if block or tunings is not None:
+                if n_loaded == len(instruments):
+                    properties = InstrumentProperties(block, n_loaded, tunings)
+                    properties.attach(instruments)
+                else:
+                    warnings.warn(OTHER_LIST, stacklevel=2)
+            state['_instrument_properties'] = properties
+        self.__dict__.update(state)
+
+    def _extension_tail(self, position: int) -> bytes:
+        out, warning = instrument_block(self.instruments, self._instrument_properties, self._openmpt_settings,
+                                        can_add=True)
+        if warning:
+            warnings.warn(warning, stacklevel=_user_stacklevel())
         out += self._stpm_bytes()
         ssb_at = position + len(out)
-        out += _ssb.write(self._mptm_block(n_instruments, keep_instrument_data))
+        out += _ssb.write(self._mptm_block())
         out += struct.pack('<I', ssb_at)
-        return bytes(out)
+        return out
 
-    def _mptm_block(self, n_instruments: int, keep_instrument_data: bool) -> _ssb.Block:
+    def _mptm_block(self) -> _ssb.Block:
         version = self._mptm_version
         top = _ssb.Block(b'mptm', version=version)
+        tunings, warning = tuning_map(self.instruments, self._instrument_properties)
+        if warning:
+            warnings.warn(warning, stacklevel=_user_stacklevel())
         for key, value in self._mptm_extra:
-            if key == b'1' and not keep_instrument_data:
-                warnings.warn("OpenMPT's instrument tunings were stored for another instrument list: they are "
-                              "not saved.", stacklevel=_user_stacklevel())
-                continue
-            top.entries.append((key, value))
+            if key != b'1':
+                top.entries.append((key, value))
+            elif tunings is not None:
+                top.entries.append((key, tunings))
         current = self._sequence_orders(self._seq())
         if len(self.patterns) > 0xFD:
             top.entries.append((b'2', struct.pack(f'<H{len(current)}H', len(current), *current)))
@@ -1167,9 +1183,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
             return int(effect[1:], 16)
         except ValueError:
             return None
-
-    def _stores_data_per_instrument(self) -> bool:
-        return self._xtpm is not None or any(key == b'1' for key, _ in self._mptm_extra)   # (b'1': the tunings)
 
     def _jump_extension(self, pat: Pattern, channel: int, row: int) -> Note | None:
         if row + 1 >= pat.n_rows:

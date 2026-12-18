@@ -344,8 +344,7 @@ def test_mtm_keeps_patterns_that_change_how_the_song_plays() -> None:
 
 
 @pytest.mark.parametrize('cls', [ITSong, XMSong])
-def test_openmpt_instrument_properties_are_not_lost(cls: Any) -> None:
-    """They are stored for the whole instrument list, so that the unused instruments stay."""
+def test_openmpt_instrument_properties_follow_the_instruments(cls: Any) -> None:
     song = _song(cls, [0, 1])
     if cls is ITSong:
         song.new_instrument('a')           # (instrument mode: the sample gets an instrument, and this is another)
@@ -354,10 +353,12 @@ def test_openmpt_instrument_properties_are_not_lost(cls: Any) -> None:
     song.set_position_jump(0, 0, 63, 0)
     n = len(song.instruments)
     assert n == 2 and len(song.extract_subsong(0).instruments) == 1
-    block = b'XTPM' + b'..OF' + (4).to_bytes(2, 'little') + bytes(range(8))
-    song = load_song_from_bytes(song.to_bytes() + block)
+    song.set_note(0, 0, 5, 2, 'C-5')           # instrument 2 only in the subsong
+    song.set_note(0, 1, 1, 0, '')
+    block = b'XTPM' + b'..MF' + (1).to_bytes(2, 'little')
+    song = load_song_from_bytes(song.to_bytes() + block + b'\x00\x01')
     alone = song.extract_subsong(0)
-    assert len(alone.instruments) == 2 and len(alone.patterns) == 1 and block in alone.to_bytes()
+    assert len(alone.instruments) == 1 and alone.to_bytes().endswith(block + b'\x01')
 
 
 def test_s3m_order_counts_keep_telling_the_tracker() -> None:

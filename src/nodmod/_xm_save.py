@@ -2,6 +2,7 @@
 
 import warnings
 
+from ._openmpt_ext import instrument_block
 from .playback import cell_columns
 from .song import _check_fields, _encode_name, _user_stacklevel
 from .types import FileTarget, XMNote
@@ -260,11 +261,16 @@ class _XMWriterMixin(_XMSongBase):
                         continue
                     data += self._sample_data_bytes(sample)
 
+        def settings(inst) -> dict[bytes, int]:
+            return {b'..OF': inst.volume_fadeout}
+
         ext = getattr(self, '_openmpt_ext', None)
         if ext is not None:   # after the last sample, where it was (see load)
-            tail, warning = ext.for_save(len(self.instruments), self.n_channels)
-            if warning:
-                warnings.warn(warning, stacklevel=_user_stacklevel())
+            tail, warning = ext.for_save(self.instruments, self.n_channels, settings)
             data += tail
+        else:                 # (instruments copied from a song that has OpenMPT's properties)
+            warning = instrument_block(self.instruments, None, settings, can_add=False)[1]
+        if warning:
+            warnings.warn(warning, stacklevel=_user_stacklevel())
 
         return data

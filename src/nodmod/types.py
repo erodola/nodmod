@@ -913,6 +913,8 @@ class ITInstrument:
     1-based sample index (``0`` = no sample).
     """
 
+    _openmpt: Any = None    # (where its OpenMPT properties are stored, see _openmpt_ext: they go where it goes)
+
     def __init__(self) -> None:
         """Create an empty IT instrument with IT default settings."""
         self.name = ""
@@ -992,6 +994,7 @@ class Instrument:
 
     # (envelope point counts stored past 12, with the points loaded: written back while those stay; #324)
     _envelope_counts: tuple[int, tuple[tuple[int, int], ...], int, tuple[tuple[int, int], ...]] | None = None
+    _openmpt: Any = None    # (where its OpenMPT properties are stored, see _openmpt_ext: they go where it goes)
 
     def __init__(self) -> None:
         """Create an empty XM instrument with default envelopes and playback settings."""

@@ -183,8 +183,7 @@ class _SongSubsongsMixin(_SongBase):
         :param prune_unused: Also remove the patterns, instruments and samples the subsong does not use, as
             ``remove_unused_patterns``, ``remove_unused_instruments`` and ``remove_unused_samples`` do (the
             patterns stay where removing them would change how the song plays: MTM, for one, plays speed
-            commands by what all its patterns hold; the instruments stay in XM, IT and MPTM songs with OpenMPT's
-            instrument properties, which are stored for the whole list and would be lost). False: keep them all (but the last ones no order names
+            commands by what all its patterns hold). False: keep them all (but the last ones no order names
             in SoundFX songs, whose files cannot store them).
         :raises IndexError: The song has no such sequence or order.
         :raises TypeError: ``sequence`` or ``start_order`` is a bool or not an int.
@@ -286,15 +285,9 @@ class _SongSubsongsMixin(_SongBase):
     def _keep_sequence(self, sequence: int | None) -> None:
         """Drop the other sequences (MPTM, DBM)."""
 
-    def _stores_data_per_instrument(self) -> bool:
-        """Whether the song keeps file data of its instrument list as it is, lost when instruments are removed."""
-        ext = getattr(self, '_openmpt_ext', None)    # (XM, IT: see _openmpt_ext)
-        return ext is not None and ext.xtpm is not None
-
     def _remove_unused_sounds(self) -> None:
         """Remove the instruments and samples no note names, by the methods the format has for it."""
-        names = ('remove_unused_instruments', 'remove_unused_samples')
-        for name in names[1:] if self._stores_data_per_instrument() else names:
+        for name in ('remove_unused_instruments', 'remove_unused_samples'):
             remove = getattr(self, name, None)
             if remove is not None:
                 remove()

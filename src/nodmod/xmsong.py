@@ -1505,6 +1505,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         # Preserve internal header metadata
         new_inst._type = inst._type
         new_inst._header_size = inst._header_size
+        new_inst._openmpt = inst._openmpt
 
         # Envelopes, as they are (a loaded one may hold values the setters refuse)
         for kind in ('volume', 'panning'):
