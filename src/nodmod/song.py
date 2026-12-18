@@ -635,9 +635,13 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
                 raise TypeError(f"A {self._CELL_INSTRUMENT_KIND} number must be an int "
                                 f"(got {instrument_idx!r}).") from None
         if not 0 <= instrument_idx <= self._CELL_INSTRUMENT_MAX:
-            raise ValueError(f"Invalid {self._CELL_INSTRUMENT_KIND} number {instrument_idx} "
-                             f"(expected 1-{self._CELL_INSTRUMENT_MAX}, or 0 for none).")
+            raise ValueError(self._cell_instrument_text(instrument_idx))
         return instrument_idx
+
+    def _cell_instrument_text(self, instrument_idx: int) -> str:
+        """Why a cell cannot hold this sample/instrument number."""
+        return (f"Invalid {self._CELL_INSTRUMENT_KIND} number {instrument_idx} "
+                f"(expected 1-{self._CELL_INSTRUMENT_MAX}, or 0 for none).")
 
     def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = "", *, column: str = 'effect'):
         """
