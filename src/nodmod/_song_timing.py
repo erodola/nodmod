@@ -2,14 +2,18 @@
 :class:`~nodmod.Song`."""
 
 import dataclasses
-from typing import Any, Callable, ClassVar, Iterator
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, cast
 
+from . import _note_events
 from . import playback as _playback
 from .playback import PlaybackTrace, PlayedRow, TimingRules, TimingSetup, row_notes, simulate
-from .views import PlaybackRowView
+from .views import NoteEvent, PlaybackRowView
 from ._song_util import _parse_effect
 from ._song_util import _index
 from ._song_base import _SongBase
+
+if TYPE_CHECKING:
+    from .song import Song
 
 
 class _SongTimingMixin(_SongBase):
@@ -136,6 +140,14 @@ class _SongTimingMixin(_SongBase):
                 tempo=played.tempo,
                 cells=cells,
             )
+
+    def iter_note_events(self, *, sequence: int | None = None, start_order: int | None = None,
+                         max_steps: int = 250_000) -> Iterator[NoteEvent]:
+        """Yield the notes the song plays, with the times each starts and ends: a :class:`NoteEvent` each.
+
+        TODO
+        """
+        return _note_events._Player(cast('Song', self)).events(max_steps, sequence, start_order)
 
     # Channel memory for cells without a sample/instrument number: a function
     # (raw number, note, latched number) -> (number the cell plays, new latched

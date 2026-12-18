@@ -22,5 +22,8 @@ iterators and :meth:`Song.diff() <nodmod.Song.diff>`. They have the same fields 
 .. autoclass:: nodmod.PlaybackRowView
    :members:
 
+.. autoclass:: nodmod.NoteEvent
+   :members:
+
 .. autoclass:: nodmod.SongDifference
    :members:
