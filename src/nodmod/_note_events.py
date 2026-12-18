@@ -25,6 +25,7 @@ __all__: list[str] = []
 
 _FULL_FADE = 65536
 _SILENT_FADE = 256               # a fade-out this low is silence: under 1/256 of the volume
+_SILENT_LEVEL = 1 / 8             # so is an envelope value this low, of 64
 _INF = math.inf
 
 # The note every format plays a sample of 8363 Hz at, as it names it: MIDI note 60.
@@ -40,6 +41,15 @@ _RETRIGGER_FACTORS = {6: 10 / 16, 7: 8 / 16, 14: 24 / 16, 15: 32 / 16}
 _RETRIGGER_STEPS = {1: -1, 2: -2, 3: -4, 4: -8, 5: -16, 9: 1, 10: 2, 11: 4, 12: 8, 13: 16}
 
 
+# OctaMED's IFF instruments: octaves by type, and for each octave from C-4 the recording played (0 the shortest)
+# and the octaves it is moved by.
+_IFF_OCTAVES = {1: 5, 2: 3, 3: 2, 4: 4, 5: 6, 6: 7}
+_IFF_PARTS = {2: (1, 1, 0, 0, 0, 0, 0, 0), 3: (2, 2, 1, 1, 0, 0, 0, 0), 4: (3, 3, 2, 2, 1, 0, 0, 0),
+              5: (4, 3, 2, 1, 1, 0, 0, 0), 6: (5, 4, 3, 2, 1, 0, 0, 0), 7: (6, 5, 4, 3, 2, 1, 0, 0)}
+_IFF_SHIFTS = {2: (0, 0, -1, -1, -2, -3, -4, -5), 3: (0, 0, -1, -1, -2, -3, -4, -5), 4: (0, 0, -1, -1, -2, -3, -4, -5),
+               5: (1, 0, -1, -2, -2, -3, -4, -5), 6: (1, 0, -1, -2, -3, -4, -4, -5), 7: (1, 0, -1, -2, -3, -4, -5, -6)}
+
+
 class _Envelope:
     """A volume envelope as played: its value at every tick, and the ticks its loops span (ends included)."""
 
@@ -53,7 +63,7 @@ class _Envelope:
             span = tick - start
             levels.extend(before + (value - before) * step / span for step in range(1, span + 1))
         self.levels = levels
-        self.zeros = any(level < 0.5 for level in levels)
+        self.zeros = any(level < _SILENT_LEVEL for level in levels)
         last = len(nodes) - 1
 
         def span_of(bounds: tuple[int, int] | None) -> tuple[int, int] | None:
@@ -210,6 +220,7 @@ class _Reader:
         self.fmt = song._effect_format
         self.family = _FAMILIES.get(self.fmt, 'it')
         self.known: dict[tuple, _Cell | None] = {}
+        self.wide = False          # OctaMED: the block's hex volumes go to 127
         self.decode: Any = getattr(song, 'decode_effect') if self.fmt == 'med' else None
         self.columns = [name for name in ('effect', 'effect2', 'effect3', 'effect4')
                         if name in song.patterns[0]._note_class._FIELDS] if song.patterns else ['effect']
@@ -218,11 +229,11 @@ class _Reader:
         """The cell, or None when it plays nothing that matters to notes."""
         effects = tuple([getattr(cell, name) for name in self.columns])
         column = (cell.vol_cmd, cell.vol_val) if hasattr(cell, 'vol_cmd') else getattr(cell, 'volume', None)
-        key = (cell.period, cell.instrument_idx, column, effects)
+        key = (cell.period, cell.instrument_idx, column, effects, self.wide)
         try:
             return self.known[key]
         except KeyError:
-            found = self.known[key] = self._read(*key)
+            found = self.known[key] = self._read(*key[:4])
             return found
 
     def _read(self, period: str, instrument: int, column: Any, effects: tuple[str, ...]) -> _Cell | None:
@@ -251,7 +262,7 @@ class _Reader:
                 self._effect(out, info)
         if self.fmt == 'ult' and effects[0][:1] == effects[1][:1] == '9':
             out.offset = (int(effects[0][1:], 16) << 8 | int(effects[1][1:], 16)) * 4
-        out.ticks = bool(out.delay or out.cut or out.cut_after is not None or out.key_off or out.retrigger
+        out.ticks = bool(out.delay is not None or out.cut or out.cut_after is not None or out.key_off or out.retrigger
                          or out.slides)
         useful = (out.note is not None or instrument or out.off or out.ticks or out.volume is not None
                   or out.volume_step is not None or out.stop or out.cut is not None or out.delay is not None
@@ -282,7 +293,7 @@ class _Reader:
             elif command in 'ab':
                 out.slides.append(('fine', value if command == 'a' else -value, ''))
         elif command in 'abcd':
-            out.slides.append(('fine' if command in 'ab' else 'tick', value if command in 'ac' else -value, 'column'))
+            out.slides.append(('fine' if command in 'ab' else 'tick', float(value) if command in 'ac' else -float(value), 'column'))
 
     def _slide(self, out: _Cell, value: int) -> None:
         """``volume_slide``: up by the first digit or down by the second."""
@@ -322,8 +333,9 @@ class _Reader:
                 return
             out.volume = min(64.0, value * {'ult': 64 / 255, 'ams': 64 / 127}.get(fmt, 1.0))
         elif name == 'hex_volume':
-            level = value & 0x7F
-            out.volume = float(min(64, level))
+            level = self.song._volume_of(value, self.wide)
+            if level is not None:
+                out.volume = float(min(64, level))
         elif name in ('volume_up', 'volume_down'):
             out.volume_step = value if name == 'volume_up' else -value
         elif name in ('volume_slide', 'protracker_volume_slide'):
@@ -516,18 +528,35 @@ class _Sounds:
             if sample.midi_channel or sample.is_opaque:
                 return _Sound(number, None, midi, sample, _INF, 1.0, volume)
             return None
-        rate = song._get_effective_sample_rate(sample, self._name(note))
-        kind = sample.instrument_type & 0x0F if sample.instrument_type > 0 else 0
-        if 1 <= kind <= 6:                        # an IFF instrument of several octaves: too long by the others
-            octaves = (5, 3, 2, 4, 6, 7)[kind - 1]
-            frames = max(1, frames // octaves)
+        loops = self._loops(song.get_sample_loop_type(number), sample)
+        rate = float(song._get_effective_sample_rate(sample, self._name(note)))
+        octaves = _IFF_OCTAVES.get(sample.instrument_type & 0x0F, 0) if sample.instrument_type > 0 else 0
+        if octaves:
+            # One recording per octave, each half as long as the one before it: high notes play the short ones.
+            octave = min(max(shifted // 12 - 4, 0), 7)
+            part = _IFF_PARTS[octaves][octave]
+            unit = frames // ((1 << octaves) - 1)
+            if not unit:
+                return None
+            frames = unit << part
+            rate *= 2.0 ** _IFF_SHIFTS[octaves][octave]
+            loops = {}
+            if sample.repeat_len > 2:
+                start = sample.repeat_point << part
+                end = min(start + (sample.repeat_len << part), frames)
+                loops = {'loop': (start, end)} if start < end else {}
+        elif not sample.midi_channel:
+            top = 84 if song.version < 2 or not song.flags2 & 0x80 else 96     # higher notes play octaves lower
+            if shifted >= top:
+                down = (shifted - top) // 12 + 1
+                rate /= 2 ** down
+                midi = self._midi(shifted - 12 * down)
         envelope = None
         if sample.hold:
             level = max(1, 64 // sample.decay) if sample.decay else 1
             envelope = _Envelope([(0, 64), (sample.hold - 1, 64), (sample.hold - 1 + level, 0)]
                                  if sample.hold > 1 else [(0, 64), (level, 0)], None, None)
-        return _Sound(number, number, midi, sample, frames, rate, volume, envelope=envelope,
-                      **self._loops(song.get_sample_loop_type(number), sample))
+        return _Sound(number, number, midi, sample, frames, rate, volume, envelope=envelope, **loops)
 
     def _envelope(self, source: Any, sustain: tuple[int, int] | None, nodes: list[tuple[int, int]] | None = None,
                   loop: tuple[int, int] | None = None) -> _Envelope | None:
@@ -693,6 +722,16 @@ class _Player:
         enabled = getattr(song, 'is_channel_enabled', None)
         self.channels = [_Channel() if enabled is None or enabled(channel) else None
                          for channel in range(song.n_channels)]
+        self.split: dict[int, int] = {}           # Oktalyzer: each half of a split channel, and the other
+        if self.fmt == 'okt':
+            channel = 0
+            for split in self.song.channel_split:
+                if split:
+                    self.split.update({channel: channel + 1, channel + 1: channel})
+                channel += 2 if split else 1
+            for index in self.split:
+                if index < len(self.channels):
+                    self._channel(index).volume = 64.0
         self.gxx = bool(getattr(song, 'uses_compatible_gxx', False))
         self.old_effects = bool(getattr(song, 'uses_old_effects', False)) or self.fmt in ('dbm', 'ams')
         self.fast_slides = self.fmt == 's3m' and bool(getattr(song, 'flags', 0) & 0x40)
@@ -701,6 +740,11 @@ class _Player:
         self.struck: list[_Voice] = []            # this row's
         self.played: Any = None
         self.serial = 0
+
+    def _channel(self, index: int) -> _Channel:
+        channel = self.channels[index]
+        assert channel is not None
+        return channel
 
     # Handing out -------------------------------------------------------------------------------------------------
 
@@ -712,6 +756,8 @@ class _Player:
                 restarts = len(trace.restarts)
                 self._stop_all(played.start)
                 self.channels = [None if channel is None else _Channel() for channel in self.channels]
+                for index in self.split:
+                    self._channel(index).volume = 64.0
             self.played = played
             end = played.end
             assert trace.ticks is not None
@@ -813,7 +859,7 @@ class _Player:
         if envelope is None:
             return
         position, last = voice.env_at, len(envelope.levels) - 1
-        zero = envelope.levels[min(position, last)] < 0.5
+        zero = envelope.levels[min(position, last)] < _SILENT_LEVEL
         if zero != voice.env_zero:
             voice.env_zero = zero
             self._hear(voice, time, voice.why if voice.released or voice.fading else 'volume_zero')
@@ -832,7 +878,7 @@ class _Player:
             real_it = self.fmt in ('it', 'mptm')
             if real_it or (voice.released and self.fmt != 'mdl'):
                 voice.fading = True
-            if real_it and envelope.levels[last] < 0.5:
+            if real_it and envelope.levels[last] < _SILENT_LEVEL:
                 self._end(voice, time, voice.why if voice.released else 'volume_zero')
         voice.env_at = position
 
@@ -840,12 +886,17 @@ class _Player:
 
     def _row(self, ticks: RowTicks) -> None:
         played, times = self.played, ticks.times
-        cells = {}
-        for index, stored in row_cells(self.song.patterns[played.pattern_idx], played.row):
+        cells: dict[int, _Cell] = {}
+        pattern = self.song.patterns[played.pattern_idx]
+        if self.fmt == 'med':
+            self.reader.wide = self.song._is_vol7bit(pattern)
+        for index, stored in row_cells(pattern, played.row):
             if index < len(self.channels):
                 cell = self.reader.read(stored)
                 if cell is not None:
                     cells[index] = cell
+        if self.split:
+            self._share_volumes(cells)
         for index, channel in enumerate(self.channels):
             if channel is None:
                 continue
@@ -854,6 +905,20 @@ class _Player:
             if cell is not None or channel.auto is not None or channel.background or (
                     voice is not None and (voice.ticking or voice.ends <= times[-1])):
                 self._play_channel(index, channel, cell, ticks)
+
+    def _share_volumes(self, cells: dict[int, _Cell]) -> None:
+        """Oktalyzer: the two halves of a split channel have one volume, which a ``V`` in either sets."""
+        for index, cell in list(cells.items()):
+            if index in self.split and (cell.volume is not None or cell.slides):
+                other = cells.get(self.split[index])
+                if other is None or (other.volume is None and not other.slides):
+                    shared = _Cell()
+                    if other is not None:
+                        for name in _Cell.__slots__:
+                            setattr(shared, name, getattr(other, name))
+                    shared.volume, shared.slides = cell.volume, cell.slides
+                    shared.ticks = shared.ticks or bool(cell.slides)
+                    cells[self.split[index]] = shared
 
     def _play_channel(self, index: int, channel: _Channel, cell: _Cell | None, ticks: RowTicks) -> None:
         times, per_repeat = ticks.times, ticks.ticks_per_repeat
@@ -1078,6 +1143,8 @@ class _Player:
             self._note_off(channel, cell, time)
         elif note is not None and valid:
             sound = self.sounds.get(channel.instrument, note)
+            if fmt == 'okt' and sound is not None:
+                sound = self._okt_sound(index, sound)
             if portamento and voice is None:
                 if fmt == 'xm' or fmt == 'med' or (fmt == 's3m' and channel.sound is not None):
                     portamento, sound = False, None
@@ -1087,12 +1154,16 @@ class _Player:
             if note is None:
                 pass
             elif portamento and voice is not None:
-                if fmt in ('it', 'mptm') and sound is not None and sound.key is not voice.sound.key and number:
+                if sound is None and number and fmt in ('it', 'mptm'):      # towards an empty sample
+                    self._end(voice, time, 'note_cut')
+                    voice = channel.voice = None
+                    note = None
+                elif fmt in ('it', 'mptm') and sound is not None and sound.key is not voice.sound.key and number:
                     if self.gxx:
                         voice.position, voice.at = 0.0, time
                     else:
                         portamento = False
-                if portamento:
+                if portamento and voice is not None and note is not None:
                     self._glide(channel, voice, sound, note, time, bool(number))
             if note is not None and not portamento:
                 channel.note, channel.cell = note, cell
@@ -1127,6 +1198,15 @@ class _Player:
             self._play_loop(struck, cell.clip[0])
         if struck is not None and channel.voice is struck:
             self._settle(channel, time)
+
+    def _okt_sound(self, index: int, sound: _Sound) -> _Sound | None:
+        """Oktalyzer: a sample plays on split channels, unsplit ones or both; split ones have a volume of their own."""
+        kind, split = getattr(sound.key, 'sample_type', 2), index in self.split
+        if kind == (1 if split else 0):
+            return None
+        if split:
+            return sound._replace(volume=None, sustain=None if kind == 2 else sound.sustain)
+        return sound
 
     def _reloads(self, channel: _Channel, sound: _Sound) -> bool:
         """Whether a note without an instrument number takes its sample's volume: it changes the sample."""
@@ -1169,7 +1249,7 @@ class _Player:
                 if voice is not None and self.actions:
                     self._new_note_action(channel, voice, sound, note, time)
                 return self._strike(index, channel, channel.cell or cell, note, sound, time)
-        if self.pt and voice is None and sound.loop is not None:
+        if voice is None and (self.pt and sound.loop is not None or self.fmt in ('s3m', 'stm')):
             channel.volume = sound.volume or 0.0
             return self._strike(index, channel, channel.cell or cell, note, sound, time)
         if self.fmt == 'xm':
@@ -1181,6 +1261,9 @@ class _Player:
             return None
         if sound.volume is not None:
             self._set_volume(channel, sound.volume, time)
+        if voice is not None and self.fmt == 'med':
+            voice.env_at, voice.env_zero = 0, False
+            self._hear(voice, time)
         if voice is not None and sound.key is not voice.sound.key and self.fmt in ('s3m', 'stm'):
             voice.advance(time)                              # the new sample goes on where the old one was
             position = voice.position
