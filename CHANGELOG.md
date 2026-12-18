@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- MDL: in a version 0 song, `copy_instrument_from()` and `copy_instruments_from()` refuse an instrument version 0 files cannot store (a name, more than one sample, sample settings other than a volume, envelopes, a rate past 65535 Hz), with the setters' `ValueError` and before anything changes (#351). They copied it, and `save()` then failed. An instrument a version 0 file stores copies as before, now also when its source song has an envelope table 0, which every sample without an envelope names: the table was copied along, and `save()` refused the song. `copy_sample_from()` had that fault too, and left the source's envelope tables behind when it refused a sample; it and `add_sample()` now also refuse a rate past 65535 Hz.
+
 ## [1.3.2] - 2026-12-16
 
 ### Fixed

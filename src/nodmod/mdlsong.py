@@ -67,7 +67,8 @@ API: samples are numbered within their instrument (``get_sample(instrument, samp
   load as instrument ``n`` holding sample ``n``, one sample covering every note,
   and save back as version 0 files; an instrument that does not fit there (a
   name, more than one sample, a panning..., or no sample when no instrument
-  after it has one) is refused on save. Setting
+  after it has one) is refused on save, and, but for the missing sample, when set
+  or copied into a version 0 song. Setting
   ``version`` to another major version converts the song when saved.
 - Limits checked when editing: 1-32 channels, 255 patterns of 1-256 rows (64 in
   version 0), 255 orders, 255 instruments of up to 16 samples, 255 stored samples
@@ -895,6 +896,17 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         if self._v0 and name:
             raise ValueError(f"Instrument {instrument_idx} has a name; version 0 MDL files have no instruments.")
 
+    def _check_v0_new_sample(self, instrument_idx: int, smp: MDLSample) -> None:
+        """In a version 0 song, refuse a whole sample its files cannot store (as save would)."""
+        if not self._v0:
+            return
+        fields, expected = list(smp._range_fields()), list(MDLSample()._range_fields())
+        fields[1] = expected[1]                          # the volume: stored with the sample
+        if fields != expected:
+            raise ValueError(f"Instrument {instrument_idx}'s sample {_V0_SETTINGS}")
+        if smp.rate > 0xFFFF:
+            self._check_rate(smp.rate)
+
     # Song settings --------------------------------------------------------------------
 
     @property
@@ -1493,13 +1505,22 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         """Append a copy of another MDL song's instrument (samples included); return its number here.
 
         The envelope tables its samples name are copied too, to free numbers when
-        this song's tables differ.
+        this song's tables differ. A version 0 song refuses an instrument its files
+        cannot store (``ValueError``, as ``save`` would): one with a name, more than
+        one sample, or sample settings other than a volume.
         """
         self._check_same_format(src, 'copy_instrument_from')
         if len(self.instruments) >= self.MAX_INSTRUMENTS:
             raise ValueError(f"MDL files hold at most {self.MAX_INSTRUMENTS} instruments.")
-        inst = self._copied(src, src.get_instrument(instrument_idx))
-        if src is not self:
+        stored = src.get_instrument(instrument_idx)
+        self._check_v0_name(instrument_idx, stored.name)
+        if self._v0 and len(stored.samples) > 1:
+            raise ValueError(f"Instrument {instrument_idx} has {len(stored.samples)} samples; version 0 MDL files "
+                             "play one sample per number.")
+        for smp in stored.samples:
+            self._check_v0_new_sample(instrument_idx, smp)
+        inst = self._copied(src, stored)
+        if src is not self and not self._v0:       # (version 0 files have no envelopes, and these name none)
             self._adopt_envelopes(src, inst.samples)
         self.instruments.append(inst)
         self._on_mutation()
@@ -1786,10 +1807,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         if self._v0 and inst.samples:
             raise ValueError(f"Instrument {instrument_idx} has {len(inst.samples) + 1} samples; version 0 MDL files "
                              "play one sample per number.")
-        if self._v0:
-            fields, expected = list(sample._range_fields()), list(MDLSample()._range_fields())
-            if fields[:1] + fields[2:] != expected[:1] + expected[2:]:   # (the volume is stored with the sample)
-                raise ValueError(f"Instrument {instrument_idx}'s sample {_V0_SETTINGS}")
+        self._check_v0_new_sample(instrument_idx, sample)
         inst.samples.append(sample)
         self._on_mutation()
         return len(inst.samples)
@@ -1811,7 +1829,7 @@ class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _Instrument
         smp = self._copied(src, src.get_sample(src_instrument_idx, src_sample_idx))
         if len(self.get_instrument(instrument_idx).samples) >= self.MAX_SAMPLES_PER_INSTRUMENT:
             raise ValueError(f"An MDL instrument holds at most {self.MAX_SAMPLES_PER_INSTRUMENT} samples.")
-        if src is not self:
+        if src is not self and not self._v0:       # (version 0 files have no envelopes: add_sample refuses any)
             self._adopt_envelopes(src, [smp])
         return self.add_sample(instrument_idx, smp)
 
