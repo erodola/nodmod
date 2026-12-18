@@ -93,7 +93,8 @@ def test_soundtracker_save_refuses_samples_past_15(tmp_dir: str) -> None:
     path = os.path.join(tmp_dir, "st15.mod")
     _stk_file(path, {})
     song = load_song(path)
-    song.load_sample_from_raw([0.1] * 20, 16)
+    assert_raises_msg(ValueError, "cannot hold samples past 15", song.load_sample_from_raw, [0.1] * 20, 16)
+    song.get_sample(16).waveform.extend([1] * 20)
     assert_raises_msg(ValueError, "cannot hold samples past 15", song.save, os.path.join(tmp_dir, "bad.mod"))
 
 

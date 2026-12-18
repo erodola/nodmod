@@ -251,6 +251,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
             if sample_idx is None:
                 raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
 
+        self._check_slot_stored(sample_idx)
         self.samples[sample_idx - 1] = self._sample_from_wav(fname)  # all other attributes reset
         self._update_n_actual_samples()
 
@@ -305,6 +306,8 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
                     break
             if sample_idx is None:
                 raise ValueError(f"No empty sample slots available (1-{self.SAMPLES} are full).")
+
+        self._check_slot_stored(sample_idx)
 
         # convert floats to signed 8-bit PCM bytes
         pcm_bytes = bytearray()
@@ -798,8 +801,25 @@ class MODSong(_ProTrackerSong):
             return f"Loop ({start}, {length}) is not in whole words: MOD {where}."
         return None
 
+    # What a 15-sample Soundtracker module cannot store, refused when it is set and by save: samples past 15, and
+    # loop starts past its 16-bit byte field.
+
+    @staticmethod
+    def _past_15_text(slots: list[int]) -> str:
+        return (f"A 15-sample Soundtracker module cannot hold samples past 15 (found {slots}); "
+                "call convert_to_31_samples() first.")
+
+    def _far_loop_text(self, start: int) -> str | None:
+        if self._stk_version is None or start <= 0xFFFF:
+            return None
+        return f"Loop start {start} does not fit the file (expected 0-65535); call convert_to_31_samples() first."
+
+    def _check_slot_stored(self, sample_idx: int, smp: Any = None) -> None:
+        if sample_idx > self.n_sample_slots and (smp is None or smp._frame_count()):
+            raise ValueError(self._past_15_text([sample_idx]))
+
     def _check_loop_points(self, start: int, length: int) -> None:
-        if (problem := self._odd_loop_text(start, length)) is not None:
+        if (problem := self._far_loop_text(start) or self._odd_loop_text(start, length)) is not None:
             raise ValueError(problem)
 
     def _pcm_set(self, target: Sample) -> None:
@@ -816,13 +836,21 @@ class MODSong(_ProTrackerSong):
 
     def _stored_sample(self, smp: Sample, what: str) -> Sample:
         """See :meth:`_SampleBankMixin._stored_sample`: a sample of a 15-sample Soundtracker module can loop from
-        an odd byte, which a 31-sample one cannot store."""
+        an odd byte, which a 31-sample one cannot store. A loop starting past byte 65535, which a 15-sample one
+        cannot store, is refused."""
         start, length = smp.repeat_point, smp.repeat_len
-        if (problem := self._odd_loop_text(start, length)) is None:
+        loops = length > 2 and start < smp._frame_count()  # (else it has no loop to change)
+        far = self._far_loop_text(start)
+        if far is not None and loops:
+            raise ValueError(f"{what} {far[0].lower()}{far[1:]}")
+        problem = self._odd_loop_text(start, length)
+        if far is None and problem is None:
             return smp
         fitted = copy.deepcopy(smp)
+        if far is not None:
+            fitted.repeat_point = fitted.repeat_len = 0
         self._fit_loop(fitted)
-        if length > 2 and start < smp._frame_count():      # (else it has no loop to change)
+        if loops and problem is not None:
             now = (f"the loop is ({fitted.repeat_point}, {fitted.repeat_len}) here"
                    if fitted.repeat_len > 2 else "the loop is dropped")
             name = f" ({smp.name!r})" if smp.name else ''
@@ -1293,8 +1321,7 @@ class MODSong(_ProTrackerSong):
             found = {note.instrument_idx for pat in self.patterns for note in pattern_notes(pat)}
             used = sorted(n for n in found if 15 < n <= MODSong.SAMPLES)
             if extra or used:
-                raise ValueError(f"A 15-sample Soundtracker module cannot hold samples past 15 "
-                                 f"(found {extra or used}); call convert_to_31_samples() first.")
+                raise ValueError(self._past_15_text(extra or used))
         for s in range(15 if stk else MODSong.SAMPLES):
 
             smp = self.samples[s]
@@ -1314,7 +1341,9 @@ class MODSong(_ProTrackerSong):
             where = f"Sample {s + 1}"
             _check_field(f"{where} finetune", smp.finetune, 0, 15)   # the low nibble: -8..-1 are 8-15
             _check_field(f"{where} volume", min(smp.volume, 64), 0, 64)   # past 64: saved as 64, with a warning
-            _check_field(f"{where} loop start", smp.repeat_point, 0, 0xFFFF if stk else 0x1FFFF)
+            if (far := self._far_loop_text(smp.repeat_point)) is not None:
+                raise ValueError(f"{where} {far[0].lower()}{far[1:]}")
+            _check_field(f"{where} loop start", smp.repeat_point, 0, 0x1FFFF)
             _check_field(f"{where} loop length", smp.repeat_len, 0, 0x1FFFF)
             if (problem := self._odd_loop_text(smp.repeat_point, smp.repeat_len)) is not None:
                 raise ValueError(f"{where} {problem[0].lower()}{problem[1:]}")
@@ -1449,6 +1478,8 @@ class MODSong(_ProTrackerSong):
                 f"Invalid pcm_i8 type {type(pcm_i8).__name__} "
                 "(expected bytes, bytearray, memoryview, or array.array)."
             )
+        if raw:
+            self._check_slot_stored(sample_idx)
 
         smp.waveform = array.array('b')
         smp.waveform.frombytes(raw)

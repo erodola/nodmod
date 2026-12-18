@@ -62,6 +62,10 @@ class _SampleBankMixin(_Host):
     def _check_pcm_slot(self, target, sample_idx: int) -> None:
         """Raise if this slot cannot hold PCM data."""
 
+    def _check_slot_stored(self, sample_idx: int, smp: Any = None) -> None:
+        """Raise ValueError if this song's files have no such slot to store ``smp`` (None: new data) in (MOD: slots
+        past 15 in a 15-sample module)."""
+
     def _pcm_set(self, target) -> None:
         """Called after ``set_sample_pcm`` stored new data in ``target``."""
 
@@ -110,6 +114,7 @@ class _SampleBankMixin(_Host):
         :param sample: The sample object to store.
         """
         self._check_sample_idx(sample_idx)
+        self._check_slot_stored(sample_idx, sample)
         self.samples[sample_idx - 1] = self._stored_sample(sample, f"Sample {sample_idx}")
         self._update_n_actual_samples()
 
@@ -192,6 +197,7 @@ class _SampleBankMixin(_Host):
                                    if self._slot_is_free(sample)), None)
             if dst_sample_idx is None:
                 raise ValueError("Couldn't find an empty slot for the new sample.")
+        self._check_slot_stored(dst_sample_idx, src.get_sample(src_sample_idx))
         self.samples[dst_sample_idx - 1] = self._stored_sample(copy.deepcopy(src.get_sample(src_sample_idx)),
                                                                f"Source sample {src_sample_idx}")
         self._update_n_actual_samples()
@@ -220,7 +226,7 @@ class _SampleBankMixin(_Host):
         try:
             for idx, target in zip(src_sample_indices, targets):
                 self.copy_sample_from(src, idx, target)
-        except BaseException:             # (a warning raised as an error)
+        except BaseException:             # (a slot or loop the song cannot store, or a warning raised as an error)
             self.samples[:] = before
             self._update_n_actual_samples()
             self._on_mutation()
@@ -251,6 +257,7 @@ class _SampleBankMixin(_Host):
         """
         target = self.get_sample(sample_idx)
         self._check_pcm_slot(target, sample_idx)
+        self._check_slot_stored(sample_idx)
         self._set_pcm(target, pcm, sample_width)
         self._pcm_set(target)
         self._update_n_actual_samples()
@@ -268,6 +275,7 @@ class _SampleBankMixin(_Host):
         """
         target = self.get_sample(sample_idx)
         self._check_pcm_slot(target, sample_idx)
+        self._check_slot_stored(sample_idx)
         if not keep_loop and type(source) is type(target):
             source = self._stored_sample(source, "The new sample")
         self._replace_sample_data(target, source, keep_loop, keep_tuning, self._sample_from_wav)
