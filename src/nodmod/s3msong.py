@@ -1601,15 +1601,24 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
 
     _STORES_END_MARKERS = True
 
-    def _store_orders(self, orders, layout, setup, entry_of) -> None:
-        stored = len(self.order_list_raw)
-        super()._store_orders(orders, layout, setup, entry_of)
-        # The list keeps its stored length: players tell trackers, which play differently, by the order count.
-        self.order_list_raw += [ORDER_END_MARKER] * (stored - len(self.order_list_raw))
+    def _order_count_class(self, n_orders: int) -> int:
+        """What the order count tells about the tracker, in files whose header says Scream Tracker 3.20 and nothing
+        more: ModPlug Tracker stores a multiple of 16 orders, Schism Tracker another even number."""
+        return 16 if n_orders % 16 == 0 else n_orders % 2
+
+    def _keeps_order_count_class(self) -> bool:
+        """Whether players tell the loaded file's tracker, and so how it plays, by its order count."""
+        return (self.order_count > 0 and self.tracker_version == 0x1320 and self.special == 0
+                and self.ultra_click_removal == 0 and self.flags & ~0x50 == 0 and self.default_pan_flag == 252)
 
     def _build_order_list_for_save(self) -> list[int]:
         """Build the raw order list to serialize, preserving explicit S3M markers when possible."""
         order_list = _rebuild_order_list(self.order_list_raw, self.pattern_seq)
+        # (a list as long as the loaded one is saved as it is)
+        keeps_count_class = len(order_list) != self.order_count and self._keeps_order_count_class()
+        if keeps_count_class:                    # the filling is made anew below
+            while order_list[-2:] == [ORDER_END_MARKER] * 2:
+                order_list.pop()
         if len(order_list) > 256:
             n_orders, markers = len(self.pattern_seq), len(order_list) - len(self.pattern_seq)
             kept = (f"; with the {markers} +++ / --- marker{'s' if markers > 1 else ''} kept from the file, "
@@ -1617,6 +1626,10 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
             raise ValueError(f"Pattern sequence too long ({n_orders}{kept}). S3M supports up to 256 orders.")
         if ORDER_END_MARKER not in order_list and len(order_list) < 256:   # (256 orders fill the list: no end marker; #305)
             order_list.append(ORDER_END_MARKER)
+        if keeps_count_class:                    # an edited list is filled up to a count telling the same tracker
+            kind = self._order_count_class(self.order_count)
+            while self._order_count_class(len(order_list)) != kind and len(order_list) < 256:
+                order_list.append(ORDER_END_MARKER)
         return order_list
 
     def _instrument_count_for_save(self) -> int:

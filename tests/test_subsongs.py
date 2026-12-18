@@ -360,13 +360,18 @@ def test_openmpt_instrument_properties_are_not_lost(cls: Any) -> None:
     assert len(alone.instruments) == 2 and len(alone.patterns) == 1 and block in alone.to_bytes()
 
 
-def test_s3m_order_lists_keep_their_length() -> None:
+def test_s3m_order_counts_keep_telling_the_tracker() -> None:
     """Players tell which tracker wrote an S3M, and so how it plays, by its order count among other things."""
     song = _song(S3MSong, [0, 1, 2])
     song.set_position_jump(0, 0, 63, 0)
     song.order_list_raw = [0, 1, 2] + [255] * 13
-    data = song.extract_subsong(1).to_bytes()
+    song.default_panning = [0x27] * 32
+    song.tracker_version, song.flags, song.special, song.ultra_click_removal, song.default_pan_flag = 0x1320, 0, 0, 0, 252
+    song = load_song_from_bytes(song.to_bytes())
+    alone = song.extract_subsong(1)
+    data = alone.to_bytes()
     assert data[0x20:0x22] == b'\x10\x00' and data[0x60:0x70] == bytes([0, 1] + [255] * 14)
+    assert alone.pattern_seq == [0, 1]
 
 
 def test_subsongs_that_cannot_be_songs() -> None:
