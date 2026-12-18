@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - Tests: the openmpt123 oracle tier takes OctaMED files whatever their name (`med.*` prefixes, no extension), and ends with the formats and the OctaMED versions its folder has no file for (#351). It passes on 320 OctaMED files, 80 each of MMD0 to MMD3, among them files with several play sequences, command pages and synthetic instruments.
+- Tests: the oracle tier compares every subsong openmpt123 finds in a module (at most `NODMOD_ORACLE_SUBSONGS`, 8 by default), not the first only, and their number and lengths (#351).
 
 ## [1.3.2] - 2026-12-16
 

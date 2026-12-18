@@ -8,16 +8,17 @@ These tests carry the ``oracle`` marker, which the default run deselects. Run th
 module's extension, and for OctaMED files (``MMD0`` to ``MMD3``, ``MMDC``) whatever their name. The run ends with
 the formats, and the OctaMED versions, the folder has no file for. openmpt123 does not load ``MMDC``. The
 ``openmpt123`` program comes from ``OPENMPT123`` or the ``PATH``; without it the tests that need it skip.
-``NODMOD_ORACLE_END_TIME`` (seconds, default 60) bounds each render.
+``NODMOD_ORACLE_END_TIME`` (seconds, default 60) bounds each render, and ``NODMOD_ORACLE_SUBSONGS`` (default 8) the
+subsongs compared in each module.
 
-- Untouched round trip: the original and nodmod's untouched save render to the same 16-bit PCM, and so
-  do IT and MPTM saves with IT 2.14 / 2.15 compressed samples.
+- Untouched round trip: the original and nodmod's untouched save render to the same 16-bit PCM, every
+  subsong openmpt123 finds, and so do IT and MPTM saves with IT 2.14 / 2.15 compressed samples.
 - Edited round trips: after a cell edit, an envelope edit, a sample replace, a channel count change
   or a mute, openmpt123 loads and renders the saved file, and its length is the original's, changed
   by as much as the edit changes nodmod's own timing (a stored S3M or FAR mute drops the channel's effects).
 - Containers: gzip, bzip2, xz and zip copies load to the same ``to_bytes()`` (no openmpt123 needed).
 - Metadata: nodmod's channel count and song name, and the saved file's counts in ``openmpt123 --info``,
-  match the original's.
+  match the original's, with the subsongs' number and lengths.
 
 The song length itself is checked by ``tests/test_local_corpus.py``.
 """
@@ -30,7 +31,6 @@ import io
 import lzma
 import math
 import os
-import shutil
 import struct
 import subprocess
 import wave
@@ -43,15 +43,16 @@ import pytest
 
 from nodmod import MPTMSong, Song, _formats, detect_format, load_song, load_song_from_bytes, probe_file
 
+from .openmpt_helpers import OPENMPT123, needs_openmpt, openmpt_info as _info, openmpt_subsongs, seconds as _seconds
 from .test_local_corpus import _openmpt_tick
 
 ORACLE_DIR = os.environ.get("NODMOD_ORACLE_DIR") or os.environ.get("NODMOD_CORPUS_DIR", "")
-OPENMPT123 = shutil.which(os.environ.get("OPENMPT123") or "openmpt123")
 END_TIME = float(os.environ.get("NODMOD_ORACLE_END_TIME", "60"))
-# Fixed render settings: 48 kHz, stereo, 16-bit integers, linear interpolation, no dither, subsong 0.
+MAX_SUBSONGS = max(1, int(os.environ.get("NODMOD_ORACLE_SUBSONGS", "8")))
+# Fixed render settings: 48 kHz, stereo, 16-bit integers, linear interpolation, no dither.
 RENDER_ARGS = ["--batch", "--stdout", "--quiet", "--no-float", "--samplerate", "48000", "--channels", "2",
-               "--filter", "2", "--dither", "0", "--ramping", "0", "--subsong", "0", "--end-time", str(END_TIME)]
-INFO_FIELDS = ("Channels", "Orders", "Patterns", "Instruments", "Samples", "Title")
+               "--filter", "2", "--dither", "0", "--ramping", "0", "--end-time", str(END_TIME)]
+INFO_FIELDS = ("Channels", "Orders", "Patterns", "Instruments", "Samples", "Title", "Subsongs")
 
 
 MED_VERSIONS = ("MMD0", "MMD1", "MMD2", "MMD3", "MMDC")
@@ -93,7 +94,6 @@ pytestmark = [
     pytest.mark.oracle,
     pytest.mark.skipif(not ORACLE_DIR, reason="set NODMOD_ORACLE_DIR (or NODMOD_CORPUS_DIR) to run the oracle tier"),
 ]
-needs_openmpt = pytest.mark.skipif(OPENMPT123 is None, reason="openmpt123 is not installed (set OPENMPT123)")
 
 
 def _load(source):
@@ -113,41 +113,23 @@ def _save(song, folder: Path, stem: str) -> Path:
     return path
 
 
-def _render(path: Path) -> bytes:
-    """Render ``path`` to raw 16-bit stereo PCM; fail on any openmpt123 error."""
+def _render(path: Path, subsong: int = 0) -> bytes:
+    """Render a subsong of ``path`` to raw 16-bit stereo PCM; fail on any openmpt123 error."""
     assert OPENMPT123 is not None
-    done = subprocess.run([OPENMPT123, *RENDER_ARGS, "--", str(path)], capture_output=True, timeout=300)
+    done = subprocess.run([OPENMPT123, *RENDER_ARGS, "--subsong", str(subsong), "--", str(path)], capture_output=True,
+                          timeout=300)
     if done.returncode != 0 or not done.stdout:
-        raise AssertionError(f"openmpt123 failed on {path.name} (exit {done.returncode}): "
+        raise AssertionError(f"openmpt123 failed on {path.name}, subsong {subsong} (exit {done.returncode}): "
                              f"{done.stderr.decode(errors='replace').strip()[-500:]}")
     return done.stdout
 
 
-def _info(path: Path) -> dict[str, str]:
-    assert OPENMPT123 is not None
-    done = subprocess.run([OPENMPT123, "--info", "--subsong", "0", "--", str(path)], capture_output=True, timeout=120)
-    info = {}
-    for line in done.stdout.decode("utf-8", errors="replace").splitlines():
-        key, sep, value = line.partition(": ")
-        if sep and key.rstrip("."):
-            info[key.rstrip(".").strip()] = value.strip()
-    return info
-
-
-def _seconds(text: str) -> float:
-    *hours_minutes, seconds = text.split(":")
-    total = float(seconds)
-    for i, part in enumerate(reversed(hours_minutes)):
-        total += int(part) * 60 ** (i + 1)
-    return total
-
-
-def _original_or_skip(path: Path) -> tuple[bytes, dict[str, str]]:
-    """The original's render and info, skipping files openmpt123 cannot play (e.g. OctaMED MMDC)."""
+def _original_info(path: Path) -> dict[str, str]:
+    """The original's info, skipping files openmpt123 cannot play (e.g. OctaMED MMDC)."""
     info = _info(path)
     if "Duration" not in info:
         pytest.skip("openmpt123 does not load the original")
-    return _render(path), info
+    return info
 
 
 def _pcm_mismatch(a: bytes, b: bytes) -> str:
@@ -162,27 +144,46 @@ def _pcm_mismatch(a: bytes, b: bytes) -> str:
 
 
 def _assert_same_render(song, path: Path, saved_path: Path, tmp_path: Path) -> None:
-    original, _ = _original_or_skip(path)
-    saved = _render(saved_path)
-    if saved != original and _render(path) != original:
-        # libopenmpt seeds its random generator anew on each run: IT/MPTM random volume and panning swing
-        # and random vibrato, tremolo and panbrello waveforms change every render of the module. Without
-        # the swing, in both files, the renders compare again if no random waveform is played.
-        if song.file_extension not in ("it", "mptm"):
-            pytest.skip("openmpt123 renders the original differently on each run")
-        steady = tmp_path / f"steady.{song.file_extension}"
-        steady.write_bytes(_without_swing(path.read_bytes()))
-        original = _render(steady)
-        if _render(steady) != original:
-            pytest.skip("openmpt123 renders the original differently on each run (random waveforms)")
-        saved_steady = tmp_path / f"saved-steady.{song.file_extension}"
-        saved_steady.write_bytes(_without_swing(saved_path.read_bytes()))
-        saved = _render(saved_steady)
-    if saved != original:
-        lost = [w for w in song.load_warnings if "not saved" in w]
-        if lost:   # e.g. OpenMPT plugin routing in an IT header, which nodmod does not model
-            pytest.xfail(f"documented loss ({lost[0]}); renders differ: {_pcm_mismatch(original, saved)}")
-    assert saved == original, f"renders differ: {_pcm_mismatch(original, saved)}"
+    """Compare every subsong openmpt123 finds (at most ``MAX_SUBSONGS``). One whose render is random does not keep
+    the others from being compared: the test skips (or xfails) after all of them."""
+    count = int(_original_info(path).get("Subsongs", "1"))
+    saved_count = int(_info(saved_path).get("Subsongs", "0"))
+    assert saved_count == count, f"{saved_count} subsongs after saving, the original has {count}"
+    losses, skips = [], []
+    for subsong in range(min(count, MAX_SUBSONGS)):
+        original, saved, random = _renders(song, path, saved_path, tmp_path, subsong)
+        where = f"subsong {subsong}: " if count > 1 else ""
+        if random:
+            skips.append(where + random)
+        elif saved != original:
+            lost = [w for w in song.load_warnings if "not saved" in w]
+            text = f"{where}renders differ: {_pcm_mismatch(original, saved)}"
+            assert lost, text
+            losses.append(f"documented loss ({lost[0]}); {text}")
+    if losses:
+        pytest.xfail("; ".join(losses))
+    if skips:
+        pytest.skip("; ".join(skips))
+
+
+def _renders(song, path: Path, saved_path: Path, tmp_path: Path, subsong: int) -> tuple[bytes, bytes, str]:
+    """A subsong's renders, the original's and the saved file's, and why they do not compare (``''`` if they do)."""
+    original, saved = _render(path, subsong), _render(saved_path, subsong)
+    if saved == original or _render(path, subsong) == original:
+        return original, saved, ""
+    # libopenmpt seeds its random generator anew on each run: IT/MPTM random volume and panning swing
+    # and random vibrato, tremolo and panbrello waveforms change every render of the module. Without
+    # the swing, in both files, the renders compare again if no random waveform is played.
+    if song.file_extension not in ("it", "mptm"):
+        return original, saved, "openmpt123 renders the original differently on each run"
+    steady = tmp_path / f"steady.{song.file_extension}"
+    steady.write_bytes(_without_swing(path.read_bytes()))
+    original = _render(steady, subsong)
+    if _render(steady, subsong) != original:
+        return original, saved, "openmpt123 renders the original differently on each run (random waveforms)"
+    saved_steady = tmp_path / f"saved-steady.{song.file_extension}"
+    saved_steady.write_bytes(_without_swing(saved_path.read_bytes()))
+    return original, _render(saved_steady, subsong), ""
 
 
 @needs_openmpt
@@ -231,10 +232,13 @@ def _without_swing(data: bytes) -> bytes:
 @pytest.mark.parametrize("path", FILES, ids=IDS)
 def test_metadata_matches_openmpt_info(path: Path, tmp_path: Path) -> None:
     song = _load(path)
-    _, original = _original_or_skip(path)
-    saved = _info(_save(song, tmp_path, "untouched"))
+    original = _original_info(path)
+    saved_path = _save(song, tmp_path, "untouched")
+    saved = _info(saved_path)
     changed = {k: (original.get(k), saved.get(k)) for k in INFO_FIELDS if original.get(k) != saved.get(k)}
     assert not changed, f"openmpt123 --info differs after saving (original, saved): {changed}"
+    subsongs = [openmpt_subsongs(p, MAX_SUBSONGS) for p in (path, saved_path)]
+    assert subsongs[0] == subsongs[1], f"subsong lengths differ after saving (original, saved): {subsongs}"
     if not (song.file_extension == "ams" and original.get("Type", "").endswith("(Velvet Studio)")):
         # openmpt123 gives every Velvet Studio module 32 channels; nodmod counts those the file stores.
         # openmpt123 also counts the channels an IT file's mix-plugin chunk (CHFX) names
@@ -342,9 +346,7 @@ EDITS = {"cell": _edit_cell, "envelope": _edit_envelope, "sample": _edit_sample,
 @pytest.mark.parametrize("path", FILES, ids=IDS)
 def test_edited_save_renders(path: Path, edit: str, tmp_path: Path, monkeypatch) -> None:
     song = _load(path)
-    original = _info(path)
-    if "Duration" not in original:
-        pytest.skip("openmpt123 does not load the original")
+    original = _original_info(path)
     # nodmod's timing on openmpt123's tick model (as in test_local_corpus.py), to tell how the edit changes the length
     monkeypatch.setattr(Song, "get_tick_duration", staticmethod(_openmpt_tick))
     monkeypatch.setattr(Song, "_SLIDE_TEMPO_PER_TICK", False)
