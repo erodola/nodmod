@@ -163,7 +163,7 @@ class _SongSubsongsMixin(_SongBase):
         return found
 
     def extract_subsong(self: _SongT, start_order: int, *, sequence: int | None = None,
-                        prune_unused: bool = True) -> _SongT:
+                        prune_unused: bool = True, max_steps: int = 250_000) -> _SongT:
         """Return a subsong as a song of its own, which plays the same rows at the same times.
 
         The new song's order list holds the orders the subsong plays, from ``start_order`` on; every position
@@ -185,8 +185,10 @@ class _SongSubsongsMixin(_SongBase):
             patterns stay where removing them would change how the song plays: MTM, for one, plays speed
             commands by what all its patterns hold). False: keep them all (but the last ones no order names
             in SoundFX songs, whose files cannot store them).
+        :param max_steps: The most rows the subsong may play.
         :raises IndexError: The song has no such sequence or order.
         :raises TypeError: ``sequence`` or ``start_order`` is a bool or not an int.
+        :raises RuntimeError: The subsong plays more than ``max_steps`` rows.
         :raises ValueError: The subsong plays nothing, or no song of this format plays it alone: one stopping at the
             end of its order list with pattern loops still running would start over in another state, and play
             on; and a row that must get a jump may have no free effect column.
@@ -196,7 +198,7 @@ class _SongSubsongsMixin(_SongBase):
         rows: list[PlayedRow] = []
         follows: dict[int, int | None] = {}     # order -> the one playback moved on to (None: past the list's end)
         left: dict[int, set[tuple[int, str]]] = {}   # order -> the rows it moved on from, and how
-        for played in self._simulate(sequence=sequence, start_order=start_order, trace=trace):
+        for played in self._simulate(max_steps, sequence=sequence, start_order=start_order, trace=trace):
             if rows and trace.came_by != 'jump' and (trace.came_past_end or played.order_idx != rows[-1].order_idx):
                 follows[rows[-1].order_idx] = None if trace.came_past_end else played.order_idx
                 left.setdefault(rows[-1].order_idx, set()).add((rows[-1].row, str(trace.came_by)))
@@ -269,7 +271,7 @@ class _SongSubsongsMixin(_SongBase):
     def _playback_difference(self, rows: list[PlayedRow]) -> str:
         """How this song's playback differs from ``rows`` (those of the subsong it was made from), or ''."""
         place = None
-        for at, played in enumerate(self._simulate()):
+        for at, played in enumerate(self._simulate(len(rows) + 1)):
             if at == len(rows):
                 return ("it would not end where the subsong does (it would start over with pattern loops still running, "
                         "for one)")

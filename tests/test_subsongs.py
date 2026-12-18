@@ -153,6 +153,9 @@ def test_arguments_are_checked() -> None:
         song.get_loop_info(max_steps=5)
     with pytest.raises(RuntimeError, match='max_steps=5'):
         song.discover_subsongs(max_steps=5)
+    with pytest.raises(RuntimeError, match='max_steps=5'):
+        song.extract_subsong(0, max_steps=5)
+    assert len(song.extract_subsong(0, max_steps=128).pattern_seq) == 2     # (exactly the rows it plays)
 
 
 def test_views_are_frozen_and_pickle() -> None:
