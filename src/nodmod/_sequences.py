@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from ._song_util import _is_index
 
 if TYPE_CHECKING:
+    from .playback import TimingSetup
     from .song import Song
     _Host = Song   # type checkers see the mixin as the song it is mixed into
 else:
@@ -73,6 +74,13 @@ class _MultiSequenceMixin(_Host):
     def select_sequence(self, index: int) -> None:
         """Make ``sequences[index]`` the order list the song plays and edits."""
         self.current_sequence = index
+
+    def _sequence_timing_setup(self, sequence: int | None) -> TimingSetup:
+        if sequence is None:
+            return self._timing_setup()
+        self._seq()
+        self._check_sequence(sequence)
+        return self._timing_setup(self.sequences[sequence])   # type: ignore[call-arg]   # (MPTM's and DBM's take it)
 
     def _check_sequence(self, index: int) -> None:
         if not _is_index(index):

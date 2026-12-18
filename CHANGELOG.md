@@ -9,9 +9,13 @@ All notable changes to this project will be documented in this file.
 - MOD: a sample whose loop starts at an odd byte, as 15-sample Soundtracker modules store them, no longer leaves a 31-sample MOD that cannot be saved (#351). `copy_sample_from()`, `copy_samples_from()`, `set_sample()` and `replace_sample(..., keep_loop=False)` make the loop one the song's files store, as for new sample data (an odd length loses its last byte; a loop with an odd start is dropped), and issue a `UserWarning` naming the sample when that changes its loop. The source sample is left alone. `convert_to_31_samples()` clears the odd start of a sample without a loop, which also kept the converted module from being saved.
 - MOD: a 15-sample Soundtracker module refuses, when it is set and before anything changes, what its file cannot store, with the `ValueError` `save()` gives (#351): sample data in slots 16-31 (`copy_sample_from`, `copy_samples_from`, `set_sample`, `load_sample`, `load_sample_from_raw`, `set_sample_pcm`, `set_sample_pcm_i8`, `replace_sample`; also when no slot is named and 1-15 are full), and loops starting past byte 65535 (the same copies, `set_sample_loop` and `set_sample_loop_bytes`). They were taken, and `save()` then failed. The message names `convert_to_31_samples()`, after which they are taken.
 
+### Added
+- `nodmod.playback.simulate` can start at a later order or row (`start_order`, `start_row`), as a subsong starts, and tells more about the walk through a `PlaybackTrace` passed as `trace` (#218, #237): how playback ended (`trace.end`: its `reason`, `backward_jump`, `order_wrap`, `order_end`, `halt` or `empty`, the row it came back to, the intro and loop lengths, the last row, the orders visited and when), and with `PlaybackTrace(ticks=True)` the time of every tick of each row (`trace.ticks`). A subsong stops where the order list ends instead of running into the song at the restart position. Song lengths, timestamps and played rows are unchanged.
+
 ### Changed
 - Tests: the openmpt123 oracle tier takes OctaMED files whatever their name (`med.*` prefixes, no extension), and ends with the formats and the OctaMED versions its folder has no file for (#351). It passes on 320 OctaMED files, 80 each of MMD0 to MMD3, among them files with several play sequences, command pages and synthetic instruments.
 - Tests: the oracle tier compares every subsong openmpt123 finds in a module (at most `NODMOD_ORACLE_SUBSONGS`, 8 by default), not the first only, and their number and lengths (#351).
+- `iter_playback_rows(include_cells=True)` reads the rows from a loaded pattern's stored cells and no longer builds the cell grid of every pattern played (#351). The rows and cells are the same.
 
 ## [1.3.2] - 2026-12-16
 
