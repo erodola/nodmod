@@ -2,10 +2,10 @@
 :class:`~nodmod.Song`."""
 
 import dataclasses
-from typing import Callable, ClassVar, Iterator
+from typing import Any, Callable, ClassVar, Iterator
 
 from . import playback as _playback
-from .playback import TimingRules, TimingSetup, row_notes, simulate
+from .playback import PlaybackTrace, PlayedRow, TimingRules, TimingSetup, row_notes, simulate
 from .views import PlaybackRowView
 from ._song_util import _parse_effect
 from ._song_util import _index
@@ -44,9 +44,27 @@ class _SongTimingMixin(_SongBase):
             return None
         return _parse_effect(effect, upper)
 
-    def _simulate(self, max_steps: int = 250_000):
-        """Yield :class:`nodmod.playback.PlayedRow` for every row that plays, in order."""
-        return simulate(self._timing_setup(), max_steps)
+    def _sequence_timing_setup(self, sequence: int | None) -> TimingSetup:
+        """:meth:`_timing_setup` for one of the song's sequences (MPTM, DBM), the selected one staying selected.
+        None is the one the song plays; the other formats play one (MED: all its sections), number 0.
+
+        :raises IndexError: The song has no sequence ``sequence``.
+        """
+        if sequence is not None and _index('sequence', sequence) != 0:
+            raise IndexError(f"Invalid sequence {sequence} (the song plays one, 0).")
+        return self._timing_setup()
+
+    def _simulate(self, max_steps: int = 250_000, *, sequence: int | None = None, start_order: int | None = None,
+                  start_row: int = 0, trace: PlaybackTrace | None = None) -> Iterator[PlayedRow]:
+        """Yield :class:`nodmod.playback.PlayedRow` for every row that plays, in order: the one way in for
+        everything that plays the song.
+
+        :param sequence: The sequence to play (see :meth:`_sequence_timing_setup`).
+        :param start_order: The position in that setup's ``orders`` to start at (None: the first that plays);
+            it, ``start_row`` and ``trace`` are :func:`nodmod.playback.simulate`'s.
+        """
+        return simulate(self._sequence_timing_setup(sequence), max_steps, start_order=start_order,
+                        start_row=start_row, trace=trace)
 
     def timestamp(self) -> list[list[tuple[float, int, int]]]:
         """Return row-end times, speeds and tempos in playback order.
@@ -58,7 +76,8 @@ class _SongTimingMixin(_SongBase):
         """
         timestamps: list[list[tuple[float, int, int]]] = []
         last_order = None
-        for played in self._simulate():
+        rows: Any = self._simulate()        # (tempos can be fractional: see PlayedRow)
+        for played in rows:
             if played.jumped or played.order_idx != last_order or not timestamps:
                 timestamps.append([])
                 last_order = played.order_idx

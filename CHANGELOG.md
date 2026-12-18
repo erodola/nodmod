@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `nodmod.playback.simulate` can start at a later order or row (`start_order`, `start_row`), as a subsong starts, and tells more about the walk through a `PlaybackTrace` passed as `trace` (#218, #237): how playback ended (`trace.end`: its `reason`, `backward_jump`, `order_wrap`, `order_end`, `halt` or `empty`, the row it came back to, the intro and loop lengths, the last row, the orders visited and when), and with `PlaybackTrace(ticks=True)` the time of every tick of each row (`trace.ticks`). A subsong stops where the order list ends instead of running into the song at the restart position. Song lengths, timestamps and played rows are unchanged.
+
 ### Changed
 - `iter_playback_rows(include_cells=True)` reads the rows from a loaded pattern's stored cells and no longer builds the cell grid of every pattern played (#351). The rows and cells are the same.
 

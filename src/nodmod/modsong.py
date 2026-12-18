@@ -767,13 +767,6 @@ class MODSong(_ProTrackerSong):
             orders = [ORDER_END if x == 0xFF else x for x in orders]
         return orders
 
-    def _simulate(self, max_steps: int = 250_000):
-        rows = super()._simulate(max_steps)
-        if 0xFF not in self.pattern_seq:
-            return rows
-        # pattern_seq keeps every order, 0xFF included: a row's sequence index is its order index.
-        return (played._replace(sequence_idx=played.order_idx) for played in rows)
-
     def _drop_dangling_order_tail(self) -> None:
         """Forget the orders past the song length if one names a pattern the file does not store (an order
         byte of 128 and up names none in 31-sample MODs: those are kept, see ``_names_no_pattern``)."""
@@ -1516,7 +1509,9 @@ class MODSong(_ProTrackerSong):
         rules = self._timing_rules()
         if rules.vblank != vblank:
             rules = dataclasses.replace(rules, vblank=vblank)
-        return TimingSetup(rules=rules, orders=self._timing_orders(), patterns=self.patterns,
+        orders = self._timing_orders()
+        # (pattern_seq keeps every order, 0xFF included: a row's sequence index is its order index)
+        return TimingSetup(rules=rules, orders=orders, sequence_positions=range(len(orders)), patterns=self.patterns,
                            commands=commands, tick_duration=self.get_tick_duration, speed=6, tempo=tempo, restart=restart)
 
     # Tags whose trackers had VBlank timing only (every Fxx plays as a speed).

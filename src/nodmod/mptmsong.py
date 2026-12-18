@@ -18,6 +18,7 @@ import operator
 import dataclasses
 import struct
 import warnings
+from itertools import accumulate
 from typing import Any, Literal
 from dataclasses import dataclass, field
 
@@ -1103,10 +1104,10 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
 
     _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True, max_tempo=MAX_TEMPO)
 
-    def _timing_setup(self) -> TimingSetup:
+    def _timing_setup(self, sequence: MPTMSequence | None = None) -> TimingSetup:
         """Describe the song for the playback simulation: IT's rules, with OpenMPT's MPTM extensions.
 
-        The selected sequence is played. Pattern loops and jumps follow the
+        ``sequence`` (None: the selected one) is played. Pattern loops and jumps follow the
         playback-behaviour flags the file stores (as OpenMPT upgrades them for
         the version that saved it); a tempo goes up to 1000 BPM (255 with the
         "clamp tempo" flag). ``#xx`` in the next row of a channel extends a
@@ -1114,7 +1115,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         :attr:`tempo_mode`.
         """
         setup = super()._timing_setup()
-        seq = self._seq()
+        seq = self._seq() if sequence is None else sequence
         orders = [ORDER_SKIP if o == ORDER_SKIP_MPTM else ORDER_END if o == ORDER_END_MPTM else o
                   for o in self._sequence_orders(seq)]
         bits = self._behaviours()
@@ -1188,7 +1189,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                 carry[0] += 1
             return max(count, 1)
 
-        def row_seconds(pat: Pattern, row: int, speed: int, tick_tempos: list) -> float:
+        def row_seconds(pat: Pattern, row: int, speed: int, tick_tempos: list, offsets: list | None = None) -> float:
             rpb = getattr(pat, '_mptm_rpb', 0)
             if rpb or getattr(pat, '_mptm_rpm', 0):
                 swing = _fitted_swing(getattr(pat, '_mptm_swing', None), rpb) or song_swing
@@ -1200,9 +1201,18 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                 return 0.0
             if rate:
                 if tick_tempos.count(tick_tempos[0]) == len(tick_tempos):
-                    return samples(tick_tempos[0], speed, rpb, factor) * len(tick_tempos) / rate
-                return sum(samples(t, speed, rpb, factor) for t in tick_tempos) / rate
+                    count = samples(tick_tempos[0], speed, rpb, factor)
+                    if offsets is not None:
+                        offsets += [count * tick / rate for tick in range(len(tick_tempos))]
+                    return count * len(tick_tempos) / rate
+                counts = [samples(t, speed, rpb, factor) for t in tick_tempos]
+                if offsets is not None:
+                    offsets += [count / rate for count in accumulate(counts[:-1], initial=0)]
+                return sum(counts) / rate
             scale = 1.0 if factor is None else factor / SWING_UNITY
-            return sum(60.0 / (t * speed * rpb) for t in tick_tempos) * scale
+            seconds = [60.0 / (t * speed * rpb) for t in tick_tempos]
+            if offsets is not None:
+                offsets += [second * scale for second in accumulate(seconds[:-1], initial=0.0)]
+            return sum(seconds) * scale
 
         return row_seconds
