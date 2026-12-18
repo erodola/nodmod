@@ -10,18 +10,20 @@ from nodmod import MODSong, S3MSong, XMSong
 from nodmod._song_edit import _SongEditMixin
 from nodmod._song_query import _SongQueryMixin
 from nodmod._song_samples import _SongSamplesMixin
+from nodmod._song_subsongs import _SongSubsongsMixin
 from nodmod._song_timing import _SongTimingMixin
 from nodmod.song import _INT_ARGUMENT_METHODS, Song
 
-_MIXINS = (_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin)
+_MIXINS = (_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin, _SongSamplesMixin)
 _SONG_CLASSES = [getattr(nodmod, name) for name in nodmod.__all__
                  if isinstance(getattr(nodmod, name), type) and issubclass(getattr(nodmod, name), Song)]
 
 
 def test_song_composes_its_mixins() -> None:
-    assert Song.__bases__[:4] == _MIXINS
+    assert Song.__bases__[:5] == _MIXINS
     assert Song.iter_cells is _SongQueryMixin.iter_cells
     assert Song.get_song_duration is _SongTimingMixin.get_song_duration
+    assert Song.get_loop_info is _SongSubsongsMixin.get_loop_info
     assert Song.transpose is _SongEditMixin.transpose
     assert Song.scale_volume is _SongSamplesMixin.scale_volume
     assert len(_SONG_CLASSES) == 22   # Song and the 21 formats

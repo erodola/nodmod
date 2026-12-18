@@ -268,25 +268,30 @@ class PlaybackTrace:
 
     :param ticks: True to work out every row's ticks.
 
+    ``came_by`` and ``came_past_end`` tell how playback came to the row last yielded: what
+    ``PlaybackEnd.via`` and ``ran_out`` tell of the way out of the last row (None, False: the first row).
     ``ticks`` holds the :class:`RowTicks` of the row last yielded (None unless asked for): read it
     before taking the next row. ``restarts`` grows as playback goes: it is not empty once a row
     after the order list's end is yielded. ``end`` is the :class:`PlaybackEnd`, None until the walk
     has ended by itself (it stays None when the rows are not all taken or ``max_steps`` is exceeded).
     """
 
-    __slots__ = ('want_ticks', 'ticks', 'restarts', 'end', '_last', '_via', '_ran_out', '_halted')
+    __slots__ = ('want_ticks', 'ticks', 'restarts', 'end', 'came_by', 'came_past_end', '_last', '_via', '_ran_out', '_halted')
 
     def __init__(self, *, ticks: bool = False) -> None:
         self.want_ticks = ticks
         self.ticks: RowTicks | None = None
         self.restarts: list[float] = []
         self.end: PlaybackEnd | None = None
+        self.came_by: str | None = None
+        self.came_past_end = False
         self._last: tuple[int, int] | None = None
         self._via: str | None = None
         self._ran_out = False
         self._halted = False
 
     def _row_played(self, order_idx: int, row: int) -> None:
+        self.came_by, self.came_past_end = self._via, self._ran_out
         self._last, self._via, self._ran_out, self._halted = (order_idx, row), 'next', False, False
 
     def _order_end(self, elapsed: float, halted: bool, stops: bool) -> None:

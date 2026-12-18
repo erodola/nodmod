@@ -33,7 +33,7 @@ from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
-from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _check_field, _check_loop_end, _cut_sample_text, _encode_latin1, _frames_to_load, _index
@@ -606,8 +606,8 @@ class Composer669Song(_ScreamTrackerSong):
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
-        The order list ends at its first 255; 254 entries and orders naming a
-        pattern the file does not store are skipped. Every tick lasts 2.5 / 78 seconds.
+        The song ends at the order list's first 255 (669 has no jump to the orders after it, which only a
+        subsong plays); 254 entries and orders naming a pattern the file does not store are skipped. Every tick lasts 2.5 / 78 seconds.
         """
         n_stored = self._stored_pattern_count()
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
@@ -619,11 +619,9 @@ class Composer669Song(_ScreamTrackerSong):
                 rows = converted[id(pat)] = self._played_commands(pat)
             return rows[row]
 
-        orders = []
-        for order in self._orders_for_save():
-            if order == _ORDER_END:
-                break
-            orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
+        orders = [ORDER_END if order == _ORDER_END else ORDER_SKIP if order == _ORDER_SKIP else order
+                  for order in self._orders_for_save()]
+        restart = self._played_restart()
         return TimingSetup(
             rules=self._timing_rules(),
             orders=orders,
@@ -632,7 +630,7 @@ class Composer669Song(_ScreamTrackerSong):
             tick_duration=self.get_tick_duration,
             speed=_DEFAULT_SPEED,
             tempo=_TEMPO,
-            restart=self._played_restart(),
+            restart=restart if ORDER_END not in orders[:restart] else 0,
         )
 
     # Loading -------------------------------------------------------------------

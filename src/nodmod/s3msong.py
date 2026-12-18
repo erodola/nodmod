@@ -1599,6 +1599,14 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
         if remainder:
             payload.extend(b'\x00' * (16 - remainder))
 
+    _STORES_END_MARKERS = True
+
+    def _store_orders(self, orders, layout, setup, entry_of) -> None:
+        stored = len(self.order_list_raw)
+        super()._store_orders(orders, layout, setup, entry_of)
+        # The list keeps its stored length: players tell trackers, which play differently, by the order count.
+        self.order_list_raw += [ORDER_END_MARKER] * (stored - len(self.order_list_raw))
+
     def _build_order_list_for_save(self) -> list[int]:
         """Build the raw order list to serialize, preserving explicit S3M markers when possible."""
         order_list = _rebuild_order_list(self.order_list_raw, self.pattern_seq)

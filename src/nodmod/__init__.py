@@ -9,7 +9,7 @@ from .effects import (
     EffectInfo, EFFECT_CODES, decode_effect, decode_mod_effect, encode_mod_effect, format_named_effect,
     is_speed_effect, is_tempo_effect, merge_xy, split_xy,
 )
-from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView
+from .views import CellView, EffectView, LoopInfo, PlaybackRowView, RowView, SampleView, SongDifference, SongView, SubsongInfo
 from .pcm import as_pcm, floats_to_pcm, pcm_to_floats, pcm_to_numpy
 from .probe import ProbeResult, detect_format, detect_format_from_bytes, probe_bytes, probe_file
 from .loader import load_song, load_song_from_bytes
@@ -41,10 +41,10 @@ __all__ = [
     'DBMSequence', 'DBMSong', 'decode_effect', 'decode_mod_effect', 'detect_format', 'detect_format_from_bytes', 'DIGISong',
     'EFFECT_CODES', 'EffectInfo', 'EffectView', 'encode_mod_effect', 'EnvelopePoint', 'FARSong', 'floats_to_pcm',
     'format_named_effect', 'IMFEnvelope', 'IMFInstrument', 'IMFNote', 'IMFSample', 'IMFSong', 'Instrument', 'is_speed_effect', 'is_tempo_effect', 'ITEnvelope', 'ITInstrument', 'ITNote',
-    'ITSample', 'ITSong', 'load_song', 'load_song_from_bytes', 'MDLEnvelope', 'MDLInstrument', 'MDLNote', 'MDLSample', 'MDLSong', 'MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'MEDSynth', 'merge_xy', 'MODNote', 'MPTMSequence', 'MPTMSong', 'MODSong', 'MTMSong', 'Note', 'OKTSong', 'Pattern',
+    'ITSample', 'ITSong', 'load_song', 'load_song_from_bytes', 'LoopInfo', 'MDLEnvelope', 'MDLInstrument', 'MDLNote', 'MDLSample', 'MDLSong', 'MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'MEDSynth', 'merge_xy', 'MODNote', 'MPTMSequence', 'MPTMSong', 'MODSong', 'MTMSong', 'Note', 'OKTSong', 'Pattern',
     'pcm_to_floats', 'pcm_to_numpy', 'PlaybackRowView', 'probe_bytes', 'probe_file', 'ProbeResult', 'PTMSong', 'RowView', 'S3MNote',
     'S3MSample', 'S3MSong', 'Sample', 'SampleView', 'SFXSong', 'Song', 'SongDifference', 'SongView', 'split_xy', 'STMSong',
-    'STPNote', 'STPSample', 'STPSong', 'STXSong', 'ULTNote', 'ULTSong', 'XMNote', 'XMSample', 'XMSong',
+    'STPNote', 'STPSample', 'STPSong', 'STXSong', 'SubsongInfo', 'ULTNote', 'ULTSong', 'XMNote', 'XMSample', 'XMSong',
 ]
 
 __version__ = '1.3.2'

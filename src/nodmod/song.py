@@ -36,6 +36,7 @@ from ._effect_helpers import _EffectHelpersMixin, _renamed_keywords  # noqa: F40
 # Song's mixins, by concern.
 from ._song_query import _SongQueryMixin
 from ._song_timing import _SongTimingMixin
+from ._song_subsongs import _SongSubsongsMixin
 from ._song_edit import _SongEditMixin
 from ._song_samples import _SongSamplesMixin
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView  # noqa: F401
@@ -206,7 +207,7 @@ def _taking_numpy_ints(func: Callable[..., Any]) -> Callable[..., Any]:
 
 
 
-class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin, _EffectHelpersMixin, ABC):
+class Song(_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin, _SongSamplesMixin, _EffectHelpersMixin, ABC):
     """
     A song is a collection of patterns played in a specific sequence, possibly with repetitions.
     Songs can be loaded from file (e.g., MOD, XM format) or composed from scratch.

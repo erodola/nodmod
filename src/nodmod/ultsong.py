@@ -42,7 +42,7 @@ from ._pcm_codec import le_pcm_bytes, pcm_from_le
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .modsong import _ProTrackerSong, _first_played_pattern
-from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, cell_columns
 from ._sample_bank import _LoopTypeSamples
 from .s3msong import _ScreamTrackerSong
 from .song import _check_cell_index, Song, _Padding, _check_field, _cut_sample_text, _encode_latin1, _frames_to_load
@@ -896,7 +896,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
         Both effect columns count: ``Fxx`` speed and tempo, ``Dxx`` breaks (a
         decimal row) and ``E8x`` (version 4) extra ticks. The song ends at the
-        order list's first 255; 254 entries and orders naming a pattern the file
+        order list's first 255 (ULT has no jump to the orders after it, which only a subsong plays); 254 entries and orders naming a pattern the file
         does not store are skipped.
         """
         version = self.version
@@ -917,11 +917,8 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
                 grid = grids[id(pat)] = _loaded_pattern(*layout, version, fix_speed_zero)
             return _timing_commands(grid, row)
 
-        orders = []
-        for order in self._orders_for_save() if self.pattern_seq else []:
-            if order == _ORDER_END:
-                break
-            orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
+        orders = [ORDER_END if order == _ORDER_END else ORDER_SKIP if order == _ORDER_SKIP else order
+                  for order in (self._orders_for_save() if self.pattern_seq else [])]
         return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 

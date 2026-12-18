@@ -13,6 +13,8 @@ __all__ = [
     'SampleView',
     'SongView',
     'SongDifference',
+    'LoopInfo',
+    'SubsongInfo',
 ]
 
 
@@ -216,3 +218,46 @@ class SongDifference:
         where = ', '.join(f"{name} {value}" for name, value in zip(names, self.index))
         place = f"{self.section} ({where})" if where else self.section
         return f"{place} {self.field}: {self.a!r} != {self.b!r}"
+
+
+@_view
+@dataclass(frozen=True, slots=True)
+class LoopInfo:
+    """Where a song or subsong loops, from :meth:`Song.get_loop_info() <nodmod.Song.get_loop_info>`.
+
+    Orders are positions in the stored order list, which ``Bxx`` jumps count, not indices in ``pattern_seq``
+    (see ``get_loop_info``). The ``loop_*`` orders and rows are None for a song that does not loop, whose
+    ``intro_sec`` is all of it.
+    """
+
+    loops: bool
+    termination_reason: str      # 'backward_jump' or 'order_wrap' (it loops); 'order_end' (a subsong ending with the
+    #                              order list), 'halt' (a stop command) or 'empty' (it plays nothing)
+    total_sec: float             # intro_sec + loop_sec, exactly; get_song_duration() for the song itself
+    intro_sec: float
+    loop_sec: float
+    loop_start_order: int | None
+    loop_start_row: int | None
+    loop_end_order: int | None   # the last row played before it loops
+    loop_end_row: int | None
+
+
+@_view
+@dataclass(frozen=True, slots=True)
+class SubsongInfo:
+    """A song or hidden subsong, from :meth:`Song.discover_subsongs() <nodmod.Song.discover_subsongs>`.
+
+    Orders are positions in the stored order list, which ``Bxx`` jumps count, not indices in ``pattern_seq``
+    (see :meth:`Song.get_loop_info() <nodmod.Song.get_loop_info>`).
+    """
+
+    start_order: int
+    sequence_idx: int | None         # the sequence it is in (MPTM, DBM); None in the other formats
+    visited_orders: tuple[int, ...]  # the orders it plays, as first reached
+    duration_sec: float              # intro_sec + loop_sec, exactly
+    loops: bool
+    loop_order: int | None           # the row the loop starts at; None if it does not loop
+    loop_row: int | None
+    intro_sec: float
+    loop_sec: float
+    termination_reason: str          # as in LoopInfo

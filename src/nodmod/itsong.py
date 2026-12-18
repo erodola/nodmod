@@ -1171,6 +1171,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             inst.keyboard = [(note, sample_idx) for note in range(120)]
         return self.add_instrument(inst)
 
+    def _remove_unused_sounds(self) -> None:
+        if self.uses_instruments and not self._stores_data_per_instrument():
+            self.remove_unused_instruments()
+        self.remove_unused_samples()
+
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
 
@@ -1645,6 +1650,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if smp.loop_type == Sample.LOOP_NONE or smp.repeat_len <= 0 or not _samplefile.loop_starts_inside(smp):
             return 'none'
         return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
+
+    _STORES_END_MARKERS = True
 
     def _build_order_list_for_save(self) -> list[int]:
         """Return the raw order list to write, ending with the 0xFF terminator."""
