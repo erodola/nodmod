@@ -307,7 +307,7 @@ class _Reader:
         if fmt in ('mod', 'xm', 'med', 'digi', 'stp'):
             out.slides.append(('tick', up or -down, 'slide'))
         elif fmt == 'stm':
-            out.slides.append(('tick', -down or up, ''))
+            out.slides.append(('all' if (down or up) == 0x0F else 'tick', -down or up, ''))
         elif down == 0x0F and up:
             out.slides.append(('fine', up, 'slide'))
         elif up == 0x0F and down:

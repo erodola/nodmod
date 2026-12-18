@@ -22,6 +22,7 @@ subsongs compared in each module.
 
 - Note events: libopenmpt renders each channel alone, every sample a constant level, and the channel sounds when
   ``iter_note_events()`` says it has a note (needs numpy and the libopenmpt library: ``LIBOPENMPT`` or the system's).
+  No note ends after the length ``openmpt123 --info`` gives.
 
 The song length itself is checked by ``tests/test_local_corpus.py``.
 """
@@ -45,6 +46,7 @@ from pathlib import Path
 import pytest
 
 from nodmod import MPTMSong, Song, _formats, detect_format, load_song, load_song_from_bytes, probe_file
+from nodmod.playback import PlaybackTrace
 
 from .openmpt_helpers import (OPENMPT123, RATE, channel_sound, libopenmpt, needs_openmpt, openmpt_info as _info,
                               openmpt_subsongs, seconds as _seconds)
@@ -492,3 +494,24 @@ def test_note_events_sound_when_openmpt_does(path: Path, monkeypatch) -> None:
     if not sounding:
         pytest.skip("no channel to compare")
     assert wrong <= 0.1 * sounding, f"notes and sound differ {wrong / sounding:.2%} of the {sounding / RATE:.1f} s"
+
+
+@needs_openmpt
+@pytest.mark.parametrize("path", FILES, ids=IDS)
+def test_note_events_end_with_the_song(path: Path, monkeypatch) -> None:
+    """No note ends after the length openmpt123 reports, and those the song's end stops end there."""
+    info = _info(path)
+    if "Duration" not in info:
+        pytest.skip("openmpt123 does not load it")
+    monkeypatch.setattr(Song, "get_tick_duration", staticmethod(_openmpt_tick))
+    monkeypatch.setattr(Song, "_SLIDE_TEMPO_PER_TICK", False)
+    monkeypatch.setattr(MPTMSong, "_MIX_RATE", 48000)
+    length = _seconds(info["Duration"])
+    song = _load(path)
+    restarts = PlaybackTrace()
+    for _ in song._simulate(trace=restarts):
+        pass
+    for event in song.iter_note_events():
+        assert event.end_sec < length + 0.0015
+        if event.end_reason == "song_end" and not restarts.restarts:
+            assert abs(event.end_sec - length) < 0.0015

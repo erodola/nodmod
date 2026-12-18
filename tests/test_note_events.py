@@ -245,11 +245,18 @@ def test_volume_slide_to_silence() -> None:
 
 
 def test_slides_on_the_first_tick_too() -> None:
-    """S3M fast volume slides, and OctaMED songs without the ProTracker slide flag."""
+    """S3M fast volume slides, OctaMED songs without the ProTracker slide flag, and STM slides by 15."""
     song = _song(S3MSong, {(0, 0): ('C-4', 1, 'D08'), (0, 1): ('', 0, 'D08')}, loop=True)
     assert _spans(song) == [(0, 9, 'volume_zero')]                       # five slides a row
     song.flags |= 0x40
     assert _spans(song) == [(0, 7, 'volume_zero')]                       # six
+    song = STMSong()
+    song.set_sample_pcm(1, array('b', bytes(5000)))
+    song.set_sample_loop(1, 0, 5000)
+    song.set_note(0, 0, 0, 1, 'C-2', 'D0F')
+    tick = list(song.iter_playback_rows())[0].end_sec / 6
+    (event,) = _events(song)                                             # 64 - 5 * 15 < 0 on the fifth tick
+    assert event.end_reason == 'volume_zero' and event.end_sec == near(4 * tick)
     song = MEDSong()
     song.load_sample_from_raw(bytes(5000), 1)
     song.set_sample_loop(1, 0, 5000)
