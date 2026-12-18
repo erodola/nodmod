@@ -90,6 +90,23 @@ raw = probe_file("songs/tune.mdz", decompress=False)   # the bytes as they are: 
 - **Iterating.** `iter_cells()`, `iter_rows()` and `iter_effects()` walk the order list, so a pattern played at several positions is visited once per position (each view has `sequence_idx` and `pattern_idx`). `sequence_only=False` visits every stored pattern once instead (`sequence_idx` is `-1`). `iter_playback_rows()` follows what actually plays, jumps and loops included; with `include_cells=True` each row carries its cells, with sample and instrument memory followed in played order. ULT, IMF, DBM and MDL cells have a second effect column: `CellView.effect2` holds it (None in other formats), and `iter_effects()` gives one view per column, the second with `column='effect2'`. AMS and MED cells have four (MED's second to fourth are a block's command pages, which `MMD0` files cannot store): `CellView.effect3` and `effect4` hold the third and fourth (None in other formats).
 - **Muting.** `clear_channel_notes(ch)` edits the patterns. `set_channel_enabled(ch, False)` mutes a channel reversibly, keeping its notes: IT, MPTM, S3M, FAR, IMF and MDL store the mute in the file (in S3M and FAR a muted channel's effects stop too, so its speed, tempo and jump commands no longer count); the other formats have no such flag, so the mute is kept in memory, `render()` leaves the channel's notes out (its speed, tempo and jump effects still play), and `save()` writes every note. `mute_channel` is a deprecated alias of `clear_channel_notes`.
 
+## Note events
+
+`iter_note_events()` plays the song as `iter_playback_rows()` does and yields one `NoteEvent` per note heard, for piano rolls, MIDI export or analysis:
+
+```python
+for event in song.iter_note_events():
+    print(f"{event.start_sec:.3f}-{event.end_sec:.3f}", event.channel, event.midi_note, event.volume, event.end_reason)
+```
+
+- **Times** count from the start of playback and follow speed, tempo, loops, row delays, note delays, cuts and retriggers to the tick. A note ends when it can no longer be heard: `end_reason` is `'retrigger'`, `'note_off'`, `'note_cut'`, `'note_fade'`, `'sample_end'`, `'volume_zero'` or `'song_end'`.
+- **One event per note struck.** Tone portamento, volume changes and a silence in the middle keep the note going; a retrigger command starts new ones. Notes never heard and muted channels give none. IT and MPTM notes left sounding by New Note Actions overlap the channel's next note.
+- **Pitch and volume** are the same in every format: `midi_note` 60 is the note that plays a sample at 8363 Hz (`C-5` in most formats, `C-4` in S3M), with note maps and relative notes applied; `volume` is 0-64. `period` is the note as the cell holds it.
+- **Order:** by start, then channel. An event comes out once every note that started before it has ended, so a long note holds back those after it.
+- **Other songs in the file:** `start_order` starts at a later position of the order list (a hidden subsong), `sequence` plays another sequence (MPTM, DBM), neither changing the song.
+
+Sample ends follow the note's pitch, not pitch slides or vibrato, and global and channel volumes are not applied; the method's documentation lists every approximation.
+
 ## Used samples and instruments
 
 `get_used_samples()` (and `get_used_instruments()` in the instrument formats) take a `scope` and an `order`:

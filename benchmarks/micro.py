@@ -436,6 +436,7 @@ def _song_ops(prefix: str, load: Callable[[], Any], variant: Callable[[], Any] |
         Case(f'{prefix}.iter_effects', lambda s: list(s.iter_effects()), fresh, song_of=lambda r, a: a),
         Case(f'{prefix}.iter_playback_rows_cells', lambda s: list(s.iter_playback_rows(include_cells=True)), fresh,
              song_of=lambda r, a: a),
+        Case(f'{prefix}.iter_note_events', lambda s: list(s.iter_note_events()), fresh, song_of=lambda r, a: a),
         Case(f'{prefix}.to_ascii', lambda s: s.to_ascii(), fresh, song_of=lambda r, a: a),
         Case(f'{prefix}.decode_effect_loop', decode_loop, prepare=decode_prepare,
              check=lambda r, a: f"{len(a[1])} effects, {r} named"),

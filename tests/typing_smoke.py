@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Iterator
 
 import nodmod
 from nodmod import (AMSSample, AMSSong, CellView, EffectInfo, EffectView, IMFSample, IMFSong, ITSample, ITSong,
-                    MDLSample, MDLSong, MODSong, MPTMSong, PlaybackRowView, ProbeResult, S3MSong, SampleView, Song,
+                    MDLSample, MDLSong, MODSong, MPTMSong, NoteEvent, PlaybackRowView, ProbeResult, S3MSong, SampleView, Song,
                     SongView, XMSample, XMSong)
 from nodmod.types import FileSource, FileTarget
 
@@ -282,6 +282,10 @@ def views(song: Song) -> None:
     for row in song.iter_playback_rows():
         assert_type(row, PlaybackRowView)
         assert_type(row.tempo, float)
+        break
+    for event in assert_type(song.iter_note_events(start_order=None, sequence=None), Iterator[NoteEvent]):
+        assert_type(event.end_sec, float)
+        assert_type(event.midi_note, "int | None")
         break
     for sample in song.iter_samples():
         assert_type(sample, SampleView)

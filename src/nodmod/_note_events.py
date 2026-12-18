@@ -11,7 +11,7 @@ What is approximated is listed in ``Song.iter_note_events``.
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any, Iterator, NamedTuple
+from typing import TYPE_CHECKING, Any, Iterator, NamedTuple, cast
 
 from .effects import decode_effect
 from .playback import PlaybackTrace, RowTicks, row_cells
@@ -216,14 +216,14 @@ class _Reader:
     """Reads a format's cells (each distinct cell once)."""
 
     def __init__(self, song: Song) -> None:
-        self.song = song
+        self.song: Any = song
         self.fmt = song._effect_format
         self.family = _FAMILIES.get(self.fmt, 'it')
         self.known: dict[tuple, _Cell | None] = {}
         self.wide = False          # OctaMED: the block's hex volumes go to 127
         self.decode: Any = getattr(song, 'decode_effect') if self.fmt == 'med' else None
-        self.columns = [name for name in ('effect', 'effect2', 'effect3', 'effect4')
-                        if name in song.patterns[0]._note_class._FIELDS] if song.patterns else ['effect']
+        fields = cast(Any, song.patterns[0]._note_class)._FIELDS if song.patterns else ('effect',)
+        self.columns = [name for name in ('effect', 'effect2', 'effect3', 'effect4') if name in fields]
 
     def read(self, cell: Any) -> _Cell | None:
         """The cell, or None when it plays nothing that matters to notes."""
@@ -293,14 +293,15 @@ class _Reader:
             elif command in 'ab':
                 out.slides.append(('fine', value if command == 'a' else -value, ''))
         elif command in 'abcd':
-            out.slides.append(('fine' if command in 'ab' else 'tick', float(value) if command in 'ac' else -float(value), 'column'))
+            step = float(value) if command in 'ac' else -float(value)       # (-0.0: down, by the last step again)
+            out.slides.append(('fine' if command in 'ab' else 'tick', step, 'column'))
 
     def _slide(self, out: _Cell, value: int) -> None:
         """``volume_slide``: up by the first digit or down by the second."""
         fmt, up, down = self.fmt, value >> 4, value & 0x0F
         if not value:
             # The last slide again, in the formats that remember it.
-            if fmt not in ('mod', 'digi', 'stp', 'sfx', 'stm') and not (fmt == 'med'):
+            if fmt not in ('mod', 'digi', 'stp', 'sfx', 'stm', 'med'):
                 out.slides.append(('again', 0, 'slide'))
             return
         if fmt in ('mod', 'xm', 'med', 'digi', 'stp'):
@@ -329,8 +330,6 @@ class _Reader:
                 self._slide(out, info.arg)
             return
         if name == 'volume':
-            if self.family == 'xm' and out.volume is not None and fmt != 'xm':
-                return
             out.volume = min(64.0, value * {'ult': 64 / 255, 'ams': 64 / 127}.get(fmt, 1.0))
         elif name == 'hex_volume':
             level = self.song._volume_of(value, self.wide)
@@ -391,8 +390,6 @@ class _Reader:
         elif name in ('sample_offset', 'high_sample_offset', 'coarse_sample_offset'):
             if name == 'sample_offset':
                 out.offset = value * (1024 if fmt == 'ult' else 256)
-            elif name == 'coarse_sample_offset' or fmt == 'mdl':
-                out.high_offset = value
             else:
                 out.high_offset = value
         elif name == 'note_delay':
@@ -434,7 +431,7 @@ class _Reader:
         fmt = self.fmt
         if name == 'retrigger_count':
             out.retrigger = ('every', 6 // (1 + value) + 1, 0)
-        elif name == 'retrigger' and not (fmt in ('s3m', 'it', 'mptm', 'imf')):
+        elif name == 'retrigger' and fmt not in ('s3m', 'it', 'mptm', 'imf'):
             kind = {'mod': 'row', 'mtm': 'once', 'xm': 'every'}.get(fmt, 'every' if self.family in ('mod', 's3m')
                                                                    else 'count')
             if value or fmt == 'xm':
@@ -697,7 +694,8 @@ class _Sounds:
             return None
         env, envelope = inst.volume_envelope, None
         if env is not None and env.enabled:
-            points = [point for point, on in ((env.sustain_point, env.sustain), (env.sustain2_point, env.sustain2)) if on]
+            points = [point for point, on in ((env.sustain_point, env.sustain),
+                                              (env.sustain2_point, env.sustain2)) if on]
             envelope = self._envelope(env, (min(points),) * 2 if points else None, None,
                                       (env.loop_start, env.loop_end) if env.loop else None)
         return _Sound(number, number, self._midi(note), sample, frames, rate, float(min(64, sample.volume)),
@@ -725,7 +723,7 @@ class _Player:
         self.split: dict[int, int] = {}           # Oktalyzer: each half of a split channel, and the other
         if self.fmt == 'okt':
             channel = 0
-            for split in self.song.channel_split:
+            for split in getattr(song, 'channel_split'):
                 if split:
                     self.split.update({channel: channel + 1, channel + 1: channel})
                 channel += 2 if split else 1
@@ -734,7 +732,10 @@ class _Player:
                     self._channel(index).volume = 64.0
         self.gxx = bool(getattr(song, 'uses_compatible_gxx', False))
         self.old_effects = bool(getattr(song, 'uses_old_effects', False)) or self.fmt in ('dbm', 'ams')
-        self.fast_slides = self.fmt == 's3m' and bool(getattr(song, 'flags', 0) & 0x40)
+        flags = getattr(song, 'flags', 0)
+        # Whether volume slides play on a row's first tick too.
+        self.fast_slides = self.fmt == 'med' and not flags & 0x20 or self.fmt == 's3m' and bool(
+            flags & 0x40 or getattr(song, 'tracker_version', 0) == 0x1300)
         self.pt = self.fmt == 'mod' and song.n_channels == 4
         self.pending: list[_Voice] = []           # every voice not handed out yet, by onset
         self.struck: list[_Voice] = []            # this row's
@@ -1010,7 +1011,7 @@ class _Player:
                     if memory == 'slide':
                         channel.memory['slide kind'] = kind            # type: ignore[assignment]
             if kind == 'all' or (kind == 'fine') == first or (kind == 'tick' and first and self.fast_slides) \
-                    or (kind == 'tick' and self.fmt == 'dbm' and len(self.played) and self.played.speed == 1):
+                    or (kind == 'tick' and self.fmt == 'dbm' and self.played.speed == 1):
                 if step and not (kind == 'tick' and first and not self.fast_slides and self.fmt != 'dbm'):
                     self._set_volume(channel, channel.volume + step, time)
         if cell.retrigger is not None:
@@ -1135,7 +1136,7 @@ class _Player:
         if number:
             if fmt in ('it', 'mptm') and self.instrument_mode and number > len(self.song.instruments):
                 channel.instrument, valid = number, False
-            elif family == 'mod' or number:
+            else:
                 channel.instrument = number
             if fmt in ('mod', 'med', 's3m'):
                 channel.note_offset = 0

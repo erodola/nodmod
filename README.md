@@ -300,7 +300,11 @@ first = playback[0]
 print(first.sequence_idx, first.pattern_idx, first.row, first.start_sec, first.end_sec)
 for row in song.iter_playback_rows(include_cells=True):   # cells in the order they are heard
     pass
+for event in song.iter_note_events():                     # the notes heard, with their start and end times
+    print(event.channel, event.start_sec, event.end_sec, event.midi_note, event.sample_idx, event.volume)
 ```
+
+`iter_note_events()` plays the same rows and yields a `NoteEvent` per note: when it starts and ends (`end_reason`: another note, a key-off, a cut, the end of its sample, ...), its pitch, instrument, sample and volume. See [Usage](https://github.com/erodola/nodmod/blob/main/docs/usage.md#note-events).
 
 ### Timing & verification
 

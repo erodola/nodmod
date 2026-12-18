@@ -145,7 +145,41 @@ class _SongTimingMixin(_SongBase):
                          max_steps: int = 250_000) -> Iterator[NoteEvent]:
         """Yield the notes the song plays, with the times each starts and ends: a :class:`NoteEvent` each.
 
-        TODO
+        The song is played as by ``iter_playback_rows()`` and ``get_song_duration()``: from its first playable order
+        to its first loop or end, in the active sequence (MPTM and DBM). ``sequence`` plays another sequence, and
+        ``start_order`` starts at another position of the order list, such as a hidden subsong's; neither changes
+        the song. Times count from where playback starts, and never pass its end.
+
+        Each note a channel strikes is one event, from its start (after any delay) to when it can no longer be
+        heard: tone portamento, volume changes and silences in between do not split it, a retrigger command does.
+        ``end_reason`` is ``'volume_zero'`` only when the note stays silent until its end. Notes never heard (an
+        empty sample, volume 0 throughout, a delay past the row's end) and channels the song mutes give none. In
+        IT and MPTM, notes that New Note Actions leave sounding go on next to the channel's new note, so a
+        channel's events can overlap.
+
+        Events come in the order of their starts; those that start together in the order of their channels. As a
+        note's end is only known once it is played, an event comes out when every note that started before it has
+        ended too, so a long note holds back those after it until it ends (at the latest, until the song does).
+
+        Only the samples' lengths and loops are read, not their audio, and patterns stay undecoded. What differs
+        from the sound a player makes:
+
+        - Where a sample without a loop ends follows the note's pitch, not pitch slides, vibrato, arpeggios or
+          pitch envelopes (a slide up ends it sooner); tone portamento counts as reaching its pitch at once.
+        - Volume envelopes start over with each note, also those set to carry on (IT, MPTM).
+        - Global, channel, instrument and mixing volumes, tremolo and tremor are left out: a note they silence goes
+          on. A sample whose own global volume is 0 (IT) is not heard.
+        - Backward play commands are ignored, as are sample loops after the first (Soundtracker Pro II), the
+          sample change at the end of a loop (MOD) and limits on the number of notes sounding.
+        - OctaMED's synthetic sounds, MIDI and OPL instruments have no length: their notes last until they are
+          ended. Echoes and plugins do not prolong a note.
+        - IT files are played by Impulse Tracker's rules, also those of older versions of other trackers.
+
+        :param sequence: The sequence to play (MPTM, DBM), or None for the active one.
+        :param start_order: The position in the order list, as the file stores it, to start at, or None.
+        :param max_steps: The most rows to play.
+        :raises IndexError: On a ``sequence`` or ``start_order`` the song does not have, when iteration starts.
+        :raises RuntimeError: If the song plays more than ``max_steps`` rows.
         """
         return _note_events._Player(cast('Song', self)).events(max_steps, sequence, start_order)
 
