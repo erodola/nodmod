@@ -15,7 +15,7 @@ import contextlib
 import copy
 import struct
 import warnings
-from typing import Any, TypeVar
+from typing import Any, Iterable, TypeVar
 from . import _samplefile, _wav
 from .playback import ORDER_END, RULES, TimingSetup, pattern_notes, row_cells, simulate
 from .probe import mod_tag_channels
@@ -618,6 +618,9 @@ class MODSong(_ProTrackerSong):
     # FLT8 / EXO8: the 128 order bytes as loaded when one is odd (2n + 1 names pattern n, as 2n
     # does), saved back while the orders they name are unchanged (b'': none odd, or not FLT8).
     _flt8_order_bytes = b''
+    # 15-sample Soundtracker modules: the sample numbers past 15 that the cells named as loaded. They name no
+    # sample, and are saved back.
+    _loaded_past_15: frozenset[int] = frozenset()
 
     def __init__(self) -> None:
         """An empty 4-channel ProTracker module (``M.K.``) with one pattern: it can be saved as it is."""
@@ -801,8 +804,39 @@ class MODSong(_ProTrackerSong):
             return f"Loop ({start}, {length}) is not in whole words: MOD {where}."
         return None
 
-    # What a 15-sample Soundtracker module cannot store, refused when it is set and by save: samples past 15, and
-    # loop starts past its 16-bit byte field.
+    # What a 15-sample Soundtracker module cannot store, refused when it is set and by save: samples past 15 (and
+    # cells naming them, but those loaded), and loop starts past its 16-bit byte field.
+
+    def _set_stk_version(self, version: int | None) -> None:
+        self._stk_version = version
+        self._CELL_INSTRUMENT_MAX = self.n_sample_slots   # what set_note takes
+        self._loaded_past_15 = frozenset()
+
+    def _cell_instrument_text(self, instrument_idx: int) -> str:
+        if self._stk_version is not None and 15 < instrument_idx <= MODSong.SAMPLES:
+            return self._past_15_text([instrument_idx])
+        return super()._cell_instrument_text(instrument_idx)
+
+    def _new_past_15(self, notes: Iterable[Note]) -> list[int]:
+        """The sample numbers 16-31 that ``notes`` name and the loaded cells did not."""
+        found = {note.instrument_idx for note in notes}
+        return sorted(n for n in found if 15 < n <= MODSong.SAMPLES and n not in self._loaded_past_15)
+
+    def _check_copied_cells(self, src, pat: Pattern, *, row: int | None = None, channel: int | None = None) -> None:
+        if self._stk_version is None:
+            return
+        notes = [note for c, r, note in pat._cells_by_channel() if row in (None, r) and channel in (None, c)]
+        if src is self:          # loaded cells can be copied within the song
+            past = self._new_past_15(notes)
+        else:
+            past = sorted({note.instrument_idx for note in notes if 15 < note.instrument_idx <= MODSong.SAMPLES})
+        if past:
+            raise ValueError(self._past_15_text(past))
+
+    def _renumber_notes(self, mapping: dict[int, int]) -> None:
+        super()._renumber_notes(mapping)
+        if self._loaded_past_15:
+            self._loaded_past_15 = frozenset(mapping.get(n, n) for n in self._loaded_past_15)
 
     @staticmethod
     def _past_15_text(slots: list[int]) -> str:
@@ -934,7 +968,7 @@ class MODSong(_ProTrackerSong):
                 if verbose:
                     print('done.')
                 return
-            self._stk_version = None
+            self._set_stk_version(None)
             self._stk_auto_slides = False
             self._order_tail = b''
             sfx_samples = _stk.soundfx_samples(data) if n_channels is None else None
@@ -1158,9 +1192,10 @@ class MODSong(_ProTrackerSong):
         if n_patterns is None:
             raise NotImplementedError("Not a supported MOD file: too short for the Soundtracker module its header describes.")
         try:
-            self._stk_version, self._stk_auto_slides = _stk.guess_version(data, n_patterns)
+            version, self._stk_auto_slides = _stk.guess_version(data, n_patterns)
         except ValueError as exc:
             raise NotImplementedError(f"Not a supported MOD file: {exc}") from None
+        self._set_stk_version(version)
         self._magic = ''
         self._n_channels = 4
         song_length = data[470]
@@ -1198,6 +1233,7 @@ class MODSong(_ProTrackerSong):
                 self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
             block = bytes(data[base:base + _stk.PATTERN_SIZE]).ljust(_stk.PATTERN_SIZE, b'\x00')
             self.patterns.append(MODSong._decode_pattern(block, 4))
+        self._loaded_past_15 = frozenset(self._new_past_15(note for pat in self.patterns for note in pattern_notes(pat)))
 
     @property
     def n_sample_slots(self) -> int:
@@ -1253,7 +1289,7 @@ class MODSong(_ProTrackerSong):
             if smp.repeat_len > 2 and 0 < smp.repeat_point < len(smp.waveform):
                 smp.waveform = smp.waveform[smp.repeat_point:]
                 smp.repeat_point = 0
-        self._stk_version = None
+        self._set_stk_version(None)
         self.samples = [self._stored_sample(smp, f"Sample {idx}") for idx, smp in enumerate(self.samples, start=1)]
         self._stk_auto_slides = False
         self._magic = 'M.K.'  # the orders past the song length stay: a ProTracker file stores them too
@@ -1317,11 +1353,10 @@ class MODSong(_ProTrackerSong):
 
         if stk:
             extra = [s + 1 for s in range(15, MODSong.SAMPLES) if len(self.samples[s].waveform)]
-            # (as _note_numbers_used, reading the stored cells only while a grid is not built)
-            found = {note.instrument_idx for pat in self.patterns for note in pattern_notes(pat)}
-            used = sorted(n for n in found if 15 < n <= MODSong.SAMPLES)
-            if extra or used:
-                raise ValueError(self._past_15_text(extra or used))
+            # (pattern_notes reads the stored cells only while a grid is not built)
+            past = extra or self._new_past_15(note for pat in self.patterns for note in pattern_notes(pat))
+            if past:
+                raise ValueError(self._past_15_text(past))
         for s in range(15 if stk else MODSong.SAMPLES):
 
             smp = self.samples[s]
@@ -1442,7 +1477,9 @@ class MODSong(_ProTrackerSong):
         try:
             effect = self._canonical_effect(note.effect)
             period = self._canonical_note(note.period)
-            self._check_cell_instrument(note.instrument_idx)
+            number = note.instrument_idx
+            if number.__class__ is not int or number not in self._loaded_past_15:
+                self._check_cell_instrument(number)
         except (ValueError, TypeError) as exc:
             raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
         efx_type = int(effect[0], 16) if effect else 0

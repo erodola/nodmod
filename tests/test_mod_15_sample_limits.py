@@ -1,5 +1,5 @@
 """A 15-sample Soundtracker MOD refuses, when it is set and with save's message, what its files cannot store: samples
-past 15 and loop starts past byte 65535 (#351)."""
+past 15, notes naming them, and loop starts past byte 65535 (#351)."""
 from __future__ import annotations
 
 import array
@@ -9,7 +9,7 @@ import wave
 
 import pytest
 
-from nodmod import MODSong, Sample, load_song_from_bytes
+from nodmod import MODSong, Note, Sample, load_song_from_bytes
 
 from .test_mod_odd_loop_copies import _soundtracker
 
@@ -114,3 +114,112 @@ def test_31_sample_mods_are_unchanged() -> None:
     song = MODSong()
     song.copy_sample_from(_mod(), 2, 20)
     assert load_song_from_bytes(song.to_bytes()).get_sample(20).repeat_point == 66000
+
+
+# Notes naming samples 16-31.
+
+def _cells(song: MODSong) -> list[str]:
+    return [str(note) for pat in song.patterns for column in pat.data for note in column]
+
+
+def _cells_refused(song: MODSong, call, match: str) -> None:
+    cells, orders = _cells(song), list(song.pattern_seq)
+    _refused(song, call, match)
+    assert _cells(song) == cells and song.pattern_seq == orders
+
+
+def _loaded_with_20(tmp_path) -> tuple[MODSong, bytes]:
+    """A 15-sample file whose cell at row 5, channel 2 names sample 20 (bit 4 of its first byte), and its bytes."""
+    data = bytearray(_soundtracker(tmp_path).to_bytes())
+    data[600 + 5 * 16 + 2 * 4:600 + 5 * 16 + 3 * 4] = bytes([0x11, 0xAC, 0x40, 0x00])
+    song = load_song_from_bytes(bytes(data), filename='loaded.mod')
+    assert isinstance(song, MODSong) and song.n_sample_slots == 15
+    return song, bytes(data)
+
+
+def test_notes_past_15_are_refused(tmp_path) -> None:
+    song = _soundtracker(tmp_path)
+    for idx in (16, 20, 31):
+        _cells_refused(song, lambda: song.set_note(0, 1, 3, idx, 'C-5', 'C20'), PAST_15.format(idx))
+        _cells_refused(song, lambda: song.set_note_rc(0, 3, 1, idx, 'C-5'), PAST_15.format(idx))
+    _cells_refused(song, lambda: song.set_note(0, 1, 3, 32, 'C-5'), r"^Invalid sample number 32 \(expected 1-15, or 0")
+    song.set_note(0, 1, 3, 15, 'C-5')
+    assert load_song_from_bytes(song.to_bytes()).get_note(0, 3, 1).instrument_idx == 15
+    song.convert_to_31_samples()
+    song.set_note(0, 1, 3, 31, 'C-5')
+    assert load_song_from_bytes(song.to_bytes()).get_note(0, 3, 1).instrument_idx == 31
+
+
+def test_the_limit_follows_the_song(tmp_path) -> None:
+    """A copy keeps it; loading a 31-sample module into the same object lifts it, and a 15-sample one sets it."""
+    stk = _soundtracker(tmp_path)
+    copied = stk.copy()
+    _cells_refused(copied, lambda: copied.set_note(0, 1, 3, 20, 'C-5'), PAST_15.format(20))
+    stored, song = stk.to_bytes(), MODSong()
+    song.set_note(0, 1, 3, 20, 'C-5')
+    song.load(io.BytesIO(stored), filename='a.mod')
+    _cells_refused(song, lambda: song.set_note(0, 1, 3, 20, 'C-5'), PAST_15.format(20))
+    song.load(io.BytesIO(MODSong().to_bytes()))
+    song.set_note(0, 1, 3, 20, 'C-5')
+    assert song.to_bytes()
+
+
+def test_copied_patterns_naming_samples_past_15_are_refused(tmp_path) -> None:
+    song, source = _soundtracker(tmp_path), MODSong()
+    source.set_note(0, 1, 3, 20, 'C-5')
+    source.set_note(0, 2, 60, 17, '')
+    for src in (source, load_song_from_bytes(source.to_bytes())):
+        _cells_refused(song, lambda: song.copy_pattern_from(src, 0), PAST_15.format('17, 20'))
+    loaded, _ = _loaded_with_20(tmp_path)        # a cell another 15-sample song was loaded with
+    _cells_refused(song, lambda: song.copy_pattern_from(loaded, 0), PAST_15.format(20))
+    for row, channel in ((3, 1), (60, 2)):
+        source.clear_note(0, channel, row)
+    source.set_note(0, 1, 3, 15, 'C-5')
+    copied = song.copy_pattern_from(source, 0)
+    assert load_song_from_bytes(song.to_bytes()).patterns[copied].data[1][3].instrument_idx == 15
+
+
+def test_copied_rows_and_channels_naming_samples_past_15_are_refused(tmp_path) -> None:
+    """Cells given such a number directly, which save refuses, are not spread."""
+    song = _soundtracker(tmp_path)
+    song.patterns[0].data[1][3] = Note(20, 'C-5', '')
+    cells = _cells(song)
+    for call in (lambda: song.copy_row(0, 3, 0, 9), lambda: song.copy_channel_data(0, 1, 0, 3),
+                 lambda: song.copy_pattern_from(song, 0), song.to_bytes):
+        with pytest.raises(ValueError, match=PAST_15.format(20)):
+            call()
+        assert _cells(song) == cells and len(song.patterns) == 2
+    song.copy_row(0, 4, 0, 9)                    # (the other rows and channels can be copied)
+    song.copy_channel_data(0, 0, 0, 3)
+
+
+def test_loaded_cells_past_15_stay(tmp_path) -> None:
+    song, data = _loaded_with_20(tmp_path)
+    assert song.to_bytes() == data               # untouched
+    assert song.get_note(0, 5, 2).instrument_idx == 20 and song.to_bytes() == data
+    _cells_refused(song, lambda: song.set_note(0, 1, 3, 20, 'C-5'), PAST_15.format(20))     # new notes are refused
+    song.copy_row(0, 5, 0, 9)
+    song.copy_channel_data(0, 2, 0, 3)
+    song.swap_channels(1, 2)
+    song.shift_pattern(0, 1)
+    song.copy_pattern_from(song, 0)
+    song.duplicate_pattern(0)
+    for kept in (song, song.copy()):
+        back = load_song_from_bytes(kept.to_bytes(), filename='back.mod')
+        assert isinstance(back, MODSong) and back.n_sample_slots == 15 and _cells(back) == _cells(song)
+        for pat in (back.patterns[0], back.patterns[2], back.patterns[3]):
+            assert [(row, ch) for row in range(64) for ch in range(4)
+                    if pat.data[ch][row].instrument_idx == 20] == [(6, 1), (6, 3), (10, 1), (10, 3)]
+    song.patterns[0].data[0][0].instrument_idx = 21      # not one the file had
+    with pytest.raises(ValueError, match=PAST_15.format(21)):
+        song.to_bytes()
+
+
+def test_loaded_cells_past_15_are_renumbered_with_the_samples(tmp_path) -> None:
+    song, _ = _loaded_with_20(tmp_path)
+    for idx in range(1, 16):
+        song.set_sample_pcm(idx, array.array('b', [1, 2, 3, 4]))
+        song.set_note(0, 3, idx, idx, 'C-5')
+    assert song.remove_unused_samples()[20] == 16
+    back = load_song_from_bytes(song.to_bytes(), filename='back.mod')
+    assert back.get_note(0, 5, 2).instrument_idx == 16

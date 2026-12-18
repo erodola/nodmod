@@ -250,6 +250,7 @@ class _SongEditMixin(_SongBase):
             raise IndexError(f"Invalid source pattern index {src_pattern_idx} "
                              f"({src._patterns_text('expected').replace('the song', 'the source song')}).")
         self._check_new_pattern()
+        self._check_copied_cells(src, src.patterns[src_pattern_idx])
         pat = copy.deepcopy(src.patterns[src_pattern_idx])
         self._check_copied_pattern(pat, src_pattern_idx)
         n_channels = self.n_channels
@@ -268,6 +269,10 @@ class _SongEditMixin(_SongBase):
         self._sequence_changed()
         self._on_mutation()
         return new_idx
+
+    def _check_copied_cells(self, src, pat, *, row: int | None = None, channel: int | None = None) -> None:
+        """Raise ValueError if this song cannot store the cells about to be copied from ``pat``, a pattern of ``src``
+        (this song or another of its format): the whole pattern, or one row or channel of it. Changes nothing."""
 
     def _check_copied_pattern(self, pat, src_pattern_idx: int) -> None:
         """Raise ValueError if a pattern copied from another song of this format cannot be stored here."""
@@ -429,6 +434,7 @@ class _SongEditMixin(_SongBase):
             # Onto itself (also from another order playing the same pattern): clearing it first would erase it.
             self._on_mutation()     # (as after every edit call; nothing changes)
             return
+        self._check_copied_cells(self, src_pat, row=src_row)
         dst_data = dst_pat.data
         for channel in range(dst_pat.n_channels):
             dst_data[channel][dst_row] = type(dst_data[channel][dst_row])()
@@ -475,6 +481,7 @@ class _SongEditMixin(_SongBase):
             # Onto itself (also from another order playing the same pattern): clearing it first would erase it.
             self._on_mutation()     # (as after every edit call; nothing changes)
             return
+        self._check_copied_cells(self, src_pat, channel=src_channel)
         dst_data = dst_pat.data
         dst_data[dst_channel] = [type(dst_data[dst_channel][row])() for row in range(dst_pat.n_rows)]
         src_column, dst_column = src_pat.data[src_channel], dst_data[dst_channel]
