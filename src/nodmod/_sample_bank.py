@@ -72,6 +72,11 @@ class _SampleBankMixin(_Host):
         """A new sample holding a WAV's audio, as ``load_sample`` stores it."""
         raise NotImplementedError
 
+    def _stored_sample(self, smp: Any, what: str) -> Any:
+        """``smp`` as this song's files can store it: itself, or a changed copy, with a ``UserWarning`` starting
+        with ``what`` when that changes how it plays (MOD: loops that are not in whole words)."""
+        return smp
+
     # -- slots ------------------------------------------------------------
 
     def get_sample(self, sample_idx: int) -> Sample:
@@ -105,7 +110,7 @@ class _SampleBankMixin(_Host):
         :param sample: The sample object to store.
         """
         self._check_sample_idx(sample_idx)
-        self.samples[sample_idx - 1] = sample
+        self.samples[sample_idx - 1] = self._stored_sample(sample, f"Sample {sample_idx}")
         self._update_n_actual_samples()
 
     def remove_sample(self, sample_idx: int) -> None:
@@ -187,7 +192,8 @@ class _SampleBankMixin(_Host):
                                    if self._slot_is_free(sample)), None)
             if dst_sample_idx is None:
                 raise ValueError("Couldn't find an empty slot for the new sample.")
-        self.samples[dst_sample_idx - 1] = copy.deepcopy(src.get_sample(src_sample_idx))
+        self.samples[dst_sample_idx - 1] = self._stored_sample(copy.deepcopy(src.get_sample(src_sample_idx)),
+                                                               f"Source sample {src_sample_idx}")
         self._update_n_actual_samples()
         self._on_mutation()
         return dst_sample_idx
@@ -210,8 +216,15 @@ class _SampleBankMixin(_Host):
         if len(free) < len(src_sample_indices):
             raise ValueError(f"{len(src_sample_indices)} samples to copy, but only {len(free)} free slots.")
         targets = free[:len(src_sample_indices)]
-        for idx, target in zip(src_sample_indices, targets):
-            self.copy_sample_from(src, idx, target)
+        before = list(self.samples)
+        try:
+            for idx, target in zip(src_sample_indices, targets):
+                self.copy_sample_from(src, idx, target)
+        except BaseException:             # (a warning raised as an error)
+            self.samples[:] = before
+            self._update_n_actual_samples()
+            self._on_mutation()
+            raise
         return targets
 
     # -- sample data ------------------------------------------------------
@@ -255,6 +268,8 @@ class _SampleBankMixin(_Host):
         """
         target = self.get_sample(sample_idx)
         self._check_pcm_slot(target, sample_idx)
+        if not keep_loop and type(source) is type(target):
+            source = self._stored_sample(source, "The new sample")
         self._replace_sample_data(target, source, keep_loop, keep_tuning, self._sample_from_wav)
         self._sample_replaced(target)
         self._update_n_actual_samples()

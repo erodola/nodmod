@@ -814,6 +814,22 @@ class MODSong(_ProTrackerSong):
         if smp.repeat_len <= 0 or (smp.repeat_point % 2 and self._stk_version is None):
             smp.repeat_point, smp.repeat_len = 0, 0
 
+    def _stored_sample(self, smp: Sample, what: str) -> Sample:
+        """See :meth:`_SampleBankMixin._stored_sample`: a sample of a 15-sample Soundtracker module can loop from
+        an odd byte, which a 31-sample one cannot store."""
+        start, length = smp.repeat_point, smp.repeat_len
+        if (problem := self._odd_loop_text(start, length)) is None:
+            return smp
+        fitted = copy.deepcopy(smp)
+        self._fit_loop(fitted)
+        if length > 2 and start < smp._frame_count():      # (else it has no loop to change)
+            now = (f"the loop is ({fitted.repeat_point}, {fitted.repeat_len}) here"
+                   if fitted.repeat_len > 2 else "the loop is dropped")
+            name = f" ({smp.name!r})" if smp.name else ''
+            warnings.warn(f"{what}{name}: {problem[0].lower()}{problem[1:-1]}; {now}.", UserWarning,
+                          stacklevel=_user_stacklevel())
+        return fitted
+
     def _refuse_soundtracker(self, what: str) -> None:
         if self._stk_version is not None:
             raise NotImplementedError(f"{what}: Soundtracker effects differ from ProTracker's; "
@@ -1210,6 +1226,7 @@ class MODSong(_ProTrackerSong):
                 smp.waveform = smp.waveform[smp.repeat_point:]
                 smp.repeat_point = 0
         self._stk_version = None
+        self.samples = [self._stored_sample(smp, f"Sample {idx}") for idx, smp in enumerate(self.samples, start=1)]
         self._stk_auto_slides = False
         self._magic = 'M.K.'  # the orders past the song length stay: a ProTracker file stores them too
         self._restart_position_raw = 127
