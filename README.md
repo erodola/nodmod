@@ -302,6 +302,18 @@ for row in song.iter_playback_rows(include_cells=True):   # cells in the order t
     pass
 ```
 
+### Loop points and subsongs
+
+```python
+info = song.get_loop_info()
+print(info.loops, info.termination_reason, info.intro_sec, info.loop_sec)   # intro_sec + loop_sec == get_song_duration()
+for sub in song.discover_subsongs():                      # the song itself, then the ones hidden in its order list
+    print(sub.start_order, sub.duration_sec, sub.loops)
+    alone = song.extract_subsong(sub.start_order, sequence=sub.sequence_idx)   # a song of its own, to edit and save
+```
+
+A song loops when playback comes back to a row it played: by a jump (`'backward_jump'`), or from the end of its order list at the restart position (`'order_wrap'`). `start_order` is a position in the stored order list, as `Bxx` counts it, not an index in `pattern_seq`.
+
 ### Timing & verification
 
 Playback timing is checked against `openmpt123` (libopenmpt) as an external reference. Song lengths match `openmpt123 --info` on every file tested that nodmod loads: 311 MOD (including 15 multi-channel and 6 15-sample Soundtracker modules), 336 XM, 296 S3M (5 with Adlib instruments), 528 IT, 231 STM, 10 STX, 206 MTM, 150 669, 149 DigiBooster, 150 Oktalyzer, 42 SoundFX, 59 PolyTracker, 37 Farandole, 3 Soundtracker Pro II, 91 UltraTracker, 9 Imago Orpheus, 70 MPTM, 39 DigiBooster Pro, 47 Digitrakker, 27 Velvet Studio / Extreme's Tracker and 334 OctaMED (80 MMD0, 80 MMD1, 80 MMD2, 80 MMD3, and 14 MMDC timed as the MMD0 files they unpack to, since `openmpt123` does not load MMDC files; multi-song OctaMED files are compared on their first song) files from The Mod Archive, the Moduli collection, modland and OpenMPT's player test cases; each also saves and reloads with nothing changed (`diff` finds no difference), and saving nodmod's own file again gives the same bytes. MMDC blocks unpack byte for byte as libxmp's MMDC decoder and nuade's (a C translation of UADE's MMDC player) unpack them. `tests/test_local_corpus.py` checks all of this for a folder of your own modules (`NODMOD_CORPUS_DIR=... pytest tests/test_local_corpus.py`; the length check needs `openmpt123`). The files nodmod refuses are formats it does not support yet: IT ADPCM samples. The reference rounds each tick down to whole samples at 48 kHz, which makes its lengths up to about 0.13% shorter than nodmod's at high tempos and with STM's fractional tempos (the STM, STX, MTM, 669, DigiBooster, Oktalyzer, SoundFX, PolyTracker, Farandole, Soundtracker Pro II, UltraTracker, Imago Orpheus, MPTM, DigiBooster Pro, Digitrakker, Velvet Studio and OctaMED comparisons apply the same rounding, and then match exactly). Tempo slides are timed tick by tick, as they actually play; the reference times a tempo-slide row at its final tempo, and the comparison does the same. nodmod plays every IT file with Impulse Tracker's rules, so pattern-loop edge cases can differ from the reference in IT files made with old ModPlug Tracker versions, which it plays with legacy ModPlug rules. For S3M, nodmod reads which tracker wrote the file from the header and follows that tracker's rules.

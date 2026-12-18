@@ -1637,6 +1637,8 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True)
 
+    _STORES_END_MARKERS = True
+
     def _timing_setup(self, sequence: DBMSequence | None = None) -> TimingSetup:
         """Describe a song (``sequence``; None: the selected one) for the playback simulation.
 

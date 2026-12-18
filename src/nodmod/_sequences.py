@@ -82,6 +82,14 @@ class _MultiSequenceMixin(_Host):
         self._check_sequence(sequence)
         return self._timing_setup(self.sequences[sequence])   # type: ignore[call-arg]   # (MPTM's and DBM's take it)
 
+    def _subsong_sequences(self) -> list[int | None]:
+        selected = self.current_sequence
+        return [selected, *(index for index in range(len(self.sequences)) if index != selected)]
+
+    def _keep_sequence(self, sequence: int | None) -> None:
+        self.sequences = [self._seq() if sequence is None else self.sequences[sequence]]
+        self._current_sequence = 0
+
     def _check_sequence(self, index: int) -> None:
         if not _is_index(index):
             raise TypeError(f"A sequence index must be an int (got {index!r}).")

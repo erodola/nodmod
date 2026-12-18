@@ -2,7 +2,8 @@ Views and differences
 =====================
 
 Read-only snapshots returned by :meth:`Song.view() <nodmod.Song.view>`, the ``iter_*``
-iterators and :meth:`Song.diff() <nodmod.Song.diff>`. They have the same fields in every format.
+iterators, :meth:`Song.get_loop_info() <nodmod.Song.get_loop_info>`,
+:meth:`Song.discover_subsongs() <nodmod.Song.discover_subsongs>` and :meth:`Song.diff() <nodmod.Song.diff>`. They have the same fields in every format.
 
 .. autoclass:: nodmod.SongView
    :members:
@@ -20,6 +21,12 @@ iterators and :meth:`Song.diff() <nodmod.Song.diff>`. They have the same fields 
    :members:
 
 .. autoclass:: nodmod.PlaybackRowView
+   :members:
+
+.. autoclass:: nodmod.LoopInfo
+   :members:
+
+.. autoclass:: nodmod.SubsongInfo
    :members:
 
 .. autoclass:: nodmod.SongDifference

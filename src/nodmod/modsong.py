@@ -773,6 +773,10 @@ class MODSong(_ProTrackerSong):
             orders = [ORDER_END if x == 0xFF else x for x in orders]
         return orders
 
+    def _store_orders(self, orders, layout, setup, entry_of) -> None:
+        self._order_tail = b''                   # orders past the song length: none of the subsong
+        super()._store_orders(orders, layout, setup, entry_of)
+
     def _drop_dangling_order_tail(self) -> None:
         """Forget the orders past the song length if one names a pattern the file does not store (an order
         byte of 128 and up names none in 31-sample MODs: those are kept, see ``_names_no_pattern``)."""

@@ -30,7 +30,7 @@ from .effects import _unnamed_effect_command
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
 from ._effect_helpers import _renamed_keywords
 from .song import _rebuild_order_list, _user_stacklevel
-from .types import FileSource, FileTarget, Pattern
+from .types import FileSource, FileTarget, Note, Pattern
 
 ORDER_SKIP_MPTM = 0xFFFE    # "+++" in an MPTM order list
 ORDER_END_MPTM = 0xFFFF     # "---"
@@ -1167,6 +1167,16 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
             return int(effect[1:], 16)
         except ValueError:
             return None
+
+    def _stores_data_per_instrument(self) -> bool:
+        return self._xtpm is not None or any(key == b'1' for key, _ in self._mptm_extra)   # (b'1': the tunings)
+
+    def _jump_extension(self, pat: Pattern, channel: int, row: int) -> Note | None:
+        if row + 1 >= pat.n_rows:
+            return None
+        stored = pat._stored_cells()
+        cell = stored.get(channel, {}).get(row + 1) if stored is not None else pat.data[channel][row + 1]
+        return cell if cell is not None and self._is_xparam(cell.effect) is not None else None
 
     def _modern_row_timer(self, rate: int | None):
         """``row_seconds`` for modern tempo mode: a tick lasts 60 / (tempo x speed x rows per beat) seconds,

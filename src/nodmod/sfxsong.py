@@ -333,6 +333,10 @@ class SFXSong(_ProTrackerSong):
         self._restart_raw = position
         self._on_mutation()
 
+    def _store_orders(self, orders, layout, setup, entry_of) -> None:
+        super()._store_orders(orders, layout, setup, entry_of)
+        del self.patterns[max(self.pattern_seq) + 1:]      # (files store the patterns up to the last one played)
+
     def _played_restart(self) -> int:
         return self._restart_raw if self._restart_raw < len(self.pattern_seq) else 0
 
