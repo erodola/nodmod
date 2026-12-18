@@ -262,6 +262,11 @@ class _Reader:
                 self._effect(out, info)
         if self.fmt == 'ult' and effects[0][:1] == effects[1][:1] == '9':
             out.offset = (int(effects[0][1:], 16) << 8 | int(effects[1][1:], 16)) * 4
+        if self.fmt == 'mdl' and out.high_offset is not None:       # EFx: its low byte is the second column's parameter
+            first = effects[0][:2] == 'EF'
+            low = int(effects[1][1:], 16) if first and effects[1] else 0
+            out.offset = (int((effects[0] if first else effects[1])[2], 16) << 8 | low) * 256
+            out.high_offset = None
         out.ticks = bool(out.delay is not None or out.cut or out.cut_after is not None or out.key_off or out.retrigger
                          or out.slides)
         useful = (out.note is not None or instrument or out.off or out.ticks or out.volume is not None
@@ -1309,7 +1314,7 @@ class _Player:
         if cell.offset:
             channel.offset = cell.offset
         frames = channel.offset + (channel.high_offset << 16)
-        if self.fmt in ('dbm', 'digi', 'mdl'):
+        if self.fmt in ('dbm', 'digi'):
             channel.high_offset = 0
         if self.pt:
             channel.note_offset += frames

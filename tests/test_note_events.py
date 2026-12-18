@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 
 import nodmod
-from nodmod import (DBMSong, ITSong, MEDSong, MODSong, MPTMSong, MTMSong, NoteEvent, OKTSong, S3MSong, STMSong,
-                    XMSong, load_song, load_song_from_bytes)
+from nodmod import (DBMSong, ITSong, MDLSong, MEDSong, MODSong, MPTMSong, MTMSong, NoteEvent, OKTSong, S3MSong,
+                    STMSong, XMSong, load_song, load_song_from_bytes)
 
 MUSIC = os.path.join(os.path.dirname(__file__), '..', 'music')
 TICK = 0.02                     # at 125 BPM
@@ -218,6 +218,16 @@ def test_sample_offset_ends_the_sample_sooner() -> None:
                  frames=SECOND)
     left = 50 * (1 - 4096 / SECOND)
     assert _spans(song) == [(0, left, 'sample_end'), (96, 96 + left, 'sample_end')]        # (the last: past the end)
+
+
+def test_mdl_sample_offset_takes_both_columns() -> None:
+    song = MDLSong()
+    song.load_sample_from_raw(song.new_instrument('x'), bytes(0x13000), 1)
+    for row, offset in ((0, 0x020), (48, 0x123)):
+        song.set_note(0, 0, row, 1, 'C-5')
+        song.set_sample_offset(0, 0, row, offset)
+    lengths = [event.end_sec - event.start_sec for event in _events(song)]
+    assert lengths == [near((0x13000 - offset * 256) / SECOND / 2, rel=0.02) for offset in (0x020, 0x123)]
 
 
 # Volume --------------------------------------------------------------------------------------------------------
