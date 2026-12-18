@@ -8,6 +8,9 @@ All notable changes to this project will be documented in this file.
 - MDL: in a version 0 song, `copy_instrument_from()` and `copy_instruments_from()` refuse an instrument version 0 files cannot store (a name, more than one sample, sample settings other than a volume, envelopes, a rate past 65535 Hz), with the setters' `ValueError` and before anything changes (#351). They copied it, and `save()` then failed. An instrument a version 0 file stores copies as before, now also when its source song has an envelope table 0, which every sample without an envelope names: the table was copied along, and `save()` refused the song. `copy_sample_from()` had that fault too, and left the source's envelope tables behind when it refused a sample; it and `add_sample()` now also refuse a rate past 65535 Hz.
 - MOD: a sample whose loop starts at an odd byte, as 15-sample Soundtracker modules store them, no longer leaves a 31-sample MOD that cannot be saved (#351). `copy_sample_from()`, `copy_samples_from()`, `set_sample()` and `replace_sample(..., keep_loop=False)` make the loop one the song's files store, as for new sample data (an odd length loses its last byte; a loop with an odd start is dropped), and issue a `UserWarning` naming the sample when that changes its loop. The source sample is left alone. `convert_to_31_samples()` clears the odd start of a sample without a loop, which also kept the converted module from being saved.
 
+### Changed
+- Tests: the openmpt123 oracle tier takes OctaMED files whatever their name (`med.*` prefixes, no extension), and ends with the formats and the OctaMED versions its folder has no file for (#351). It passes on 320 OctaMED files, 80 each of MMD0 to MMD3, among them files with several play sequences, command pages and synthetic instruments.
+
 ## [1.3.2] - 2026-12-16
 
 ### Fixed

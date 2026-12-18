@@ -4,7 +4,9 @@ These tests carry the ``oracle`` marker, which the default run deselects. Run th
 
     NODMOD_ORACLE_DIR=~/modules pytest -m oracle tests/test_oracle_openmpt.py
 
-``NODMOD_ORACLE_DIR`` (or else ``NODMOD_CORPUS_DIR``) is searched recursively, following links. The
+``NODMOD_ORACLE_DIR`` (or else ``NODMOD_CORPUS_DIR``) is searched recursively, following links, for files with a
+module's extension, and for OctaMED files (``MMD0`` to ``MMD3``, ``MMDC``) whatever their name. The run ends with
+the formats, and the OctaMED versions, the folder has no file for. openmpt123 does not load ``MMDC``. The
 ``openmpt123`` program comes from ``OPENMPT123`` or the ``PATH``; without it the tests that need it skip.
 ``NODMOD_ORACLE_END_TIME`` (seconds, default 60) bounds each render.
 
@@ -39,7 +41,7 @@ from pathlib import Path
 
 import pytest
 
-from nodmod import MPTMSong, Song, _formats, load_song, load_song_from_bytes
+from nodmod import MPTMSong, Song, _formats, detect_format, load_song, load_song_from_bytes, probe_file
 
 from .test_local_corpus import _openmpt_tick
 
@@ -52,12 +54,37 @@ RENDER_ARGS = ["--batch", "--stdout", "--quiet", "--no-float", "--samplerate", "
 INFO_FIELDS = ("Channels", "Orders", "Patterns", "Instruments", "Samples", "Title")
 
 
-def _oracle_files() -> list[Path]:
-    if not ORACLE_DIR:
+MED_VERSIONS = ("MMD0", "MMD1", "MMD2", "MMD3", "MMDC")
+
+
+def _med_version(path: Path) -> str:
+    """An OctaMED file's signature (one of ``MED_VERSIONS``), or ``''``."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(4).decode("latin-1")
+    except OSError:
+        return ""
+    return head if head in MED_VERSIONS else ""
+
+
+def _oracle_files(folder: str = ORACLE_DIR) -> list[Path]:
+    if not folder:
         return []
-    root = Path(ORACLE_DIR).expanduser()
-    return sorted(Path(folder) / name for folder, _, names in os.walk(root, followlinks=True)
-                  for name in names if Path(name).suffix.lower() in _formats.EXTENSIONS)
+    paths = (Path(at) / name for at, _, names in os.walk(Path(folder).expanduser(), followlinks=True)
+             for name in names)
+    # (probed, so that a text file starting "MMD1" is not taken for a module)
+    return sorted(p for p in paths if p.suffix.lower() in _formats.EXTENSIONS
+                  or _med_version(p) and probe_file(str(p)).supported)
+
+
+def missing_formats(files: list[Path]) -> str:
+    """The formats, and the OctaMED versions, none of ``files`` is in (tests/conftest.py ends an oracle run with it)."""
+    found = {detect_format(str(p)) for p in files}
+    formats = [spec.name for spec in _formats.FORMATS if spec.name not in found]
+    versions = {_med_version(p) for p in files}
+    return (f"{len(files)} files; no file for {len(formats)} of {len(_formats.FORMATS)} formats: "
+            f"{', '.join(formats) or 'none missing'}; nor for OctaMED versions: "
+            f"{', '.join(v for v in MED_VERSIONS if v not in versions) or 'none missing'}")
 
 
 FILES = _oracle_files()
@@ -216,7 +243,8 @@ def test_metadata_matches_openmpt_info(path: Path, tmp_path: Path) -> None:
         named = struct.unpack_from("<I", plugins, at + 4)[0] // 4 if 0 <= at <= len(plugins) - 8 else 0
         assert int(original["Channels"]) in (song.n_channels, max(song.n_channels, min(named, 127))), \
             f"{song.n_channels} channels, openmpt123: {original['Channels']}"
-    if original.get("Title"):
+    # (of an OctaMED file of several songs, nodmod loads the first; openmpt123 shows the last one's title)
+    if original.get("Title") and not any("more song(s)" in w for w in song.load_warnings):
         # nodmod keeps a name's bytes as Latin-1 text, NULs inside it included; openmpt123 shows some formats'
         # names as code page 437, and NULs inside them as spaces.
         name = song.songname.replace("\0", " ").strip()
