@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- `iter_playback_rows(include_cells=True)` reads the rows from a loaded pattern's stored cells and no longer builds the cell grid of every pattern played (#351). The rows and cells are the same.
+
 ## [1.3.2] - 2026-12-16
 
 ### Fixed

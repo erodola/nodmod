@@ -213,6 +213,19 @@ def row_cells(pat: Pattern, row: int) -> Sequence[tuple[int, Note]]:
     return [(channel, data[channel][row]) for channel in range(pat.n_channels)]
 
 
+def row_notes(pat: Pattern, row: int) -> list[Note]:
+    """Every channel's note on a row, to read only: while a loaded pattern's grid is not built (reading
+    a row does not build it), the cells it does not store share one empty note."""
+    stored = pat._rows_of_cells()
+    if stored is None:
+        data = pat.data
+        return [data[channel][row] for channel in range(pat.n_channels)]
+    notes = [pat._note_class()] * pat.n_channels
+    for channel, note in stored[row]:
+        notes[channel] = note
+    return notes
+
+
 def pattern_notes(pat: Pattern) -> Iterator[Note]:
     """A pattern's cells, channel by channel: only the cells a loaded pattern stores while its grid
     is not built (the others are empty), else every cell."""

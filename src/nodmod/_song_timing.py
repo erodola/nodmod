@@ -5,7 +5,7 @@ import dataclasses
 from typing import Callable, ClassVar, Iterator
 
 from . import playback as _playback
-from .playback import TimingRules, TimingSetup, simulate
+from .playback import TimingRules, TimingSetup, row_notes, simulate
 from .views import PlaybackRowView
 from ._song_util import _parse_effect
 from ._song_util import _index
@@ -96,11 +96,8 @@ class _SongTimingMixin(_SongBase):
         for visit_idx, played in enumerate(self._simulate(max_steps)):
             cells: tuple = ()
             if include_cells:
-                pat = self.patterns[played.pattern_idx]
                 row_cells = []
-                data = pat.data
-                for channel in range(pat.n_channels):
-                    note = data[channel][played.row]
+                for channel, note in enumerate(row_notes(self.patterns[played.pattern_idx], played.row)):
                     cell = self._make_cell_view(sequence_idx=played.sequence_idx, pattern_idx=played.pattern_idx,
                                                 row=played.row, channel=channel, note=note)
                     if resolve is not None:
