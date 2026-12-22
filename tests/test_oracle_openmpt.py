@@ -470,8 +470,12 @@ def test_note_events_sound_when_openmpt_does(path: Path, monkeypatch) -> None:
     length = min(END_TIME, song.get_song_duration())
     events: dict[int, list] = {}
     for event in song.iter_note_events():
-        if event.sample_idx is None:
-            skip.add(event.channel)                   # MIDI, synthetic and OPL sounds are no constant level
+        # MIDI, synthetic and OPL sounds (S3M, IT and MPTM samples that are OPL patches) are no constant level
+        stored = getattr(song, "samples", None) if event.sample_idx is not None else None
+        sample = stored[event.sample_idx - 1] if stored is not None else None
+        if event.sample_idx is None or getattr(sample, "is_adlib", False) or \
+                getattr(sample, "opl_patch", None) is not None:
+            skip.add(event.channel)
         events.setdefault(event.channel, []).append(event)
     edge, sounding, wrong = int(0.012 * RATE), 0, 0
     for channel in sorted(events.keys() - skip):

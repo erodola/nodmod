@@ -131,7 +131,7 @@ class _Voice:
 
     __slots__ = ('channel', 'start', 'serial', 'cell', 'sound', 'volume', 'played', 'at', 'position', 'ends',
                  'released', 'fading', 'fade', 'why', 'env_at', 'env_zero', 'level', 'silent_at', 'silent_why',
-                 'heard', 'end', 'reason', 'note', 'looping', 'parked', 'frozen')
+                 'heard', 'end', 'reason', 'note', 'looping', 'parked', 'frozen', 'faded')
 
     def __init__(self, channel: int, start: float, serial: int, cell: _Cell, note: int, sound: _Sound,
                  played: PlayedRow) -> None:
@@ -160,6 +160,7 @@ class _Voice:
         self.reason = ''
         self.looping = True               # False: its loop was left out (STP)
         self.parked = False               # left sounding in the background by a New Note Action
+        self.faded = False                # XM: faded out, the sample running on unheard
         self.frozen: tuple[int, int] | None = None   # (tick, position): held in its envelope's sustain loop since
 
     def region(self) -> tuple[int, int] | None:
@@ -188,6 +189,8 @@ class _Voice:
     def ticking(self) -> bool:
         """Whether every tick has to be played for it."""
         envelope = self.sound.envelope
+        if self.faded:
+            return False
         if self.fading and self.sound.fadeout > 0:
             return True
         if self.frozen is not None:
@@ -324,8 +327,8 @@ class _Reader:
         """``volume_slide``: up by the first digit or down by the second."""
         fmt, up, down = self.fmt, value >> 4, value & 0x0F
         if not value:
-            # The last slide again, in the formats that remember it.
-            if fmt not in ('mod', 'digi', 'stp', 'sfx', 'stm', 'med'):
+            # The last slide again, in the formats that remember it (DIGI does; MOD does not).
+            if fmt not in ('mod', 'stp', 'sfx', 'stm', 'med'):
                 out.slides.append(('again', 0, 'slide'))
             return
         if fmt in ('mod', 'xm', 'med', 'digi', 'stp'):
@@ -855,12 +858,19 @@ class _Player:
 
     def _hear(self, voice: _Voice, time: float, why: str = 'volume_zero') -> None:
         """Note whether the voice can be heard, after its volume or envelope changed."""
-        if voice.level < 0.25 or voice.env_zero:
+        if voice.level < 0.25 or voice.env_zero or voice.faded:
             if voice.silent_at is None:
                 voice.silent_at, voice.silent_why = time, why
         else:
             voice.silent_at = None
             voice.heard = True
+
+    def _unfade(self, voice: _Voice, time: float) -> None:
+        """XM: the fade-out starts over, and a note it had silenced is heard again."""
+        if voice.faded:
+            voice.faded = False
+            voice.env_zero = False
+            self._hear(voice, time)
 
     def _set_volume(self, channel: _Channel, volume: float, time: float, why: str = 'volume_zero') -> None:
         channel.volume = min(64.0, max(0.0, volume))
@@ -900,6 +910,10 @@ class _Player:
         if voice.fading and sound.fadeout:
             voice.fade -= sound.fadeout
             if voice.fade < _SILENT_FADE:
+                if self.fmt == 'xm':                # the sample runs on unheard: an instrument number brings it back
+                    voice.fade, voice.fading, voice.faded = 0, False, True
+                    self._hear(voice, time, voice.why)
+                    return
                 self._end(voice, time, voice.why)
                 return
         envelope = sound.envelope
@@ -1191,6 +1205,7 @@ class _Player:
                     voice is not None and voice.sound.envelope is not None)):
                 if voice is not None:
                     voice.env_at, voice.fading, voice.fade, voice.frozen = 0, False, _FULL_FADE, None
+                    self._unfade(voice, time)
                     if voice.sound.volume is not None:
                         self._set_volume(channel, voice.sound.volume, time)
                 return
@@ -1290,6 +1305,7 @@ class _Player:
             if self.fmt == 'xm' or self.fmt in ('it', 'mptm') and self.gxx:
                 voice.env_at, voice.fading, voice.fade, voice.released, voice.frozen = 0, False, _FULL_FADE, False, None
                 voice.schedule()
+                self._unfade(voice, time)
             volume = voice.sound.volume if self.family == 'xm' else sound.volume
             if volume is not None:
                 self._set_volume(channel, volume, time)
@@ -1321,6 +1337,7 @@ class _Player:
             if voice is not None:
                 voice.env_at, voice.fading, voice.fade, voice.released, voice.frozen = 0, False, _FULL_FADE, False, None
                 voice.schedule()
+                self._unfade(voice, time)
             return None
         if sound.volume is not None:
             self._set_volume(channel, sound.volume, time)

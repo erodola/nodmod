@@ -662,3 +662,22 @@ def test_jump_and_break_on_one_row_and_pattern_loops() -> None:
     assert [(e.period, e.pattern_idx, e.row) for e in events] == [
         ('C-5', 0, 0), ('D-5', 0, 2), ('D-5', 0, 2), ('G-5', 1, 2)]
     _check_starts(song)
+
+
+def test_xm_an_instrument_number_brings_back_a_faded_note() -> None:
+    """XM: a note faded out after its key-off goes on unheard, and an instrument number brings it back (with tone
+    portamento too): it is one note, from its start to its end, and nothing new is struck."""
+    for later in [('', 1, ''), ('E-5', 1, '3FF')]:
+        song = _song(XMSong, {(0, 0): ('C-5', 1, ''), (0, 1): ('off', 0, ''), (0, 16): later}, loop=True)
+        song.set_volume_envelope(1, [(0, 64), (10, 64)], sustain=0)
+        song.instruments[0].volume_fadeout = 4095
+        (event,) = _events(song)
+        assert (event.start_sec, event.end_reason) == (0, 'song_end')
+
+
+def test_digi_volume_slide_00_slides_again() -> None:
+    """DIGI remembers the last volume slide (``A00``); MOD does not."""
+    cells = {(0, 0): ('C-5', 1, ''), (0, 1): ('', 0, 'A04'), **{(0, row): ('', 0, 'A00') for row in range(2, 64)}}
+    events = [_events(_song(cls, cells, loop=True)) for cls in (nodmod.DIGISong, MODSong)]
+    assert events[0][0].end_reason == 'volume_zero' and events[0][0].end_sec == near(4 * ROW + TICK)
+    assert events[1][0].end_reason == 'song_end'
