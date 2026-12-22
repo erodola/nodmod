@@ -418,3 +418,25 @@ def test_saving_refuses_what_the_file_cannot_store(change, message) -> None:
     change(song)
     with pytest.raises(ValueError, match=message):
         song.to_bytes()
+
+
+def test_sample_cue_points_follow_the_samples() -> None:
+    """OpenMPT's sample cue points (``CUES`` entries) belong to their samples, whichever their number (#218)."""
+    import struct
+    import warnings
+
+    from nodmod import load_song_from_bytes
+    song = MPTMSong()
+    song.load_sample_from_raw([0.1] * 200, 1)
+    song.load_sample_from_raw([0.2] * 300, 2)
+    song.set_note(0, 0, 0, 2, 'C-5')
+    cues = struct.pack('<9I', *range(10, 100, 10))
+    song.samples[1]._mptm_cues = cues                                # (as loading a file sets them)
+    song = load_song_from_bytes(song.to_bytes())
+    assert song.samples[1]._mptm_cues == cues and song.to_bytes() == load_song_from_bytes(song.to_bytes()).to_bytes()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        song.remove_unused_samples()
+        back = load_song_from_bytes(song.to_bytes())
+    assert len(back.samples) == 1 and back.samples[0]._mptm_cues == cues
+    assert [value for code, value in back._stpm if code == b'CUES'] == [struct.pack('<H', 1) + cues]

@@ -263,7 +263,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                                                  (_MIX_LEVELS, struct.pack('<i', 3))]
         self._mptm_extra: list[tuple[bytes, bytes]] = []
         self._mptm_version = _SSB_VERSION
-        self._n_samples_loaded = 0
 
     # ------------------------------------------------------------------
     # sequences (see _MultiSequenceMixin)
@@ -636,7 +635,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                     size = struct.unpack_from('<H', tail, pos + 4)[0]
                     self._stpm.append((tail[pos:pos + 4], tail[pos + 6:pos + 6 + size]))
                     pos += 6 + size
-        self._n_samples_loaded = len(self.samples)
+        self._attach_cues()
         props = {code: value for code, value in self._stpm}    # the last of a code wins, as in OpenMPT
 
         def number(code: bytes) -> int | None:
@@ -936,8 +935,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                 raise ValueError(f"OpenMPT song property {code[::-1]!r} is too large.")
             out.extend(code + struct.pack('<H', len(value)) + value)
 
-        cues_kept = len(self.samples) == self._n_samples_loaded
-        dropped_cues = False
+        cues = self._cue_entries()
         written = set()
         for code, value in self._stpm:
             if code in modelled:
@@ -952,16 +950,17 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                              _TEMPO_MODE: b'\x00'}[code]
                 if new is not None:
                     entry(code, new)
-            elif code == _CUES and not cues_kept:
-                dropped_cues = True
+            elif code == _CUES:                  # (the samples' own, where the first one was)
+                for value in cues:
+                    entry(code, value)
+                cues = []
             else:
                 entry(code, value)
+        for value in cues:                       # (samples copied from another song)
+            entry(_CUES, value)
         for code, new in modelled.items():
             if code not in loaded and new is not None:
                 entry(code, new)
-        if dropped_cues:
-            warnings.warn("OpenMPT's sample cue points were stored for another sample list: they are not saved.",
-                          stacklevel=_user_stacklevel())
         return bytes(out)
 
     def _build_file(self, compress: str | None = None) -> bytes:
@@ -985,9 +984,31 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _has_extension_tail(self) -> bool:
         return True                      # the song properties and the "228" block
 
+    def _attach_cues(self) -> None:
+        """Give the samples their cue points (``CUES`` entries: a sample number, then its cues), which follow them."""
+        for code, value in self._stpm:
+            if code == _CUES and len(value) >= 2:
+                number = struct.unpack_from('<H', value)[0]
+                if 1 <= number <= len(self.samples):     # (one for no sample is dropped)
+                    self.samples[number - 1]._mptm_cues = bytes(value[2:])
+
+    def _cue_entries(self) -> list[bytes]:
+        """The ``CUES`` entries of the samples as they are now, in their order."""
+        return [struct.pack('<H', number) + cues for number, sample in enumerate(self.samples, start=1)
+                if (cues := getattr(sample, '_mptm_cues', None)) is not None]
+
     def __setstate__(self, state: dict) -> None:
-        # Pickled before 1.3.3: the XTPM block and the tuning map, for the instrument count loaded.
         state = dict(state)
+        # Pickled before 1.3.3: the cue points, for the sample count loaded.
+        n_loaded = state.pop('_n_samples_loaded', None)
+        if n_loaded is not None and any(code == _CUES for code, _ in state.get('_stpm', ())):
+            if n_loaded == len(state.get('samples', ())):
+                self.__dict__.update(state)
+                self._attach_cues()
+            else:
+                warnings.warn("OpenMPT's sample cue points were stored for another sample list: they are not saved.",
+                              stacklevel=2)
+        # Pickled before 1.3.3: the XTPM block and the tuning map, for the instrument count loaded.
         cls_settings = type(self)._openmpt_settings
         if '_xtpm' in state:
             instruments = state.get('instruments', [])
