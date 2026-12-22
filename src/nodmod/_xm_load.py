@@ -520,7 +520,7 @@ class _XMLoaderMixin(_XMSongBase):
             tail = bytes(instrument_data[cur_inst_idx:]) if instruments_complete else b''
             self._openmpt_ext = OpenMPTExtensions(tail, self.n_instruments, self.n_channels) if tail else None
             if self._openmpt_ext is not None and self._openmpt_ext.properties is not None:
-                self._openmpt_ext.properties.attach(self.instruments)
+                self._openmpt_ext.properties.attach(self.instruments, self._openmpt_settings)
 
         if verbose:
             print('done.')

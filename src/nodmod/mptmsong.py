@@ -724,7 +724,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
             if tunings is not None:
                 block = self._instrument_properties.block if self._instrument_properties is not None else b''
                 self._instrument_properties = InstrumentProperties(block, len(self.instruments), tunings)
-                self._instrument_properties.attach(self.instruments)
+                self._instrument_properties.attach(self.instruments, self._openmpt_settings)
         for seq in sequences:
             raw = seq.order_list_raw
             while raw and raw[-1] == ORDER_END_MPTM:
@@ -988,6 +988,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def __setstate__(self, state: dict) -> None:
         # Pickled before 1.3.3: the XTPM block and the tuning map, for the instrument count loaded.
         state = dict(state)
+        cls_settings = type(self)._openmpt_settings
         if '_xtpm' in state:
             instruments = state.get('instruments', [])
             block, n_loaded = state.pop('_xtpm') or (b'', len(instruments))
@@ -996,7 +997,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
             if block or tunings is not None:
                 if n_loaded == len(instruments):
                     properties = InstrumentProperties(block, n_loaded, tunings)
-                    properties.attach(instruments)
+                    properties.attach(instruments, cls_settings)
                 else:
                     warnings.warn(OTHER_LIST, stacklevel=2)
             state['_instrument_properties'] = properties
