@@ -57,6 +57,7 @@ ProTracker, Soundtracker, multi-channel.
 - Sample-only rows (sample set with empty note) are valid and update that channel's latched sample for later note rows.
 - Sample slots are 1-based. `load_sample(fname, sample_idx=None)` loads a WAV or 8SVX file into a slot (the next empty one by default) and returns `(sample_idx, sample)`, as in MTM, DIGI, OKT, SFX, STP and MED.
 - `set_restart_position(...)` / `get_restart_position()` give the normalized restart position; `get_restart_position(raw=True)` the exact header byte.
+- Timing: `F00` (speed 0), which stops the song in ProTracker, is ignored, so `get_song_duration()`, `get_loop_info()` and `iter_note_events()` play on past it; MED's `0FFE` is ignored too.
 - `get_sample_pcm_i8`, `set_sample_pcm_i8` and `set_sample_loop_bytes` read and write raw signed 8-bit data and byte-based loops.
 
 ## XM
