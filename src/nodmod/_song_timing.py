@@ -150,6 +150,9 @@ class _SongTimingMixin(_SongBase):
         ``start_order`` starts at another position of the order list, such as a hidden subsong's; neither changes
         the song. Times count from where playback starts, and never pass its end.
 
+        Where the order list ends and playback goes on at the restart position, the channels carry on as after a
+        jump: notes keep sounding across it.
+
         Each note a channel strikes is one event, from its start (after any delay) to when it can no longer be
         heard: tone portamento, volume changes and silences in between do not split it, a retrigger command does.
         ``end_reason`` is ``'volume_zero'`` only when the note stays silent until its end. Notes never heard (an

@@ -20,7 +20,8 @@ channel table, header fields and file layout are S3M's own). What differs:
   UNIS 669 adds ``G00`` / ``G01`` (balance slide left / right, repeated on the
   following rows until the next note) and ``H`` (retrigger, on a note). ``I``-``P``
   are kept but do nothing. There is no tempo, jump or break command.
-- The song message is three lines of 36 characters; the first is the title (``songname``).
+- The song message is three lines of 36 characters (a NUL inside a line shows as a space); the first is the
+  title (``songname``).
 - Samples have no volume, finetune or rate of their own (8363 Hz at ``C-5``).
 """
 
@@ -216,7 +217,8 @@ class Composer669Song(_ScreamTrackerSong):
 
     @staticmethod
     def _decode_message(raw: bytes) -> str:
-        lines = [raw[i:i + _LINE].split(b'\x00', 1)[0].decode('latin-1').rstrip() for i in range(0, 108, _LINE)]
+        # (a NUL inside a line shows as a space: the line goes on after it)
+        lines = [raw[i:i + _LINE].replace(b'\x00', b' ').decode('latin-1').rstrip() for i in range(0, 108, _LINE)]
         while lines and not lines[-1]:
             lines.pop()
         return '\n'.join(lines)
