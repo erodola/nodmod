@@ -1637,8 +1637,10 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
 
     _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True)
 
-    def _timing_setup(self) -> TimingSetup:
-        """Describe the selected song for the playback simulation.
+    _STORES_END_MARKERS = True
+
+    def _timing_setup(self, sequence: DBMSequence | None = None) -> TimingSetup:
+        """Describe a song (``sequence``; None: the selected one) for the playback simulation.
 
         Rows play as loaded, both effect columns merged into one (see the module
         docstring): ``Fxx`` speed or tempo, ``Bxx`` jumps, ``Dxx`` breaks,
@@ -1658,6 +1660,6 @@ class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequ
             return _timing_commands(rows[row])
 
         orders = [ORDER_SKIP if o == _ORDER_SKIP else ORDER_END if o == _ORDER_END else o
-                  for o in self._sequence_orders(self._seq())]
+                  for o in self._sequence_orders(self._seq() if sequence is None else sequence)]
         return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)

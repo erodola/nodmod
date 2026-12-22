@@ -20,7 +20,8 @@ channel table, header fields and file layout are S3M's own). What differs:
   UNIS 669 adds ``G00`` / ``G01`` (balance slide left / right, repeated on the
   following rows until the next note) and ``H`` (retrigger, on a note). ``I``-``P``
   are kept but do nothing. There is no tempo, jump or break command.
-- The song message is three lines of 36 characters; the first is the title (``songname``).
+- The song message is three lines of 36 characters (a NUL inside a line shows as a space); the first is the
+  title (``songname``).
 - Samples have no volume, finetune or rate of their own (8363 Hz at ``C-5``).
 """
 
@@ -33,7 +34,7 @@ from typing import TypeVar, cast
 
 from . import _wav
 from . import scaling as _scaling
-from .playback import ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
+from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup, cell_columns, row_cells
 from .s3msong import _ScreamTrackerSong
 from ._effect_helpers import _effect_helper
 from .song import Song, _Padding, _check_field, _check_loop_end, _cut_sample_text, _encode_latin1, _frames_to_load, _index
@@ -216,7 +217,8 @@ class Composer669Song(_ScreamTrackerSong):
 
     @staticmethod
     def _decode_message(raw: bytes) -> str:
-        lines = [raw[i:i + _LINE].split(b'\x00', 1)[0].decode('latin-1').rstrip() for i in range(0, 108, _LINE)]
+        # (a NUL inside a line shows as a space: the line goes on after it)
+        lines = [raw[i:i + _LINE].replace(b'\x00', b' ').decode('latin-1').rstrip() for i in range(0, 108, _LINE)]
         while lines and not lines[-1]:
             lines.pop()
         return '\n'.join(lines)
@@ -606,8 +608,8 @@ class Composer669Song(_ScreamTrackerSong):
     def _timing_setup(self) -> TimingSetup:
         """Describe the song for the playback simulation.
 
-        The order list ends at its first 255; 254 entries and orders naming a
-        pattern the file does not store are skipped. Every tick lasts 2.5 / 78 seconds.
+        The song ends at the order list's first 255 (669 has no jump to the orders after it, which only a
+        subsong plays); 254 entries and orders naming a pattern the file does not store are skipped. Every tick lasts 2.5 / 78 seconds.
         """
         n_stored = self._stored_pattern_count()
         patterns = [pat if idx < n_stored else None for idx, pat in enumerate(self.patterns)]
@@ -619,11 +621,9 @@ class Composer669Song(_ScreamTrackerSong):
                 rows = converted[id(pat)] = self._played_commands(pat)
             return rows[row]
 
-        orders = []
-        for order in self._orders_for_save():
-            if order == _ORDER_END:
-                break
-            orders.append(ORDER_SKIP if order == _ORDER_SKIP else order)
+        orders = [ORDER_END if order == _ORDER_END else ORDER_SKIP if order == _ORDER_SKIP else order
+                  for order in self._orders_for_save()]
+        restart = self._played_restart()
         return TimingSetup(
             rules=self._timing_rules(),
             orders=orders,
@@ -632,7 +632,7 @@ class Composer669Song(_ScreamTrackerSong):
             tick_duration=self.get_tick_duration,
             speed=_DEFAULT_SPEED,
             tempo=_TEMPO,
-            restart=self._played_restart(),
+            restart=restart if ORDER_END not in orders[:restart] else 0,
         )
 
     # Loading -------------------------------------------------------------------

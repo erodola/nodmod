@@ -733,6 +733,9 @@ class XMSample(Sample):
         
         # Internal: reserved byte for byte-perfect round-trip (users can ignore, default 0 is correct)
         self._reserved: int = 0
+        # Bits of the sample type byte other than the loop type and 16-bit flag, as loaded and saved back (ModPlug's
+        # stereo flag 0x20: the waveform then holds the left channel, then the right one, as the file stores them)
+        self._type_extra: int = 0
         
         # Waveform: 8-bit uses 'b' (signed byte), 16-bit uses 'h' (signed short)
         # Default to 8-bit, changed when loading 16-bit samples
@@ -913,6 +916,8 @@ class ITInstrument:
     1-based sample index (``0`` = no sample).
     """
 
+    _openmpt: Any = None    # (where its OpenMPT properties are stored, see _openmpt_ext: they go where it goes)
+
     def __init__(self) -> None:
         """Create an empty IT instrument with IT default settings."""
         self.name = ""
@@ -992,6 +997,7 @@ class Instrument:
 
     # (envelope point counts stored past 12, with the points loaded: written back while those stay; #324)
     _envelope_counts: tuple[int, tuple[tuple[int, int], ...], int, tuple[tuple[int, int], ...]] | None = None
+    _openmpt: Any = None    # (where its OpenMPT properties are stored, see _openmpt_ext: they go where it goes)
 
     def __init__(self) -> None:
         """Create an empty XM instrument with default envelopes and playback settings."""

@@ -300,7 +300,23 @@ first = playback[0]
 print(first.sequence_idx, first.pattern_idx, first.row, first.start_sec, first.end_sec)
 for row in song.iter_playback_rows(include_cells=True):   # cells in the order they are heard
     pass
+for event in song.iter_note_events():                     # the notes heard, with their start and end times
+    print(event.channel, event.start_sec, event.end_sec, event.midi_note, event.sample_idx, event.volume)
 ```
+
+`iter_note_events()` plays the same rows and yields a `NoteEvent` per note: when it starts and ends (`end_reason`: another note, a key-off, a cut, the end of its sample, ...), its pitch, instrument, sample and volume. See [Usage](https://github.com/erodola/nodmod/blob/main/docs/usage.md#note-events).
+
+### Loop points and subsongs
+
+```python
+info = song.get_loop_info()
+print(info.loops, info.termination_reason, info.intro_sec, info.loop_sec)   # intro_sec + loop_sec == get_song_duration()
+for sub in song.discover_subsongs():                      # the song itself, then the ones hidden in its order list
+    print(sub.start_order, sub.duration_sec, sub.loops)
+    alone = song.extract_subsong(sub.start_order, sequence=sub.sequence_idx)   # a song of its own, to edit and save
+```
+
+A song loops when playback comes back to a row it played: by a jump (`'backward_jump'`), or from the end of its order list at the restart position (`'order_wrap'`). `start_order` is a position in the stored order list, as `Bxx` counts it, not an index in `pattern_seq`.
 
 ### Timing & verification
 

@@ -23,6 +23,7 @@ from . import scaling as _scaling
 from .playback import RULES, TimingSetup
 
 # Imported here before the loader and writer moved into their mixin modules; still importable from here.
+from . import _openmpt_ext as _ext
 from ._openmpt_ext import OpenMPTExtensions  # noqa: F401
 from .effects import _UNNAMED_EFFECT_BASE  # noqa: F401
 from .playback import cell_columns  # noqa: F401
@@ -357,15 +358,17 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
             sample_map[i] = s
         data += sample_map
 
-        # Volume envelope (48 bytes = 12 points * 4 bytes each)
-        vol_env_data = bytearray(48)
+        # Volume envelope (48 bytes = 12 points * 4 bytes each); past its points, the bytes as loaded (players
+        # read only the points the count gives)
+        unused = getattr(inst, '_envelope_bytes', (bytes(48), bytes(48)))
+        vol_env_data = bytearray(unused[0])
         for i, point in enumerate(inst.volume_envelope[:12]):
             vol_env_data[i * 4:i * 4 + 2] = point.frame.to_bytes(2, byteorder='little')
             vol_env_data[i * 4 + 2:i * 4 + 4] = point.value.to_bytes(2, byteorder='little')
         data += vol_env_data
 
         # Panning envelope (48 bytes)
-        pan_env_data = bytearray(48)
+        pan_env_data = bytearray(unused[1])
         for i, point in enumerate(inst.panning_envelope[:12]):
             pan_env_data[i * 4:i * 4 + 2] = point.frame.to_bytes(2, byteorder='little')
             pan_env_data[i * 4 + 2:i * 4 + 4] = point.value.to_bytes(2, byteorder='little')
@@ -400,8 +403,9 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         # Volume fadeout
         data += inst.volume_fadeout.to_bytes(2, byteorder='little')
 
-        # Reserved (22 bytes)
-        data += bytes(22)
+        # Reserved (22 bytes): ModPlug stores MIDI settings there (MIDI on, channel, program, pitch wheel range),
+        # which players read: kept as loaded
+        data += getattr(inst, '_reserved_tail', bytes(22))
         return bytes(data)
 
     @staticmethod
@@ -439,7 +443,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         data += bytes([finetune])
 
         # Sample type byte
-        sample_type = sample.loop_type & 0x03
+        sample_type = sample.loop_type & 0x03 | getattr(sample, '_type_extra', 0) & ~0x13
         if sample.is_16bit:
             sample_type |= 0x10
         data += bytes([sample_type])
@@ -467,6 +471,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         inst.sample_map = list(body[0:96])
         # Envelope points: 12 a envelope, each 2 words (4 bytes): frame (X), value (Y)
         vol_env_bytes, pan_env_bytes = body[96:144], body[144:192]
+        if any(vol_env_bytes) or any(pan_env_bytes):
+            inst._envelope_bytes = (bytes(vol_env_bytes), bytes(pan_env_bytes))
         # An envelope holds at most 12 points: a larger count stored is read as 12 (and kept for saving
         # while the points are unchanged).
         stored_counts = body[192], body[193]
@@ -490,6 +496,8 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         inst.vibrato_type, inst.vibrato_sweep, inst.vibrato_depth, inst.vibrato_rate = (
             body[202], body[203], body[204], body[205])
         inst.volume_fadeout = int.from_bytes(body[206:208], byteorder='little', signed=False)
+        if any(body[208:230]):        # (ModPlug's MIDI settings, which players read: saved back as stored)
+            inst._reserved_tail = bytes(body[208:230]).ljust(22, b'\x00')
 
     @staticmethod
     def _decode_sample_header(hdr: bytes | bytearray) -> tuple[XMSample, int, bool]:
@@ -519,6 +527,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         sample.panning = panning
         sample.relative_note = relative_note
         sample._reserved = reserved
+        sample._type_extra = sample_type & ~0x13
         sample.loop_type = loop_type
         sample.is_16bit = is_16bit
         # Loop values from bytes to samples
@@ -832,6 +841,19 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     INSTRUMENTS AND SAMPLES
     -------------------------------------
     '''
+
+    @staticmethod
+    def _openmpt_settings(inst: Instrument) -> dict[bytes, _ext.Field]:
+        """What an instrument's own fields give OpenMPT's instrument properties (see ``_openmpt_ext``): its fadeout,
+        name and envelopes (XM instruments have no panning, volume or MIDI settings of their own)."""
+        fields = {_ext.code('FO..'): _ext.number(inst.volume_fadeout), _ext.code('n[..'): _ext.text(inst.name)}
+        for kind, name in (('V', 'volume'), ('P', 'panning')):
+            points = [(point.frame, point.value) for point in getattr(inst, f'{name}_envelope')]
+            sustain, start, end, flags = (getattr(inst, f'{name}_{field}')
+                                          for field in ('sustain_point', 'loop_start', 'loop_end', 'type'))
+            fields.update(_ext.envelope_fields(kind, points, 0, (start, end), (sustain, sustain),
+                                               (tuple(points), sustain, start, end, flags)))
+        return fields
 
     def _check_instrument_room(self) -> None:
         if len(self.instruments) >= self.MAX_INSTRUMENTS:
@@ -1464,6 +1486,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         new_smp.panning = smp.panning
         new_smp.relative_note = smp.relative_note
         new_smp._reserved = smp._reserved
+        new_smp._type_extra = getattr(smp, '_type_extra', 0)
         new_smp.loop_type = smp.loop_type
         new_smp.is_16bit = smp.is_16bit
         new_smp.repeat_point = smp.repeat_point
@@ -1505,6 +1528,10 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         # Preserve internal header metadata
         new_inst._type = inst._type
         new_inst._header_size = inst._header_size
+        new_inst._openmpt = inst._openmpt
+        for name in ('_reserved_tail', '_envelope_bytes', '_empty_tail'):   # (bytes kept as loaded)
+            if name in inst.__dict__:
+                setattr(new_inst, name, inst.__dict__[name])
 
         # Envelopes, as they are (a loaded one may hold values the setters refuse)
         for kind in ('volume', 'panning'):
@@ -1528,6 +1555,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
             new_smp.panning = smp.panning
             new_smp.relative_note = smp.relative_note
             new_smp._reserved = smp._reserved
+            new_smp._type_extra = getattr(smp, '_type_extra', 0)
             new_smp.loop_type = smp.loop_type
             new_smp.is_16bit = smp.is_16bit
             new_smp.repeat_point = smp.repeat_point

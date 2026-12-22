@@ -18,6 +18,7 @@ import operator
 import dataclasses
 import struct
 import warnings
+from itertools import accumulate
 from typing import Any, Literal
 from dataclasses import dataclass, field
 
@@ -25,11 +26,12 @@ from . import _ssb
 from ._song_util import _is_index
 from ._sequences import _MultiSequenceMixin, sequence_attribute
 from .itsong import ITSong, _VOLUME_COLUMN
+from ._openmpt_ext import OTHER_LIST, InstrumentProperties, instrument_block, tuning_map
 from .effects import _unnamed_effect_command
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
 from ._effect_helpers import _renamed_keywords
 from .song import _rebuild_order_list, _user_stacklevel
-from .types import FileSource, FileTarget, Pattern
+from .types import FileSource, FileTarget, Note, Pattern
 
 ORDER_SKIP_MPTM = 0xFFFE    # "+++" in an MPTM order list
 ORDER_END_MPTM = 0xFFFF     # "---"
@@ -256,12 +258,11 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         self.rows_per_beat = _DEFAULT_ROWS_PER_BEAT
         self.rows_per_measure = _DEFAULT_ROWS_PER_MEASURE
         self.tempo_swing: list[int] = []
-        self._xtpm: tuple[bytes, int] | None = None
+        self._instrument_properties: InstrumentProperties | None = None
         self._stpm: list[tuple[bytes, bytes]] = [(_BEHAVIOUR, _DEFAULT_BEHAVIOUR),
                                                  (_MIX_LEVELS, struct.pack('<i', 3))]
         self._mptm_extra: list[tuple[bytes, bytes]] = []
         self._mptm_version = _SSB_VERSION
-        self._n_samples_loaded = 0
 
     # ------------------------------------------------------------------
     # sequences (see _MultiSequenceMixin)
@@ -623,12 +624,10 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         if 0x88A < self.created_with <= 0x88D:
             raise NotImplementedError("MPTM files of OpenMPT 1.17.02.46-48 (an older order-list layout) are not supported.")
         ext, self._openmpt_ext = self._openmpt_ext, None
-        self._xtpm = None
+        self._instrument_properties = None
         self._stpm = []
         if ext is not None:
-            if ext.xtpm is not None:
-                start, end = ext.xtpm
-                self._xtpm = (ext.tail[start:end], len(self.instruments))
+            self._instrument_properties = ext.properties
             if ext.stpm is not None:
                 pos = ext.stpm + 4
                 tail = ext.tail
@@ -636,7 +635,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                     size = struct.unpack_from('<H', tail, pos + 4)[0]
                     self._stpm.append((tail[pos:pos + 4], tail[pos + 6:pos + 6 + size]))
                     pos += 6 + size
-        self._n_samples_loaded = len(self.samples)
+        self._attach_cues()
         props = {code: value for code, value in self._stpm}    # the last of a code wins, as in OpenMPT
 
         def number(code: bytes) -> int | None:
@@ -720,6 +719,11 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                     current = self._read_sequences(value, sequences, legacy)
                 elif key not in (b'2',):
                     self._mptm_extra.append((key, value))
+            tunings = next((value for key, value in self._mptm_extra if key == b'1'), None)
+            if tunings is not None:
+                block = self._instrument_properties.block if self._instrument_properties is not None else b''
+                self._instrument_properties = InstrumentProperties(block, len(self.instruments), tunings)
+                self._instrument_properties.attach(self.instruments, self._openmpt_settings)
         for seq in sequences:
             raw = seq.order_list_raw
             while raw and raw[-1] == ORDER_END_MPTM:
@@ -931,8 +935,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                 raise ValueError(f"OpenMPT song property {code[::-1]!r} is too large.")
             out.extend(code + struct.pack('<H', len(value)) + value)
 
-        cues_kept = len(self.samples) == self._n_samples_loaded
-        dropped_cues = False
+        cues = self._cue_entries()
         written = set()
         for code, value in self._stpm:
             if code in modelled:
@@ -947,16 +950,17 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                              _TEMPO_MODE: b'\x00'}[code]
                 if new is not None:
                     entry(code, new)
-            elif code == _CUES and not cues_kept:
-                dropped_cues = True
+            elif code == _CUES:                  # (the samples' own, where the first one was)
+                for value in cues:
+                    entry(code, value)
+                cues = []
             else:
                 entry(code, value)
+        for value in cues:                       # (samples copied from another song)
+            entry(_CUES, value)
         for code, new in modelled.items():
             if code not in loaded and new is not None:
                 entry(code, new)
-        if dropped_cues:
-            warnings.warn("OpenMPT's sample cue points were stored for another sample list: they are not saved.",
-                          stacklevel=_user_stacklevel())
         return bytes(out)
 
     def _build_file(self, compress: str | None = None) -> bytes:
@@ -980,33 +984,68 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     def _has_extension_tail(self) -> bool:
         return True                      # the song properties and the "228" block
 
-    def _extension_tail(self, n_instruments: int, position: int) -> bytes:
-        out = bytearray()
-        keep_instrument_data = True
-        if self._xtpm is not None:
-            xtpm, n_loaded = self._xtpm
-            if n_loaded == n_instruments:
-                out += xtpm
+    def _attach_cues(self) -> None:
+        """Give the samples their cue points (``CUES`` entries: a sample number, then its cues), which follow them."""
+        for code, value in self._stpm:
+            if code == _CUES and len(value) >= 2:
+                number = struct.unpack_from('<H', value)[0]
+                if 1 <= number <= len(self.samples):     # (one for no sample is dropped)
+                    self.samples[number - 1]._mptm_cues = bytes(value[2:])
+
+    def _cue_entries(self) -> list[bytes]:
+        """The ``CUES`` entries of the samples as they are now, in their order."""
+        return [struct.pack('<H', number) + cues for number, sample in enumerate(self.samples, start=1)
+                if (cues := getattr(sample, '_mptm_cues', None)) is not None]
+
+    def __setstate__(self, state: dict) -> None:
+        state = dict(state)
+        # Pickled before 1.3.3: the cue points, for the sample count loaded.
+        n_loaded = state.pop('_n_samples_loaded', None)
+        if n_loaded is not None and any(code == _CUES for code, _ in state.get('_stpm', ())):
+            if n_loaded == len(state.get('samples', ())):
+                self.__dict__.update(state)
+                self._attach_cues()
             else:
-                keep_instrument_data = False
-                warnings.warn(f"OpenMPT's instrument properties (the XTPM block) were stored for {n_loaded} "
-                              f"instruments and the song now has {n_instruments}: they are not saved.",
-                              stacklevel=_user_stacklevel())
+                warnings.warn("OpenMPT's sample cue points were stored for another sample list: they are not saved.",
+                              stacklevel=2)
+        # Pickled before 1.3.3: the XTPM block and the tuning map, for the instrument count loaded.
+        cls_settings = type(self)._openmpt_settings
+        if '_xtpm' in state:
+            instruments = state.get('instruments', [])
+            block, n_loaded = state.pop('_xtpm') or (b'', len(instruments))
+            tunings = next((value for key, value in state.get('_mptm_extra', ()) if key == b'1'), None)
+            properties = None
+            if block or tunings is not None:
+                if n_loaded == len(instruments):
+                    properties = InstrumentProperties(block, n_loaded, tunings)
+                    properties.attach(instruments, cls_settings)
+                else:
+                    warnings.warn(OTHER_LIST, stacklevel=2)
+            state['_instrument_properties'] = properties
+        self.__dict__.update(state)
+
+    def _extension_tail(self, position: int) -> bytes:
+        out, warning = instrument_block(self.instruments, self._instrument_properties, self._openmpt_settings,
+                                        can_add=True)
+        if warning:
+            warnings.warn(warning, stacklevel=_user_stacklevel())
         out += self._stpm_bytes()
         ssb_at = position + len(out)
-        out += _ssb.write(self._mptm_block(n_instruments, keep_instrument_data))
+        out += _ssb.write(self._mptm_block())
         out += struct.pack('<I', ssb_at)
-        return bytes(out)
+        return out
 
-    def _mptm_block(self, n_instruments: int, keep_instrument_data: bool) -> _ssb.Block:
+    def _mptm_block(self) -> _ssb.Block:
         version = self._mptm_version
         top = _ssb.Block(b'mptm', version=version)
+        tunings, warning = tuning_map(self.instruments, self._instrument_properties)
+        if warning:
+            warnings.warn(warning, stacklevel=_user_stacklevel())
         for key, value in self._mptm_extra:
-            if key == b'1' and not keep_instrument_data:
-                warnings.warn("OpenMPT's instrument tunings were stored for another instrument list: they are "
-                              "not saved.", stacklevel=_user_stacklevel())
-                continue
-            top.entries.append((key, value))
+            if key != b'1':
+                top.entries.append((key, value))
+            elif tunings is not None:
+                top.entries.append((key, tunings))
         current = self._sequence_orders(self._seq())
         if len(self.patterns) > 0xFD:
             top.entries.append((b'2', struct.pack(f'<H{len(current)}H', len(current), *current)))
@@ -1103,10 +1142,10 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
 
     _TIMING_RULES = dataclasses.replace(RULES['it'], loop_skips_delayed_row=True, max_tempo=MAX_TEMPO)
 
-    def _timing_setup(self) -> TimingSetup:
+    def _timing_setup(self, sequence: MPTMSequence | None = None) -> TimingSetup:
         """Describe the song for the playback simulation: IT's rules, with OpenMPT's MPTM extensions.
 
-        The selected sequence is played. Pattern loops and jumps follow the
+        ``sequence`` (None: the selected one) is played. Pattern loops and jumps follow the
         playback-behaviour flags the file stores (as OpenMPT upgrades them for
         the version that saved it); a tempo goes up to 1000 BPM (255 with the
         "clamp tempo" flag). ``#xx`` in the next row of a channel extends a
@@ -1114,7 +1153,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         :attr:`tempo_mode`.
         """
         setup = super()._timing_setup()
-        seq = self._seq()
+        seq = self._seq() if sequence is None else sequence
         orders = [ORDER_SKIP if o == ORDER_SKIP_MPTM else ORDER_END if o == ORDER_END_MPTM else o
                   for o in self._sequence_orders(seq)]
         bits = self._behaviours()
@@ -1167,6 +1206,13 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
         except ValueError:
             return None
 
+    def _jump_extension(self, pat: Pattern, channel: int, row: int) -> Note | None:
+        if row + 1 >= pat.n_rows:
+            return None
+        stored = pat._stored_cells()
+        cell = stored.get(channel, {}).get(row + 1) if stored is not None else pat.data[channel][row + 1]
+        return cell if cell is not None and self._is_xparam(cell.effect) is not None else None
+
     def _modern_row_timer(self, rate: int | None):
         """``row_seconds`` for modern tempo mode: a tick lasts 60 / (tempo x speed x rows per beat) seconds,
         times the row's swing factor."""
@@ -1188,7 +1234,7 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                 carry[0] += 1
             return max(count, 1)
 
-        def row_seconds(pat: Pattern, row: int, speed: int, tick_tempos: list) -> float:
+        def row_seconds(pat: Pattern, row: int, speed: int, tick_tempos: list, offsets: list | None = None) -> float:
             rpb = getattr(pat, '_mptm_rpb', 0)
             if rpb or getattr(pat, '_mptm_rpm', 0):
                 swing = _fitted_swing(getattr(pat, '_mptm_swing', None), rpb) or song_swing
@@ -1200,9 +1246,18 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
                 return 0.0
             if rate:
                 if tick_tempos.count(tick_tempos[0]) == len(tick_tempos):
-                    return samples(tick_tempos[0], speed, rpb, factor) * len(tick_tempos) / rate
-                return sum(samples(t, speed, rpb, factor) for t in tick_tempos) / rate
+                    count = samples(tick_tempos[0], speed, rpb, factor)
+                    if offsets is not None:
+                        offsets += [count * tick / rate for tick in range(len(tick_tempos))]
+                    return count * len(tick_tempos) / rate
+                counts = [samples(t, speed, rpb, factor) for t in tick_tempos]
+                if offsets is not None:
+                    offsets += [count / rate for count in accumulate(counts[:-1], initial=0)]
+                return sum(counts) / rate
             scale = 1.0 if factor is None else factor / SWING_UNITY
-            return sum(60.0 / (t * speed * rpb) for t in tick_tempos) * scale
+            seconds = [60.0 / (t * speed * rpb) for t in tick_tempos]
+            if offsets is not None:
+                offsets += [second * scale for second in accumulate(seconds[:-1], initial=0.0)]
+            return sum(seconds) * scale
 
         return row_seconds

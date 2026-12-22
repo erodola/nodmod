@@ -2,14 +2,18 @@
 :class:`~nodmod.Song`."""
 
 import dataclasses
-from typing import Callable, ClassVar, Iterator
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, cast
 
+from . import _note_events
 from . import playback as _playback
-from .playback import TimingRules, TimingSetup, simulate
-from .views import PlaybackRowView
+from .playback import PlaybackTrace, PlayedRow, TimingRules, TimingSetup, row_notes, simulate
+from .views import NoteEvent, PlaybackRowView
 from ._song_util import _parse_effect
 from ._song_util import _index
 from ._song_base import _SongBase
+
+if TYPE_CHECKING:
+    from .song import Song
 
 
 class _SongTimingMixin(_SongBase):
@@ -44,9 +48,27 @@ class _SongTimingMixin(_SongBase):
             return None
         return _parse_effect(effect, upper)
 
-    def _simulate(self, max_steps: int = 250_000):
-        """Yield :class:`nodmod.playback.PlayedRow` for every row that plays, in order."""
-        return simulate(self._timing_setup(), max_steps)
+    def _sequence_timing_setup(self, sequence: int | None) -> TimingSetup:
+        """:meth:`_timing_setup` for one of the song's sequences (MPTM, DBM), the selected one staying selected.
+        None is the one the song plays; the other formats play one (MED: all its sections), number 0.
+
+        :raises IndexError: The song has no sequence ``sequence``.
+        """
+        if sequence is not None and _index('sequence', sequence) != 0:
+            raise IndexError(f"Invalid sequence {sequence} (the song plays one, 0).")
+        return self._timing_setup()
+
+    def _simulate(self, max_steps: int = 250_000, *, sequence: int | None = None, start_order: int | None = None,
+                  start_row: int = 0, trace: PlaybackTrace | None = None) -> Iterator[PlayedRow]:
+        """Yield :class:`nodmod.playback.PlayedRow` for every row that plays, in order: the one way in for
+        everything that plays the song.
+
+        :param sequence: The sequence to play (see :meth:`_sequence_timing_setup`).
+        :param start_order: The position in that setup's ``orders`` to start at (None: the first that plays);
+            it, ``start_row`` and ``trace`` are :func:`nodmod.playback.simulate`'s.
+        """
+        return simulate(self._sequence_timing_setup(sequence), max_steps, start_order=start_order,
+                        start_row=start_row, trace=trace)
 
     def timestamp(self) -> list[list[tuple[float, int, int]]]:
         """Return row-end times, speeds and tempos in playback order.
@@ -58,7 +80,8 @@ class _SongTimingMixin(_SongBase):
         """
         timestamps: list[list[tuple[float, int, int]]] = []
         last_order = None
-        for played in self._simulate():
+        rows: Any = self._simulate()        # (tempos can be fractional: see PlayedRow)
+        for played in rows:
             if played.jumped or played.order_idx != last_order or not timestamps:
                 timestamps.append([])
                 last_order = played.order_idx
@@ -96,11 +119,8 @@ class _SongTimingMixin(_SongBase):
         for visit_idx, played in enumerate(self._simulate(max_steps)):
             cells: tuple = ()
             if include_cells:
-                pat = self.patterns[played.pattern_idx]
                 row_cells = []
-                data = pat.data
-                for channel in range(pat.n_channels):
-                    note = data[channel][played.row]
+                for channel, note in enumerate(row_notes(self.patterns[played.pattern_idx], played.row)):
                     cell = self._make_cell_view(sequence_idx=played.sequence_idx, pattern_idx=played.pattern_idx,
                                                 row=played.row, channel=channel, note=note)
                     if resolve is not None:
@@ -120,6 +140,60 @@ class _SongTimingMixin(_SongBase):
                 tempo=played.tempo,
                 cells=cells,
             )
+
+    def iter_note_events(self, *, sequence: int | None = None, start_order: int | None = None,
+                         max_steps: int = 250_000) -> Iterator[NoteEvent]:
+        """Yield the notes the song plays, with the times each starts and ends: a :class:`NoteEvent` each.
+
+        The song is played as by ``iter_playback_rows()`` and ``get_song_duration()``: from its first playable order
+        to its first loop or end, in the active sequence (MPTM and DBM). ``sequence`` plays another sequence, and
+        ``start_order`` starts at another position of the order list, such as a hidden subsong's; neither changes
+        the song. Times count from where playback starts, and never pass its end.
+
+        Where the order list ends and playback goes on at the restart position, the channels carry on as after a
+        jump: notes keep sounding across it.
+
+        Each note a channel strikes is one event, from its start (after any delay) to when it can no longer be
+        heard: tone portamento, volume changes and silences in between do not split it, a retrigger command does.
+        ``end_reason`` is ``'volume_zero'`` only when the note stays silent until its end. Notes never heard (an
+        empty sample, volume 0 throughout, a delay past the row's end, a sample offset past the sample's end where
+        the format plays nothing there, a note cut or replaced on the tick it starts) and channels the song mutes
+        give none, so no event has a length of 0. In IT and MPTM, notes that New Note Actions leave sounding go on
+        next to the channel's new note, so a channel's events can overlap. At most 256 notes sound at once, the
+        channels' own included: a note moved to the background past that takes the place of the quietest note
+        there (one with a sample loop counts at half its volume; the oldest goes first among equals), or stops,
+        if every one is as loud as it or louder. The note that stops ends with ``'retrigger'``.
+
+        Events come in the order of their starts; those that start together in the order of their channels. As a
+        note's end is only known once it is played, an event comes out when every note that started before it has
+        ended too, so a long note holds back those after it until it ends (at the latest, until the song does).
+
+        Only the samples' lengths and loops are read, not their audio, and patterns stay undecoded. What differs
+        from the sound a player makes:
+
+        - Where a sample without a loop ends follows the note's pitch, not pitch slides, vibrato, arpeggios or
+          pitch envelopes (a slide up ends it sooner); tone portamento counts as reaching its pitch at once.
+        - Volume envelopes start over with each note, also those set to carry on (IT, MPTM).
+        - Global, channel, instrument and mixing volumes, tremolo and tremor are left out: a note they silence goes
+          on. A sample whose own global volume is 0 (IT) is not heard.
+        - Backward play commands are ignored, as are sample loops after the first (Soundtracker Pro II), the
+          sample change at the end of a loop (MOD).
+        - OctaMED's synthetic sounds, MIDI and OPL instruments have no length: their notes last until they are
+          ended. Echoes and plugins do not prolong a note.
+        - IT files are played by Impulse Tracker's rules, also those of older versions of other trackers.
+
+        Arguments are checked when iteration starts (at the first ``next()``), not at the call.
+
+        :param sequence: The sequence to play (MPTM, DBM), or None for the active one.
+        :param start_order: The position in the order list, as the file stores it, to start at, or None.
+        :param max_steps: The most rows to play.
+        :raises IndexError: On a ``sequence`` or ``start_order`` the song does not have, when iteration starts.
+        :raises TypeError: ``sequence``, ``start_order`` or ``max_steps`` is a bool or not an int, when iteration
+            starts.
+        :raises ValueError: ``max_steps`` is not positive, when iteration starts.
+        :raises RuntimeError: If the song plays more than ``max_steps`` rows.
+        """
+        return _note_events._Player(cast('Song', self)).events(max_steps, sequence, start_order)
 
     # Channel memory for cells without a sample/instrument number: a function
     # (raw number, note, latched number) -> (number the cell plays, new latched

@@ -19,7 +19,8 @@ from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
-from ._openmpt_ext import OpenMPTExtensions
+from . import _openmpt_ext as _ext
+from ._openmpt_ext import OpenMPTExtensions, instrument_block
 from ._song_util import _check_field, _check_fields, _index, _is_index, _one_based_text, _stored_text
 from .instrument_memory import InstrumentMemoryMixin
 from ._instrument_bank import _InstrumentListMixin
@@ -1171,6 +1172,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             inst.keyboard = [(note, sample_idx) for note in range(120)]
         return self.add_instrument(inst)
 
+    def _remove_unused_sounds(self) -> None:
+        if self.uses_instruments:
+            self.remove_unused_instruments()
+        self.remove_unused_samples()
+
     def remove_unused_instruments(self) -> dict[int, int]:
         """Remove the instruments no note names and renumber the rest; return ``{old: new}``.
 
@@ -1646,6 +1652,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             return 'none'
         return 'pingpong' if smp.loop_type == Sample.LOOP_PINGPONG else 'forward'
 
+    _STORES_END_MARKERS = True
+
     def _build_order_list_for_save(self) -> list[int]:
         """Return the raw order list to write, ending with the 0xFF terminator."""
         self._check_saved_orders(0xFD, "IT orders name patterns 0-253 (254 and 255 are +++ and ---)")
@@ -2075,7 +2083,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         header[0x40:0x80] = bytes(self.channel_panning[:64])   # the header holds 64 channels
         header[0x80:0xC0] = bytes(self.channel_volume[:64])
 
-        body += self._extension_tail(n_ins, pos)   # after the last sample and pattern data, where readers look for it
+        body += self._extension_tail(pos)   # after the last sample and pattern data, where readers look for it
 
         tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
         return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
@@ -2621,11 +2629,50 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
     _save_padding = 0   # zero bytes after the header's extra data (MPTM: so its block starts at 0x100 or later)
 
+    @staticmethod
+    def _openmpt_settings(inst: ITInstrument) -> dict[bytes, _ext.Field]:
+        """What an instrument's own fields give OpenMPT's instrument properties (see ``_openmpt_ext``): the
+        properties players read in their place, in the units the properties store."""
+        channel, program, bank = inst.midi_channel, inst.midi_program, inst.midi_bank
+        to_plugin = channel >= 0x80                             # (a plugin, in the low bits)
+        flags = (inst.use_panning, *((env.enabled, env.loop, env.sustain_loop, env.carry, env.filter)
+                                     for env in (inst.volume_envelope, inst.panning_envelope, inst.pitch_envelope)))
+        fields = {
+            _ext.code('FO..'): _ext.number(inst.fadeout << 5, inst.fadeout),
+            _ext.code('GV..'): _ext.number(inst.global_volume // 2, inst.global_volume),
+            _ext.code('P...'): _ext.number(min(4 * inst.panning, 256), inst.panning),
+            _ext.code('MC..'): _ext.number(0 if to_plugin else channel, channel),
+            _ext.code('MiP.'): _ext.number(channel & 0x7F if to_plugin else 0, channel),
+            _ext.code('MP..'): _ext.number(0 if program == 0xFF else program, program),
+            _ext.code('MB..'): _ext.number(0 if bank == 0xFFFF else bank, bank),
+            _ext.code('NNA.'): _ext.number(inst.new_note_action),
+            _ext.code('DCT.'): _ext.number(inst.duplicate_check_type),
+            _ext.code('DNA.'): _ext.number(inst.duplicate_check_action),
+            _ext.code('VS..'): _ext.number(inst.random_volume),
+            _ext.code('PS..'): _ext.number(inst.random_panning),
+            _ext.code('PPS.'): _ext.number(inst.pitch_pan_separation),
+            _ext.code('PPC.'): _ext.number(inst.pitch_pan_center),
+            _ext.code('IFC.'): _ext.number(inst.filter_cutoff | (0x80 if inst.use_filter_cutoff else 0)),
+            _ext.code('IFR.'): _ext.number(inst.filter_resonance | (0x80 if inst.use_filter_resonance else 0)),
+            _ext.code('n[..'): _ext.text(inst.name),
+            _ext.code('fn[.'): _ext.text(inst.filename),
+            _ext.code('NM[.'): _ext.Field(tuple(note for note, _ in inst.keyboard),
+                                          lambda size: bytes(note + 1 for note, _ in inst.keyboard) if size == 120 else None),
+            _ext.code('dF..'): _ext.opaque(flags),
+        }
+        for kind, env, offset in (('V', inst.volume_envelope, 0), ('P', inst.panning_envelope, 32),
+                                  ('Pi', inst.pitch_envelope, 32)):
+            key = (tuple(env.nodes), env.loop_start, env.loop_end, env.sustain_start, env.sustain_end,
+                   env.enabled, env.loop, env.sustain_loop, env.carry, env.filter)
+            fields.update(_ext.envelope_fields(kind, env.nodes, offset, (env.loop_start, env.loop_end),
+                                               (env.sustain_start, env.sustain_end), key))
+        return fields
+
     def _has_extension_tail(self) -> bool:
         """True if :meth:`_extension_tail` writes something."""
         return getattr(self, '_openmpt_ext', None) is not None
 
-    def _extension_tail(self, n_instruments: int, position: int) -> bytes:
+    def _extension_tail(self, position: int) -> bytes:
         """OpenMPT's extension data to store after the sample and pattern data, which ends at ``position``."""
         ext = getattr(self, '_openmpt_ext', None)
         settings = self._channel_settings_for_save()
@@ -2638,8 +2685,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                           "are not saved: an IT file without OpenMPT's song properties (STPM) stores those of "
                           "channels 1-64 only.", stacklevel=_user_stacklevel())
         if ext is None:
+            warning = instrument_block(self.instruments, None, self._openmpt_settings, can_add=False)[1]
+            if warning:                      # (instruments copied from a song that has the properties)
+                warnings.warn(warning, stacklevel=_user_stacklevel())
             return b''
-        tail, warning = ext.for_save(n_instruments, self.n_channels, settings)
+        tail, warning = ext.for_save(self.instruments, self.n_channels, self._openmpt_settings, settings)
         if warning:
             warnings.warn(warning, stacklevel=_user_stacklevel())
         return tail
@@ -2661,6 +2711,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             ext = OpenMPTExtensions(tail, len(self.instruments), self._n_channels)
             if ext.found:
                 self._openmpt_ext = ext
+                if ext.properties is not None:
+                    ext.properties.attach(self.instruments, self._openmpt_settings)
                 stored = ext.stored_channels()
                 settings = ext.channel_settings()
                 if (stored or 0) > 64 or settings:

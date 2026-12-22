@@ -261,3 +261,14 @@ def test_damaged_sample_lengths_load_only_what_the_file_holds(tmp_path) -> None:
     song.save(path)
     back = load_song(path)
     assert back.diff(song) == [] and back.load_warnings == []
+
+
+def test_a_nul_inside_a_message_line_is_a_space() -> None:
+    """The line goes on after the NUL, as players show it; an untouched save keeps the bytes."""
+    from nodmod import load_song_from_bytes
+    data = _build(message=b'  \x00TITLE'.ljust(132, b' ') + b'RENAISS\x00ANCE'.ljust(132, b'\x00'))
+    song = load_song_from_bytes(data)
+    assert song.message == '   TITLE\nRENAISS ANCE'
+    assert song.to_bytes() == data
+    song.message = song.message.replace('TITLE', 'NEW')
+    assert load_song_from_bytes(song.to_bytes()).message == '   NEW\nRENAISS ANCE'

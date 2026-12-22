@@ -6,11 +6,12 @@ import collections.abc
 import copy
 import struct
 
-from typing import Any, cast
+from typing import Any, Iterator, cast
 
 from ._effect_helpers import _timing_kind
+from ._song_timing import _SongTimingMixin
 from ._song_util import _index
-from .playback import ORDER_END, ORDER_SKIP, simulate as _playback_simulate, TimingSetup
+from .playback import ORDER_END, ORDER_SKIP, PlaybackTrace, PlayedRow, simulate as _playback_simulate, TimingSetup
 from .types import Note, Pattern
 from .medsong import (
     _CMD_JUMP, _CMD_STOP, _effect_bytes, _HELPER_ROW, _is_hex, _K_BREAK, _K_EXTENDED, _K_JUMP, _K_NONE, _K_PANNING,
@@ -489,17 +490,79 @@ class _MEDTimingMixin(_MEDSongBase):
     def _timing_setup(self) -> TimingSetup:
         return self._timing()[0]
 
-    def _simulate(self, max_steps: int = 250_000):
+    def _sequence_timing_setup(self, sequence: int | None) -> TimingSetup:
+        return _SongTimingMixin._sequence_timing_setup(self, sequence)   # the song plays its sections, as one list
+
+    def _simulate(self, max_steps: int = 250_000, *, sequence: int | None = None, start_order: int | None = None,
+                  start_row: int = 0, trace: PlaybackTrace | None = None) -> Iterator[PlayedRow]:
         """The rows played (see :meth:`_timing`): a row of a block played before a play sequence's jump is
         that block's; a jump that no block holds (from a first position) plays a row of its own, which is
-        left out (the rows after it start later)."""
+        left out (the rows after it start later; ``trace`` counts it, see :class:`~nodmod.playback.PlaybackEnd`)."""
+        if sequence is not None:
+            self._sequence_timing_setup(sequence)   # (checks it)
         setup, stand_ins = self._timing()
-        rows = _playback_simulate(setup, max_steps)
+        rows = _playback_simulate(setup, max_steps, start_order=start_order, start_row=start_row, trace=trace)
         if not stand_ins:
             return rows
         return (played if played.pattern_idx not in stand_ins else played._replace(
             pattern_idx=cast(int, stand_ins[played.pattern_idx])) for played in rows
             if stand_ins.get(played.pattern_idx, played.pattern_idx) is not None)
+
+    # Subsongs (see _SongSubsongsMixin) -------------------------------------------------
+
+    def _subsong_sequences(self) -> list[int | None]:
+        return [None]                                   # the song plays its sections as one list
+
+    def _keep_sequence(self, sequence: int | None) -> None:
+        pass                                            # (_store_orders does)
+
+    def _order_pattern(self, setup: TimingSetup, order: int) -> int:
+        number = setup.orders[order]
+        # A stand-in block: the one it stands in for (a jump's row of its own: none, a skipped entry).
+        return number if number < len(self.patterns) else self._section_orders()[0][order]
+
+    def _store_orders(self, orders, layout, setup, entry_of) -> None:
+        """One play sequence (MMD2, MMD3: in one section), with the jump and stop commands of the orders it plays."""
+        seq = self._seq()
+        blocks: list[int] = []
+        entries: list[int | None] = []
+        jumps: list[tuple[int, int]] = []               # (position, order it jumps to)
+        stops: list[int] = []
+        targets = dict(self._section_orders()[2]) if self.version >= 2 else {}
+        at = {}
+
+        def command(position_of: list) -> None:
+            position_of.append(len(entries))
+            entries.append(None)
+            blocks.append(blocks[-1])                   # (a command's entry plays no block)
+
+        for order, block in zip(layout.entries, orders):
+            at[order] = len(entries)
+            entries.append(order)
+            if block == ORDER_SKIP:                     # a jump that plays a row of its own
+                jumps.append((at[order], targets[order]))
+                blocks.append(next((b for b in orders if b is not None and b >= 0), 0))
+                continue
+            blocks.append(block)
+            if setup.orders[order] >= len(self.patterns):
+                places: list[int] = []
+                command(places)
+                jumps.append((places[0], targets[order + 1]))
+        if entries[-1] is not None and entries[-1] + 1 in setup.halts:
+            command(stops)
+        layout.jumps[:] = [(at[layout.entries[entry]], at[layout.entries[target]] if target < len(layout.entries)
+                            else len(entries)) for entry, target in layout.jumps]
+        layout.entries[:] = entries
+        layout.at = at
+        seq.order_list_raw, seq.pattern_seq = list(blocks), list(blocks)
+        seq.commands = [(place, _CMD_STOP, b'') for place in stops]
+        for place, order in jumps:
+            target = entry_of(order)
+            seq.commands.append((place, _CMD_JUMP, struct.pack('>H', len(entries) if target is None else target)))
+        self.sequences, self._current_sequence = [seq], 0
+        if self.version >= 2:
+            self.sections[:] = [0]
+        self._sequence_changed()
 
     def get_song_duration(self) -> float:
         """See :meth:`Song.get_song_duration` (a row of a play sequence's jump that no block holds counts too)."""
@@ -588,7 +651,8 @@ class _MEDTimingMixin(_MEDSongBase):
         return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=self.default_speed,
                            tempo=self.default_tempo, restart=0, tempo_command=_set_tempo,
-                           sequence_positions=positions), stand_ins
+                           sequence_positions=positions,
+                           halts={at for at, order in enumerate(orders) if order == ORDER_END}), stand_ins
 
     def _section_orders(self) -> tuple[list[int], list[int | None], list[tuple[int, int]]]:
         """MMD2/MMD3: ``(orders, positions in pattern_seq, play sequence jumps (at, target))`` the sections

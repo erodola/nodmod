@@ -36,6 +36,7 @@ from ._effect_helpers import _EffectHelpersMixin, _renamed_keywords  # noqa: F40
 # Song's mixins, by concern.
 from ._song_query import _SongQueryMixin
 from ._song_timing import _SongTimingMixin
+from ._song_subsongs import _SongSubsongsMixin
 from ._song_edit import _SongEditMixin
 from ._song_samples import _SongSamplesMixin
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView  # noqa: F401
@@ -206,7 +207,7 @@ def _taking_numpy_ints(func: Callable[..., Any]) -> Callable[..., Any]:
 
 
 
-class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin, _EffectHelpersMixin, ABC):
+class Song(_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin, _SongSamplesMixin, _EffectHelpersMixin, ABC):
     """
     A song is a collection of patterns played in a specific sequence, possibly with repetitions.
     Songs can be loaded from file (e.g., MOD, XM format) or composed from scratch.
@@ -635,9 +636,13 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongEditMixin, _SongSamplesMixin,
                 raise TypeError(f"A {self._CELL_INSTRUMENT_KIND} number must be an int "
                                 f"(got {instrument_idx!r}).") from None
         if not 0 <= instrument_idx <= self._CELL_INSTRUMENT_MAX:
-            raise ValueError(f"Invalid {self._CELL_INSTRUMENT_KIND} number {instrument_idx} "
-                             f"(expected 1-{self._CELL_INSTRUMENT_MAX}, or 0 for none).")
+            raise ValueError(self._cell_instrument_text(instrument_idx))
         return instrument_idx
+
+    def _cell_instrument_text(self, instrument_idx: int) -> str:
+        """Why a cell cannot hold this sample/instrument number."""
+        return (f"Invalid {self._CELL_INSTRUMENT_KIND} number {instrument_idx} "
+                f"(expected 1-{self._CELL_INSTRUMENT_MAX}, or 0 for none).")
 
     def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = "", *, column: str = 'effect'):
         """

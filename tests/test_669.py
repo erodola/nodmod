@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nodmod import Composer669Song, S3MSong, load_song, probe_file
+from nodmod import Composer669Song, S3MSong, load_song, load_song_from_bytes, probe_file
 from .test_helpers import assert_true
 
 TICK = 2.5 / 78
@@ -233,3 +233,15 @@ def test_replacement_at_another_rate_keeps_its_pitch() -> None:
     smp = song.get_sample(j)
     assert (smp.c2spd, len(smp.waveform), smp.repeat_point, smp.repeat_len) == (8363, 150, 50, 100)
     assert len(src.get_sample(i).waveform) == 300 and src.get_sample(i).c2spd == 16726
+
+
+def test_a_nul_inside_a_message_line_is_a_space() -> None:
+    """The line goes on after the NUL, as players show it; an untouched save keeps the bytes."""
+    data = bytearray(_new_song().to_bytes())
+    data[2:110] = b'  \x00_TITLE_'.ljust(36, b' ') + b'RENAISS\x00ANCE'.ljust(36, b'\x00') + bytes(36)
+    song = load_song_from_bytes(bytes(data))
+    assert song.songname == '   _TITLE_'
+    assert song.message == '   _TITLE_\nRENAISS ANCE'
+    assert song.to_bytes() == bytes(data)
+    song.songname = 'New'
+    assert song.to_bytes()[2:110] == b'New'.ljust(36) + b'RENAISS ANCE'.ljust(72)

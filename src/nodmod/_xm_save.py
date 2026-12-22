@@ -2,6 +2,7 @@
 
 import warnings
 
+from ._openmpt_ext import instrument_block
 from .playback import cell_columns
 from .song import _check_fields, _encode_name, _user_stacklevel
 from .types import FileTarget, XMNote
@@ -87,8 +88,12 @@ class _XMWriterMixin(_XMSongBase):
         
         # --- Variable header starts here (offset 60) ---
         
-        # Header size (4 bytes) - size from this offset, which is 20 + 256 = 276
+        # Header size (4 bytes) - size from this offset, which is 20 + 256 = 276; a shorter one as loaded, while
+        # the order table it holds has room for the song's orders
         header_size = 276
+        loaded_size = getattr(self, '_header_size', None)
+        if loaded_size is not None and 20 + len(self.pattern_seq) <= loaded_size < 276:
+            header_size = loaded_size
         data += header_size.to_bytes(4, byteorder='little')
         
         # Song length in pattern order table (2 bytes)
@@ -125,7 +130,7 @@ class _XMWriterMixin(_XMSongBase):
         for i, p in enumerate(self.pattern_seq):
             if i < 256:
                 pattern_order[i] = p
-        data += pattern_order
+        data += pattern_order[:header_size - 20]
         
         # ----------------------------
         # Write pattern data
@@ -229,7 +234,10 @@ class _XMWriterMixin(_XMSongBase):
                 data += (0).to_bytes(2, byteorder='little')  # Number of samples
                 # If original header was larger than 29, pad with zeros (or the sample header size)
                 extra_bytes = inst_header_size - 29
-                if extra_bytes > 0:
+                stored = getattr(inst, '_empty_tail', b'')
+                if extra_bytes > 0 and len(stored) == extra_bytes:
+                    data += stored                    # (as loaded: players read the writing tracker from it)
+                elif extra_bytes > 0:
                     # Usually this is the sample header size field (4 bytes = 0x28000000 = 40)
                     data += (40).to_bytes(4, byteorder='little')
                     extra_bytes -= 4
@@ -262,9 +270,11 @@ class _XMWriterMixin(_XMSongBase):
 
         ext = getattr(self, '_openmpt_ext', None)
         if ext is not None:   # after the last sample, where it was (see load)
-            tail, warning = ext.for_save(len(self.instruments), self.n_channels)
-            if warning:
-                warnings.warn(warning, stacklevel=_user_stacklevel())
+            tail, warning = ext.for_save(self.instruments, self.n_channels, self._openmpt_settings)
             data += tail
+        else:                 # (instruments copied from a song that has OpenMPT's properties)
+            warning = instrument_block(self.instruments, None, self._openmpt_settings, can_add=False)[1]
+        if warning:
+            warnings.warn(warning, stacklevel=_user_stacklevel())
 
         return data

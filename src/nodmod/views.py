@@ -9,10 +9,13 @@ __all__ = [
     'CellView',
     'RowView',
     'PlaybackRowView',
+    'NoteEvent',
     'EffectView',
     'SampleView',
     'SongView',
     'SongDifference',
+    'LoopInfo',
+    'SubsongInfo',
 ]
 
 
@@ -108,6 +111,50 @@ class PlaybackRowView:
     speed: int
     tempo: float               # fractional in some formats (e.g. MPTM, AMS, SoundFX)
     cells: tuple[CellView, ...] = ()
+
+
+@_view
+@dataclass(frozen=True, slots=True)
+class NoteEvent:
+    """One note as played, from :meth:`Song.iter_note_events`: when it starts and ends, and what it is.
+
+    - ``channel``: the 0-based channel that struck it.
+    - ``start_sec``, ``end_sec``: seconds from the start of playback, as in :class:`PlaybackRowView`.
+      ``end_sec`` is when the note can no longer be heard.
+    - ``period``: the note as the cell holds it, in the format's own octaves.
+    - ``midi_note``: the pitch that sounds, as a MIDI note number, or None outside 0-127. 60 (middle C) is the note
+      that plays a sample at 8363 Hz, whatever the format calls it: ``C-5`` in MOD, XM, IT, ...; ``C-4`` in S3M,
+      FAR, PTM, ULT, MDL and AMS; ``C-2`` in STM and STX. The instrument's note map, its relative note (XM, AMS)
+      and transposes (OctaMED) are added; sample rates and finetunes, which tune the sample, are not.
+    - ``instrument_idx``, ``sample_idx``: what plays it, 1-based, as ``get_sample()`` takes them: in formats whose
+      cells name samples both are that sample's number; in IT and MPTM ``sample_idx`` is the song's sample the
+      instrument maps the note to; in XM, IMF, MDL and AMS the sample within the instrument; in DBM both are the
+      instrument's. ``sample_idx`` is None for a sound that is no stored sample (MIDI, OctaMED's synthetic ones).
+    - ``volume``: what it starts at, 0-64 in every format: the sample's volume, or the one the note's row sets in
+      the volume column or with a set-volume command, or the channel's when neither is given. Slides, envelopes,
+      tremolo, and global, channel, instrument and mixing volumes are not included. 0 for a note struck silent
+      and raised later.
+    - ``end_reason``: ``'retrigger'`` (another note, or a retrigger command, takes the channel), ``'note_off'``
+      (released, then faded out or ended by its envelope), ``'note_cut'`` (a cut note or command),
+      ``'note_fade'`` (faded out otherwise), ``'sample_end'`` (a sample that does not loop ended),
+      ``'volume_zero'`` (its volume or envelope went to 0 and stayed there) or ``'song_end'``.
+    - ``order_idx``, ``pattern_idx``, ``row``: the row that struck it. ``order_idx`` is a position in the order
+      list as the file stores it, markers included (S3M, IT and others have them), which is what ``start_order``
+      takes; without markers it is the position in ``pattern_seq``.
+    """
+
+    channel: int
+    start_sec: float
+    end_sec: float
+    period: str
+    midi_note: int | None
+    instrument_idx: int
+    sample_idx: int | None
+    volume: int
+    end_reason: str
+    order_idx: int
+    pattern_idx: int
+    row: int
 
 
 @_view
@@ -216,3 +263,46 @@ class SongDifference:
         where = ', '.join(f"{name} {value}" for name, value in zip(names, self.index))
         place = f"{self.section} ({where})" if where else self.section
         return f"{place} {self.field}: {self.a!r} != {self.b!r}"
+
+
+@_view
+@dataclass(frozen=True, slots=True)
+class LoopInfo:
+    """Where a song or subsong loops, from :meth:`Song.get_loop_info() <nodmod.Song.get_loop_info>`.
+
+    Orders are positions in the stored order list, which ``Bxx`` jumps count, not indices in ``pattern_seq``
+    (see ``get_loop_info``). The ``loop_*`` orders and rows are None for a song that does not loop, whose
+    ``intro_sec`` is all of it.
+    """
+
+    loops: bool
+    termination_reason: str      # 'backward_jump' or 'order_wrap' (it loops); 'order_end' (a subsong ending with the
+    #                              order list), 'halt' (a stop command) or 'empty' (it plays nothing)
+    total_sec: float             # intro_sec + loop_sec, exactly; get_song_duration() for the song itself
+    intro_sec: float
+    loop_sec: float
+    loop_start_order: int | None
+    loop_start_row: int | None
+    loop_end_order: int | None   # the last row played before it loops
+    loop_end_row: int | None
+
+
+@_view
+@dataclass(frozen=True, slots=True)
+class SubsongInfo:
+    """A song or hidden subsong, from :meth:`Song.discover_subsongs() <nodmod.Song.discover_subsongs>`.
+
+    Orders are positions in the stored order list, which ``Bxx`` jumps count, not indices in ``pattern_seq``
+    (see :meth:`Song.get_loop_info() <nodmod.Song.get_loop_info>`).
+    """
+
+    start_order: int
+    sequence_idx: int | None         # the sequence it is in (MPTM, DBM); None in the other formats
+    visited_orders: tuple[int, ...]  # the orders it plays, as first reached
+    duration_sec: float              # intro_sec + loop_sec, exactly
+    loops: bool
+    loop_order: int | None           # the row the loop starts at; None if it does not loop
+    loop_row: int | None
+    intro_sec: float
+    loop_sec: float
+    termination_reason: str          # as in LoopInfo

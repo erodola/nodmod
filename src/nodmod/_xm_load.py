@@ -125,6 +125,7 @@ class _XMLoaderMixin(_XMSongBase):
             header_size = int.from_bytes(data[60:64], byteorder='little', signed=False)
             if len(data) < 60 + header_size:
                 raise NotImplementedError("Invalid XM file (truncated header).")
+            self._header_size = header_size if header_size < 276 else None
 
             # song restart position (where to loop back to)
             self.song_restart = int.from_bytes(data[66:68], byteorder='little', signed=False)
@@ -429,6 +430,10 @@ class _XMLoaderMixin(_XMSongBase):
                 
                     if verbose:
                         print(f"Instrument {i + 1}: '{self.instruments[i].name}' ({n_samples} samples)")
+                    if n_samples == 0 and inst_header_size > 29:
+                        # (saved back as stored: players read the writing tracker from such fields)
+                        self.instruments[i]._empty_tail = bytes(
+                            instrument_data[cur_inst_idx + 29:cur_inst_idx + inst_header_size])
                 
                     # Total bytes to skip for this instrument (header + sample headers + sample data)
                     total_inst_size = inst_header_size
@@ -519,6 +524,8 @@ class _XMLoaderMixin(_XMSongBase):
             # names, plugins and extension blocks there (see _openmpt_ext).
             tail = bytes(instrument_data[cur_inst_idx:]) if instruments_complete else b''
             self._openmpt_ext = OpenMPTExtensions(tail, self.n_instruments, self.n_channels) if tail else None
+            if self._openmpt_ext is not None and self._openmpt_ext.properties is not None:
+                self._openmpt_ext.properties.attach(self.instruments, self._openmpt_settings)
 
         if verbose:
             print('done.')

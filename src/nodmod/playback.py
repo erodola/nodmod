@@ -23,13 +23,15 @@ fine row delay     (none)      ``S6x``     ``x`` extra ticks per repeat
 Playback ends when a row comes round a second time with the same pattern
 loop counters: that is where a song loops, so its length ends there. When
 the order list runs out, playback continues at the restart position, so a
-song that never jumps back ends there.
+song that never jumps back ends there. A :class:`PlaybackTrace` tells which of these
+it was, where playback came back to, and each row's ticks.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Sequence
+from itertools import accumulate
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterator, NamedTuple, Sequence
 
 from ._song_util import _index
 
@@ -157,7 +159,9 @@ class TimingSetup:
     :param row_seconds: When given, ``row_seconds(pattern, row, speed, tick_tempos)``
         returns how long a played row lasts (``tick_tempos`` holds the tempo of each of its
         ticks), replacing ``tick_duration`` (MPTM's alternative and modern tempo modes).
-        It is called once per played row, in playback order.
+        It is called once per played row, in playback order. When the ticks are asked for
+        (``PlaybackTrace(ticks=True)``) it gets a fifth argument, a list to append the seconds from
+        the row's start to the start of each of its ticks to.
     :param tempo_command: When given, ``tempo_command(param)`` says how a ``T`` command plays:
         ``('set', bpm)``, or ``('slide', param)`` (``0x``/``1x``: down / up by ``x`` on every tick
         but the first, keeping the tempo within the rules' limits). It replaces the rules'
@@ -166,6 +170,8 @@ class TimingSetup:
     :param sequence_positions: When given, the ``PlayedRow.sequence_idx`` of each entry of ``orders``
         (None: an entry of no position in the song's ``pattern_seq``). OctaMED plays several order
         lists in turn (sections of play sequences); its ``pattern_seq`` is one of them.
+    :param halts: The :data:`ORDER_END` entries of ``orders`` that are a command stopping the song (OctaMED's
+        play sequences have one). They play as the others; :class:`PlaybackEnd` tells them apart.
     """
 
     orders: Sequence[int]
@@ -177,9 +183,10 @@ class TimingSetup:
     family: str | None = None
     restart: int = 0
     tick_duration: Callable[[float], float] | None = None
-    row_seconds: Callable[[Pattern, int, int, list], float] | None = None
+    row_seconds: Callable[..., float] | None = None
     tempo_command: Callable[[int], tuple[str, int]] | None = None
     sequence_positions: Sequence[int | None] | None = None
+    halts: Collection[int] = ()
 
     def __post_init__(self) -> None:
         if self.rules is None:
@@ -203,6 +210,143 @@ class PlayedRow(NamedTuple):
     jumped: bool        # reached by a jump, break or loop rather than by moving on one row
 
 
+class RowTicks(NamedTuple):
+    """The ticks of one played row: ``repeats`` times ``ticks_per_repeat`` of them."""
+
+    ticks_per_repeat: int   # the speed the row plays at (its own speed command included), plus fine_delay
+    repeats: int            # 1, plus the row delay (EEx / SEx)
+    fine_delay: int         # extra ticks of every repeat (S6x), counted in ticks_per_repeat
+    times: tuple[float, ...]  # seconds: the start of every tick, then the end of the last one. The first is
+    #                           the row's ``start`` and the last its ``end``, exactly
+
+
+@dataclass(frozen=True, slots=True)
+class PlaybackEnd:
+    """Why and where a walk ended, and what it came back to (:attr:`reason` sums it up).
+
+    Orders are positions in ``TimingSetup.orders``, as ``PlayedRow.order_idx`` is; :func:`order_positions`
+    gives their positions in the song's ``pattern_seq``. Seconds count from the start of the walk.
+    Rows a format leaves out of ``Song._simulate`` (the row of its own an OctaMED play sequence's jump
+    can play) count here, since they take time.
+    """
+
+    via: str | None             # how playback left the last row: 'next' (moving on one row, or to the next
+    #                             order), 'break', 'jump' (Bxx) or 'loop' (pattern loop); None: no row played
+    ran_out: bool               # leaving the last row reached the order list's end or an end marker (by moving
+    #                             on, a break or a jump): playback continued at the restart position, or stopped
+    halted: bool                # ... and that marker is a command stopping the song (``TimingSetup.halts``)
+    loop_order: int | None      # the already played row playback came back to; None if it stopped (halted,
+    loop_row: int | None        # at the end of a subsong, nothing more to play, or no row played)
+    intro_seconds: float        # when that row first started (total_seconds without one)
+    loop_seconds: float         # from there to the end (0.0 without one)
+    total_seconds: float        # the end of the last row
+    last_order: int | None      # the last row played; None if no row played
+    last_row: int | None
+    visited_orders: dict[int, float]  # the orders rows played in, as first reached: {order: seconds}
+    restarts: tuple[float, ...]  # every time playback reached the list's end or an end marker and went on at
+    #                              the restart position (the last one included, a halt not); empty if never
+
+    @property
+    def reason(self) -> str:
+        """``'empty'`` (no row played), ``'halt'`` (a command stopping the song), ``'order_end'`` (the order list
+        ended and nothing played after it: see ``start_order`` in :func:`simulate`), ``'order_wrap'`` (the order
+        list ended and playback came back to played rows from the restart position) or ``'backward_jump'`` (a
+        jump, break or pattern loop did). It comes back to ``loop_order``, ``loop_row`` in the last two only."""
+        if self.last_order is None:
+            return 'empty'
+        if self.halted:
+            return 'halt'
+        if self.loop_order is None:
+            return 'order_end'
+        # Moving on into played rows: what led back is the restart, when there was one since they first played.
+        wrapped = self.via != 'jump' and bool(self.restarts) and self.restarts[-1] > self.intro_seconds
+        return 'order_wrap' if self.ran_out or wrapped else 'backward_jump'
+
+
+class PlaybackTrace:
+    """Collects what :func:`simulate` knows beyond its rows; pass a new one to each walk.
+
+    :param ticks: True to work out every row's ticks.
+
+    ``came_by`` and ``came_past_end`` tell how playback came to the row last yielded: what
+    ``PlaybackEnd.via`` and ``ran_out`` tell of the way out of the last row (None, False: the first row).
+    ``ticks`` holds the :class:`RowTicks` of the row last yielded (None unless asked for): read it
+    before taking the next row. ``restarts`` grows as playback goes: it is not empty once a row
+    after the order list's end is yielded. ``end`` is the :class:`PlaybackEnd`, None until the walk
+    has ended by itself (it stays None when the rows are not all taken or ``max_steps`` is exceeded).
+    """
+
+    __slots__ = ('want_ticks', 'ticks', 'restarts', 'end', 'came_by', 'came_past_end', '_last', '_via', '_ran_out', '_halted')
+
+    def __init__(self, *, ticks: bool = False) -> None:
+        self.want_ticks = ticks
+        self.ticks: RowTicks | None = None
+        self.restarts: list[float] = []
+        self.end: PlaybackEnd | None = None
+        self.came_by: str | None = None
+        self.came_past_end = False
+        self._last: tuple[int, int] | None = None
+        self._via: str | None = None
+        self._ran_out = False
+        self._halted = False
+
+    def _row_played(self, order_idx: int, row: int) -> None:
+        self.came_by, self.came_past_end = self._via, self._ran_out
+        self._last, self._via, self._ran_out, self._halted = (order_idx, row), 'next', False, False
+
+    def _order_end(self, elapsed: float, halted: bool, stops: bool) -> None:
+        """Playback left the last row for the order list's end or an end marker (``halted``: a command stopping
+        the song), and continues at the restart position unless it ``stops``."""
+        if not self._ran_out:
+            self._ran_out, self._halted = True, halted
+            if not (stops or halted):
+                self.restarts.append(elapsed)
+
+    def _finish(self, visited: dict[tuple, float], key: tuple | None, playable: set[int], elapsed: float) -> None:
+        """The walk ended, stepping again on the ``visited`` entry ``key`` (None: nothing more was playable)."""
+        if self._halted:
+            key = None                       # the song stopped: the walk went to the restart position to end
+        loop: tuple[int, int, float] | None = None
+        orders: dict[int, float] = {}
+        found = False
+        for entry, seconds in visited.items():
+            found = found or entry == key    # (None is no entry)
+            order_idx, row, ignored, _ = entry
+            if ignored or order_idx not in playable:
+                continue                     # no row played: what it came back to is the next row that did
+            orders.setdefault(order_idx, seconds)
+            if found and loop is None:
+                loop = order_idx, row, seconds
+        loop_order, loop_row, intro = loop or (None, None, elapsed)
+        last_order, last_row = self._last or (None, None)
+        self.end = PlaybackEnd(via=self._via, ran_out=self._ran_out, halted=self._halted, loop_order=loop_order,
+                               loop_row=loop_row, intro_seconds=intro, loop_seconds=elapsed - intro, total_seconds=elapsed,
+                               last_order=last_order, last_row=last_row, visited_orders=orders,
+                               restarts=tuple(self.restarts))
+
+
+def order_positions(setup: TimingSetup) -> dict[int, int]:
+    """``{order: position in the song's pattern_seq}`` of the entries of ``setup.orders`` that have one:
+    the ``PlayedRow.sequence_idx`` of their rows."""
+    if setup.sequence_positions is not None:
+        return {idx: pos for idx, pos in enumerate(setup.sequence_positions) if pos is not None}
+    positions: dict[int, int] = {}
+    for order_idx, pat_idx in enumerate(setup.orders):
+        if pat_idx == ORDER_END:
+            break
+        if pat_idx != ORDER_SKIP:
+            positions[order_idx] = len(positions)
+    return positions
+
+
+def playable_orders(setup: TimingSetup) -> list[int]:
+    """The entries of ``setup.orders`` that name a stored pattern, in order (those past an end marker included)."""
+    patterns = setup.patterns
+    n_patterns = len(patterns)
+    return [order_idx for order_idx, pat_idx in enumerate(setup.orders)
+            if 0 <= pat_idx < n_patterns and patterns[pat_idx] is not None]
+
+
 def row_cells(pat: Pattern, row: int) -> Sequence[tuple[int, Note]]:
     """A row's ``(channel, note)`` cells, for ``commands``: only the cells a loaded pattern stores
     while its grid is not built (scanning a song does not build it), else one per channel."""
@@ -211,6 +355,19 @@ def row_cells(pat: Pattern, row: int) -> Sequence[tuple[int, Note]]:
         return stored[row]
     data = pat.data
     return [(channel, data[channel][row]) for channel in range(pat.n_channels)]
+
+
+def row_notes(pat: Pattern, row: int) -> list[Note]:
+    """Every channel's note on a row, to read only: while a loaded pattern's grid is not built (reading
+    a row does not build it), the cells it does not store share one empty note."""
+    stored = pat._rows_of_cells()
+    if stored is None:
+        data = pat.data
+        return [data[channel][row] for channel in range(pat.n_channels)]
+    notes = [pat._note_class()] * pat.n_channels
+    for channel, note in stored[row]:
+        notes[channel] = note
+    return notes
 
 
 def pattern_notes(pat: Pattern) -> Iterator[Note]:
@@ -276,15 +433,30 @@ def _decimal_row(param: int) -> int:
     return (param >> 4) * 10 + (param & 0x0F)
 
 
-def simulate(setup: TimingSetup, max_steps: int = 250_000) -> Iterator[PlayedRow]:
+def simulate(setup: TimingSetup, max_steps: int = 250_000, *, start_order: int | None = None, start_row: int = 0,
+             trace: PlaybackTrace | None = None) -> Iterator[PlayedRow]:
     """Yield the rows of a song in playback order, with their timing.
 
+    :param start_order: The position in ``setup.orders`` playback starts at, at 0 seconds, with the
+        song's initial speed and tempo and no effect memory, as a subsong does. Entries that play
+        no pattern are passed over, as at the start of the song (end markers included); no row
+        plays when none after them does. None: the first order that plays a pattern. After that
+        one (a subsong), the order list's end and end markers stop playback, rather than
+        continuing at the restart position, unless that is ``start_order`` or after it.
+    :param start_row: The row it starts at.
+    :param trace: A new :class:`PlaybackTrace`, to learn how playback ended and, if it asks for
+        them, the ticks of every row.
     :raises RuntimeError: More than ``max_steps`` rows were played.
+    :raises IndexError: ``start_order`` is not in ``setup.orders``, or ``start_row`` not in the
+        pattern playback starts with.
+    :raises TypeError: ``max_steps`` is a bool or not an int.
+    :raises ValueError: ``max_steps`` is not positive.
     """
-    return _simulate(setup, max_steps)
+    return _simulate(setup, max_steps, start_order=start_order, start_row=start_row, trace=trace)
 
 
-def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool = False,
+def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, start_order: int | None = None, start_row: int = 0,
+              trace: PlaybackTrace | None = None, one_pattern: bool = False,
               repeats: list[int] | None = None) -> Iterator[PlayedRow]:
     """:func:`simulate`, with two options for ``Song.get_effective_row_count``.
 
@@ -293,6 +465,8 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
     :param repeats: A list to append how many times each played row plays
         (1, plus its row delay) to.
     """
+    if max_steps.__class__ is not int:
+        max_steps = _index('max_steps', max_steps)
     if max_steps <= 0:
         raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
     rules = setup.rules
@@ -323,21 +497,28 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
     while n_stored and patterns[n_stored - 1] is None:
         n_stored -= 1
 
-    def playable(order_idx: int) -> bool:
-        pat_idx = orders[order_idx]
-        return 0 <= pat_idx < len(patterns) and patterns[pat_idx] is not None
-
-    if not any(playable(i) for i in range(len(orders))):
+    playable = set(playable_orders(setup))
+    start_row = _index('start row', start_row)
+    order_idx = 0
+    if start_order is not None:
+        order_idx = start_order = _index('start order', start_order)
+        if not 0 <= start_order < len(setup.orders):
+            raise IndexError(f"Invalid start order {start_order} (the order list has {len(setup.orders)} entries).")
+    while order_idx < len(orders) and order_idx not in playable:
+        order_idx += 1                 # playback starts at the first pattern; the entries before it are not visited
+    if order_idx >= len(orders):
+        if trace is not None:
+            trace._finish({}, None, playable, 0.0)
         return
-    seq_of_order: dict[int, int] = {}
-    for order_idx, pat_idx in enumerate(orders):
-        if pat_idx == ORDER_END:
-            break
-        if pat_idx != ORDER_SKIP:
-            seq_of_order[order_idx] = len(seq_of_order)
-    if setup.sequence_positions is not None:
-        seq_of_order = {idx: pos for idx, pos in enumerate(setup.sequence_positions) if pos is not None}
+    first = patterns[orders[order_idx]]
+    if start_row and (first is None or not 0 <= start_row < first.n_rows):
+        raise IndexError(f"Invalid start row {start_row} (order {order_idx}'s pattern has "
+                         f"{0 if first is None else first.n_rows} rows).")
+    seq_of_order = order_positions(setup)
     restart = setup.restart if 0 <= setup.restart < len(orders) else 0
+    # A subsong does not run into the song before it.
+    stops_at_end = start_order is not None and restart < start_order and order_idx > min(playable)
+    halts = setup.halts
 
     speed, tempo = setup.speed, setup.tempo
     tick_duration = setup.tick_duration or tick_seconds
@@ -349,12 +530,12 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
     loops_key: tuple = ()          # the running pattern loops, part of a row's state (() if none)
     seconds_at: dict[float, float] = {}   # tick_duration per tempo, for rows with one tempo
     next_pattern_start_row = 0     # FT2 E60 quirk (XM)
-    visited: set[tuple] = set()
+    visited: dict[tuple, float] = {}   # the entries playback stepped on -> when it first did
     elapsed = 0.0
     steps = 0
-    order_idx, row = 0, 0
-    while not playable(order_idx):     # the song starts at its first pattern; the entries before it are not visited
-        order_idx += 1
+    tick_tempos: list[float] | None    # a row's tempo on each tick (None: the same on all, without a tempo command)
+    offsets: list[float]               # its ticks' starts, when asked for and timed by row_seconds
+    row = start_row
     jumped = False
     ignore_row = False             # ProTracker: the target of a break on a delayed row is skipped
 
@@ -363,38 +544,52 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
         # break row. An entry without a pattern counts as visited once playback stepped onto it, and
         # stepping onto it again ends the song.
         guard = 0
-        while order_idx >= len(orders) or not playable(order_idx):
+        while order_idx not in playable:
             guard += 1
             if guard > 4 * len(orders) + 8:
+                if trace is not None:
+                    trace._finish(visited, None, playable, elapsed)
                 return
             while order_idx >= len(orders) or not 0 <= orders[order_idx] < n_stored:
                 if order_idx >= len(orders) or orders[order_idx] == ORDER_END:
+                    if trace is not None:
+                        trace._order_end(elapsed, order_idx in halts, stops_at_end)
+                        if stops_at_end:
+                            trace._finish(visited, None, playable, elapsed)
+                    if stops_at_end:
+                        return
                     if order_idx == restart:
                         break
                     order_idx = restart
                 else:
                     order_idx += 1
-                if order_idx < len(orders) and not playable(order_idx):
+                if order_idx < len(orders) and order_idx not in playable:
                     skipped = (order_idx, 0, ignore_row, loops_key)
                     if skipped in visited:
+                        if trace is not None:
+                            trace._finish(visited, skipped, playable, elapsed)
                         return
-                    visited.add(skipped)
-            if order_idx < len(orders) and playable(order_idx):
+                    visited[skipped] = elapsed
+            if order_idx in playable:
                 break
             if order_idx == restart:
+                if trace is not None:
+                    trace._finish(visited, None, playable, elapsed)
                 return
             order_idx += 1
         pat_idx = orders[order_idx]
         pat = patterns[pat_idx]
-        assert pat is not None               # playable() checked it
+        assert pat is not None               # it is playable
         n_rows = pat.n_rows
         if row >= n_rows:
             row = 0
 
         key = (order_idx, row, ignore_row, loops_key)
         if key in visited:
+            if trace is not None:
+                trace._finish(visited, key, playable, elapsed)
             return
-        visited.add(key)
+        visited[key] = elapsed
         if steps >= max_steps:
             raise RuntimeError(f"Playback exceeded max_steps={max_steps}; possible runaway playback loop.")
         steps += 1
@@ -502,10 +697,14 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
             row_tempo = tick_tempos[0] if tick_tempos else tempo
             if tick_tempos:
                 tempo = tick_tempos[-1]
-            elapsed += setup.row_seconds(pat, row, speed, tick_tempos)
+            if trace is not None and trace.want_ticks:
+                offsets = []
+                elapsed += setup.row_seconds(pat, row, speed, tick_tempos, offsets)
+            else:
+                elapsed += setup.row_seconds(pat, row, speed, tick_tempos)
         elif not tempo_cmds:
             # No tempo command: every tick at the current tempo (what _row_tempos returns), one addition each.
-            row_tempo = tempo
+            row_tempo, tick_tempos = tempo, None
             seconds = seconds_at.get(tempo)
             if seconds is None:
                 seconds = seconds_at[tempo] = tick_duration(tempo)
@@ -527,6 +726,17 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                     elapsed += tick_duration(tick_tempo)
         if repeats is not None:
             repeats.append(1 + (row_delay or 0))
+        if trace is not None:
+            trace._row_played(order_idx, row)
+            if trace.want_ticks:
+                times: tuple[float, ...]
+                if setup.row_seconds is not None:
+                    times = (start, *[min(start + offset, elapsed) for offset in offsets[1:]],
+                             *([elapsed] if offsets else []))
+                else:                        # the additions made above, one by one
+                    times = tuple(accumulate([seconds_at[tempo]] * n_ticks if tick_tempos is None
+                                             else map(tick_duration, tick_tempos), initial=start))
+                trace.ticks = RowTicks(ticks_per_repeat, 1 + (row_delay or 0), fine_delay, times)
         yield PlayedRow(order_idx, seq_of_order.get(order_idx), pat_idx, row, start, elapsed, speed, row_tempo, jumped)
 
         # Decide where to go next: a jump, break or pattern loop target, or the next row.
@@ -537,7 +747,11 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
                 jump_order = order_idx + 1
             if break_row is None:                # not do_break
                 break_row = 0
-            if jump_order >= len(orders):
+            if trace is not None:
+                trace._via = 'jump' if do_jump else 'break'
+            if jump_order >= len(orders) and not stops_at_end:   # (else the end is reached above)
+                if trace is not None:
+                    trace._order_end(elapsed, jump_order in halts, False)
                 jump_order = restart
             if reset_loops_on_jump and jump_order != order_idx:
                 loop_count[:] = [0] * n_ch       # leaving the pattern ends running loops
@@ -545,6 +759,8 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, one_pattern: bool
             next_order, next_row = jump_order, break_row
             break_to_row = True
         elif loop_target is not None:            # do_loop
+            if trace is not None:
+                trace._via = 'loop'
             next_order, next_row = order_idx, loop_target
             if row_delay is not None and loop_skips_delayed_row:
                 next_row += 1                    # FT2/ProTracker skip the loop's first row after a row delay

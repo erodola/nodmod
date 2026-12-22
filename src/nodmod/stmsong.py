@@ -309,6 +309,8 @@ class _ScreamTracker2Song(_ScreamTrackerSong):
 
     # Saving --------------------------------------------------------------------
 
+    _STORES_END_MARKERS = True
+
     def _sequence_changed(self) -> None:
         """Apply an edit of ``pattern_seq`` to the stored order list, keeping the entries after its end marker.
 

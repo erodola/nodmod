@@ -17,7 +17,8 @@ editing API; what differs:
   ``F`` speed (``F00`` does nothing).
 - Each channel has a starting panning and an on/off switch, stored in the header:
   a channel switched off is muted, effects included (:meth:`FARSong.set_channel_enabled`).
-- The song message is kept in lines of 132 characters; there is a restart position.
+- The song message is kept in lines of 132 characters (a NUL inside a line shows as a space); there is a
+  restart position.
 """
 
 from __future__ import annotations
@@ -524,7 +525,8 @@ class FARSong(_ScreamTrackerSong):
 
     @staticmethod
     def _decode_message(raw: bytes) -> str:
-        lines = [raw[i:i + _LINE].split(b'\x00', 1)[0].decode('latin-1').rstrip() for i in range(0, len(raw), _LINE)]
+        # (a NUL inside a line shows as a space: the line goes on after it)
+        lines = [raw[i:i + _LINE].replace(b'\x00', b' ').decode('latin-1').rstrip() for i in range(0, len(raw), _LINE)]
         while lines and not lines[-1]:
             lines.pop()
         return '\n'.join(lines)

@@ -100,3 +100,32 @@ def test_untouched_saves_do_not_build_grids(cls_name: str) -> None:
     assert_true(loaded.to_bytes() == data and built() == 0, "the same bytes, grids unbuilt")
     loaded.patterns[loaded.pattern_seq[0]].data   # noqa: B018  (built: saved from the grid)
     assert_true(built() == 1 and loaded.to_bytes() == data, "a built grid saves the same")
+
+
+@pytest.mark.parametrize('name', ['spice_it_up.mod', 'catch_22.xm', 'celestial_lullabye.s3m'])
+def test_played_cells_build_no_grid(name: str) -> None:
+    """#351: the cells of the rows played are read from the stored cells, and are those of the built patterns."""
+    lazy, built = load_song(os.path.join(MUSIC, name)), load_song(os.path.join(MUSIC, name))
+    for pat in built.patterns:
+        assert pat.data
+    for resolved in (True, False):
+        rows = list(lazy.iter_playback_rows(include_cells=True, resolved=resolved))
+        assert rows == list(built.iter_playback_rows(include_cells=True, resolved=resolved))
+        assert all(len(row.cells) == lazy.patterns[row.pattern_idx].n_channels for row in rows)
+    assert all(pat._stored_cells() is not None for pat in lazy.patterns)
+
+
+@pytest.mark.parametrize('cls', ['XMSong', 'S3MSong', 'ITSong', 'MPTMSong', 'MEDSong'])
+def test_played_cells_resolve_memory_lazily(cls: str) -> None:
+    song = getattr(nodmod, cls)()
+    if cls == 'XMSong':
+        song.load_sample_from_raw(song.new_instrument('a'), bytes(100), sample_width=1)
+    else:
+        song.load_sample_from_raw(bytes(100), 1)
+    song.set_note(0, 1, 2, 1, 'C-5')
+    song.set_note(0, 1, 5, 0, 'D-5')
+    loaded = load_song_from_bytes(song.to_bytes())
+    rows = list(loaded.iter_playback_rows(include_cells=True))
+    assert rows[5].cells[1].instrument_idx == rows[2].cells[1].instrument_idx == 1
+    assert rows[5].cells[0].period == '' and [cell.channel for cell in rows[5].cells] == list(range(len(rows[5].cells)))
+    assert all(pat._stored_cells() is not None for pat in loaded.patterns)
