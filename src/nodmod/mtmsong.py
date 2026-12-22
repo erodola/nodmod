@@ -14,7 +14,8 @@ What differs:
 - In MultiTracker, ``Fxx`` speed commands reset the tempo to 125 and tempo
   commands reset the speed to 6. The timing plays a file that way when it has
   both kinds and never on the same row (other players of the time did not reset).
-- The song message (``message``) is kept, in lines of up to 39 characters.
+- The song message (``message``) is kept, in lines of up to 39 characters (a NUL inside a line shows as a
+  space).
 - Patterns are stored as shared tracks; saving stores each distinct track once.
   Every pattern has the same number of rows (``rows_per_pattern``, 64 in files
   MultiTracker writes; :meth:`MTMSong.set_rows_per_pattern` changes it).
@@ -543,7 +544,8 @@ class MTMSong(_ProTrackerSong):
     def _decode_message(raw: bytes) -> str:
         lines = []
         for start in range(0, len(raw), _LINE):
-            lines.append(raw[start:start + _LINE - 1].split(b'\x00', 1)[0].decode('latin-1').rstrip(' '))
+            # (a NUL inside a line shows as a space: the line goes on after it)
+            lines.append(raw[start:start + _LINE - 1].replace(b'\x00', b' ').decode('latin-1').rstrip(' '))
         while lines and not lines[-1]:
             lines.pop()
         return '\n'.join(lines)

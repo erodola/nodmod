@@ -245,3 +245,16 @@ def test_16_bit_sample_cut_inside_a_frame_loads_as_the_probe_says() -> None:
     loaded = load_song_from_bytes(cut, filename='a.mtm')
     assert list(loaded.samples[0].waveform[:949]) == list(range(0, 1898, 2))
     assert any('cut short' in warning for warning in loaded.load_warnings)
+
+
+def test_a_nul_inside_a_message_line_is_a_space() -> None:
+    """The line goes on after the NUL, as players show it; an untouched save keeps the bytes."""
+    from nodmod import load_song_from_bytes
+    song = _song()
+    song.message = "first\nRENAISSxANCE"
+    data = song.to_bytes().replace(b'RENAISSxANCE', b'RENAISS\x00ANCE')
+    back = load_song_from_bytes(data)
+    assert back.message == "first\nRENAISS ANCE"
+    assert back.to_bytes() == data
+    back.message = "edited\nRENAISS ANCE"
+    assert load_song_from_bytes(back.to_bytes()).message == "edited\nRENAISS ANCE"
