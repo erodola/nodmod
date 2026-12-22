@@ -90,3 +90,65 @@ def test_xm_more_than_32_channels(tmp_path) -> None:
         assert_true("1-127" in str(exc), str(exc))
     else:
         raise AssertionError("128 channels should be refused")
+
+
+# Untouched saves keep what players read (#218 follow-up) ------------------------------------
+
+def _xm_with_one_sample() -> tuple[bytes, int, int]:
+    """A small XM, the offset of its sample's type byte and of its instrument header."""
+    from nodmod import XMSong
+    from nodmod.types import EnvelopePoint
+    song = XMSong()
+    song.load_sample_from_raw(song.new_instrument('inst-x'), bytes(range(64)) * 2, sample_width=1)
+    song.instruments[0].samples[0].name = 'smp-x'
+    song.instruments[0].volume_envelope = [EnvelopePoint(0, 64), EnvelopePoint(10, 0)]
+    song.set_note(0, 0, 0, 1, 'C-5')
+    data = song.to_bytes()
+    return data, data.index(b'smp-x') - 18 + 14, data.index(b'inst-x') - 4
+
+
+def test_a_stereo_flag_in_the_sample_type_is_saved_back() -> None:
+    """ModPlug's stereo flag (0x20): players read the data as the left channel, then the right one."""
+    from nodmod import load_song_from_bytes
+    data, type_at, _ = _xm_with_one_sample()
+    stereo = bytearray(data)
+    stereo[type_at] |= 0x20
+    song = load_song_from_bytes(bytes(stereo))
+    assert song.to_bytes() == stereo
+    assert song.copy().to_bytes() == stereo
+
+
+def test_a_short_header_and_unused_envelope_points_are_saved_as_loaded() -> None:
+    from nodmod import load_song_from_bytes
+    data, _, inst_at = _xm_with_one_sample()
+    unused = bytearray(data)
+    unused[inst_at + 129 + 8:inst_at + 129 + 16] = bytes([1, 2, 3, 4, 5, 6, 7, 8])   # (past the 2 points counted)
+    n_orders = int.from_bytes(data[64:66], 'little')
+    short = bytes(unused[:60]) + (20 + n_orders).to_bytes(4, 'little') + bytes(unused[64:80 + n_orders]) + bytes(unused[336:])
+    song = load_song_from_bytes(short)
+    assert song.to_bytes() == short
+    song.add_to_sequence(0)                         # (no room left in the short order table: a full one)
+    saved = song.to_bytes()
+    assert int.from_bytes(saved[60:64], 'little') == 276
+    assert load_song_from_bytes(saved).pattern_seq == [0, 0]
+
+
+def test_midi_settings_and_empty_instrument_headers_are_saved_as_loaded() -> None:
+    """ModPlug's MIDI settings (the instrument header's reserved bytes) and an empty instrument's header bytes,
+    whose sample header size players read to tell the tracker."""
+    from nodmod import XMSong, load_song_from_bytes
+    data, _, inst_at = _xm_with_one_sample()
+    midi = bytearray(data)
+    midi[inst_at + 241] = 128                       # (MIDI on)
+    song = load_song_from_bytes(bytes(midi))
+    assert song.to_bytes() == midi
+    copy = XMSong()
+    copy.copy_instrument_from(song, 1)
+    assert copy.to_bytes().count(bytes(midi[inst_at + 241:inst_at + 263])) == 1
+    empty = XMSong()
+    empty.new_instrument('empty-x')
+    stored = bytearray(empty.to_bytes())
+    at = stored.index(b'empty-x') - 4
+    stored[at:at + 4] = (263).to_bytes(4, 'little')
+    stored[at + 29:at + 29] = bytes(234)            # (a full header, sample header size 0)
+    assert load_song_from_bytes(bytes(stored)).to_bytes() == stored
