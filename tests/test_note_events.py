@@ -632,21 +632,23 @@ def test_many_background_voices_stay_cheap(nna: int, envelope: bool, monkeypatch
     assert calls <= 4 * 64 * 8 * 25                  # (each note's first 20 ticks, to its sustain loop)
 
 
-def test_channels_reset_when_the_order_list_starts_over() -> None:
-    """Running off the end continues at the restart position: the notes sounding stop there."""
+def test_channels_carry_on_when_the_order_list_starts_over() -> None:
+    """Running off the end continues at the restart position as a jump does: notes keep sounding, and a channel
+    remembers its instrument."""
     song = _song(MODSong, {(0, 0): ('C-5', 1, ''), (1, 3): ('', 0, 'B02')}, loop=True)
     song.add_pattern()
     song.add_pattern()
     song.pattern_seq = [0, 1, 2]
-    _write(song, {(1, 2): ('D-5', 1, '')}, 1)
+    _write(song, {(2, 2): ('G-5', 0, '')}, 1)
     _write(song, {(2, 1): ('E-5', 1, '')}, 2)
     song._restart_position_raw = 1
-    rows = list(song.iter_playback_rows())
-    restart = next(row.start_sec for row in rows if row.pattern_idx == 1)
+    end = song.get_song_duration()
     events = _events(song)
-    assert [(e.period, e.order_idx, e.end_reason) for e in events] == [
-        ('C-5', 0, 'song_end'), ('E-5', 2, 'song_end'), ('D-5', 1, 'song_end')]
-    assert events[0].end_sec == events[1].end_sec == near(restart)
+    assert [(e.period, e.order_idx, e.instrument_idx, e.end_reason) for e in events] == [
+        ('C-5', 0, 1, 'song_end'), ('E-5', 2, 1, 'retrigger'), ('G-5', 1, 1, 'song_end')]
+    assert events[0].end_sec == events[2].end_sec == near(end)
+    restart = next(row.start_sec for row in song.iter_playback_rows() if row.pattern_idx == 1)
+    assert events[1].end_sec == events[2].start_sec == near(restart + 2 * ROW)
     _check_starts(song)
 
 

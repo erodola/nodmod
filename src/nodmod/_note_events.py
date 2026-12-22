@@ -778,14 +778,10 @@ class _Player:
 
     def events(self, max_steps: int, sequence: int | None, start_order: int | None) -> Iterator[NoteEvent]:
         trace = PlaybackTrace(ticks=True)
-        restarts, end = 0, 0.0
+        end = 0.0
+        # (at the end of the order list, playback goes on at the restart position as a jump does: the channels
+        # keep sounding and remember what they did)
         for played in self.song._simulate(max_steps, sequence=sequence, start_order=start_order, trace=trace):
-            if len(trace.restarts) != restarts:         # the player starts over: channels are reset
-                restarts = len(trace.restarts)
-                self._stop_all(played.start)
-                self.channels = [None if channel is None else _Channel() for channel in self.channels]
-                for index in self.split:
-                    self._channel(index).volume = 64.0
             self.played = played
             end = played.end
             assert trace.ticks is not None
