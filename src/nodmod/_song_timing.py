@@ -179,6 +179,9 @@ class _SongTimingMixin(_SongBase):
         :param start_order: The position in the order list, as the file stores it, to start at, or None.
         :param max_steps: The most rows to play.
         :raises IndexError: On a ``sequence`` or ``start_order`` the song does not have, when iteration starts.
+        :raises TypeError: ``sequence``, ``start_order`` or ``max_steps`` is a bool or not an int, when iteration
+            starts.
+        :raises ValueError: ``max_steps`` is not positive, when iteration starts.
         :raises RuntimeError: If the song plays more than ``max_steps`` rows.
         """
         return _note_events._Player(cast('Song', self)).events(max_steps, sequence, start_order)
