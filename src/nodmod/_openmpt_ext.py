@@ -16,7 +16,15 @@ The ``XTPM`` entries hold one value per instrument. Each loaded instrument keeps
 reference to its values (:class:`InstrumentProperties`), which go where it goes: a saved
 song's entries follow its instrument list, whatever was removed, added, copied or
 reordered. An instrument the file did not have gets the values its own settings
-give, or the property's default. The ``STPM`` entry ``C...`` is OpenMPT's
+give, or the property's default.
+
+Many properties hold what the instrument's own fields hold too (its fadeout, panning,
+envelopes, ...), and players take the property's value. Each instrument also keeps
+what its own fields gave each property at the load: a field edited since then is
+stored again from the instrument (a property that cannot hold the new value is
+dropped, and players read the instrument's field). The others keep their stored
+values, even where these are finer than the instrument's fields (a fadeout in
+1/32 steps of IT's, a panning in 1/4 steps). The ``STPM`` entry ``C...`` is OpenMPT's
 channel count, which can exceed nodmod's (OpenMPT keeps empty channels at the
 end): when the song gains or loses channels, it changes by as many.
 """
@@ -70,6 +78,71 @@ _MIX_PLUGIN = b'.PiM'      # the instrument's plugin: a slot number of its own s
 _DEFAULT_TUNING = b'->MPT_ORIGINAL_IT<-'
 
 
+class Field:
+    """What an instrument's own fields give for an OpenMPT property: ``key``, compared with the one at the load to
+    tell an edit, and ``encode(size)``, the value to store (None: it cannot be stored in ``size`` bytes)."""
+
+    __slots__ = ('key', 'encode')
+
+    def __init__(self, key: Any, encode: Callable[[int], bytes | None]) -> None:
+        self.key = key
+        self.encode = encode
+
+
+def code(name: str) -> bytes:
+    """A property's code as files store it (OpenMPT's ``FO..`` is stored ``..OF``)."""
+    return name.encode('latin-1')[::-1]
+
+
+def number(value: int, key: Any = None) -> Field:
+    """An integer property, ``key`` (default: ``value``) the fields it comes from."""
+    def encode(size: int) -> bytes | None:
+        try:
+            return value.to_bytes(size, 'little', signed=value < 0)
+        except OverflowError:
+            return None
+    return Field(value if key is None else key, encode)
+
+
+def opaque(key: Any) -> Field:
+    """A property that follows fields nodmod reads but cannot store again (flags of other bits)."""
+    return Field(key, lambda size: None)
+
+
+def text(value: str) -> Field:
+    def encode(size: int) -> bytes | None:
+        try:
+            raw = value.encode('latin-1')
+        except UnicodeEncodeError:
+            return None
+        return raw.ljust(size, b'\x00') if len(raw) <= size else None
+    return Field(value, encode)
+
+
+def envelope_fields(kind: str, nodes: list[tuple[int, int]], offset: int, loop: tuple[int, int],
+                    sustain: tuple[int, int], key: Any) -> dict[bytes, Field]:
+    """The properties of an envelope (``kind``: ``'V'`` volume, ``'P'`` panning, ``'Pi'`` pitch), whose values
+    are stored ``value + offset``; ``key`` tells an edit of any of them."""
+    names = {'V': ('VE..', 'VP[.', 'VE[.', 'VLS.', 'VLE.', 'VSB.', 'VSE.', 'VFLG'),
+             'P': ('PE..', 'PP[.', 'PE[.', 'PLS.', 'PLE.', 'PSB.', 'PSE.', 'AFLG'),
+             'Pi': ('PiE.', 'PiP[', 'PiE[', 'PiLS', 'PiLE', 'PiSB', 'PiSE', 'PFLG')}[kind]
+
+    def ticks(size: int) -> bytes | None:
+        if len(nodes) > size // 2 or any(not 0 <= tick <= 0xFFFF for tick, _ in nodes):
+            return None
+        return b''.join(struct.pack('<H', tick) for tick, _ in nodes).ljust(size, b'\x00')
+
+    def values(size: int) -> bytes | None:
+        stored = [value + offset for _, value in nodes]
+        return bytes(stored).ljust(size, b'\x00') if len(stored) <= size and all(0 <= v <= 255 for v in stored) else None
+
+    fields = {code(names[0]): number(len(nodes), key), code(names[1]): Field(key, ticks),
+              code(names[2]): Field(key, values), code(names[7]): opaque(key)}
+    for name, value in zip(names[3:7], loop + sustain):
+        fields[code(name)] = number(value, key)
+    return fields
+
+
 class InstrumentProperties:
     """The instrument properties a file stores: its ``XTPM`` block, and its tuning map (MPTM).
 
@@ -89,6 +162,7 @@ class InstrumentProperties:
             self.fields.setdefault(self.block[pos:pos + 4], (size, pos + 6))
             pos += 6 + size * n_instruments
         self.tunings, self.tuning_ids = self._read_tunings(tuning_map)
+        self.loaded: list[dict[bytes, Any]] = []   # per instrument: the keys of its own fields at the load (see Field)
 
     def __deepcopy__(self, memo: dict) -> InstrumentProperties:
         return self
@@ -109,10 +183,19 @@ class InstrumentProperties:
             return {}, ()
         return names, struct.unpack_from(f'<{self.n_instruments}H', data, pos)
 
-    def attach(self, instruments: list[Any]) -> None:
-        """Make the loaded instruments refer to their values."""
+    def attach(self, instruments: list[Any], settings: Callable[[Any], dict[bytes, Field]]) -> None:
+        """Make the loaded instruments refer to their values, and keep what their own fields give them now."""
+        self.loaded = []
         for index, instrument in enumerate(instruments[:self.n_instruments]):
             instrument._openmpt = (self, index)
+            own = settings(instrument)
+            self.loaded.append({name: own[name].key for name in self.fields if name in own})
+
+    def edited(self, index: int, name: bytes, own: dict[bytes, Field]) -> bool:
+        """Whether the field behind property ``name`` of the instrument loaded at ``index`` was edited since."""
+        loaded = getattr(self, 'loaded', ())
+        loaded = loaded[index] if index < len(loaded) else {}
+        return name in loaded and name in own and own[name].key != loaded[name]
 
     def is_of(self, instruments: list[Any]) -> bool:
         """Whether ``instruments`` are the loaded ones, in their order."""
@@ -142,56 +225,68 @@ def _code_names(codes: Iterable[bytes]) -> str:
     return ', '.join(code[::-1].decode('latin-1').rstrip('.') for code in codes)
 
 
-def instrument_block(instruments: list[Any], stored: InstrumentProperties | None, settings: Callable[[Any], dict[bytes, int]],
-                     *, can_add: bool) -> tuple[bytes, str | None]:
+def instrument_block(instruments: list[Any], stored: InstrumentProperties | None,
+                     settings: Callable[[Any], dict[bytes, Field]], *, can_add: bool) -> tuple[bytes, str | None]:
     """The ``XTPM`` block of a song's instrument list, and a warning about what it cannot hold.
 
-    ``stored`` is the block the song was loaded with. ``settings`` gives the values an instrument's own settings
-    make. ``can_add``: whether a song without the block may get one, for instruments copied into it.
+    ``stored`` is the block the song was loaded with. ``settings`` gives what an instrument's own fields give the
+    properties (see :class:`Field`). ``can_add``: whether a song without the block may get one, for instruments
+    copied into it.
     """
-    if stored is not None and stored.is_of(instruments):
+    own = [settings(instrument) for instrument in instruments]
+
+    def edited(k: int, name: bytes) -> bool:
+        place = instruments[k]._openmpt
+        return place is not None and place[0].edited(place[1], name, own[k])
+
+    if (stored is not None and stored.is_of(instruments)
+            and not any(edited(k, name) for k in range(len(instruments)) for name in stored.fields)):
         return stored.block, None
 
-    def default(instrument: Any, code: bytes, size: int) -> bytes | None:
-        value = settings(instrument).get(code, _DEFAULTS.get(code))
+    def default(k: int, name: bytes, size: int) -> bytes | None:
+        if name in own[k]:
+            return own[k][name].encode(size)
+        value = _DEFAULTS.get(name)
         return None if value is None or value >> (8 * size) else value.to_bytes(size, 'little')
 
-    def value_of(instrument: Any, code: bytes, size: int) -> bytes | None:
-        place = instrument._openmpt
-        value = place[0].value(place[1], code) if place is not None else None
+    def value_of(k: int, name: bytes, size: int) -> bytes | None:
+        if edited(k, name):
+            return own[k][name].encode(size)
+        place = instruments[k]._openmpt
+        value = place[0].value(place[1], name) if place is not None else None
         if value is not None and place[0] is not stored:         # copied from another song
-            if code == _MIX_PLUGIN:
+            if name == _MIX_PLUGIN:
                 value = None
             elif len(value) != size:                             # (the size depends on the version that wrote it)
                 number = int.from_bytes(value, 'little')
-                value = number.to_bytes(size, 'little') if code in _DEFAULTS and not number >> (8 * size) else None
-        return value if value is not None else default(instrument, code, size)
+                value = number.to_bytes(size, 'little') if name in _DEFAULTS and not number >> (8 * size) else None
+        return value if value is not None else default(k, name, size)
 
-    sizes = {code: size for code, (size, _) in stored.fields.items()} if stored is not None else {}
+    sizes = {name: size for name, (size, _) in stored.fields.items()} if stored is not None else {}
     lost = []
-    for instrument in instruments:
+    for k, instrument in enumerate(instruments):
         place = instrument._openmpt
         if place is None or place[0] is stored:
             continue
-        for code, (size, _) in place[0].fields.items():          # properties the song does not store yet
-            if code in sizes or code == _MIX_PLUGIN or code in lost:
+        for name, (size, _) in place[0].fields.items():          # properties the song does not store yet
+            if name in sizes or name == _MIX_PLUGIN or name in lost:
                 continue
-            if place[0].value(place[1], code) != default(instrument, code, size):
-                if code in _DEFAULTS and (can_add or sizes):
-                    sizes[code] = size
+            if value_of(k, name, size) != default(k, name, size):
+                if (name in _DEFAULTS or name in own[k]) and (can_add or sizes):
+                    sizes[name] = size
                 else:
-                    lost.append(code)
+                    lost.append(name)
     out = bytearray()
-    for code, size in sizes.items():
-        values = [value_of(instrument, code, size) for instrument in instruments]
+    for name, size in sizes.items():
+        values = [value_of(k, name, size) for k in range(len(instruments))]
         if None in values:
-            lost.append(code)
+            lost.append(name)
         else:
-            out += code + struct.pack('<H', size) + b''.join(value for value in values if value is not None)
+            out += name + struct.pack('<H', size) + b''.join(value for value in values if value is not None)
     warning = None
     if lost:
         warning = (f"OpenMPT's instrument properties {_code_names(lost)} (in the XTPM block) are not saved: they cannot be "
-                   "stored for the song's instrument list as it is now.")
+                   "stored for the instruments as they are now (players read the instruments' own fields instead).")
     return b'XTPM' + bytes(out) if out and instruments else b'', warning
 
 
@@ -284,7 +379,7 @@ class OpenMPTExtensions:
                 return self.tail[pos + 6:pos + 6 + size]
         return b''
 
-    def for_save(self, instruments: list[Any], n_channels: int, settings: Callable[[Any], dict[bytes, int]],
+    def for_save(self, instruments: list[Any], n_channels: int, settings: Callable[[Any], dict[bytes, Field]],
                  channel_settings: bytes | None = None) -> tuple[bytes, str | None]:
         """The bytes to write after the saved file's data, and a warning if part of them had to be dropped
         (``settings``: see :func:`instrument_block`)."""
@@ -293,7 +388,7 @@ class OpenMPTExtensions:
         old = None
         if self.unattached and self.properties is not None:
             if len(instruments) == self.n_instruments:
-                self.properties.attach(instruments)
+                self.properties.attach(instruments, settings)
             else:
                 self.properties, old = None, OTHER_LIST
         self.unattached = False

@@ -19,6 +19,7 @@ from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
 from .song import (_check_cell_index, ORDER_END_MARKER, Song, _Padding, _check_pattern_repeats, _cut_sample_text, _decode_padded,
                    _encode_latin1, _encode_name, _planar_frames_to_load, _rebuild_order_list, _user_stacklevel)
+from . import _openmpt_ext as _ext
 from ._openmpt_ext import OpenMPTExtensions, instrument_block
 from ._song_util import _check_field, _check_fields, _index, _is_index, _one_based_text, _stored_text
 from .instrument_memory import InstrumentMemoryMixin
@@ -2629,13 +2630,43 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
     _save_padding = 0   # zero bytes after the header's extra data (MPTM: so its block starts at 0x100 or later)
 
     @staticmethod
-    def _openmpt_settings(inst: ITInstrument) -> dict[bytes, int]:
-        """The OpenMPT properties an instrument's own settings give (see ``_openmpt_ext.instrument_block``)."""
-        to_plugin = inst.midi_channel >= 0x80
-        return {b'...P': 4 * inst.panning, b'..VG': inst.global_volume // 2, b'..OF': inst.fadeout << 5,
-                b'..CM': 0 if to_plugin else inst.midi_channel, b'.PiM': inst.midi_channel & 0x7F if to_plugin else 0,
-                b'..PM': 0 if inst.midi_program == 0xFF else inst.midi_program,
-                b'..BM': 0 if inst.midi_bank == 0xFFFF else inst.midi_bank}
+    def _openmpt_settings(inst: ITInstrument) -> dict[bytes, _ext.Field]:
+        """What an instrument's own fields give OpenMPT's instrument properties (see ``_openmpt_ext``): the
+        properties players read in their place, in the units the properties store."""
+        channel, program, bank = inst.midi_channel, inst.midi_program, inst.midi_bank
+        to_plugin = channel >= 0x80                             # (a plugin, in the low bits)
+        flags = (inst.use_panning, *((env.enabled, env.loop, env.sustain_loop, env.carry, env.filter)
+                                     for env in (inst.volume_envelope, inst.panning_envelope, inst.pitch_envelope)))
+        fields = {
+            _ext.code('FO..'): _ext.number(inst.fadeout << 5, inst.fadeout),
+            _ext.code('GV..'): _ext.number(inst.global_volume // 2, inst.global_volume),
+            _ext.code('P...'): _ext.number(min(4 * inst.panning, 256), inst.panning),
+            _ext.code('MC..'): _ext.number(0 if to_plugin else channel, channel),
+            _ext.code('MiP.'): _ext.number(channel & 0x7F if to_plugin else 0, channel),
+            _ext.code('MP..'): _ext.number(0 if program == 0xFF else program, program),
+            _ext.code('MB..'): _ext.number(0 if bank == 0xFFFF else bank, bank),
+            _ext.code('NNA.'): _ext.number(inst.new_note_action),
+            _ext.code('DCT.'): _ext.number(inst.duplicate_check_type),
+            _ext.code('DNA.'): _ext.number(inst.duplicate_check_action),
+            _ext.code('VS..'): _ext.number(inst.random_volume),
+            _ext.code('PS..'): _ext.number(inst.random_panning),
+            _ext.code('PPS.'): _ext.number(inst.pitch_pan_separation),
+            _ext.code('PPC.'): _ext.number(inst.pitch_pan_center),
+            _ext.code('IFC.'): _ext.number(inst.filter_cutoff | (0x80 if inst.use_filter_cutoff else 0)),
+            _ext.code('IFR.'): _ext.number(inst.filter_resonance | (0x80 if inst.use_filter_resonance else 0)),
+            _ext.code('n[..'): _ext.text(inst.name),
+            _ext.code('fn[.'): _ext.text(inst.filename),
+            _ext.code('NM[.'): _ext.Field(tuple(note for note, _ in inst.keyboard),
+                                          lambda size: bytes(note + 1 for note, _ in inst.keyboard) if size == 120 else None),
+            _ext.code('dF..'): _ext.opaque(flags),
+        }
+        for kind, env, offset in (('V', inst.volume_envelope, 0), ('P', inst.panning_envelope, 32),
+                                  ('Pi', inst.pitch_envelope, 32)):
+            key = (tuple(env.nodes), env.loop_start, env.loop_end, env.sustain_start, env.sustain_end,
+                   env.enabled, env.loop, env.sustain_loop, env.carry, env.filter)
+            fields.update(_ext.envelope_fields(kind, env.nodes, offset, (env.loop_start, env.loop_end),
+                                               (env.sustain_start, env.sustain_end), key))
+        return fields
 
     def _has_extension_tail(self) -> bool:
         """True if :meth:`_extension_tail` writes something."""
@@ -2681,7 +2712,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             if ext.found:
                 self._openmpt_ext = ext
                 if ext.properties is not None:
-                    ext.properties.attach(self.instruments)
+                    ext.properties.attach(self.instruments, self._openmpt_settings)
                 stored = ext.stored_channels()
                 settings = ext.channel_settings()
                 if (stored or 0) > 64 or settings:

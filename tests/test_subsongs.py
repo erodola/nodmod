@@ -11,7 +11,7 @@ import pytest
 import nodmod
 from nodmod import (Composer669Song, DBMSong, ITSong, LoopInfo, MEDSong, MODSong, MPTMSong, MTMSong, S3MSong, SFXSong,
                     STMSong, SubsongInfo, ULTSong, XMSong, load_song, load_song_from_bytes)
-from nodmod.playback import PlaybackTrace
+from nodmod.playback import PlaybackTrace, simulate
 from .openmpt_helpers import needs_openmpt, openmpt_subsongs
 
 MUSIC = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'music')
@@ -63,6 +63,7 @@ def _check_extracted(song: Any, start: int, sequence: int | None = None, **optio
         found = copied.get_loop_info()
         assert (found.total_sec, found.intro_sec, found.loop_sec) == (
             (info.total_sec, info.intro_sec, info.loop_sec) if info.loops else (info.total_sec, 0.0, info.total_sec))
+        assert found.loop_start_row == (info.loop_start_row if info.loops else 0)
         assert len(copied.discover_subsongs()) == 1
     assert song.to_bytes() == before and [repr(pat) for pat in song.patterns] == [repr(pat) for pat in cells]
     return alone
@@ -413,3 +414,94 @@ def test_openmpt123_finds_the_same_subsongs(tmp_path) -> None:
         for sub in found:
             song.extract_subsong(sub.start_order).save(str(path))
             assert openmpt_subsongs(path) == pytest.approx([sub.duration_sec], abs=0.005)
+
+
+# Audit of #218 ----------------------------------------------------------------------------
+
+def _break_left_by_a_jump(cls: Any, *, last: bool) -> Any:
+    """Order 2 starts a subsong that comes back to it by a break (D05 on row 10, channel 0): from the last of its
+    orders (``last``), or from one in between."""
+    if last:                                         # orders 2, 3, 4, then 1, which breaks into order 2
+        song = _song(cls, [0, 1, 2, 1, 3])
+        song.set_position_jump(4, 0, 63, 1)
+    else:                                            # orders 2, 4, 5, then 1, which is not the last entry
+        song = _song(cls, [0, 5, 1, 2, 3, 4])
+        song.set_position_jump(2, 0, 63, 4)
+        song.set_position_jump(5, 0, 63, 1)
+    song.set_position_jump(0, 0, 63, 0)
+    song.set_pattern_break(1, 0, 10, 5)
+    return song
+
+
+@pytest.mark.parametrize('last', [True, False])
+@pytest.mark.parametrize('cls', [MODSong, XMSong, S3MSong, ITSong, MPTMSong])
+def test_a_jump_written_on_a_row_with_a_break_keeps_its_target_row(cls: Any, last: bool) -> None:
+    song = _break_left_by_a_jump(cls, last=last)
+    info = song.get_loop_info(start_order=2)
+    assert (info.loop_start_order, info.loop_start_row) == (2, 5)
+    alone = _check_extracted(song, 2)
+    found = alone.get_loop_info()
+    assert (found.loop_start_order, found.loop_start_row, found.intro_sec) == (0, 5, info.intro_sec)
+
+
+def test_the_extracted_song_must_loop_back_to_the_subsongs_row() -> None:
+    song = _break_left_by_a_jump(MODSong, last=False)
+    trace = PlaybackTrace()
+    rows = list(song._simulate(start_order=2, trace=trace))
+    alone = song.extract_subsong(2)
+    assert alone._playback_difference(rows, trace.end) == ''
+    jump = alone.patterns[alone.pattern_seq[1]]
+    left, right = jump.data[0][10], jump.data[1][10]
+    assert (left.effect, right.effect) == ('B00', 'D05')     # (to the right, the jump would go to row 0)
+    left.effect, right.effect = right.effect, left.effect
+    assert alone._playback_difference(rows, trace.end) == "it would loop back to another row than the subsong does"
+
+
+@pytest.mark.parametrize('cls', [MODSong, XMSong, S3MSong, ITSong, MPTMSong])
+def test_a_row_ending_a_pattern_loop_is_left_for_the_subsongs_start(cls: Any) -> None:
+    song = _song(cls, [0, 1, 2, 1, 3])
+    song.set_position_jump(0, 0, 63, 0)
+    song.set_position_jump(4, 0, 63, 1)
+    song.set_pattern_loop(1, 0, 60, 0)
+    song.set_pattern_loop(1, 0, 63, 1)
+    _check_extracted(song, 2)
+
+
+def test_a_jump_cannot_go_left_of_a_pattern_loop_in_the_first_channel() -> None:
+    song = _break_left_by_a_jump(ITSong, last=False)
+    song.set_effect(1, 0, 10, '')
+    song.set_pattern_loop(1, 0, 60, 0)
+    song.set_pattern_loop(1, 0, 63, 1)
+    with pytest.raises(ValueError, match='ends a pattern loop in channel 1, left of every free effect column'):
+        song.extract_subsong(2)
+
+
+@pytest.mark.parametrize('cls', [MPTMSong, DBMSong])
+def test_an_empty_selected_sequence_is_left_out_of_the_subsongs(cls: Any) -> None:
+    song = _song(cls, [0, 1])
+    song.set_position_jump(0, 0, 63, 0)
+    song.current_sequence = song.add_sequence('empty')
+    assert song.get_song_duration() == 0.0 and song.get_loop_info().termination_reason == 'empty'
+    found = song.discover_subsongs()
+    assert [(sub.sequence_idx, sub.start_order) for sub in found] == [(0, 0), (0, 1)]
+
+
+@pytest.mark.parametrize('value', [True, 1.5, None, '9'])
+def test_max_steps_must_be_an_int(value: Any) -> None:
+    song = _song(MODSong, [0, 1])
+    calls = [lambda: song.get_loop_info(max_steps=value), lambda: song.discover_subsongs(max_steps=value),
+             lambda: song.extract_subsong(0, max_steps=value), lambda: list(song.iter_note_events(max_steps=value)),
+             lambda: list(simulate(song._timing_setup(), value))]
+    for call in calls:
+        with pytest.raises(TypeError, match='Invalid max_steps'):
+            call()
+    with pytest.raises(TypeError, match='Invalid max_steps'):
+        empty = ITSong()
+        empty.remove_all_patterns(False)
+        empty.discover_subsongs(max_steps=value)              # (a song that plays nothing checks it too)
+
+
+@pytest.mark.parametrize('value', [None, 0, 1, 'yes'])
+def test_prune_unused_must_be_a_bool(value: Any) -> None:
+    with pytest.raises(TypeError, match='Invalid prune_unused'):
+        _song(MODSong, [0, 1]).extract_subsong(0, prune_unused=value)

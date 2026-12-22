@@ -4,6 +4,7 @@ of its own. A mixin of :class:`~nodmod.Song`, on the playback engine (:mod:`nodm
 from typing import TYPE_CHECKING, Callable, Iterator, TypeVar
 
 from ._song_base import _SongBase
+from ._song_util import _index
 from .playback import ORDER_END, ORDER_SKIP, PlaybackEnd, PlaybackTrace, PlayedRow, TimingSetup, playable_orders
 from .views import LoopInfo, SubsongInfo
 
@@ -103,7 +104,8 @@ class _SongSubsongsMixin(_SongBase):
             position is at ``start_order`` or after it.
         :param max_steps: The most rows to play.
         :raises IndexError: The song has no such sequence or order.
-        :raises TypeError: ``sequence`` or ``start_order`` is a bool or not an int.
+        :raises TypeError: ``sequence``, ``start_order`` or ``max_steps`` is a bool or not an int.
+        :raises ValueError: ``max_steps`` is not positive.
         :raises RuntimeError: More than ``max_steps`` rows were played.
         """
         end = self._playback_end(sequence, start_order, max_steps)
@@ -129,7 +131,9 @@ class _SongSubsongsMixin(_SongBase):
     def discover_subsongs(self, *, max_steps: int = 250_000) -> list[SubsongInfo]:
         """The song and the subsongs hidden in its order list, each with its length and loop.
 
-        The first is the song as it plays (:meth:`get_song_duration`). The next one starts at the first order
+        The first is the song as it plays (:meth:`get_song_duration`), unless that plays nothing (an MPTM or DBM
+        song whose selected sequence is empty), which is left out: the list then starts with the first subsong
+        of another sequence. The next one starts at the first order
         naming a stored pattern that none of those before it played, and so on until every such order is
         played: no order is left out, however short what it plays. MPTM and DBM songs are searched sequence
         by sequence, the selected one first. A song that plays nothing has none.
@@ -142,8 +146,13 @@ class _SongSubsongsMixin(_SongBase):
         ``start_order`` and ``sequence=sequence_idx`` to :meth:`get_loop_info` and :meth:`extract_subsong`.
 
         :param max_steps: The most rows to play for each subsong.
+        :raises TypeError: ``max_steps`` is a bool or not an int.
+        :raises ValueError: ``max_steps`` is not positive.
         :raises RuntimeError: A subsong plays more than ``max_steps`` rows.
         """
+        max_steps = _index('max_steps', max_steps)
+        if max_steps <= 0:                       # (checked here too: a song that plays nothing plays no row)
+            raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
         found = []
         for sequence in self._subsong_sequences():
             unplayed = playable_orders(self._sequence_timing_setup(sequence))
@@ -187,12 +196,15 @@ class _SongSubsongsMixin(_SongBase):
             in SoundFX songs, whose files cannot store them).
         :param max_steps: The most rows the subsong may play.
         :raises IndexError: The song has no such sequence or order.
-        :raises TypeError: ``sequence`` or ``start_order`` is a bool or not an int.
+        :raises TypeError: ``sequence``, ``start_order`` or ``max_steps`` is a bool or not an int, or
+            ``prune_unused`` not a bool.
         :raises RuntimeError: The subsong plays more than ``max_steps`` rows.
-        :raises ValueError: The subsong plays nothing, or no song of this format plays it alone: one stopping at the
+        :raises ValueError: ``max_steps`` is not positive, the subsong plays nothing, or no song of this format plays it alone: one stopping at the
             end of its order list with pattern loops still running would start over in another state, and play
             on; and a row that must get a jump may have no free effect column.
         """
+        if prune_unused.__class__ is not bool:
+            raise TypeError(f"Invalid prune_unused {prune_unused!r} (expected True or False).")
         setup = self._sequence_timing_setup(sequence)
         trace = PlaybackTrace()
         rows: list[PlayedRow] = []
@@ -213,11 +225,19 @@ class _SongSubsongsMixin(_SongBase):
         layout = _Layout(next(iter(end.visited_orders)), follows, list(end.visited_orders), self._STORES_END_MARKERS)
 
         problem = ''
-        for prune in (True, False) if prune_unused else (False,):
-            song = self._song_of_layout(setup, end, layout, sequence, left)
+        attempts = [(prune, wrap) for prune in ((True, False) if prune_unused else (False,)) for wrap in (False, True)]
+        for prune, wrap in attempts:
+            # (wrap: the last entry goes back by moving on past the list's end, not by a jump, which a row ending
+            # a pattern loop may not hold)
+            try:
+                song = self._song_of_layout(setup, end, layout, sequence, left, wrap)
+            except ValueError as error:
+                if not wrap:
+                    continue
+                raise error
             if prune:
                 song.remove_unused_patterns()
-            problem = song._playback_difference(rows)
+            problem = song._playback_difference(rows, end)
             if not problem:
                 break
         else:
@@ -228,7 +248,7 @@ class _SongSubsongsMixin(_SongBase):
         return song
 
     def _song_of_layout(self: _SongT, setup: TimingSetup, end: PlaybackEnd, layout: _Layout, sequence: int | None,
-                        left: dict[int, set[tuple[int, str]]]) -> _SongT:
+                        left: dict[int, set[tuple[int, str]]], wrap: bool = False) -> _SongT:
         """A copy of this song playing ``layout``'s orders, with its jumps and restart position renumbered."""
         song = self.copy()
         song._keep_sequence(sequence)
@@ -257,7 +277,10 @@ class _SongSubsongsMixin(_SongBase):
             if set_restart is not None:          # (the others restart at order 0)
                 set_restart(restart)
         song._renumber_jumps(entry_of)
+        restart = song._timing_setup().restart
         for entry, target in layout.jumps:
+            if wrap and entry == len(layout.entries) - 1 and target in (restart, len(layout.entries)):
+                continue                         # moving on from the last entry goes there by itself
             order = layout.entries[entry]
             assert order is not None
             try:
@@ -268,10 +291,14 @@ class _SongSubsongsMixin(_SongBase):
         song._on_mutation()
         return song
 
-    def _playback_difference(self, rows: list[PlayedRow]) -> str:
-        """How this song's playback differs from ``rows`` (those of the subsong it was made from), or ''."""
+    def _playback_difference(self, rows: list[PlayedRow], end: PlaybackEnd) -> str:
+        """How this song's playback differs from ``rows`` and ``end`` (those of the subsong it was made from),
+        or ''."""
         place = None
-        for at, played in enumerate(self._simulate(len(rows) + 1)):
+        trace = PlaybackTrace()
+        played_rows = []
+        for at, played in enumerate(self._simulate(len(rows) + 1, trace=trace)):
+            played_rows.append(played)
             if at == len(rows):
                 return ("it would not end where the subsong does (it would start over with pattern loops still running, "
                         "for one)")
@@ -280,7 +307,25 @@ class _SongSubsongsMixin(_SongBase):
                                                                        played.tempo):
                 return f"it would play differently from order {was.order_idx}, row {was.row}, on"
             place = at
-        return '' if place == len(rows) - 1 else "it would end before the subsong does"
+        if place != len(rows) - 1:
+            return "it would end before the subsong does"
+        mine = trace.end
+        assert mine is not None
+
+        def target(ending: PlaybackEnd, played: list[PlayedRow]) -> int | None:
+            """The row playback comes back to, as a position in ``played``."""
+            return next((at for at, row in enumerate(played)
+                         if (row.order_idx, row.row) == (ending.loop_order, ending.loop_row)), None)
+
+        if end.reason in _LOOPING:
+            expected = (target(end, rows), *_intro_and_loop(end))
+        else:                                    # (a song of its own loops from its start: see extract_subsong)
+            expected = (0, 0.0, end.total_seconds) if end.reason != 'halt' else (None, end.total_seconds, 0.0)
+        got = (target(mine, played_rows), *_intro_and_loop(mine)) if mine.reason != 'halt' else \
+            (None, mine.total_seconds, 0.0)
+        if got[0] != expected[0] or any(abs(a - b) > 1e-9 for a, b in zip(got[1:], expected[1:])):
+            return "it would loop back to another row than the subsong does"
+        return ''
 
     # What differs between formats ------------------------------------------------------
 
@@ -361,9 +406,29 @@ class _SongSubsongsMixin(_SongBase):
             if raw is not None:
                 self.order_list_raw = list(self.pattern_seq)
             self._sequence_changed()
+        rules = self._timing_setup().rules
         for row, _ in sorted(rows):
             try:
-                self.set_position_jump(entry, 0, row, target, if_occupied='free_channel')
+                channel = self.set_position_jump(entry, 0, row, target, if_occupied='free_channel')
             except ValueError as error:
                 raise ValueError(f"no channel has a free effect column in row {row}, for the jump it needs "
                                  "there") from error
+            if channel is None:
+                continue
+            # A jump to the right of a break goes to row 0 (MOD, XM), and a pattern loop cancels a jump to its left
+            # only (IT, MPTM): the jump goes to the left of them.
+            kinds = (('pattern_break',) if rules.bxx_after_dxx_row0 else ()) + \
+                (('pattern_loop',) if rules.loop_cancels_jump else ())
+            for left in range(channel):
+                note = self.get_note_raw(entry, row, left)
+                effect = note.effect
+                if not effect or self.decode_effect(effect).name not in kinds:   # type: ignore[attr-defined]
+                    continue
+                if self.decode_effect(effect).name == 'pattern_loop':            # type: ignore[attr-defined]
+                    raise ValueError(f"row {row} ends a pattern loop in channel {left + 1}, left of every free "
+                                     "effect column, and a jump must go to its left")
+                jump = self.get_note_raw(entry, row, channel).effect
+                self.set_effect(entry, left, row, '')
+                self.set_effect(entry, channel, row, effect)     # (a break plays from any channel)
+                self.set_effect(entry, left, row, jump)
+                break

@@ -45,7 +45,12 @@ def test_other_headers_tell_the_tracker_whatever_the_count(header: dict) -> None
     assert song.to_bytes()[0x20] == 17
 
 
-def test_untouched_lists_without_an_end_marker_are_saved_as_before() -> None:
+def test_untouched_lists_without_an_end_marker_are_saved_as_stored() -> None:
     data = bytearray(_loaded(16).to_bytes())
     data[0x60:0x70] = bytes([0, 1] * 8)
-    assert load_song_from_bytes(bytes(data)).to_bytes()[0x20] == 17     # (the end marker added to the list)
+    song = load_song_from_bytes(bytes(data))
+    assert song.to_bytes() == data and song.order_count == 16          # (no end marker added: the same tracker)
+    song.add_to_sequence(0)
+    edited = song.to_bytes()
+    assert edited[0x20] == 32 and edited[0x60 + 17] == 255             # (an edited list gets one)
+    assert load_song_from_bytes(edited).get_song_duration() == song.get_song_duration()

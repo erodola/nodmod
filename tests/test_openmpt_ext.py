@@ -239,7 +239,7 @@ def test_mptm_tunings_follow_the_instruments() -> None:
     song.set_note(0, 0, 1, 1, 'C-5')
     song._mptm_extra.append((b'1', head + struct.pack('<3H', 0, 0, 1)))
     song._instrument_properties = InstrumentProperties(b'', 3, song._mptm_extra[-1][1])
-    song._instrument_properties.attach(song.instruments)
+    song._instrument_properties.attach(song.instruments, song._openmpt_settings)
     song = load_song_from_bytes(song.to_bytes())
 
     def ids(song) -> bytes:
@@ -259,3 +259,47 @@ def test_mptm_tunings_follow_the_instruments() -> None:
     other.copy_instrument_from(song, 2)
     with pytest.warns(UserWarning, match='tunings of instruments copied from another song'):
         assert b'1' not in dict(load_song_from_bytes(other.to_bytes())._mptm_extra)
+
+
+# A field edited after loading wins over its stored property (#218) ----------------------
+
+def _it_with(*entries: tuple[str, int, list[int]]) -> ITSong:
+    """The IT song of ``_it_song`` with an XTPM block of ``(code, size, values per instrument)``."""
+    block = b'XTPM' + b''.join(name.encode()[::-1] + struct.pack('<H', size)
+                               + b''.join(v.to_bytes(size, 'little') for v in values) for name, size, values in entries)
+    return load_song_from_bytes(_it_song().to_bytes() + block + _stpm(_it_song().n_channels))
+
+
+def test_edited_fields_are_stored_again_and_untouched_ones_keep_their_values() -> None:
+    song = _it_with(('FO..', 4, [2273, 100]), ('P...', 4, [110, 128]), ('VS..', 1, [0, 7]))
+    data = song.to_bytes()
+    song.instruments[1].panning = song.instruments[1].panning      # (unchanged: the stored values stay)
+    assert song.to_bytes() == data
+    song.instruments[0].fadeout = 200
+    song.instruments[1].random_volume = 40
+    back = _tail_of(load_song_from_bytes(song.to_bytes()))
+    assert back == _tail_of(song)
+    at = {name: back.index(name.encode()[::-1]) + 6 for name in ('FO..', 'P...', 'VS..')}
+    assert back[at['FO..']:at['FO..'] + 8] == struct.pack('<2I', 200 << 5, 100)
+    assert back[at['P...']:at['P...'] + 8] == struct.pack('<2I', 110, 128)   # (finer than IT's own panning)
+    assert back[at['VS..']:at['VS..'] + 2] == bytes([0, 40])
+
+
+def test_an_edit_a_property_cannot_hold_drops_it() -> None:
+    song = _it_with(('VE..', 4, [3, 3]), ('VP[.', 6, [0, 0]), ('VE[.', 3, [64, 64]))
+    song.instruments[0].volume_envelope.nodes = [(0, 64), (5, 32), (9, 16), (20, 0)]   # 4 nodes: 3 fit
+    with pytest.warns(UserWarning, match='instrument properties VP\\[, VE\\[ .*instruments\' own fields'):
+        tail = _tail_of_unchecked(song)
+    assert tail.startswith(b'XTPM' + b'..EV') and b'.[PV' not in tail and b'.[EV' not in tail
+
+
+def _tail_of_unchecked(song) -> bytes:
+    data = song.to_bytes()
+    return data[data.rindex(b'XTPM'):]
+
+
+def test_xm_fadeout_and_envelopes_follow_their_edits() -> None:
+    song = load_song_from_bytes(_xm_song().to_bytes() + _block(OF=[1000, 1000]) + _stpm(2))
+    assert _tail_of(song).startswith(_block(OF=[1000, 1000]))
+    song.instruments[1].volume_fadeout = 77
+    assert _tail_of(song).startswith(_block(OF=[1000, 77]))

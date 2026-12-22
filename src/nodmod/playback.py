@@ -449,6 +449,8 @@ def simulate(setup: TimingSetup, max_steps: int = 250_000, *, start_order: int |
     :raises RuntimeError: More than ``max_steps`` rows were played.
     :raises IndexError: ``start_order`` is not in ``setup.orders``, or ``start_row`` not in the
         pattern playback starts with.
+    :raises TypeError: ``max_steps`` is a bool or not an int.
+    :raises ValueError: ``max_steps`` is not positive.
     """
     return _simulate(setup, max_steps, start_order=start_order, start_row=start_row, trace=trace)
 
@@ -463,6 +465,8 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, start_order: int 
     :param repeats: A list to append how many times each played row plays
         (1, plus its row delay) to.
     """
+    if max_steps.__class__ is not int:
+        max_steps = _index('max_steps', max_steps)
     if max_steps <= 0:
         raise ValueError(f"Invalid max_steps {max_steps} (expected > 0).")
     rules = setup.rules

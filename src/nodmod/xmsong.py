@@ -23,6 +23,7 @@ from . import scaling as _scaling
 from .playback import RULES, TimingSetup
 
 # Imported here before the loader and writer moved into their mixin modules; still importable from here.
+from . import _openmpt_ext as _ext
 from ._openmpt_ext import OpenMPTExtensions  # noqa: F401
 from .effects import _UNNAMED_EFFECT_BASE  # noqa: F401
 from .playback import cell_columns  # noqa: F401
@@ -832,6 +833,19 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     INSTRUMENTS AND SAMPLES
     -------------------------------------
     '''
+
+    @staticmethod
+    def _openmpt_settings(inst: Instrument) -> dict[bytes, _ext.Field]:
+        """What an instrument's own fields give OpenMPT's instrument properties (see ``_openmpt_ext``): its fadeout,
+        name and envelopes (XM instruments have no panning, volume or MIDI settings of their own)."""
+        fields = {_ext.code('FO..'): _ext.number(inst.volume_fadeout), _ext.code('n[..'): _ext.text(inst.name)}
+        for kind, name in (('V', 'volume'), ('P', 'panning')):
+            points = [(point.frame, point.value) for point in getattr(inst, f'{name}_envelope')]
+            sustain, start, end, flags = (getattr(inst, f'{name}_{field}')
+                                          for field in ('sustain_point', 'loop_start', 'loop_end', 'type'))
+            fields.update(_ext.envelope_fields(kind, points, 0, (start, end), (sustain, sustain),
+                                               (tuple(points), sustain, start, end, flags)))
+        return fields
 
     def _check_instrument_room(self) -> None:
         if len(self.instruments) >= self.MAX_INSTRUMENTS:

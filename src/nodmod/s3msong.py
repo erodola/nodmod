@@ -1624,7 +1624,10 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
             kept = (f"; with the {markers} +++ / --- marker{'s' if markers > 1 else ''} kept from the file, "
                     f"{len(order_list)} entries") if markers > 0 else ''
             raise ValueError(f"Pattern sequence too long ({n_orders}{kept}). S3M supports up to 256 orders.")
-        if ORDER_END_MARKER not in order_list and len(order_list) < 256:   # (256 orders fill the list: no end marker; #305)
+        # A list without an end marker plays to its end and starts over, as one with it: an edited list gets one,
+        # one saved as loaded is written as stored (256 orders fill the list: no end marker; #305).
+        as_loaded = len(order_list) == self.order_count and order_list == list(self.order_list_raw)
+        if ORDER_END_MARKER not in order_list and len(order_list) < 256 and not as_loaded:
             order_list.append(ORDER_END_MARKER)
         if keeps_count_class:                    # an edited list is filled up to a count telling the same tracker
             kind = self._order_count_class(self.order_count)
