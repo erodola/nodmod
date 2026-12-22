@@ -20,6 +20,10 @@ subsongs compared in each module.
 - Metadata: nodmod's channel count and song name, and the saved file's counts in ``openmpt123 --info``,
   match the original's, with the subsongs' number and lengths.
 
+- Note events: libopenmpt renders each channel alone, every sample a constant level, and the channel sounds when
+  ``iter_note_events()`` says it has a note (needs numpy and the libopenmpt library: ``LIBOPENMPT`` or the system's).
+  No note ends after the length ``openmpt123 --info`` gives.
+
 The song length itself is checked by ``tests/test_local_corpus.py``.
 """
 from __future__ import annotations
@@ -42,8 +46,10 @@ from pathlib import Path
 import pytest
 
 from nodmod import MPTMSong, Song, _formats, detect_format, load_song, load_song_from_bytes, probe_file
+from nodmod.playback import PlaybackTrace
 
-from .openmpt_helpers import OPENMPT123, needs_openmpt, openmpt_info as _info, openmpt_subsongs, seconds as _seconds
+from .openmpt_helpers import (OPENMPT123, RATE, channel_sound, libopenmpt, needs_openmpt, openmpt_info as _info,
+                              openmpt_subsongs, seconds as _seconds)
 from .test_local_corpus import _openmpt_tick
 
 ORACLE_DIR = os.environ.get("NODMOD_ORACLE_DIR") or os.environ.get("NODMOD_CORPUS_DIR", "")
@@ -393,3 +399,119 @@ def test_container_loads_like_raw(path: Path, container: str, tmp_path: Path) ->
         packed = tmp_path / f"{path.name}{suffix}"
         packed.write_bytes(wrapped)
         assert load_song(str(packed), verbose=False).to_bytes() == expected, f"{container} copy loads differently"
+
+
+# --- note events ------------------------------------------------------------------------------------------------
+
+# What iter_note_events() documents as left out: a channel with one of these is not compared, nor a song
+# with a global volume command.
+_PITCH_SLIDES = ("portamento_up", "portamento_down", "note_slide", "channel_volume", "tremor", "tremolo", "backward",
+                 "reverse", "cutoff", "resonance", "filter", "midi_macro")
+_VOLUME_DOWN = ("s3m", "stm", "mtm", "669", "far")     # their muted channels lose their commands
+
+
+def _constant_samples(song: Song) -> None:
+    """Make every sample a constant level, so a channel is silent only when its notes are."""
+    fmt = song._effect_format
+    if fmt in ("xm", "imf", "mdl", "ams"):
+        samples = [sample for instrument in song.instruments                      # type: ignore[attr-defined]
+                   for sample in instrument.samples]
+    elif fmt == "dbm":
+        samples = [instrument.sample for instrument in song.instruments]           # type: ignore[attr-defined]
+    else:
+        samples = song.samples                                                    # type: ignore[attr-defined]
+    for instrument in song.instruments if fmt in ("it", "mptm") else ():          # type: ignore[attr-defined]
+        instrument.use_filter_cutoff = instrument.use_filter_resonance = False    # (a filter bends the level)
+        if instrument.pitch_envelope.filter:
+            instrument.pitch_envelope.enabled = False
+    for sample in samples:
+        n = sample._frame_count()
+        if n:
+            wide = getattr(sample, "is_16bit", False)
+            stereo = getattr(sample, "waveform_right", None) is not None
+            sample.waveform = array("h", [30000]) * n if wide else array("b", [120]) * n
+            if stereo:
+                sample.waveform_right = array("h", [30000]) * n if wide else array("b", [120]) * n
+
+
+def _not_compared(song: Song) -> set[int] | None:
+    """The channels with commands the events leave out (None: the whole song)."""
+    skip: set[int] = set()
+    for effect in song.iter_effects():
+        name = effect.name
+        if name is None:
+            continue
+        if "global" in name:
+            return None
+        if any(word in name for word in _PITCH_SLIDES):
+            skip.add(effect.channel)
+    return skip
+
+
+@pytest.mark.parametrize("path", FILES, ids=IDS)
+def test_note_events_sound_when_openmpt_does(path: Path, monkeypatch) -> None:
+    """A channel sounds in libopenmpt's render while ``iter_note_events()`` has a note on it, within 10% of the time
+    (what is left out can add up: pitch envelopes, envelopes that carry on)."""
+    np = pytest.importorskip("numpy")
+    lib = libopenmpt()
+    if lib is None:
+        pytest.skip("the libopenmpt library is not installed (set LIBOPENMPT)")
+    monkeypatch.setattr(Song, "_SLIDE_TEMPO_PER_TICK", False)
+    monkeypatch.setattr(Song, "get_tick_duration", staticmethod(
+        lambda bpm: (RATE * 50000 // (round(bpm * 10000) * 2)) / RATE))
+    monkeypatch.setattr(MPTMSong, "_MIX_RATE", RATE)
+    song = _load(path)
+    skip = _not_compared(song)
+    if skip is None:
+        pytest.skip("the song changes its global volume")
+    _constant_samples(song)
+    data = song.to_bytes()
+    song = load_song_from_bytes(data)
+    length = min(END_TIME, song.get_song_duration())
+    events: dict[int, list] = {}
+    for event in song.iter_note_events():
+        if event.sample_idx is None:
+            skip.add(event.channel)                   # MIDI, synthetic and OPL sounds are no constant level
+        events.setdefault(event.channel, []).append(event)
+    edge, sounding, wrong = int(0.012 * RATE), 0, 0
+    for channel in sorted(events.keys() - skip):
+        heard = channel_sound(lib, data, channel, song.n_channels, length, song._effect_format in _VOLUME_DOWN)
+        if heard is None:
+            pytest.skip("libopenmpt does not load it")
+        # A note may be silent for a while, but not from before its end on.
+        last = np.maximum.accumulate(np.where(heard, np.arange(len(heard)), -1))     # the last frame heard, by frame
+        played, silent = np.zeros(len(heard), bool), np.zeros(len(heard), bool)
+        for event in events[channel]:
+            start, end = round(event.start_sec * RATE), min(len(heard), round(event.end_sec * RATE))
+            if start < end:
+                played[start:end] = True
+                silent[max(start, last[end - 1] + 1 + edge):end] = True
+        count = np.concatenate([[0], np.cumsum(played)])
+        at = np.arange(len(played))
+        close = count[np.minimum(len(at), at + edge + 1)] > count[np.maximum(0, at - edge)]
+        sounding += int((heard | played).sum())
+        wrong += int((heard & ~close).sum() + silent.sum())
+    if not sounding:
+        pytest.skip("no channel to compare")
+    assert wrong <= 0.1 * sounding, f"notes and sound differ {wrong / sounding:.2%} of the {sounding / RATE:.1f} s"
+
+
+@needs_openmpt
+@pytest.mark.parametrize("path", FILES, ids=IDS)
+def test_note_events_end_with_the_song(path: Path, monkeypatch) -> None:
+    """No note ends after the length openmpt123 reports, and those the song's end stops end there."""
+    info = _info(path)
+    if "Duration" not in info:
+        pytest.skip("openmpt123 does not load it")
+    monkeypatch.setattr(Song, "get_tick_duration", staticmethod(_openmpt_tick))
+    monkeypatch.setattr(Song, "_SLIDE_TEMPO_PER_TICK", False)
+    monkeypatch.setattr(MPTMSong, "_MIX_RATE", 48000)
+    length = _seconds(info["Duration"])
+    song = _load(path)
+    restarts = PlaybackTrace()
+    for _ in song._simulate(trace=restarts):
+        pass
+    for event in song.iter_note_events():
+        assert event.end_sec < length + 0.0015
+        if event.end_reason == "song_end" and not restarts.restarts:
+            assert abs(event.end_sec - length) < 0.0015

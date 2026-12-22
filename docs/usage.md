@@ -91,6 +91,23 @@ raw = probe_file("songs/tune.mdz", decompress=False)   # the bytes as they are: 
 - **Loop points and subsongs.** `get_loop_info()` tells whether the song loops, why playback ended and how long its intro and loop are. `discover_subsongs()` lists the song and the subsongs in its order list: from the first order naming a stored pattern that none of those before it played, again and again until every one is played (MPTM and DBM: in each sequence, the selected one first). No order is left out, so a pattern left over in the order list is a subsong too. A subsong that jumps or runs into an earlier one plays on in it, and counts its orders and time: `visited_orders` shows them. Players that list subsongs may instead cut such a subsong where the earlier one begins. `extract_subsong(start_order)` returns one as a song of its own, with its jumps and restart position renumbered, and with `prune_unused=True` (the default) without the patterns, instruments and samples it does not use. Orders are positions in the **stored order list**, which `Bxx` counts: in songs with `+++` or `---` entries (S3M, IT, ...) these are not indices in `pattern_seq`. Position `o` before the first `---` is `pattern_seq[i]`, `i` being the number of entries of `order_list_raw[:o]` other than `+++`.
 - **Muting.** `clear_channel_notes(ch)` edits the patterns. `set_channel_enabled(ch, False)` mutes a channel reversibly, keeping its notes: IT, MPTM, S3M, FAR, IMF and MDL store the mute in the file (in S3M and FAR a muted channel's effects stop too, so its speed, tempo and jump commands no longer count); the other formats have no such flag, so the mute is kept in memory, `render()` leaves the channel's notes out (its speed, tempo and jump effects still play), and `save()` writes every note. `mute_channel` is a deprecated alias of `clear_channel_notes`.
 
+## Note events
+
+`iter_note_events()` plays the song as `iter_playback_rows()` does and yields one `NoteEvent` per note heard, for piano rolls, MIDI export or analysis:
+
+```python
+for event in song.iter_note_events():
+    print(f"{event.start_sec:.3f}-{event.end_sec:.3f}", event.channel, event.midi_note, event.volume, event.end_reason)
+```
+
+- **Times** count from the start of playback and follow speed, tempo, loops, row delays, note delays, cuts and retriggers to the tick. A note ends when it can no longer be heard: `end_reason` is `'retrigger'`, `'note_off'`, `'note_cut'`, `'note_fade'`, `'sample_end'`, `'volume_zero'` or `'song_end'`.
+- **One event per note struck.** Tone portamento, volume changes and a silence in the middle keep the note going; a retrigger command starts new ones. Notes never heard and muted channels give none. IT and MPTM notes left sounding by New Note Actions overlap the channel's next note.
+- **Pitch and volume** are the same in every format: `midi_note` 60 is the note that plays a sample at 8363 Hz (`C-5` in most formats, `C-4` in S3M), with note maps and relative notes applied; `volume` is 0-64. `period` is the note as the cell holds it.
+- **Order:** by start, then channel. An event comes out once every note that started before it has ended, so a long note holds back those after it.
+- **Other songs in the file:** `start_order` starts at a later position of the order list (a hidden subsong), `sequence` plays another sequence (MPTM, DBM), neither changing the song.
+
+Sample ends follow the note's pitch, not pitch slides or vibrato, and global and channel volumes are not applied; the method's documentation lists every approximation.
+
 ## Used samples and instruments
 
 `get_used_samples()` (and `get_used_instruments()` in the instrument formats) take a `scope` and an `order`:

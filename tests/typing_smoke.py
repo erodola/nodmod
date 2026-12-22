@@ -20,8 +20,8 @@ from typing import TYPE_CHECKING, Iterator
 
 import nodmod
 from nodmod import (AMSSample, AMSSong, CellView, EffectInfo, EffectView, IMFSample, IMFSong, ITSample, ITSong,
-                    LoopInfo, MDLSample, MDLSong, MODSong, MPTMSong, PlaybackRowView, ProbeResult, S3MSong, SampleView,
-                    Song, SongView, SubsongInfo, XMSample, XMSong)
+                    LoopInfo, MDLSample, MDLSong, MODSong, MPTMSong, NoteEvent, PlaybackRowView, ProbeResult, S3MSong,
+                    SampleView, Song, SongView, SubsongInfo, XMSample, XMSong)
 from nodmod.types import FileSource, FileTarget
 
 if TYPE_CHECKING:
@@ -289,6 +289,9 @@ def views(song: Song) -> None:
         assert_type(subsong, SubsongInfo)
         assert_type(song.extract_subsong(subsong.start_order, sequence=subsong.sequence_idx), Song)
         assert_type(MODSong().extract_subsong(0), MODSong)
+    for event in assert_type(song.iter_note_events(start_order=None, sequence=None), Iterator[NoteEvent]):
+        assert_type(event.end_sec, float)
+        assert_type(event.midi_note, "int | None")
         break
     for sample in song.iter_samples():
         assert_type(sample, SampleView)

@@ -29,5 +29,8 @@ iterators, :meth:`Song.get_loop_info() <nodmod.Song.get_loop_info>`,
 .. autoclass:: nodmod.SubsongInfo
    :members:
 
+.. autoclass:: nodmod.NoteEvent
+   :members:
+
 .. autoclass:: nodmod.SongDifference
    :members:

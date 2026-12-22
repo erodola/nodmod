@@ -9,6 +9,7 @@ __all__ = [
     'CellView',
     'RowView',
     'PlaybackRowView',
+    'NoteEvent',
     'EffectView',
     'SampleView',
     'SongView',
@@ -110,6 +111,51 @@ class PlaybackRowView:
     speed: int
     tempo: float               # fractional in some formats (e.g. MPTM, AMS, SoundFX)
     cells: tuple[CellView, ...] = ()
+
+
+@_view
+@dataclass(frozen=True, slots=True)
+class NoteEvent:
+    """One note as played, from :meth:`Song.iter_note_events`: when it starts and ends, and what it is.
+
+    - ``channel``: the 0-based channel that struck it.
+    - ``start_sec``, ``end_sec``: seconds from the start of playback, as in :class:`PlaybackRowView`.
+      ``end_sec`` is when the note can no longer be heard.
+    - ``period``: the note as the cell holds it, in the format's own octaves (``''``: an OctaMED instrument's
+      default pitch).
+    - ``midi_note``: the pitch that sounds, as a MIDI note number, or None outside 0-127. 60 (middle C) is the note
+      that plays a sample at 8363 Hz, whatever the format calls it: ``C-5`` in MOD, XM, IT, ...; ``C-4`` in S3M,
+      FAR, PTM, ULT, MDL and AMS; ``C-2`` in STM and STX. The instrument's note map, its relative note (XM, AMS)
+      and transposes (OctaMED) are added; sample rates and finetunes, which tune the sample, are not.
+    - ``instrument_idx``, ``sample_idx``: what plays it, 1-based, as ``get_sample()`` takes them: in formats whose
+      cells name samples both are that sample's number; in IT and MPTM ``sample_idx`` is the song's sample the
+      instrument maps the note to; in XM, IMF, MDL and AMS the sample within the instrument; in DBM both are the
+      instrument's. ``sample_idx`` is None for a sound that is no stored sample (MIDI, OctaMED's synthetic ones).
+    - ``volume``: what it starts at, 0-64 in every format: the sample's volume, or the one the note's row sets in
+      the volume column or with a set-volume command, or the channel's when neither is given. Slides, envelopes,
+      tremolo, and global, channel, instrument and mixing volumes are not included. 0 for a note struck silent
+      and raised later.
+    - ``end_reason``: ``'retrigger'`` (another note, or a retrigger command, takes the channel), ``'note_off'``
+      (released, then faded out or ended by its envelope), ``'note_cut'`` (a cut note or command),
+      ``'note_fade'`` (faded out otherwise), ``'sample_end'`` (a sample that does not loop ended),
+      ``'volume_zero'`` (its volume or envelope went to 0 and stayed there) or ``'song_end'``.
+    - ``order_idx``, ``pattern_idx``, ``row``: the row that struck it. ``order_idx`` is a position in the order
+      list as the file stores it, markers included (S3M, IT and others have them), which is what ``start_order``
+      takes; without markers it is the position in ``pattern_seq``.
+    """
+
+    channel: int
+    start_sec: float
+    end_sec: float
+    period: str
+    midi_note: int | None
+    instrument_idx: int
+    sample_idx: int | None
+    volume: int | None
+    end_reason: str
+    order_idx: int
+    pattern_idx: int
+    row: int
 
 
 @_view
