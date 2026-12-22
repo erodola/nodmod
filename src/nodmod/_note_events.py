@@ -10,6 +10,7 @@ What is approximated is listed in ``Song.iter_note_events``.
 """
 from __future__ import annotations
 
+import heapq
 import math
 from typing import TYPE_CHECKING, Any, Iterator, NamedTuple, cast
 
@@ -27,6 +28,7 @@ _FULL_FADE = 65536
 _SILENT_FADE = 256               # a fade-out this low is silence: under 1/256 of the volume
 _SILENT_LEVEL = 1 / 8             # so is an envelope value this low, of 64
 _INF = math.inf
+_VOICES = 256                     # IT, MPTM: the most notes sounding at once, the channels' own included
 
 # The note every format plays a sample of 8363 Hz at, as it names it: MIDI note 60.
 _MIDDLE_C = {'s3m': 48, 'stm': 24, 'far': 48, 'ptm': 48, 'ult': 48, 'mdl': 48, 'ams': 48}      # others: C-5 (60)
@@ -129,7 +131,7 @@ class _Voice:
 
     __slots__ = ('channel', 'start', 'serial', 'cell', 'sound', 'volume', 'played', 'at', 'position', 'ends',
                  'released', 'fading', 'fade', 'why', 'env_at', 'env_zero', 'level', 'silent_at', 'silent_why',
-                 'heard', 'end', 'reason', 'note', 'looping')
+                 'heard', 'end', 'reason', 'note', 'looping', 'parked', 'frozen')
 
     def __init__(self, channel: int, start: float, serial: int, cell: _Cell, note: int, sound: _Sound,
                  played: PlayedRow) -> None:
@@ -157,6 +159,8 @@ class _Voice:
         self.end: float | None = None
         self.reason = ''
         self.looping = True               # False: its loop was left out (STP)
+        self.parked = False               # left sounding in the background by a New Note Action
+        self.frozen: tuple[int, int] | None = None   # (tick, position): held in its envelope's sustain loop since
 
     def region(self) -> tuple[int, int] | None:
         sound = self.sound
@@ -184,18 +188,31 @@ class _Voice:
     def ticking(self) -> bool:
         """Whether every tick has to be played for it."""
         envelope = self.sound.envelope
-        return self.fading or (envelope is not None and (envelope.zeros or self.sound.fadeout > 0))
+        if self.fading and self.sound.fadeout > 0:
+            return True
+        if self.frozen is not None:
+            return self.released
+        return envelope is not None and (envelope.zeros or self.sound.fadeout > 0)
+
+    def weight(self) -> float:
+        """How loud it is now, for choosing a background voice to stop."""
+        envelope, level = self.sound.envelope, self.level * self.fade / _FULL_FADE
+        if envelope is not None:
+            level *= envelope.levels[min(self.env_at, len(envelope.levels) - 1)] / 64
+        return level
 
 
 class _Channel:
     """What a channel remembers, and what it sounds."""
 
     __slots__ = ('voice', 'background', 'volume', 'instrument', 'cell', 'note', 'sound', 'offset', 'note_offset',
-                 'high_offset', 'memory', 'counter', 'action', 'envelope_off', 'auto')
+                 'high_offset', 'memory', 'counter', 'action', 'envelope_off', 'auto', 'cut', 'ticks', 'next_end')
 
     def __init__(self) -> None:
         self.voice: _Voice | None = None
         self.background: list[_Voice] = []
+        self.ticks: list[_Voice] = []              # the background voices to play every tick
+        self.next_end = _INF                       # when the first background voice's sample ends
         self.volume = 0.0
         self.instrument = 0
         self.cell: _Cell | None = None             # the last one with a note
@@ -206,6 +223,7 @@ class _Channel:
         self.high_offset = 0
         self.memory: dict[str, float] = {}
         self.counter = 0                           # ticks to (or since) a retrigger
+        self.cut = False                           # the last note was cut (S3M: no retrigger after it)
         self.action: int | None = None             # S73-S76: until the next note
         self.auto: float | None = None
 
@@ -261,7 +279,8 @@ class _Reader:
                     continue
                 self._effect(out, info)
         if self.fmt == 'ult' and effects[0][:1] == effects[1][:1] == '9':
-            out.offset = (int(effects[0][1:], 16) << 8 | int(effects[1][1:], 16)) * 4
+            # (both columns: the second's parameter is the high byte, in steps of 256 frames)
+            out.offset = (int(effects[1][1:], 16) << 8 | int(effects[0][1:], 16)) >> 6 << 8
         if self.fmt == 'mdl' and out.high_offset is not None:       # EFx: its low byte is the second column's parameter
             first = effects[0][:2] == 'EF'
             low = int(effects[1][1:], 16) if first and effects[1] else 0
@@ -742,6 +761,9 @@ class _Player:
         self.fast_slides = self.fmt == 'med' and not flags & 0x20 or self.fmt == 's3m' and bool(
             flags & 0x40 or getattr(song, 'tracker_version', 0) == 0x1300)
         self.pt = self.fmt == 'mod' and song.n_channels == 4
+        self.tick_base = self.tick_now = 0        # ticks played before this row, and the tick playing
+        self.room = _VOICES - song.n_channels      # IT, MPTM: background voices at most
+        self.quiet: list[tuple[float, int, _Voice]] = []    # background voices not played every tick, quietest first
         self.pending: list[_Voice] = []           # every voice not handed out yet, by onset
         self.struck: list[_Voice] = []            # this row's
         self.played: Any = None
@@ -768,6 +790,7 @@ class _Player:
             end = played.end
             assert trace.ticks is not None
             self._row(trace.ticks)
+            self.tick_base += len(trace.ticks.times) - 1
             yield from self._ready()
         if end:
             self._stop_all(end)
@@ -779,6 +802,7 @@ class _Player:
                 for voice in [*channel.background, *([channel.voice] if channel.voice else [])]:
                     self._end(voice, time, 'song_end')
                 channel.voice, channel.background = None, []
+                self._refresh(channel)
 
     def _ready(self) -> Iterator[NoteEvent]:
         """The notes at the head of the queue that have ended (a note still sounding holds back those after it)."""
@@ -809,7 +833,8 @@ class _Player:
         if voice.silent_at is not None and voice.silent_at <= time:
             time, reason = voice.silent_at, voice.silent_why
         voice.end = max(time, voice.start)
-        voice.reason = reason if voice.heard and voice.sound.audible else ''       # ('': never heard, no event)
+        # ('': never heard, no event; nor is a note silenced or replaced on the tick it starts)
+        voice.reason = reason if voice.heard and voice.sound.audible and voice.end > voice.start else ''
 
     def _expire(self, channel: _Channel, time: float) -> None:
         """Let go of the voices whose sample has ended by ``time``."""
@@ -817,11 +842,20 @@ class _Player:
         if voice is not None and (voice.end is not None or voice.ends <= time):
             self._end(voice, voice.ends, 'sample_end')
             channel.voice = None
-        if channel.background:
+        if channel.next_end <= time:
             for other in channel.background:
                 if other.end is None and other.ends <= time:
                     self._end(other, other.ends, 'sample_end')
-            channel.background = [other for other in channel.background if other.end is None]
+            self._refresh(channel)
+
+    def _refresh(self, channel: _Channel) -> None:
+        """Take the ended voices out of the channel's background, and note what the others need."""
+        channel.background = [voice for voice in channel.background if voice.end is None]
+        for voice in channel.ticks:
+            if voice.end is None and not voice.ticking:
+                self._park(voice)
+        channel.ticks = [voice for voice in channel.background if voice.ticking]
+        channel.next_end = min((voice.ends for voice in channel.background), default=_INF)
 
     def _hear(self, voice: _Voice, time: float, why: str = 'volume_zero') -> None:
         """Note whether the voice can be heard, after its volume or envelope changed."""
@@ -838,8 +872,19 @@ class _Player:
             channel.voice.level = channel.volume
             self._hear(channel.voice, time, why)
 
+    def _thaw(self, voice: _Voice) -> None:
+        """Where a voice held in its envelope's sustain loop is now in the envelope (it was left alone meanwhile)."""
+        if voice.frozen is not None:
+            tick, position = voice.frozen
+            envelope = voice.sound.envelope
+            assert envelope is not None and envelope.sustain is not None
+            start, end = envelope.sustain
+            voice.env_at = start + (position - start + self.tick_now - tick) % (end - start + 1)
+            voice.frozen = None
+
     def _release(self, voice: _Voice, time: float, why: str = 'note_off') -> None:
         """Key-off: the sustain loops are left, and the note fades if its instrument says so."""
+        self._thaw(voice)
         sound = voice.sound
         if not voice.released:
             if sound.sustain is not None:
@@ -864,6 +909,7 @@ class _Player:
         envelope = sound.envelope
         if envelope is None:
             return
+        self._thaw(voice)
         position, last = voice.env_at, len(envelope.levels) - 1
         zero = envelope.levels[min(position, last)] < _SILENT_LEVEL
         if zero != voice.env_zero:
@@ -887,6 +933,9 @@ class _Player:
             if real_it and envelope.levels[last] < _SILENT_LEVEL:
                 self._end(voice, time, voice.why if voice.released else 'volume_zero')
         voice.env_at = position
+        if sustain is not None and not voice.released and not envelope.zeros and sustain[0] <= position <= sustain[1] \
+                and not (voice.fading and sound.fadeout):
+            voice.frozen = (self.tick_now + 1, position)      # (nothing heard changes until it is released)
 
     # Rows --------------------------------------------------------------------------------------------------------
 
@@ -908,7 +957,7 @@ class _Player:
                 continue
             cell = cells.get(index)
             voice = channel.voice
-            if cell is not None or channel.auto is not None or channel.background or (
+            if cell is not None or channel.auto is not None or channel.ticks or channel.next_end <= times[-1] or (
                     voice is not None and (voice.ticking or voice.ends <= times[-1])):
                 self._play_channel(index, channel, cell, ticks)
 
@@ -929,6 +978,7 @@ class _Player:
     def _play_channel(self, index: int, channel: _Channel, cell: _Cell | None, ticks: RowTicks) -> None:
         times, per_repeat = ticks.times, ticks.ticks_per_repeat
         n_ticks = len(times) - 1
+        self.tick_now = self.tick_base
         self._expire(channel, times[0])
         start = 0
         if cell is not None and cell.delay is not None:
@@ -958,8 +1008,9 @@ class _Player:
         busy = (cell is not None and cell.ticks)
         for tick in range(n_ticks):
             time, sub = times[tick], tick % per_repeat
+            self.tick_now = self.tick_base + tick
             if tick:
-                if not (busy or channel.background or (channel.voice is not None and channel.voice.ticking)):
+                if not (busy or channel.ticks or (channel.voice is not None and channel.voice.ticking)):
                     break
                 self._expire(channel, time)
             if cell is not None:
@@ -971,13 +1022,16 @@ class _Player:
                     self._commands(index, channel, cell, time, tick, sub, True, start)
             if channel.auto is not None and not sub:
                 self._set_volume(channel, channel.volume + channel.auto, time)
-            for voice in ([channel.voice] if channel.voice is not None else []) + channel.background:
-                if voice.end is None and voice.ticking:
+            voice = channel.voice
+            if voice is not None and voice.end is None and voice.ticking:
+                self._play_tick(channel, voice, time)
+            for voice in channel.ticks:
+                if voice.end is None:
                     self._play_tick(channel, voice, time)
             if channel.voice is not None and channel.voice.end is not None:
                 channel.voice = None
-            if channel.background:
-                channel.background = [voice for voice in channel.background if voice.end is None]
+            if channel.ticks and any(voice.end is not None or not voice.ticking for voice in channel.ticks):
+                self._refresh(channel)
 
     def _ignored(self, channel: _Channel, cell: _Cell) -> bool:
         """IT: a cell whose instrument maps its note to no sample plays nothing, effects included."""
@@ -1035,13 +1089,15 @@ class _Player:
         elif channel.voice is not None:
             self._end(channel.voice, time, 'note_cut')
             channel.voice = None
-            channel.counter = 0
+            channel.counter, channel.cut = 0, True
 
     def _retrigger(self, index: int, channel: _Channel, cell: _Cell, time: float, tick: int, sub: int) -> None:
         assert cell.retrigger is not None
         kind, every, change = cell.retrigger
         if kind == 'again':
-            kind, every, change = channel.memory.get('retrigger', ('', 0, 0))    # type: ignore[misc]
+            # (none yet: every tick, in the formats that count down or up)
+            first = ('s3m' if self.fmt == 's3m' else 'count' if self.family == 'it' else '', 0, 0)
+            kind, every, change = channel.memory.get('retrigger', first)    # type: ignore[misc]
         elif kind in ('count', 's3m', 'multi'):
             if kind == 'multi' and 'retrigger' in channel.memory:           # each half has its own memory
                 before: Any = channel.memory['retrigger']
@@ -1077,8 +1133,8 @@ class _Player:
         if not fire:
             return
         voice = channel.voice
-        if voice is None and (self.family == 'it' or self.fmt in ('s3m', 'stm')):
-            return                           # a sample that has ended is not played again
+        if voice is None and (self.family == 'it' or channel.cut):
+            return                           # a sample that has ended is not played again (but in S3M); nor a cut note
         if channel.sound is None or channel.note is None or channel.cell is None:
             return
         volume = channel.volume
@@ -1086,8 +1142,9 @@ class _Player:
             volume = min(64.0, max(0.0, volume * _RETRIGGER_FACTORS[change] if change in _RETRIGGER_FACTORS else
                                    volume + _RETRIGGER_STEPS.get(change, 0)))
         channel.volume = volume
-        new = self._strike(index, channel, channel.cell, channel.note, channel.sound, time)
+        new = self._strike(index, channel, channel.cell, channel.note, channel.sound, time, True)
         if voice is not None and kind not in ('every',):
+            self._thaw(voice)
             new.env_at, new.released, new.fading, new.fade = voice.env_at, voice.released, voice.fading, voice.fade
             new.env_zero, new.why = voice.env_zero, voice.why
             new.schedule()
@@ -1095,8 +1152,12 @@ class _Player:
 
     # Notes -------------------------------------------------------------------------------------------------------
 
-    def _strike(self, index: int, channel: _Channel, cell: _Cell, note: int, sound: _Sound, time: float) -> _Voice:
-        """Start a note on the channel (what it sounded has been dealt with, or is cut here)."""
+    def _strike(self, index: int, channel: _Channel, cell: _Cell, note: int, sound: _Sound, time: float,
+                again: bool = False) -> _Voice:
+        """Start a note on the channel (what it sounded has been dealt with, or is cut here); ``again``: a retrigger."""
+        channel.cut = False
+        if not again and self.fmt == 's3m':
+            channel.counter = 0                  # S3M: a note restarts the retrigger count, which runs on across rows
         if channel.voice is not None:
             self._end(channel.voice, time, 'retrigger')
         self.serial += 1
@@ -1133,7 +1194,7 @@ class _Player:
             elif delayed and cell.off and (number or cell.volume is not None or (
                     voice is not None and voice.sound.envelope is not None)):
                 if voice is not None:
-                    voice.env_at, voice.fading, voice.fade = 0, False, _FULL_FADE
+                    voice.env_at, voice.fading, voice.fade, voice.frozen = 0, False, _FULL_FADE, None
                     if voice.sound.volume is not None:
                         self._set_volume(channel, voice.sound.volume, time)
                 return
@@ -1231,7 +1292,7 @@ class _Player:
         voice.schedule()
         if reload:
             if self.fmt == 'xm' or self.fmt in ('it', 'mptm') and self.gxx:
-                voice.env_at, voice.fading, voice.fade, voice.released = 0, False, _FULL_FADE, False
+                voice.env_at, voice.fading, voice.fade, voice.released, voice.frozen = 0, False, _FULL_FADE, False, None
                 voice.schedule()
             volume = voice.sound.volume if self.family == 'xm' else sound.volume
             if volume is not None:
@@ -1262,13 +1323,13 @@ class _Player:
             if before is not None and before.volume is not None:
                 self._set_volume(channel, before.volume, time)
             if voice is not None:
-                voice.env_at, voice.fading, voice.fade, voice.released = 0, False, _FULL_FADE, False
+                voice.env_at, voice.fading, voice.fade, voice.released, voice.frozen = 0, False, _FULL_FADE, False, None
                 voice.schedule()
             return None
         if sound.volume is not None:
             self._set_volume(channel, sound.volume, time)
         if voice is not None and self.fmt == 'med':
-            voice.env_at, voice.env_zero = 0, False
+            voice.env_at, voice.env_zero, voice.frozen = 0, False, None
             self._hear(voice, time)
         if voice is not None and sound.key is not voice.sound.key and self.fmt in ('s3m', 'stm'):
             voice.advance(time)                              # the new sample goes on where the old one was
@@ -1342,16 +1403,18 @@ class _Player:
         if region is not None and frames >= region[1] and fmt in ('s3m', 'mtm'):
             frames = region[0] + (frames - region[0]) % (region[1] - region[0])
         if frames >= (region[1] if region is not None else sound.frames):
-            if fmt == 'xm' or self.family == 's3m':
+            # Past the end (of the loop, in a looped sample).
+            if fmt in ('xm', 's3m', 'mtm'):
                 voice.end, voice.reason = voice.start, ''        # no note plays
                 channel.voice = None
                 return
-            if self.family == 'it':
-                frames = sound.frames if self.old_effects and fmt in ('it', 'mptm') else 0
-            elif region is not None:
-                frames = region[0]
+            if fmt in ('it', 'mptm'):
+                frames = sound.frames if self.old_effects else 0
+            elif fmt == 'mod' or region is None and fmt in ('dbm', 'ams', 'ptm', 'ult') and sound.frames > 4:
+                frames = region[0] if region is not None else sound.frames     # (silent: DBM, AMS, PTM and ULT
+                #                                                                 play only the last two frames)
             else:
-                frames = sound.frames
+                frames = region[0] if region is not None else 0  # the sample from its start
         voice.position = float(frames)
         voice.schedule()
 
@@ -1398,8 +1461,42 @@ class _Player:
                     voice.fading, voice.why = True, 'note_fade'
                 if voice.fading and not voice.sound.fadeout and voice.fade <= 0:
                     self._end(voice, time, voice.why)
-                channel.background.append(voice)
+                if voice.end is None and self._make_room(voice, time):
+                    voice.parked = True
+                    channel.background.append(voice)
+                    if not voice.ticking:
+                        self._park(voice)
         channel.voice = None
+        self._refresh(channel)
+
+    def _park(self, voice: _Voice) -> None:
+        heapq.heappush(self.quiet, (voice.weight() / (2 if voice.region() else 1), voice.serial, voice))
+
+    def _make_room(self, voice: _Voice, time: float) -> bool:
+        """IT, MPTM: whether the voice can go on in the background, all voices in use counted. When all are, the
+        quietest background voice stops (looped ones count half as loud; of equals, the oldest), if it is
+        quieter than ``voice``; otherwise ``voice`` stops (False)."""
+        if sum(len(channel.background) for channel in self.channels if channel is not None) < self.room:
+            return True
+        quiet = self.quiet
+        while quiet and (quiet[0][2].end is not None or quiet[0][2].ticking):
+            heapq.heappop(quiet)                    # (ended, or played every tick now: weighed below)
+        best = quiet[0][:2] if quiet else (_INF, 0)
+        victim = quiet[0][2] if quiet else None
+        for channel in self.channels:
+            for other in channel.ticks if channel is not None else ():
+                if other.end is None:
+                    weight = (other.weight() / (2 if other.region() else 1), other.serial)
+                    if weight < best:
+                        best, victim = weight, other
+        if victim is None or best[0] >= voice.weight():
+            self._end(voice, time, 'retrigger')
+            return False
+        self._end(victim, time, 'retrigger')
+        owner = self.channels[victim.channel]
+        if owner is not None:
+            self._refresh(owner)
+        return True
 
     def _past_notes(self, channel: _Channel, action: int, time: float) -> None:
         """``S7x``: what the notes in the background do, or what the sounding one will do."""
@@ -1413,7 +1510,7 @@ class _Player:
                     self._release(voice, time)
                 else:
                     voice.fading, voice.why = True, 'note_fade'
-            channel.background = [voice for voice in channel.background if voice.end is None]
+            self._refresh(channel)
         elif action <= 6:
             channel.action = action - 3
         elif action in (7, 8) and channel.voice is not None:

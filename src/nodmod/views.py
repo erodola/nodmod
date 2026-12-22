@@ -121,8 +121,7 @@ class NoteEvent:
     - ``channel``: the 0-based channel that struck it.
     - ``start_sec``, ``end_sec``: seconds from the start of playback, as in :class:`PlaybackRowView`.
       ``end_sec`` is when the note can no longer be heard.
-    - ``period``: the note as the cell holds it, in the format's own octaves (``''``: an OctaMED instrument's
-      default pitch).
+    - ``period``: the note as the cell holds it, in the format's own octaves.
     - ``midi_note``: the pitch that sounds, as a MIDI note number, or None outside 0-127. 60 (middle C) is the note
       that plays a sample at 8363 Hz, whatever the format calls it: ``C-5`` in MOD, XM, IT, ...; ``C-4`` in S3M,
       FAR, PTM, ULT, MDL and AMS; ``C-2`` in STM and STX. The instrument's note map, its relative note (XM, AMS)
@@ -151,7 +150,7 @@ class NoteEvent:
     midi_note: int | None
     instrument_idx: int
     sample_idx: int | None
-    volume: int | None
+    volume: int
     end_reason: str
     order_idx: int
     pattern_idx: int

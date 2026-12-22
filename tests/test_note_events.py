@@ -461,6 +461,16 @@ def test_bad_arguments() -> None:
         list(song.iter_note_events(sequence=3))
     with pytest.raises(TypeError):
         song.iter_note_events(0)                      # keyword only
+    for options, error in [({'start_order': True}, TypeError), ({'sequence': 1.0}, TypeError),
+                           ({'max_steps': 0}, ValueError)]:
+        events = song.iter_note_events(**options)     # (checked at the first next())
+        with pytest.raises(error):
+            next(events)
+
+
+def test_volume_is_an_int() -> None:
+    import typing
+    assert typing.get_type_hints(NoteEvent)['volume'] is int
 
 
 def test_max_steps() -> None:
@@ -501,3 +511,152 @@ def test_empty_song() -> None:
     assert _events(song) == []
     song.pattern_seq = []
     assert list(song.iter_note_events()) == []
+
+
+# v1.3.3 audit --------------------------------------------------------------------------------------------------
+
+SHORT = 300                     # frames: about 0.036 s at middle C, under two ticks
+
+
+def test_s3m_retrigger_plays_a_sample_that_has_ended() -> None:
+    song = _song(S3MSong, {(0, 0): ('C-4', 1, 'Q03')}, frames=SHORT)
+    assert [round(e.start_sec / TICK) for e in _events(song)] == [0, 3]
+
+
+def test_s3m_no_retrigger_after_a_note_cut() -> None:
+    song = _song(S3MSong, {(0, 0): ('C-4', 1, 'SC1'), (0, 1): ('', 0, 'Q01')}, loop=True)
+    assert _spans(song) == [(0, 1, 'note_cut')]
+
+
+@pytest.mark.parametrize('frames', [SHORT, 4000])
+def test_s3m_retrigger_count_runs_across_rows_and_restarts_with_a_note(frames: int) -> None:
+    """A note restarts the count: each row's note plays, and three ticks later its retrigger; no event is empty."""
+    song = _song(S3MSong, {(0, 0): ('C-4', 1, 'Q03'), (0, 1): ('C-4', 1, 'Q03')}, frames=frames)
+    events = _events(song)
+    assert [round(e.start_sec / TICK) for e in events] == [0, 3, 6, 9]
+    assert all(e.end_sec > e.start_sec for e in events)
+
+
+def test_retrigger_on_the_tick_of_a_lone_instrument_number_is_one_note() -> None:
+    song = _song(ITSong, {(0, 0): ('C-5', 1, ''), (0, 1): ('', 2, 'Q00')}, frames=4000, instruments=2)
+    events = _events(song)
+    assert all(e.end_sec > e.start_sec for e in events)
+    assert [round(e.start_sec / TICK) for e in events] == [0, 6, 7, 8, 9, 10, 11]
+
+
+@pytest.mark.parametrize('make, plays', [
+    (lambda: _offset_past_end(nodmod.DIGISong(), '910'), True),
+    (lambda: _offset_past_end(MEDSong(), '1910'), True),
+    (lambda: _offset_past_end(MODSong(), '910'), False),
+    (lambda: _offset_past_end(MTMSong(), '910'), False),
+    (lambda: _offset_past_end(nodmod.PTMSong(), '910', 'C-4'), False),
+    (lambda: _offset_past_end(nodmod.ULTSong(), '904', 'C-4'), False)])
+def test_sample_offset_past_the_end(make: Any, plays: bool) -> None:
+    """DIGI and OctaMED play the sample from its start; MOD, MTM, PTM and ULT nothing (no empty event)."""
+    events = _events(make())
+    if plays:
+        (event,) = events
+        assert event.end_reason == 'sample_end' and event.end_sec == near(1000 / SECOND, rel=0.02)
+    else:
+        assert events == []
+
+
+def _offset_past_end(song: Any, effect: str, note: str = 'C-5') -> Any:
+    song.set_sample_pcm(1, array('b', [100] * 1000))
+    song.set_note(0, 0, 0, 1, note, effect)
+    return song
+
+
+def test_ult_offset_in_both_columns() -> None:
+    """The second column's parameter is the high byte, in 256-frame steps: ``91F 920`` starts 32768 frames in."""
+    song = nodmod.ULTSong()
+    song.set_sample_pcm(1, array('b', [100] * 40000))
+    song.set_note(0, 0, 0, 1, 'C-4', '91F', '920')
+    (event,) = _events(song)
+    assert event.end_sec == near((40000 - 32768) / SECOND, rel=0.02)
+
+
+@pytest.mark.parametrize('make', [
+    lambda: _song(ITSong, {(0, 0): ('C-5', 1, 'O10')}, frames=1000),
+    lambda: _song(S3MSong, {(0, 0): ('C-4', 1, 'D0F', 15)}, loop=True),
+    lambda: _zero_envelope()])
+def test_notes_silenced_on_the_tick_they_start_give_no_event(make: Any) -> None:
+    song = make()
+    if isinstance(song, ITSong):
+        song.flags |= 0x10                           # old effects: an offset past the end plays its last frame
+    assert _events(song) == []
+
+
+def _zero_envelope() -> XMSong:
+    song = _song(XMSong, {(0, 0): ('C-5', 1, '')}, loop=True)
+    song.set_volume_envelope(1, [(0, 0), (10, 0)])
+    return song
+
+
+def test_background_voices_are_limited() -> None:
+    """IT: 256 notes at once, the channels' own included; the quietest background note (looped ones count half,
+    then the oldest) makes room, or the outgoing note stops when it is quieter."""
+    song = _it(1, {(0, row): ('C-5', 1, '') for row in range(64)})
+    for _ in range(3):
+        song.add_to_sequence(0)
+    events = _events(song)
+    room = 256 - song.n_channels
+    assert len(events) == 256 > room
+    for event in events:
+        assert sum(1 for other in events if other.start_sec <= event.start_sec < other.end_sec) <= room + 1
+    # the first note is the oldest background note when the 194th is struck
+    assert [(e.end_reason, round(e.end_sec / ROW)) for e in events[:2]] == [('retrigger', room + 1), ('retrigger', room + 2)]
+    assert events[-1].end_reason == 'song_end'
+
+
+@pytest.mark.parametrize('nna, envelope', [(1, False), (3, False), (1, True)])
+def test_many_background_voices_stay_cheap(nna: int, envelope: bool, monkeypatch: Any) -> None:
+    """Voices that only wait (looped, fading with no fade-out, held at a sustain loop) are not played tick by tick."""
+    from nodmod import _note_events
+    song = _it(nna, {(channel, row): (('C-5', 'E-5', 'G-5')[row % 3], 1, '') for channel in range(8)
+                     for row in range(64)})
+    if envelope:
+        song.set_volume_envelope(1, [(0, 64), (10, 32), (20, 40)], sustain=(1, 2))
+        song.instruments[0].fadeout = 256
+    for _ in range(3):
+        song.add_to_sequence(0)
+    calls = 0
+    play_tick = _note_events._Player._play_tick
+
+    def counted(*args: Any) -> None:
+        nonlocal calls
+        calls += 1
+        play_tick(*args)
+    monkeypatch.setattr(_note_events._Player, '_play_tick', counted)
+    assert len(_events(song)) == 4 * 64 * 8
+    assert calls <= 4 * 64 * 8 * 25                  # (each note's first 20 ticks, to its sustain loop)
+
+
+def test_channels_reset_when_the_order_list_starts_over() -> None:
+    """Running off the end continues at the restart position: the notes sounding stop there."""
+    song = _song(MODSong, {(0, 0): ('C-5', 1, ''), (1, 3): ('', 0, 'B02')}, loop=True)
+    song.add_pattern()
+    song.add_pattern()
+    song.pattern_seq = [0, 1, 2]
+    _write(song, {(1, 2): ('D-5', 1, '')}, 1)
+    _write(song, {(2, 1): ('E-5', 1, '')}, 2)
+    song._restart_position_raw = 1
+    rows = list(song.iter_playback_rows())
+    restart = next(row.start_sec for row in rows if row.pattern_idx == 1)
+    events = _events(song)
+    assert [(e.period, e.order_idx, e.end_reason) for e in events] == [
+        ('C-5', 0, 'song_end'), ('E-5', 2, 'song_end'), ('D-5', 1, 'song_end')]
+    assert events[0].end_sec == events[1].end_sec == near(restart)
+    _check_starts(song)
+
+
+def test_jump_and_break_on_one_row_and_pattern_loops() -> None:
+    song = _song(XMSong, {(0, 0): ('C-5', 1, ''), (1, 1): ('', 0, 'E60'), (0, 2): ('D-5', 1, ''),
+                          (1, 3): ('', 0, 'E61'), (2, 4): ('', 0, 'B01'), (3, 4): ('', 0, 'D02')}, loop=True)
+    song.add_pattern()
+    song.pattern_seq = [0, 1]
+    _write(song, {(0, 1): ('F-5', 1, ''), (0, 2): ('G-5', 1, '')}, 1)
+    events = _events(song)
+    assert [(e.period, e.pattern_idx, e.row) for e in events] == [
+        ('C-5', 0, 0), ('D-5', 0, 2), ('D-5', 0, 2), ('G-5', 1, 2)]
+    _check_starts(song)

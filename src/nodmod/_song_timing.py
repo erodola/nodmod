@@ -153,9 +153,13 @@ class _SongTimingMixin(_SongBase):
         Each note a channel strikes is one event, from its start (after any delay) to when it can no longer be
         heard: tone portamento, volume changes and silences in between do not split it, a retrigger command does.
         ``end_reason`` is ``'volume_zero'`` only when the note stays silent until its end. Notes never heard (an
-        empty sample, volume 0 throughout, a delay past the row's end) and channels the song mutes give none. In
-        IT and MPTM, notes that New Note Actions leave sounding go on next to the channel's new note, so a
-        channel's events can overlap.
+        empty sample, volume 0 throughout, a delay past the row's end, a sample offset past the sample's end where
+        the format plays nothing there, a note cut or replaced on the tick it starts) and channels the song mutes
+        give none, so no event has a length of 0. In IT and MPTM, notes that New Note Actions leave sounding go on
+        next to the channel's new note, so a channel's events can overlap. At most 256 notes sound at once, the
+        channels' own included: a note moved to the background past that takes the place of the quietest note
+        there (one with a sample loop counts at half its volume; the oldest goes first among equals), or stops,
+        if every one is as loud as it or louder. The note that stops ends with ``'retrigger'``.
 
         Events come in the order of their starts; those that start together in the order of their channels. As a
         note's end is only known once it is played, an event comes out when every note that started before it has
@@ -170,15 +174,19 @@ class _SongTimingMixin(_SongBase):
         - Global, channel, instrument and mixing volumes, tremolo and tremor are left out: a note they silence goes
           on. A sample whose own global volume is 0 (IT) is not heard.
         - Backward play commands are ignored, as are sample loops after the first (Soundtracker Pro II), the
-          sample change at the end of a loop (MOD) and limits on the number of notes sounding.
+          sample change at the end of a loop (MOD).
         - OctaMED's synthetic sounds, MIDI and OPL instruments have no length: their notes last until they are
           ended. Echoes and plugins do not prolong a note.
         - IT files are played by Impulse Tracker's rules, also those of older versions of other trackers.
 
+        Arguments are checked when iteration starts (at the first ``next()``), not at the call.
+
         :param sequence: The sequence to play (MPTM, DBM), or None for the active one.
         :param start_order: The position in the order list, as the file stores it, to start at, or None.
         :param max_steps: The most rows to play.
-        :raises IndexError: On a ``sequence`` or ``start_order`` the song does not have, when iteration starts.
+        :raises IndexError: On a ``sequence`` or ``start_order`` the song does not have.
+        :raises TypeError: On a ``sequence`` or ``start_order`` that is not an int (``True``, ``1.0``).
+        :raises ValueError: On a ``max_steps`` of 0 or less.
         :raises RuntimeError: If the song plays more than ``max_steps`` rows.
         """
         return _note_events._Player(cast('Song', self)).events(max_steps, sequence, start_order)

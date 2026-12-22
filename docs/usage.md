@@ -102,7 +102,7 @@ for event in song.iter_note_events():
 
 - **Times** count from the start of playback and follow speed, tempo, loops, row delays, note delays, cuts and retriggers to the tick. A note ends when it can no longer be heard: `end_reason` is `'retrigger'`, `'note_off'`, `'note_cut'`, `'note_fade'`, `'sample_end'`, `'volume_zero'` or `'song_end'`.
 - **One event per note struck.** Tone portamento, volume changes and a silence in the middle keep the note going; a retrigger command starts new ones. Notes never heard and muted channels give none. IT and MPTM notes left sounding by New Note Actions overlap the channel's next note.
-- **Pitch and volume** are the same in every format: `midi_note` 60 is the note that plays a sample at 8363 Hz (`C-5` in most formats, `C-4` in S3M), with note maps and relative notes applied; `volume` is 0-64. `period` is the note as the cell holds it.
+- **Pitch and volume** are the same in every format: `midi_note` 60 is the note that plays a sample at 8363 Hz (`C-5` in MOD, XM, IT and most other formats; `C-4` in S3M, FAR, PTM, ULT, MDL and AMS; `C-2` in STM and STX), with note maps and relative notes applied; `volume` is 0-64. `period` is the note as the cell holds it.
 - **Order:** by start, then channel. An event comes out once every note that started before it has ended, so a long note holds back those after it.
 - **Other songs in the file:** `start_order` starts at a later position of the order list (a hidden subsong), `sequence` plays another sequence (MPTM, DBM), neither changing the song.
 
