@@ -55,12 +55,12 @@ def _class_typevars() -> dict[str, str]:
     ``copy(self: _MODSongT) -> _MODSongT`` returns the song's own class: it shows as ``copy() -> MODSong``
     instead of the private name. A name bound to different classes in two modules is left as it is.
     """
-    import importlib
-    import pkgutil
     import typing
     bounds: dict[str, set[str]] = {}
-    for info in pkgutil.iter_modules(nodmod.__path__):
-        module = importlib.import_module(f'nodmod.{info.name}')
+    # Resolve public classes before inspecting their defining modules. Some
+    # formats initialize their mixins as part of importing the class.
+    classes = [getattr(nodmod, name) for name in nodmod.__all__]
+    for module in {sys.modules[cls.__module__] for cls in classes if isinstance(cls, type)}:
         for name, value in vars(module).items():
             if name.startswith('_') and isinstance(value, typing.TypeVar):
                 bound = value.__bound__

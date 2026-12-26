@@ -113,6 +113,22 @@ def test_load_cells_and_save_byte_for_byte(tmp_path) -> None:
     assert bytes([0x43, 0x18, 0x55]) in raw and bytes([0x81, 90]) in raw   # ...keeping unchanged cells' bytes
 
 
+def test_duplicate_entries_keep_the_last_cell_when_rewriting(tmp_path) -> None:
+    first = bytes([0x20, 49, 1])
+    last = bytes([0x80, 90])  # displayed as volume 64
+    raw = _build(patterns=(_pattern({0: _row(first, last)}),))
+    song = load_song(_write(tmp_path, raw))
+    assert song.to_bytes() == raw and song.patterns[0]._stored_cells() is not None
+    cell = song.patterns[0].data[0][0]
+    assert cell.period == '' and cell.volume == 64
+    assert song.to_bytes() == raw
+    song.set_note(0, 0, 1, 1, 'D-4')
+    expected = _pattern({0: _row(last), 1: _row(bytes([0x20, 51, 1]))})
+    assert song.to_bytes() == _build(patterns=(expected,))
+    cell.volume = -1
+    assert song.to_bytes() == _build(patterns=(_pattern({1: _row(bytes([0x20, 51, 1]))}),))
+
+
 def test_samples_16bit_and_loops(tmp_path) -> None:
     pcm16 = struct.pack('<4h', 1000, -1000, 32767, -32768)
     data = _build(samples=[

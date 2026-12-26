@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import struct
 import warnings
 
@@ -91,6 +92,7 @@ class _AMSWriterMixin(_AMSSongBase):
         return struct.pack('<II', 11 + len(out), len(raw)) + head + bytes(out)
 
     @staticmethod
+    @functools.lru_cache(maxsize=256)
     def _note_byte(period: str, v1: bool) -> int:
         if not period:
             return 0
@@ -101,8 +103,10 @@ class _AMSWriterMixin(_AMSSongBase):
 
     def _encode_cell(self, note: AMSNote, v1: bool) -> tuple[int, bytes, int] | None:
         """A cell's ``(flags bits, stored bytes, commands)`` as nodmod writes it, or None if it is empty."""
-        commands = self._note_commands(note)
         has_note = bool(note.period or note.instrument_idx)
+        if has_note and note.volume < 0 and not (note.effect or note.effect2 or note.effect3 or note.effect4):
+            return 0, bytes([self._note_byte(note.period, v1), note.instrument_idx]), 0
+        commands = self._note_commands(note)
         if not has_note and not commands:
             return None
         return self._cell_bytes(self._note_byte(note.period, v1) if has_note else None, note.instrument_idx,
@@ -126,10 +130,8 @@ class _AMSWriterMixin(_AMSSongBase):
         """A pattern's stored rows, the channels its cells use and the most commands a cell has."""
         v1 = self._v1
         stored = self._valid_stored(pat)
-        if stored is not None and pat._stored_cells() is not None:
-            used = max((ch + 1 for ch, rows in stored.keys.items() if rows), default=0)
-            most = max((len(cmds) for cmds in stored.commands.values()), default=0)
-            return stored.data, used, most
+        if stored is not None and (notes := pat._stored_cells()) is not None:
+            return stored.data, max(notes, default=-1) + 1, stored.most
         rows: list[list[tuple[int, int, bytes]]] = [[] for _ in range(pat.n_rows)]
         used = most = 0
         for ch, column in enumerate(cast('list[list[AMSNote]]', pat.data)):   # AMS cells

@@ -6,6 +6,7 @@ from ._openmpt_ext import instrument_block
 from .playback import cell_columns
 from .song import _check_fields, _encode_name, _user_stacklevel
 from .types import FileTarget, XMNote
+from ._xm_validation import xm_volume_byte
 from .xmsong import _is_empty_cell, _XMSongBase
 
 
@@ -37,35 +38,6 @@ class _XMWriterMixin(_XMSongBase):
         def str_to_bytes_padded(s: str, max_len: int, pad: int = 0x00) -> bytes:
             """Convert string to bytes, truncating or padding as needed."""
             return _encode_name(s, max_len, pad)
-
-        def volume_to_byte(vol_cmd: str, vol_val: int) -> int:
-            """Convert volume command and value to XM volume byte."""
-            if vol_cmd == '':
-                return 0
-            if vol_cmd == 'v':
-                # XM set-volume bytes are a contiguous 0x10-0x50 range for values 0-64.
-                return 0x10 + max(0, min(vol_val, 64))
-            elif vol_cmd == 'd':  # volume slide down
-                return 0x60 + vol_val
-            elif vol_cmd == 'c':  # volume slide up
-                return 0x70 + vol_val
-            elif vol_cmd == 'b':  # fine volume slide down
-                return 0x80 + vol_val
-            elif vol_cmd == 'a':  # fine volume slide up
-                return 0x90 + vol_val
-            elif vol_cmd == 'u':  # vibrato speed
-                return 0xA0 + vol_val
-            elif vol_cmd == 'h':  # vibrato depth
-                return 0xB0 + vol_val
-            elif vol_cmd == 'p':  # set panning
-                return 0xC0 + min(15, vol_val // 4)
-            elif vol_cmd == 'l':  # panning slide left
-                return 0xD0 + vol_val
-            elif vol_cmd == 'r':  # panning slide right
-                return 0xE0 + vol_val
-            elif vol_cmd == 'g':  # tone portamento
-                return 0xF0 + vol_val
-            return 0
 
         # ----------------------------
         # Write XM header (60 bytes fixed + variable part)
@@ -152,12 +124,10 @@ class _XMWriterMixin(_XMSongBase):
                     try:
                         note_byte = self._encode_note(note.period)
                         efx_type, efx_param = self._encode_effect(note.effect)
+                        vol_byte = xm_volume_byte(getattr(note, 'vol_cmd', ''), getattr(note, 'vol_val', -1))
                     except ValueError as exc:
                         raise ValueError(f"Pattern {pat_idx}, row {r}, channel {c}: {exc}") from None
                     inst_byte = note.instrument_idx
-                    vol_cmd = getattr(note, 'vol_cmd', '')
-                    vol_val = getattr(note, 'vol_val', -1)
-                    vol_byte = volume_to_byte(vol_cmd, vol_val)
                     
                     # Determine which fields are present (for packing)
                     has_note = note_byte != 0

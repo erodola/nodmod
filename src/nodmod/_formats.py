@@ -26,7 +26,7 @@ class FormatSpec:
 
     ``extensions`` are the suffixes the extension fallback of detection takes it by (``str.endswith``:
     a bare ``.mod`` name matches too); MOD's also name the files detection checks for an untagged
-    15-sample Soundtracker module (``.mod``, ``.stk``, ``.m15``). ``probe`` is the name of its probe in ``probe.py``, of kind
+    15-sample Soundtracker module (``.mod``, ``.stk``, ``.m15``). ``probe`` names a function in the module selected by
     ``probe_kind``: ``'head'`` (given the module's first 64 KiB, or all of it when its header check fails
     there), ``'seeking'`` (reads the headers the module's tables point to) or ``'whole'`` (given the whole
     module, which it loads, into the Song ``load_song`` returns).

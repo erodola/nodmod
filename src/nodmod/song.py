@@ -601,7 +601,7 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin
             return text.lower()
         upper = text.upper()
         lo, hi = self._NOTE_OCTAVES
-        if len(upper) == 3 and upper[:2] in Song._PITCH_NAMES and upper[2].isdigit() and lo <= int(upper[2]) <= hi:
+        if len(upper) == 3 and upper[:2] in Song._PITCH_NAMES and '0' <= upper[2] <= '9' and lo <= int(upper[2]) <= hi:
             return upper
         specials = ''.join(f", '{special}'" for special in self._NOTE_SPECIALS)
         raise ValueError(f"Invalid {self.file_extension.upper()} note {period!r}: expected a note from C-{lo} to "
@@ -745,7 +745,7 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin
     def _note_number(note: object) -> int:
         """``octave * 12 + semitone`` of a note from ``C-0`` (0) to ``B-9`` (119)."""
         text = note.strip().upper() if isinstance(note, str) else ''
-        if len(text) != 3 or text[:2] not in Song._PITCH_NAMES or not text[2].isdigit():
+        if len(text) != 3 or text[:2] not in Song._PITCH_NAMES or not '0' <= text[2] <= '9':
             raise ValueError(f"Invalid note {note!r} (expected C-0 to B-9, e.g. 'C-4' or 'F#3').")
         return Song.PERIOD_SEQ.index(text[:2]) + 12 * int(text[2])
 

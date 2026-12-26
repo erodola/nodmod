@@ -2,8 +2,75 @@ from __future__ import annotations
 
 import pytest
 
-from nodmod import MODSong, XMSong
+from nodmod import DIGISong, MODSong, SFXSong, XMSong, load_song_from_bytes
 from nodmod.types import XMNote
+
+
+@pytest.mark.parametrize("cls", [MODSong, DIGISong, SFXSong])
+@pytest.mark.parametrize("pitch", ["C-５", "C-٥", "C-²"])
+def test_non_ascii_octaves_cannot_leave_unsavable_cells(cls, pitch):
+    song = cls()
+    before = song.to_bytes()
+    with pytest.raises(ValueError, match="note"):
+        song.set_note(0, 0, 0, 1, pitch)
+    assert song.to_bytes() == before
+
+
+@pytest.mark.parametrize("cmd,value", [
+    ("v", 3.2), ("v", "3"), ("v", True), ("v", 65), ("v", -2), ("v", -1),
+    ("z", 1), ("d", 16), ("g", -1), ("p", 65), ("", 5),
+])
+def test_xm_rejects_bad_volume_before_changing_note(cmd, value):
+    song = XMSong()
+    song.set_note(0, 0, 0, 1, "C-4", "F06", "v", 20)
+    before = song.to_bytes()
+    with pytest.raises((TypeError, ValueError), match="volume-column"):
+        song.set_note(0, 0, 0, 1, "C-5", vol_cmd=cmd, vol_val=value)
+    assert song.to_bytes() == before
+
+
+def test_xm_volume_edits_keep_the_omitted_field_and_survive_reload():
+    song = XMSong()
+    song.set_note(0, 0, 0, 1, "C-4", "F06", "v", 20)
+    song.set_note(0, 0, 0, 1, "C-5", vol_val=12)
+    song.set_note(0, 0, 0, 1, "C-5", vol_cmd="d")
+    cell = load_song_from_bytes(song.to_bytes()).get_note_raw(0, 0, 0)
+    assert (cell.vol_cmd, cell.vol_val, cell.effect) == ("d", 12, "F06")
+    song.set_note(0, 0, 0, 1, "C-5", vol_cmd="")
+    assert song.get_note_raw(0, 0, 0).vol_val == -1
+
+
+@pytest.mark.parametrize("cmd", list("vdcbauhplrg"))
+def test_xm_volume_column_limits_round_trip(cmd):
+    song = XMSong()
+    limit = 64 if cmd in ("v", "p") else 15
+    for row, value in enumerate((0, limit)):
+        song.set_note(0, 0, row, 1, "C-4", vol_cmd=cmd, vol_val=value)
+    saved = song.to_bytes()
+    restored = load_song_from_bytes(saved)
+    for row, expected in enumerate((0, 60 if cmd == "p" else limit)):
+        for s in (song, restored):
+            cell = s.get_note_raw(0, row, 0)
+            assert (cell.vol_cmd, cell.vol_val) == (cmd, expected)
+    assert restored.to_bytes() == saved
+
+
+def test_xm_invalid_raw_volume_does_not_change_command_on_save():
+    song = XMSong()
+    song.set_note(0, 1, 2, 1, "C-4", vol_cmd="d", vol_val=15)
+    song.patterns[0].data[1][2].vol_val = 16
+    with pytest.raises(ValueError, match="Pattern 0, row 2, channel 1: Invalid XM volume-column"):
+        song.to_bytes()
+
+
+def test_xm_implicit_playback_has_no_stored_order():
+    song = XMSong()
+    song.set_sequence([])
+    for s in (song, load_song_from_bytes(song.to_bytes())):
+        rows = list(s.iter_playback_rows(include_cells=True))
+        assert len(rows) == 64 and rows[-1].end_seconds == pytest.approx(7.68)
+        assert all(r.pattern_idx == 0 and r.sequence_idx is None for r in rows)
+        assert all(c.sequence_idx is None for r in rows for c in r.cells)
 
 
 def test_mod_write_and_get_note():

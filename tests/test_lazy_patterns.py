@@ -102,6 +102,31 @@ def test_untouched_saves_do_not_build_grids(cls_name: str) -> None:
     assert_true(built() == 1 and loaded.to_bytes() == data, "a built grid saves the same")
 
 
+@pytest.mark.parametrize('cls_name', ['AMSSong', 'PTMSong', 'ULTSong'])
+def test_repeated_pitches_share_text_but_edit_independently(cls_name: str) -> None:
+    """#352: a loaded pitch needs one string, even when it occurs in many stored cells."""
+    from .test_save_stability import _generated
+    song = _generated(getattr(nodmod, cls_name))
+    song.set_note(0, 0, 2, 1, 'C-5')
+    song.set_speed(0, 1, 4, 3)
+    raw = song.to_bytes()
+    loaded = load_song_from_bytes(raw)
+    assert loaded.get_song_duration() == song.get_song_duration()
+    assert loaded.to_bytes() == raw
+    cells = loaded.patterns[0]._stored_cells()
+    assert cells is not None
+    assert cells[0][0].period is cells[0][2].period
+    clone = pickle.loads(pickle.dumps(loaded.copy()))
+    assert clone.to_bytes() == raw and clone.patterns[0]._stored_cells() is not None
+    column = clone.patterns[0].data[0]
+    assert clone.to_bytes() == raw
+    column[2].period = 'D-5'
+    assert column[0].period == 'C-5'
+    assert load_song_from_bytes(clone.to_bytes()).diff(clone) == []
+    column[2].period = 'C-5'
+    assert clone.to_bytes() == loaded.to_bytes() == raw
+
+
 @pytest.mark.parametrize('name', ['spice_it_up.mod', 'catch_22.xm', 'celestial_lullabye.s3m'])
 def test_played_cells_build_no_grid(name: str) -> None:
     """#351: the cells of the rows played are read from the stored cells, and are those of the built patterns."""

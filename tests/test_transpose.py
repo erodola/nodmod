@@ -32,6 +32,17 @@ def test_transpose_changes_each_pattern_once(cls) -> None:
         assert_true(song.get_note_raw(1, 1, 0).period == 'off', "note off stays")
 
 
+@pytest.mark.parametrize("selection", [
+    {"channels": [0, -1]}, {"rows": [0, -1]}, {"rows": range(-1, 2)}, {"instruments": [1, -1]},
+])
+def test_negative_transpose_selectors_fail_before_any_edits(selection):
+    song = _song(XMSong)
+    before = song.to_bytes()
+    with pytest.raises(IndexError):
+        song.transpose(-1, **selection)
+    assert song.to_bytes() == before
+
+
 def test_transpose_filters() -> None:
     song = _song(XMSong)
     assert_true(song.transpose(-12, sequence_idx=1) == 1 and song.get_note_raw(1, 0, 0).period == 'G-3', "one position")

@@ -396,6 +396,7 @@ def _tempo_command(param: int) -> tuple[str, int]:
 
 # Cells ---------------------------------------------------------------------------------------------
 
+@functools.lru_cache(maxsize=120)
 def _note_name(index: int) -> str:
     return f"{Song.PERIOD_SEQ[index % 12]}{index // 12}"
 
@@ -521,17 +522,18 @@ def _cell_key(note: AMSNote) -> tuple:
 
 
 class _StoredPattern(NamedTuple):
-    """A pattern as loaded: its bytes, and each cell's, to save unchanged parts as they were."""
+    """Original pattern bytes and the cells whose encoding the visible notes cannot reproduce."""
 
     token: object
     data: bytes            # the rows as stored
     n_rows: int
     n_channels: int
-    keys: dict             # {channel: {row: cell key}} of the cells shown
-    cells: dict            # {(channel, row): (cell key, flags bits, stored bytes after the flags byte)}
-    commands: dict         # {(channel, row): every stored command of the cell, for the timing}
+    keys: dict             # {channel: {row: cell key}} for these cells
+    cells: dict            # {(channel, row): (cell key, note byte, instrument, commands, chunks)}
+    commands: dict         # {(channel, row): stored commands} for timing
     header: int            # Velvet Studio: the pattern's channels / commands byte
     name: bytes            # Velvet Studio: the stored name (with its length byte)
+    most: int = 0          # maximum commands per cell, including cells with a regular encoding
 
 
 # Samples and instruments ---------------------------------------------------------------------------
@@ -1847,8 +1849,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         for ch, row, note in found:
             if ch >= pat.n_channels or row >= pat.n_rows:
                 continue
-            key = _cell_key(note)
-            if keys.get(ch, {}).get(row) == key:
+            if keys and keys.get(ch, {}).get(row) == _cell_key(note):
                 cmds = kept.get((ch, row))
                 if cmds is None:
                     continue
@@ -1863,7 +1864,7 @@ class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _Instrument
         """A cell's commands as nodmod stores them: the volume first, then the effect columns in order (an empty
         column before a used one as ``0000``, which does nothing)."""
         out = [(_VOLUME_COMMAND, note.volume)] if note.volume >= 0 else []
-        texts = [getattr(note, column) for column in _EFFECTS]
+        texts = [note.effect, note.effect2, note.effect3, note.effect4]
         while texts and not texts[-1]:
             texts.pop()
         out.extend((int(text[:2], 16), int(text[2:], 16)) if text else (0, 0) for text in texts)

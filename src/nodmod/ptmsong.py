@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import array
 import copy
+import functools
 import itertools
 import operator
 import struct
@@ -85,29 +86,32 @@ def ptm_header_problem(data: bytes) -> str | None:
     return None
 
 
+@functools.lru_cache(maxsize=120)
 def _note_name(value: int) -> str:
     """The note of a stored note byte 1-120 (1 = ``C-0``)."""
     return f"{Song.PERIOD_SEQ[(value - 1) % 12]}{(value - 1) // 12}"
 
 
-def _decode_entry(flags: int, fields: bytes) -> tuple[str, int, int, str]:
+@functools.lru_cache(maxsize=2048)
+def _decode_entry(entry: bytes) -> tuple[str, int, int, str]:
     """``(note, sample, volume, effect)`` of one stored cell."""
-    pos = 0
+    flags = entry[0]
+    pos = 1
     period, instrument, volume, effect = '', 0, -1, ''
     if flags & 0x20:
-        note, instrument = fields[0], fields[1]
-        pos = 2
+        note, instrument = entry[1], entry[2]
+        pos = 3
         if note == _NOTE_CUT:
             period = 'off'
         elif 1 <= note <= 120:
             period = _note_name(note)
     if flags & 0x40:
-        command, param = fields[pos], fields[pos + 1]
+        command, param = entry[pos], entry[pos + 1]
         pos += 2
         if command < len(_EFFECT_LETTERS):
             effect = f"{_EFFECT_LETTERS[command]}{param:02X}"
     if flags & 0x80:
-        volume = min(fields[pos], 64)
+        volume = min(entry[pos], 64)
     return period, instrument, volume, effect
 
 
@@ -115,14 +119,9 @@ def _entry_size(flags: int) -> int:
     return 2 * bool(flags & 0x20) + 2 * bool(flags & 0x40) + bool(flags & 0x80)
 
 
-def _read_pattern(data: bytes, pos: int, n_channels: int):
-    """Read a packed pattern at ``pos``: ``(cells, entries, end)``.
-
-    ``cells`` maps ``(row, channel)`` to the decoded cell, ``entries`` to the
-    stored bytes of that cell (a later entry for the same cell wins).
-    """
-    cells: dict[tuple[int, int], tuple[str, int, int, str]] = {}
-    entries: dict[tuple[int, int], bytes] = {}
+def _read_pattern(data: bytes, pos: int, n_channels: int) -> tuple[dict[int, dict[int, bytes]], int]:
+    """Stored entries by row and channel, and the end offset. A later entry for the same cell wins."""
+    rows: dict[int, dict[int, bytes]] = {}
     row = 0
     while row < 64 and pos < len(data):
         flags = data[pos]
@@ -131,15 +130,13 @@ def _read_pattern(data: bytes, pos: int, n_channels: int):
             pos += 1
             continue
         size = _entry_size(flags)
-        fields = data[pos + 1:pos + 1 + size]
-        if len(fields) < size:
+        if pos + 1 + size > len(data):
             break   # cut short by the end of the file
         channel = flags & 0x1F
         if channel < n_channels:
-            cells[row, channel] = _decode_entry(flags, fields)
-            entries[row, channel] = bytes(data[pos:pos + 1 + size])
+            rows.setdefault(row, {})[channel] = bytes(data[pos:pos + 1 + size])
         pos += 1 + size
-    return cells, entries, pos
+    return rows, pos
 
 
 def _decode_pcm(raw: bytes, wide: bool) -> array.array:
@@ -476,16 +473,17 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
             pat = self._new_pattern()
             pos = offsets[p_idx] << 4
             if offsets[p_idx] and pos < len(data):
-                cells, entries, end = _read_pattern(data, pos, n_channels)
+                rows, end = _read_pattern(data, pos, n_channels)
                 notes: dict[int, dict[int, S3MNote]] = {}     # rows in increasing order, as read
-                for (row, ch), (period, instrument, volume, effect) in cells.items():
-                    notes.setdefault(ch, {})[row] = S3MNote(instrument, period, effect, volume)
+                for row, entries in rows.items():
+                    for ch, entry in entries.items():
+                        period, instrument, volume, effect = _decode_entry(entry)
+                        notes.setdefault(ch, {})[row] = S3MNote(instrument, period, effect, volume)
                 # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
                 pat = Pattern._from_cells(self.ROWS, n_channels, S3MNote, notes)
                 pat._ptm_raw = bytes(data[pos:end])
                 pat._ptm_channels = n_channels
-                pat._ptm_cells = cells
-                pat._ptm_entries = entries
+                pat._ptm_rows = rows
             elif offsets[p_idx]:
                 self.load_warnings.append(f"Pattern {p_idx} starts past the end of the file; it is empty.")
             self.patterns.append(pat)
@@ -596,30 +594,28 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
     def _encode_pattern(self, pat: Pattern, p_idx: int, n_channels: int) -> bytes:
         if pat.n_rows != 64:
             raise ValueError(f"Pattern {p_idx} has {pat.n_rows} rows; PTM patterns have 64.")
-        stored = getattr(pat, '_ptm_cells', None)
-        notes = cast('dict[int, dict[int, S3MNote]] | None', pat._stored_cells())   # PTM cells
-        if notes is not None:     # the grid is not built: only the stored cells can hold anything
-            current = {(row, ch): key for ch, rows in notes.items() if ch < n_channels for row, note in rows.items()
-                       if row < 64 and (key := self._cell_key(note)) != _EMPTY_CELL}
-        else:
-            grid = cast('list[list[S3MNote]]', pat.data)   # PTM cells
-            current = {(row, ch): key for ch in range(n_channels) for row in range(64)
-                       if (key := self._cell_key(grid[ch][row])) != _EMPTY_CELL}
-        if stored is not None and getattr(pat, '_ptm_channels', None) == n_channels and \
-                {k: v for k, v in stored.items() if v != _EMPTY_CELL} == current:
-            return pat._ptm_raw    # unchanged: the stored bytes, entry order and ignored values included
+        raw = getattr(pat, '_ptm_raw', None)
+        if raw is not None and pat._ptm_channels == n_channels and pat._stored_cells() is not None:
+            return raw
         data = cast('list[list[S3MNote]]', pat.data)   # PTM cells
-        entries = getattr(pat, '_ptm_entries', {})
+        rows = getattr(pat, '_ptm_rows', None)
+        unchanged = raw is not None and pat._ptm_channels == n_channels
+        if raw is not None and rows is None:   # older pickle
+            rows, _ = _read_pattern(raw, 0, pat._ptm_channels)
         out = bytearray()
         for row in range(64):
+            entries = rows.get(row, {}) if rows else {}
             for ch in range(n_channels):
                 key = self._cell_key(data[ch][row])
-                if stored is not None and stored.get((row, ch)) == key:
-                    out += entries[row, ch]   # this cell is unchanged: keep its bytes
-                elif key != _EMPTY_CELL:
-                    out += self._encode_cell(ch, data[ch][row], f"Pattern {p_idx}, row {row}, channel {ch}")
+                entry = entries.get(ch)
+                if entry is not None and _decode_entry(entry) == key:
+                    out += entry   # this cell is unchanged: keep its bytes
+                elif entry is not None or key != _EMPTY_CELL:
+                    unchanged = False
+                    if key != _EMPTY_CELL:
+                        out += self._encode_cell(ch, data[ch][row], f"Pattern {p_idx}, row {row}, channel {ch}")
             out.append(0)
-        return bytes(out)
+        return raw if raw is not None and unchanged else bytes(out)    # keep the entry order and ignored values too
 
     @staticmethod
     def _cell_key(cell: S3MNote) -> tuple[str, int, int, str]:

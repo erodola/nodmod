@@ -13,7 +13,7 @@ import array
 import copy
 import operator
 import os
-from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Protocol, TypeAlias, Union
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, TypeAlias, Union
 
 from .views import CellView
 
@@ -197,7 +197,7 @@ class XMNote(Note):
         self.effect = effect
         # XM-specific: volume column command and value
         # vol_cmd is a single character (v, d, c, b, a, u, h, p, l, r, g) or empty
-        # vol_val is 0-64 for most commands, or -1 if no volume column data
+        # Volume and panning use 0-64, other commands use 0-15 and -1 means no volume data.
         self.vol_cmd = vol_cmd
         self.vol_val = vol_val
 
@@ -394,6 +394,8 @@ class Pattern:
 
     if TYPE_CHECKING:
         _cells: Mapping[int, Mapping[int, Note]]   # for type checkers only: see below
+        _unstored: bool
+        _digi_raw: tuple[bytes, int, list[list[tuple[str, int, str]]]]
 
     # A loaded pattern can keep only its stored cells, ``_cells = {channel: {row: note}}``
     # (rows in increasing order), and build the grid of ``data`` when it is first used.
@@ -563,6 +565,12 @@ class Sample:
     LOOP_NONE = 0
     LOOP_FORWARD = 1
     LOOP_PINGPONG = 2
+
+    if TYPE_CHECKING:
+        _mtm_finetune: int
+        _mtm_attribute: int
+        _mtm_length: int
+        _mtm_loop: tuple[int, int, int, int]
 
     def __init__(self):
         """Create an empty sample with MOD-compatible defaults."""
@@ -765,6 +773,9 @@ class XMSample(_PlanarSample):
         self._type_extra: int = 0  # Unmodelled bits of the sample type byte
         self._loop_bytes: tuple[int, int, int] | None = None
 
+    if TYPE_CHECKING:
+        _pending: tuple[Callable[..., list[array.array[int]]], tuple[tuple[bytes, ...], int, bool], int]
+
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Recover the two delta streams from pre-1.3.4 stereo pickles."""
         self.__dict__.update(state)
@@ -877,6 +888,11 @@ class ITSample(_PlanarSample):
     ``sustain_loop_type``. Loop points are kept even when the loop is disabled.
     """
 
+    if TYPE_CHECKING:
+        _it_filename_raw: bytes
+        _it_name_raw: bytes
+        _pending: tuple[Callable[..., list[array.array[int]]], tuple[bytes, int, int, int, bool, int, int], int]
+
     def __init__(self) -> None:
         """Create an empty IT sample with IT default settings."""
         super().__init__()
@@ -961,6 +977,10 @@ class ITInstrument:
 
     _openmpt: Any = None    # (where its OpenMPT properties are stored, see _openmpt_ext: they go where it goes)
 
+    if TYPE_CHECKING:
+        _it_filename_raw: bytes
+        _it_name_raw: bytes
+
     def __init__(self) -> None:
         """Create an empty IT instrument with IT default settings."""
         self.name = ""
@@ -1039,6 +1059,10 @@ class Instrument:
     """
 
     # (envelope point counts stored past 12, with the points loaded: written back while those stay; #324)
+    if TYPE_CHECKING:
+        _envelope_bytes: tuple[bytes, bytes]
+        _reserved_tail: bytes
+
     _envelope_counts: tuple[int, tuple[tuple[int, int], ...], int, tuple[tuple[int, int], ...]] | None = None
     _openmpt: Any = None    # (where its OpenMPT properties are stored, see _openmpt_ext: they go where it goes)
 

@@ -1,9 +1,7 @@
 """The package's exports are explicit, and its submodules import each other directly (#103)."""
 from __future__ import annotations
 
-import random
 import re
-import shutil
 import subprocess
 import sys
 import types
@@ -35,19 +33,44 @@ def test_no_submodule_imports_the_package_itself() -> None:
     assert offenders == []
 
 
-def test_any_import_order_in_init_works(tmp_path: Path) -> None:
-    text = (PACKAGE / "__init__.py").read_text()
-    statements = re.findall(r"^from \.\w+ import (?:\([^)]*\)|.*)$", text, re.M)
-    rest = text
-    for statement in statements:
-        rest = rest.replace(statement + "\n", "", 1)
-    for seed in range(5):
-        work = tmp_path / str(seed)
-        shutil.copytree(PACKAGE, work / "nodmod", ignore=shutil.ignore_patterns("__pycache__"))
-        shuffled = statements[:]
-        random.Random(seed).shuffle(shuffled)
-        (work / "nodmod" / "__init__.py").write_text("\n".join(shuffled) + "\n" + rest)
-        result = subprocess.run([sys.executable, "-I", "-c",
-                                 f"import sys; sys.path.insert(0, {str(work)!r}); import nodmod; nodmod.MODSong()"],
-                                capture_output=True, text=True)
-        assert result.returncode == 0, result.stderr
+def _cold(code: str) -> None:
+    setup = f"import sys; sys.path.insert(0, {str(PACKAGE.parent)!r}); import nodmod\n"
+    result = subprocess.run([sys.executable, "-I", "-c", setup + code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_root_and_loader_defer_format_classes() -> None:
+    _cold("""
+names = dir(nodmod)
+assert set(nodmod.__all__) <= set(names)
+assert 'nodmod.song' not in sys.modules
+from nodmod import loader, _formats
+assert set(loader._SONG_TYPES) == set(_formats.BY_NAME)
+assert not any('nodmod.' + spec.module in sys.modules for spec in _formats.FORMATS)
+from nodmod import XMSong
+assert XMSong is nodmod.xmsong.XMSong is loader._SONG_TYPES['xm']
+assert 'nodmod.itsong' not in sys.modules
+assert 'numpy' not in sys.modules
+assert dir(nodmod) == names
+assert not hasattr(nodmod, 'NoSuchSong')
+""")
+
+
+def test_every_format_can_be_the_first_import() -> None:
+    from nodmod import _formats
+    for spec in _formats.FORMATS:
+        _cold(f"""
+from nodmod.{spec.module} import {spec.song_class}
+assert nodmod.{spec.song_class} is {spec.song_class}
+assert type(nodmod.load_song_from_bytes({spec.song_class}().to_bytes())) is {spec.song_class}
+""")
+
+
+def test_probe_can_be_first_use(tmp_path: Path) -> None:
+    path = tmp_path / 'first.xm'
+    path.write_bytes(nodmod.XMSong().to_bytes())
+    _cold(f"assert nodmod.probe_file({str(path)!r}).supported")
+
+
+def test_inspection_can_be_first_use() -> None:
+    _cold("import inspect; inspect.getmembers(nodmod)")

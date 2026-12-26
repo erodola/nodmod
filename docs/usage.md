@@ -78,6 +78,9 @@ For in-memory input, `load_song_from_bytes`, `probe_bytes` and `detect_format_fr
 
 ## Indices and coordinates
 
+- **Implicit playback.** An XM with an empty order list can still play pattern 0. In that case `iter_playback_rows()` reports `pattern_idx=0` and `sequence_idx=None`. Add a sequence position before using the cell writers.
+- **Pattern loops.** Place the start and repeat commands on the same channel. In formats that track each channel's loop separately, `if_occupied='free_channel'` raises `ValueError` when moving the command would change which loop it controls.
+- **Sample loops.** In IT and MPTM, `song.validate_samples()` checks both regular and sustain loops. Use `song.sanitize_samples()` to shorten loops that overshoot the sample or turn off empty ones.
 - **Sequence position vs pattern.** `song.pattern_seq` is the order list: position `i` plays stored pattern `pattern_seq[i]`. Cell functions (`set_note`, `set_effect`, `get_note`, the effect helpers) take a *sequence position* and edit the stored pattern behind it, so every position that plays the same pattern changes too. `add_pattern()` appends a new pattern *and* a new sequence position and returns the pattern's index in `song.patterns`; `insert_pattern()` and `duplicate_pattern()` copy an existing pattern.
 - **Argument order.** Writers take `(sequence_idx, channel, row, ...)`: `set_note`, `set_effect`, `clear_note` and every effect helper. Readers take `(sequence_idx, row, channel)`: `get_note`, `get_note_raw`. The `*_rc` variants (`set_note_rc`, `set_effect_rc`, `clear_note_rc`, `get_note_rc`) all take `(sequence_idx, row, channel)`. Passing `channel=` and `row=` by name works everywhere and avoids mix-ups.
 - **Index bases.** Sequence positions, channels and rows are 0-based. Sample and instrument numbers are 1-based, as in trackers (`0` in a cell means "none"); `song.samples[0]` is sample 1.
@@ -131,7 +134,7 @@ assert output.getvalue() == song.to_midi(ppq=960)
 `to_dict()` returns a detached snapshot. `to_json(indent=2)` formats it for reading. Both accept the same three selection flags.
 
 * `schema_version` is 1. Song fields include `format`, `songname`, `artist`, `message`, `n_channels`, `default_speed`, `default_tempo` and `duration_seconds`.
-* `pattern_seq` lists stored pattern numbers in order. `sequences`, `current_sequence` and `sections` preserve additional order lists and their selection when present.
+* `pattern_seq` lists stored pattern numbers in order. `sequences`, `current_sequence` and `sections` describe the order lists and selection at snapshot time. MPTM saves the selection in the module. DBM and MED reopen with sequence 0 selected. Use `select_sequence(index)` to resume editing another sequence. MED playback follows the section list.
 * `patterns` holds each stored pattern once, with `pattern_idx`, `n_rows`, `n_channels` and `cells`. Each cell has the stored note and effect fields plus its zero-based row and channel. Empty cells are omitted unless `include_empty_cells=True`. With `sequence_only=True`, patterns appear at first use in the selected order list, followed by any remaining references in other sequences.
 * `samples` uses the indices from `iter_samples()`. Length and loop points count frames. Set `include_waveforms=True` to add `pcm_base64`, one base64 string per channel, left first. Decode each string to signed little-endian PCM of `sample_width` bytes per value. The default leaves deferred PCM data undecoded.
 * `instruments` lists instrument settings in slot order with the format's native maps and envelopes. `envelopes` holds shared envelope tables. Keep the original module for editing and playback. File layout and private extension data are outside this schema.

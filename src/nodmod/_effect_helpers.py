@@ -7,7 +7,6 @@ override single helpers where their effects differ.
 """
 from __future__ import annotations
 
-import operator
 import collections
 import copy
 import functools
@@ -52,7 +51,8 @@ _EFFECT_HELPER_ARGS = """
           volume column does not remember them. Otherwise ``ValueError``.
         - ``'free_channel'``: write it on the same row of the first channel to
           the right (then to the left) whose effect column is free. Only for
-          global effects, which work from any channel; others raise ``ValueError``.
+          global effects that work from another channel. Loop markers and
+          repeats that depend on channel memory must stay together.
         - ``'second_column'``: write it into the cell's next free effect column
           (``effect2``, in ULT, IMF, DBM, MDL, AMS and MED; then ``effect3`` and
           ``effect4`` in AMS and MED), else ``ValueError``.
@@ -83,7 +83,7 @@ def _cell_place(sequence_idx: int, channel: int, row: int) -> str:
 _IT_VOLUME_TONE_PORTAMENTO = (0, 1, 4, 8, 16, 32, 64, 96, 128, 255)
 
 
-def _sequence_idx_keyword(name: str, kwargs: dict) -> None:
+def _sequence_idx_keyword(name: str, kwargs: dict[str, object]) -> None:
     """Rename an old ``pattern=`` keyword to ``sequence_idx=`` in ``kwargs``, with a ``DeprecationWarning``."""
     if 'pattern' in kwargs:
         if 'sequence_idx' in kwargs:
@@ -97,12 +97,12 @@ def _sequence_idx_keyword(name: str, kwargs: dict) -> None:
         kwargs['sequence_idx'] = kwargs.pop('pattern')
 
 
-def _old_pattern_keyword(method):
+def _old_pattern_keyword(method: Callable[_P, _R]) -> Callable[_P, _R]:
     """Accept the old ``pattern=`` keyword for a method whose first argument is now ``sequence_idx``."""
     @functools.wraps(method)
-    def wrapper(self, *args, **kwargs):
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         _sequence_idx_keyword(method.__name__, kwargs)
-        return method(self, *args, **kwargs)
+        return method(*args, **kwargs)
     return wrapper
 
 
@@ -127,7 +127,7 @@ def _renamed_keywords(**renames: str) -> Callable[[Callable[_P, _R]], Callable[_
     return decorate
 
 
-def _effect_helper(method):
+def _effect_helper(method: Callable[_P, _R]) -> Callable[_P, _R]:
     """Mark a public effect helper: document it, check ``if_occupied`` and accept the old ``pattern=`` keyword.
 
     The helper itself takes ``if_occupied`` (keyword only), passes it to the
@@ -139,11 +139,12 @@ def _effect_helper(method):
     with a ``DeprecationWarning``.
     """
     @functools.wraps(method)
-    def wrapper(self, *args, if_occupied: str = 'replace', **kwargs):
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        if_occupied = kwargs.get('if_occupied', 'replace')
         if if_occupied not in _IF_OCCUPIED:
             raise ValueError(f"Invalid if_occupied {if_occupied!r} (expected one of {_IF_OCCUPIED_TEXT}).")
         _sequence_idx_keyword(method.__name__, kwargs)
-        return method(self, *args, if_occupied=if_occupied, **kwargs)
+        return method(*args, **kwargs)
     wrapper.__doc__ = (method.__doc__ or '').rstrip() + _EFFECT_HELPER_ARGS
     return wrapper
 
@@ -179,8 +180,9 @@ class _EffectHelpersMixin:
         def set_effect(self, sequence_idx: int, channel: int, row: int, effect: str = "", *,
                        column: str = 'effect') -> None: ...
         def set_n_channels(self, n: int) -> None: ...
-        def _global_effect_kind(self, effect) -> str: ...
+        def _global_effect_kind(self, effect: str) -> str: ...
         def _timing_setup(self) -> TimingSetup: ...
+        def _get_sequence_pattern(self, sequence_idx: int) -> Pattern: ...
         def _format_label(self) -> str: ...
         def _on_mutation(self) -> None: ...
 
@@ -220,6 +222,15 @@ class _EffectHelpersMixin:
         same_kind = bool(new_kind) and current_kind == new_kind
         extra_columns = self._EFFECT_COLUMNS[1:]   # effect2 (AMS: to effect4); none in most formats
         others = [getattr(note, column) for column in extra_columns]
+
+        def write_at(target: int, column: str = 'effect') -> int:
+            if name == 'pattern_loop' and target != channel and not self._can_move_loop(
+                    sequence_idx, channel, row, target, value, new in (current, *others)):
+                raise ValueError(f"Pattern loop {new} uses channel-specific memory. "
+                                 "Write both loop commands on the same channel.")
+            self.set_effect(sequence_idx, target, row, new, column=column)
+            return target
+
         if extra_columns and any(effect == new and self._column_plays(note, channel, column)
                                  for column, effect in zip(extra_columns, others)):
             return channel                   # another column already plays it: nothing to write
@@ -228,9 +239,7 @@ class _EffectHelpersMixin:
                 if effect and self._global_effect_kind(effect) == new_kind:
                     # The same kind of global effect in another column: replaced where it is, not left
                     # to compete with the new one.
-                    channel, column = self._playing_place(sequence_idx, channel, row, column, new, policy)
-                    self.set_effect(sequence_idx, channel, row, new, column=column)
-                    return channel
+                    return write_at(*self._playing_place(sequence_idx, channel, row, column, new, policy))
         # A cell is occupied when any of its effect columns holds something else.
         occupant = current or next((effect for effect in others if effect and effect != new), '')
         if policy == 'second_column' and not current:
@@ -245,7 +254,7 @@ class _EffectHelpersMixin:
             if policy == 'second_column':
                 self._write_in_second_column(sequence_idx, channel, row, new)
                 return channel
-            channel = self._free_effect_channel(sequence_idx, channel, row, new)
+            return write_at(self._free_effect_channel(sequence_idx, channel, row, new))
         else:
             if current_kind and current_kind != new_kind:
                 raise ValueError(
@@ -261,11 +270,28 @@ class _EffectHelpersMixin:
                         f"which sets what {new} would set "
                         "too. Use a free channel (if_occupied='free_channel'), or clear it with set_effect2(..., '') "
                         "first.")
-            channel, column = self._playing_place(sequence_idx, channel, row, 'effect', new, policy)
-            self.set_effect(sequence_idx, channel, row, new, column=column)
-            return channel
-        self.set_effect(sequence_idx, channel, row, new)
-        return channel
+            return write_at(*self._playing_place(sequence_idx, channel, row, 'effect', new, policy))
+
+    def _can_move_loop(self, sequence_idx: int, channel: int, row: int, target: int,
+                       count: int, already_stored: bool) -> bool:
+        """A loop jumps on every channel, but its start and repeat counter usually belong to one."""
+        setup = self._timing_setup()
+        if setup.rules.shared_loop:
+            return True
+        letter, base = ('E', 0x60) if setup.rules.e_commands else ('S', 0xB0)
+        if already_stored:
+            # A DBM command in either column can already play on the destination.
+            pat = self._get_sequence_pattern(sequence_idx)
+            if (target, letter, base + count) in setup.commands(pat, row):
+                return True
+        # A lone repeat uses the same default start on either channel. Check
+        # all patterns because a loop start can survive a pattern change.
+        return count > 0 and not any(
+            ch in (channel, target) and cmd == letter and param >> 4 == base >> 4
+            for pattern in setup.patterns if pattern is not None
+            for r in range(pattern.n_rows)
+            for ch, cmd, param in setup.commands(pattern, r)
+        )
 
     def _playing_place(self, sequence_idx: int, channel: int, row: int, column: str, new: str,
                        policy: str) -> tuple[int, str]:
@@ -294,7 +320,7 @@ class _EffectHelpersMixin:
         raise ValueError(f"Sequence position {sequence_idx}, channel {channel}, row {row}: {problem}. {hint} the "
                          "other column with set_effect first.")
 
-    def _column_conflict(self, note, channel: int, column: str, new: str) -> str | None:
+    def _column_conflict(self, note: Note, channel: int, column: str, new: str) -> str | None:
         """Why ``new`` cannot go into ``note``'s ``column``, or None.
 
         In formats whose cells have several effect columns, a cell does not always
@@ -309,7 +335,7 @@ class _EffectHelpersMixin:
         if not others:
             return None
 
-        def played(cell_column: str, value: str, blank: bool = False) -> collections.Counter:
+        def played(cell_column: str, value: str, blank: bool = False) -> collections.Counter[tuple[str, int]]:
             cell = copy.copy(note)
             if blank:
                 for other in others:
@@ -329,7 +355,7 @@ class _EffectHelpersMixin:
             return f"{new} would keep the cell's {held} from playing"
         return None
 
-    def _column_plays(self, note, channel: int, column: str) -> bool:
+    def _column_plays(self, note: Note, channel: int, column: str) -> bool:
         """Whether ``note`` plays the timing commands its ``column`` plays on its own (see
         :meth:`_column_conflict`; always True for a column without one)."""
         alone = copy.copy(note)
@@ -338,7 +364,7 @@ class _EffectHelpersMixin:
                 setattr(alone, other, '')
         return self._cell_timing(alone, channel) <= self._cell_timing(note, channel)
 
-    def _cell_timing(self, note, channel: int) -> collections.Counter:
+    def _cell_timing(self, note: Note, channel: int) -> collections.Counter[tuple[str, int]]:
         """The timing commands ``(letter, param)`` a cell plays on its own: alone on a row of an empty song of this
         format (whichever channel of the row a command ends up on)."""
         scratch = type(self)()
@@ -431,22 +457,19 @@ class _EffectHelpersMixin:
     # The highest speed ``set_speed`` writes: MOD/XM ``F20`` and up set the tempo, S3M/IT ``Axx`` go to 255.
     _MAX_SPEED = 31
 
-    def _check_volume_can_be_emptied(self, note) -> None:
+    def _check_volume_can_be_emptied(self, note: Note) -> None:
         """Raise ValueError if this cell must keep a volume (669 notes do)."""
 
     @staticmethod
-    def _check_range(what: str, value: Any, lo: int, hi: int) -> int:
+    def _check_range(what: str, value: object, lo: int, hi: int) -> int:
         """``value`` as an ``int`` (it may be a numpy integer); ValueError unless it is one from ``lo`` to ``hi``."""
-        if value.__class__ is not int:     # a numpy integer or 0-d integer array stands for its int
-            try:
-                if isinstance(value, bool):
-                    raise TypeError
-                value = operator.index(value)
-            except TypeError:
-                raise ValueError(f"Invalid {what} {value!r} (expected {lo}-{hi}).") from None
-        if not lo <= value <= hi:
-            raise ValueError(f"Invalid {what} {value!r} (expected {lo}-{hi}).")
-        return value
+        try:
+            number = _index(what, value)
+        except TypeError:
+            raise ValueError(f"Invalid {what} {value!r} (expected {lo}-{hi}).") from None
+        if not lo <= number <= hi:
+            raise ValueError(f"Invalid {what} {number!r} (expected {lo}-{hi}).")
+        return number
 
     @staticmethod
     def _up_down_param(what: str, slide: int) -> int:
@@ -463,13 +486,13 @@ class _EffectHelpersMixin:
         return self._write_named_effect(sequence_idx, channel, row, down, -slide, if_occupied)
 
     @_effect_helper
-    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace'):
+    def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace') -> int | None:
         """Set the tempo in BPM (32-255; ULT 48-255): ``Fxx`` in MOD/XM, ``Txx`` in S3M/IT. Alias: ``set_bpm``."""
         bpm = self._check_range("tempo", bpm, self._MIN_TEMPO_COMMAND, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'tempo', bpm, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace'):
+    def set_speed(self, sequence_idx: int, channel: int, row: int, ticks: int, *, if_occupied: str = 'replace') -> int | None:
         """Set the speed in ticks per row: ``Fxx`` in MOD/XM (1-31), ``Axx`` in S3M/IT (1-255). Alias: ``set_ticks_per_row``."""
         ticks = self._check_range("ticks per row", ticks, 1, self._MAX_SPEED)
         return self._write_named_effect(sequence_idx, channel, row, 'speed', ticks, if_occupied=if_occupied)
@@ -480,7 +503,7 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_arpeggio(self, sequence_idx: int, channel: int, row: int, note1: int, note2: int,
-                     *, if_occupied: str = 'replace'):
+                     *, if_occupied: str = 'replace') -> int | None:
         """Cycle the note through +0, +note1 and +note2 semitones each tick (``0xy`` / ``Jxy``)."""
         note1 = self._check_range("arpeggio offset", note1, 0, 15)
         note2 = self._check_range("arpeggio offset", note2, 0, 15)
@@ -488,7 +511,7 @@ class _EffectHelpersMixin:
                                         if_occupied=if_occupied)
 
     @_effect_helper
-    def set_panning(self, sequence_idx: int, channel: int, row: int, panning: int, *, if_occupied: str = 'replace'):
+    def set_panning(self, sequence_idx: int, channel: int, row: int, panning: int, *, if_occupied: str = 'replace') -> int | None:
         """Set the channel panning, 0 (left) to 255 (right).
 
         Written as ``8xx`` in MOD/XM, ``Xxx`` in IT, ``S8x`` in S3M and ``E8x`` in
@@ -501,20 +524,20 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_sample_offset(self, sequence_idx: int, channel: int, row: int, offset: int,
-                          *, if_occupied: str = 'replace'):
+                          *, if_occupied: str = 'replace') -> int | None:
         """Start the note's sample at ``offset * 256`` samples (``9xx`` / ``Oxx``)."""
         offset = self._check_range("sample offset", offset, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'sample_offset', offset, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_position_jump(self, sequence_idx: int, channel: int, row: int, pos: int, *, if_occupied: str = 'replace'):
+    def set_position_jump(self, sequence_idx: int, channel: int, row: int, pos: int, *, if_occupied: str = 'replace') -> int | None:
         """After this row, jump to order-list position ``pos`` (``Bxx``)."""
         pos = self._check_range("position jump", pos, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'position_jump', pos, if_occupied=if_occupied)
 
     @_effect_helper
     def set_pattern_break(self, sequence_idx: int, channel: int, row: int, row_target: int,
-                          *, if_occupied: str = 'replace'):
+                          *, if_occupied: str = 'replace') -> int | None:
         """After this row, continue at row ``row_target`` of the next pattern.
 
         Written as ``Dxx`` in MOD/XM and ``Cxx`` in S3M/IT; MOD, XM and S3M
@@ -526,7 +549,7 @@ class _EffectHelpersMixin:
                                         if_occupied=if_occupied)
 
     @_effect_helper
-    def set_portamento(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
+    def set_portamento(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace') -> int | None:
         """Slide the pitch up (positive) or down (negative) by ``slide`` units per tick.
 
         MOD/XM write ``1xx``/``2xx`` (up to 255); S3M/IT write ``Fxx``/``Exx``
@@ -540,14 +563,14 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_fine_portamento(self, sequence_idx: int, channel: int, row: int, slide: int,
-                            *, if_occupied: str = 'replace'):
+                            *, if_occupied: str = 'replace') -> int | None:
         """Slide the pitch once, on the first tick only, up (positive) or down (negative), -15..15."""
         return self._write_up_down(sequence_idx, channel, row, slide, 'fine_portamento_up', 'fine_portamento_down',
                                    "fine portamento", 15, if_occupied=if_occupied)
 
     @_effect_helper
     def set_extra_fine_portamento(self, sequence_idx: int, channel: int, row: int, slide: int,
-                                  *, if_occupied: str = 'replace'):
+                                  *, if_occupied: str = 'replace') -> int | None:
         """Like :meth:`set_fine_portamento` with 4x finer steps (XM ``X1x``/``X2x``, S3M/IT ``FEx``/``EEx``, DBM and MDL
         ``1Ex``/``2Ex``)."""
         return self._write_up_down(sequence_idx, channel, row, slide,
@@ -556,21 +579,21 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_tone_portamento(self, sequence_idx: int, channel: int, row: int, speed: int,
-                            *, if_occupied: str = 'replace'):
+                            *, if_occupied: str = 'replace') -> int | None:
         """Glide from the previous note to this row's note at ``speed`` (``3xx`` / ``Gxx``; 0 reuses the last speed)."""
         speed = self._check_range("tone portamento speed", speed, 0, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'tone_portamento', speed, if_occupied=if_occupied)
 
     @_effect_helper
     def set_tone_portamento_slide(self, sequence_idx: int, channel: int, row: int, slide: int,
-                                  *, if_occupied: str = 'replace'):
+                                  *, if_occupied: str = 'replace') -> int | None:
         """Continue the tone portamento while sliding the volume up (positive) or down (``5xy`` / ``Lxy``)."""
         value = self._up_down_param("tone portamento slide", slide)
         return self._write_named_effect(sequence_idx, channel, row, 'tone_portamento_volume_slide', value,
                                         if_occupied=if_occupied)
 
     @_effect_helper
-    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
+    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace') -> int | None:
         """Set the note volume, 0-64.
 
         MOD/XM write a ``Cxx`` effect; S3M and IT have no set-volume effect, so
@@ -607,7 +630,7 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_volume_column(self, sequence_idx: int, channel: int, row: int, command: str | None, value: int = 0,
-                          *, if_occupied: str = 'replace'):
+                          *, if_occupied: str = 'replace') -> None:
         """Write a command into the cell's volume column, leaving the effect column as it is.
 
         ``command`` is a name from ``VOLUME_COLUMN_COMMANDS`` (e.g. ``'vibrato_depth'``,
@@ -651,14 +674,14 @@ class _EffectHelpersMixin:
         self._on_mutation()
 
     @_effect_helper
-    def set_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
+    def set_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace') -> int | None:
         """Slide the volume up (positive) or down (negative) on every tick but the first (``Axy`` / ``Dxy``)."""
         value = self._up_down_param("volume slide", slide)
         return self._write_named_effect(sequence_idx, channel, row, 'volume_slide', value, if_occupied=if_occupied)
 
     @_effect_helper
     def set_fine_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int,
-                              *, if_occupied: str = 'replace'):
+                              *, if_occupied: str = 'replace') -> int | None:
         """Change the volume once, on the first tick, up (positive) or down (``EAx``/``EBx`` / ``DxF``/``DFx``).
 
         The slide must not be 0. In S3M/IT the largest fine slide down is 14:
@@ -675,7 +698,7 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_vibrato(self, sequence_idx: int, channel: int, row: int, speed: int, depth: int,
-                    *, if_occupied: str = 'replace'):
+                    *, if_occupied: str = 'replace') -> int | None:
         """Oscillate the pitch (``4xy`` / ``Hxy``). Speed and depth are 0-15; 0 reuses the previous value."""
         speed = self._check_range("vibrato speed", speed, 0, 15)
         depth = self._check_range("vibrato depth", depth, 0, 15)
@@ -684,7 +707,7 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_fine_vibrato(self, sequence_idx: int, channel: int, row: int, speed: int, depth: int,
-                         *, if_occupied: str = 'replace'):
+                         *, if_occupied: str = 'replace') -> int | None:
         """Vibrato with 4x finer depth (S3M/IT ``Uxy``)."""
         speed = self._check_range("vibrato speed", speed, 0, 15)
         depth = self._check_range("vibrato depth", depth, 0, 15)
@@ -692,7 +715,7 @@ class _EffectHelpersMixin:
                                         if_occupied=if_occupied)
 
     @_effect_helper
-    def set_vibrato_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
+    def set_vibrato_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace') -> int | None:
         """Continue the vibrato while sliding the volume up (positive) or down (``6xy`` / ``Kxy``)."""
         value = self._up_down_param("vibrato slide", slide)
         return self._write_named_effect(sequence_idx, channel, row, 'vibrato_volume_slide', value,
@@ -700,7 +723,7 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_tremolo(self, sequence_idx: int, channel: int, row: int, speed: int, depth: int,
-                    *, if_occupied: str = 'replace'):
+                    *, if_occupied: str = 'replace') -> int | None:
         """Oscillate the volume (``7xy`` / ``Rxy``). Speed and depth are 0-15; 0 reuses the previous value."""
         speed = self._check_range("tremolo speed", speed, 0, 15)
         depth = self._check_range("tremolo depth", depth, 0, 15)
@@ -709,7 +732,7 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_tremor(self, sequence_idx: int, channel: int, row: int, on_ticks: int, off_ticks: int,
-                   *, if_occupied: str = 'replace'):
+                   *, if_occupied: str = 'replace') -> int | None:
         """Switch the note on for ``on_ticks`` and off for ``off_ticks``, repeatedly (XM ``Txy``, S3M/IT ``Ixy``)."""
         on_ticks = self._check_range("tremor on ticks", on_ticks, 0, 15)
         off_ticks = self._check_range("tremor off ticks", off_ticks, 0, 15)
@@ -717,14 +740,14 @@ class _EffectHelpersMixin:
                                         if_occupied=if_occupied)
 
     @_effect_helper
-    def set_glissando(self, sequence_idx: int, channel: int, row: int, on: bool, *, if_occupied: str = 'replace'):
+    def set_glissando(self, sequence_idx: int, channel: int, row: int, on: bool, *, if_occupied: str = 'replace') -> int | None:
         """Make tone portamento slide in whole semitones (``E3x`` / ``S1x``)."""
         return self._write_named_effect(sequence_idx, channel, row, 'glissando', 1 if on else 0,
                                         if_occupied=if_occupied)
 
     @_effect_helper
     def set_vibrato_waveform(self, sequence_idx: int, channel: int, row: int, wave: int,
-                             *, if_occupied: str = 'replace'):
+                             *, if_occupied: str = 'replace') -> int | None:
         """Select the vibrato waveform: 0 sine, 1 ramp down, 2 square, 3 random (+4: don't restart; MOD/XM only)."""
         wave = self._check_range("vibrato waveform", wave, 0, 7 if self._effect_format in ('mod', 'xm') else 3)
         if wave == 0 and self._effect_format == 'digi':
@@ -734,32 +757,32 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_tremolo_waveform(self, sequence_idx: int, channel: int, row: int, wave: int,
-                             *, if_occupied: str = 'replace'):
+                             *, if_occupied: str = 'replace') -> int | None:
         """Select the tremolo waveform: 0 sine, 1 ramp down, 2 square, 3 random (+4: don't restart; MOD/XM only)."""
         wave = self._check_range("tremolo waveform", wave, 0, 7 if self._effect_format in ('mod', 'xm') else 3)
         return self._write_named_effect(sequence_idx, channel, row, 'tremolo_waveform', wave, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_finetune(self, sequence_idx: int, channel: int, row: int, finetune: int, *, if_occupied: str = 'replace'):
+    def set_finetune(self, sequence_idx: int, channel: int, row: int, finetune: int, *, if_occupied: str = 'replace') -> int | None:
         """Override the sample finetune for this note (``E5x`` / ``S2x``, 0-15)."""
         finetune = self._check_range("finetune", finetune, 0, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'finetune', finetune, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_pattern_loop(self, sequence_idx: int, channel: int, row: int, count: int, *, if_occupied: str = 'replace'):
+    def set_pattern_loop(self, sequence_idx: int, channel: int, row: int, count: int, *, if_occupied: str = 'replace') -> int | None:
         """Mark a loop start (``count=0``) or loop back ``count`` times (``E6x`` / ``SBx``)."""
         count = self._check_range("pattern loop count", count, 0, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'pattern_loop', count, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_retrigger(self, sequence_idx: int, channel: int, row: int, interval: int, *, if_occupied: str = 'replace'):
+    def set_retrigger(self, sequence_idx: int, channel: int, row: int, interval: int, *, if_occupied: str = 'replace') -> int | None:
         """Restart the note every ``interval`` ticks (``E9x`` / ``Q0x``)."""
         interval = self._check_range("retrigger interval", interval, 0, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'retrigger', interval, if_occupied=if_occupied)
 
     @_effect_helper
     def set_retrigger_volume_slide(self, sequence_idx: int, channel: int, row: int, volume_slide: int, interval: int,
-                                   *, if_occupied: str = 'replace'):
+                                   *, if_occupied: str = 'replace') -> int | None:
         """Retrigger every ``interval`` ticks, changing the volume each time (XM ``Rxy``, S3M/IT ``Qxy``).
 
         ``volume_slide`` is the tracker's 0-15 code: 0 none, 1-5 subtract 1/2/4/8/16,
@@ -771,26 +794,26 @@ class _EffectHelpersMixin:
                                         volume_slide << 4 | interval, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_note_cut(self, sequence_idx: int, channel: int, row: int, tick: int, *, if_occupied: str = 'replace'):
+    def set_note_cut(self, sequence_idx: int, channel: int, row: int, tick: int, *, if_occupied: str = 'replace') -> int | None:
         """Silence the note after ``tick`` ticks (``ECx`` / ``SCx``)."""
         tick = self._check_range("note cut tick", tick, 0, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'note_cut', tick, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_note_delay(self, sequence_idx: int, channel: int, row: int, tick: int, *, if_occupied: str = 'replace'):
+    def set_note_delay(self, sequence_idx: int, channel: int, row: int, tick: int, *, if_occupied: str = 'replace') -> int | None:
         """Start this row's note ``tick`` ticks late (``EDx`` / ``SDx``)."""
         tick = self._check_range("note delay tick", tick, 0, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'note_delay', tick, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_pattern_delay(self, sequence_idx: int, channel: int, row: int, rows: int, *, if_occupied: str = 'replace'):
+    def set_pattern_delay(self, sequence_idx: int, channel: int, row: int, rows: int, *, if_occupied: str = 'replace') -> int | None:
         """Repeat this row ``rows`` more times without retriggering notes (``EEx`` / ``SEx``)."""
         rows = self._check_range("pattern delay", rows, 0, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'pattern_delay', rows, if_occupied=if_occupied)
 
     @_effect_helper
     def set_fine_pattern_delay(self, sequence_idx: int, channel: int, row: int, ticks: int,
-                               *, if_occupied: str = 'replace'):
+                               *, if_occupied: str = 'replace') -> int | None:
         """Extend this row by ``ticks`` extra ticks (IT ``S6x``)."""
         ticks = self._check_range("fine pattern delay", ticks, 0, 15)
         return self._write_named_effect(sequence_idx, channel, row, 'fine_pattern_delay', ticks,
@@ -798,21 +821,21 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_global_volume(self, sequence_idx: int, channel: int, row: int, volume: int,
-                          *, if_occupied: str = 'replace'):
+                          *, if_occupied: str = 'replace') -> int | None:
         """Set the song's global volume: 0-64 in XM (``Gxx``) and S3M (``Vxx``), 0-128 in IT (``Vxx``)."""
         volume = self._check_range("global volume", volume, 0, 128 if self._effect_format in ('it', 'mptm') else 64)
         return self._write_named_effect(sequence_idx, channel, row, 'global_volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
     def set_global_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int,
-                                *, if_occupied: str = 'replace'):
+                                *, if_occupied: str = 'replace') -> int | None:
         """Slide the global volume up (positive) or down (negative) (XM ``Hxy``, IT ``Wxy``)."""
         value = self._up_down_param("global volume slide", slide)
         return self._write_named_effect(sequence_idx, channel, row, 'global_volume_slide', value,
                                         if_occupied=if_occupied)
 
     @_effect_helper
-    def set_panning_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace'):
+    def set_panning_slide(self, sequence_idx: int, channel: int, row: int, slide: int, *, if_occupied: str = 'replace') -> int | None:
         """Slide the panning right (positive) or left (negative), -15..15 (XM, IT and DBM ``Pxy``, IMF ``Bxy``,
         AMS ``18xy``).
 
@@ -829,14 +852,14 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_channel_volume(self, sequence_idx: int, channel: int, row: int, volume: int,
-                           *, if_occupied: str = 'replace'):
+                           *, if_occupied: str = 'replace') -> int | None:
         """Set the channel volume, 0-64 (IT ``Mxx``); it scales every note on the channel."""
         volume = self._check_range("channel volume", volume, 0, 64)
         return self._write_named_effect(sequence_idx, channel, row, 'channel_volume', volume, if_occupied=if_occupied)
 
     @_effect_helper
     def set_channel_volume_slide(self, sequence_idx: int, channel: int, row: int, slide: int,
-                                 *, if_occupied: str = 'replace'):
+                                 *, if_occupied: str = 'replace') -> int | None:
         """Slide the channel volume up (positive) or down (negative) (IT ``Nxy``)."""
         value = self._up_down_param("channel volume slide", slide)
         return self._write_named_effect(sequence_idx, channel, row, 'channel_volume_slide', value,
@@ -844,7 +867,7 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_panbrello(self, sequence_idx: int, channel: int, row: int, speed: int, depth: int,
-                      *, if_occupied: str = 'replace'):
+                      *, if_occupied: str = 'replace') -> int | None:
         """Oscillate the panning (IT ``Yxy``). Speed and depth are 0-15."""
         speed = self._check_range("panbrello speed", speed, 0, 15)
         depth = self._check_range("panbrello depth", depth, 0, 15)
@@ -852,12 +875,12 @@ class _EffectHelpersMixin:
                                         if_occupied=if_occupied)
 
     @_effect_helper
-    def set_surround(self, sequence_idx: int, channel: int, row: int, on: bool = True, *, if_occupied: str = 'replace'):
+    def set_surround(self, sequence_idx: int, channel: int, row: int, on: bool = True, *, if_occupied: str = 'replace') -> int | None:
         """Turn surround sound on or off for the channel (S3M/IT ``S91``/``S90``)."""
         return self._write_named_effect(sequence_idx, channel, row, 'surround', 1 if on else 0, if_occupied=if_occupied)
 
     @_effect_helper
-    def set_reverb(self, sequence_idx: int, channel: int, row: int, on: bool = True, *, if_occupied: str = 'replace'):
+    def set_reverb(self, sequence_idx: int, channel: int, row: int, on: bool = True, *, if_occupied: str = 'replace') -> int | None:
         """Turn reverb on or off for the channel (S3M/IT ``S99``/``S98``).
 
         This is a ModPlug extension: it only has an audible effect in players
@@ -867,7 +890,7 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_filter_cutoff(self, sequence_idx: int, channel: int, row: int, cutoff: int,
-                          *, if_occupied: str = 'replace'):
+                          *, if_occupied: str = 'replace') -> int | None:
         """Set the resonant filter cutoff, 0-127 (IT ``Zxx``).
 
         Uses IT's default MIDI macros, where ``Z00``-``Z7F`` set the cutoff while
@@ -878,7 +901,7 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_new_note_action(self, sequence_idx: int, channel: int, row: int, action: str,
-                            *, if_occupied: str = 'replace'):
+                            *, if_occupied: str = 'replace') -> int | None:
         """Choose what happens to a playing note when a new one starts (IT ``S73``-``S76``).
 
         :param action: ``'cut'``, ``'continue'``, ``'off'`` (note off) or ``'fade'``.

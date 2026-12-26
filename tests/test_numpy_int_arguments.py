@@ -37,6 +37,15 @@ def test_xy_helpers_return_ints_without_overflow(kind) -> None:
     assert encode_mod_effect('A', kind(127)) == 'A7F'
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_xm_volume_parameter_stored_as_python_int(kind) -> None:
+    song = XMSong()
+    song.set_note(0, 0, 0, 1, "C-4", vol_cmd="v", vol_val=kind(64))
+    value = song.get_note_raw(0, 0, 0).vol_val
+    assert value == 64 and type(value) is int
+    song.to_bytes()
+
+
 @pytest.mark.parametrize("cls", ALL, ids=lambda cls: cls.__name__)
 @pytest.mark.parametrize("kind", KINDS, ids=lambda k: getattr(k, '__name__', 'array'))
 def test_effect_helpers_take_numpy_ints_as_ints(cls, kind) -> None:

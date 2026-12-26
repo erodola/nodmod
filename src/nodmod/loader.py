@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+from collections.abc import Iterator, Mapping
 
 from . import _containers, _formats, _module_io
 from .types import FileSource
@@ -96,8 +97,20 @@ def _probed_song(detected: str, label: str, data: bytes, name: str) -> tuple[Son
     return song, _probe_data(label, data, name, song=song if loaded_by_probe else None)
 
 
-# The Song class of each format, from the registry of formats.
-_SONG_TYPES: dict[str, type[Song]] = {spec.name: spec.load_class() for spec in _formats.FORMATS}
+class _SongTypes(Mapping[str, type[Song]]):
+    """Resolve a single registered class without importing the other formats."""
+
+    def __getitem__(self, key: str) -> type[Song]:
+        return _formats.BY_NAME[key].load_class()
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(_formats.BY_NAME)
+
+    def __len__(self) -> int:
+        return len(_formats.BY_NAME)
+
+
+_SONG_TYPES = _SongTypes()
 _SONG_CLASSES: dict[str, _formats.FormatSpec] = {spec.song_class: spec for spec in _formats.FORMATS}
 
 
