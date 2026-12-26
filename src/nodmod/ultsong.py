@@ -109,6 +109,7 @@ def _f_kind(text: str) -> str | None:
     return 'speed' if value < 0x30 else 'tempo'
 
 
+@functools.lru_cache(maxsize=96)
 def _note_name(value: int) -> str:
     """The note of a stored note byte 1-96 (1 = ``C-2``)."""
     index = value + _FIRST_NOTE - 1
@@ -119,7 +120,7 @@ def _effect_text(command: int, param: int) -> str:
     return f"{_HEX[command]}{param:02X}" if command or param else ''
 
 
-def _read_track(data: bytes, pos: int):
+def _read_track(data: bytes, pos: int, events: dict[bytes, tuple[str, int, str, str]]):
     """Read one channel's 64 rows of a pattern at ``pos``: ``(cells, starts, end)``.
 
     ``cells`` maps a row to ``(note, sample, effect, effect2)``; ``starts`` holds
@@ -127,7 +128,7 @@ def _read_track(data: bytes, pos: int):
     run past row 63 is cut.
     """
     cells: dict[int, tuple[str, int, str, str]] = {}
-    starts = set()
+    starts = bytearray()    # rows 0-63, in order
     row = 0
     end = len(data)
     while row < 64:
@@ -139,15 +140,18 @@ def _read_track(data: bytes, pos: int):
         pos += 5
         if repeat == 0:
             break
-        note, sample, command, param1, param2 = event
-        cell = (_note_name(note) if 1 <= note <= 96 else '', sample,
-                _effect_text(command & 0x0F, param1), _effect_text(command >> 4, param2))
-        starts.add(row)
+        cell = events.get(event)
+        if cell is None:
+            note, sample, command, param1, param2 = event
+            cell = (_note_name(note) if 1 <= note <= 96 else '', sample,
+                    _effect_text(command & 0x0F, param1), _effect_text(command >> 4, param2))
+            events[event] = cell
+        starts.append(row)
         for _ in range(min(repeat, 64 - row)):
             if cell != _EMPTY_CELL:
                 cells[row] = cell
             row += 1
-    return cells, frozenset(starts), min(pos, end)
+    return cells, bytes(starts), min(pos, end)
 
 
 # How a cell's two effects play. The timing plays each cell with one effect column and a
@@ -275,7 +279,7 @@ def _loaded_event(effect: str, effect2: str, version: int) -> tuple[tuple[str, i
     return (c2, p2), (c1, p1)
 
 
-def _loaded_pattern(columns: list[list[tuple[str, str]]], starts: list[frozenset[int]], version: int,
+def _loaded_pattern(columns: list[list[tuple[str, str]]], starts: list[bytes], version: int,
                     fix_speed_zero: bool) -> list[list[tuple[str, int]]]:
     """The effect column each cell of a pattern plays once loaded: ``grid[channel][row]``.
 
@@ -927,7 +931,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=patterns, commands=commands,
                            tick_duration=self.get_tick_duration, speed=6, tempo=125, restart=0)
 
-    def _track_layout(self, pat: Pattern) -> tuple[list[list[tuple[str, str]]], list[frozenset[int]]]:
+    def _track_layout(self, pat: Pattern) -> tuple[list[list[tuple[str, str]]], list[bytes]]:
         """Each channel's ``(effect, effect2)`` by row, and the rows where the saved track starts an event.
 
         An unchanged track keeps its stored events; others are saved with one event
@@ -935,14 +939,19 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         """
         columns, starts = [], []
         stored = getattr(pat, '_ult_tracks', None) or []
+        lazy = pat._stored_cells() is not None
         data = cast('list[list[ULTNote]]', cell_columns(pat, ULTNote()))   # ULT cells (the grid is not built)
         for ch in range(pat.n_channels):
-            keys = [self._cell_key(cell) for cell in data[ch]]
             track = stored[ch] if ch < len(stored) else None
+            if track is not None and lazy:
+                columns.append([(cell.effect or '', cell.effect2 or '') for cell in data[ch]])
+                starts.append(track[2])
+                continue
+            keys = [self._cell_key(cell) for cell in data[ch]]
             if track is not None and track[1] == {row: key for row, key in enumerate(keys) if key != _EMPTY_CELL}:
                 first_rows = track[2]
             else:
-                first_rows = frozenset(row for row in range(64) if row == 0 or keys[row] != keys[row - 1])
+                first_rows = bytes(row for row in range(64) if row == 0 or keys[row] != keys[row - 1])
             columns.append([(key[2], key[3]) for key in keys])
             starts.append(first_rows)
         return columns, starts
@@ -999,10 +1008,12 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         grids: list[dict[int, dict[int, ULTNote]]] = [{} for _ in range(n_patterns)]
         tracks: list[list] = [[None] * n_channels for _ in range(n_patterns)]
         for ch in range(n_channels):
+            # Share the immutable comparison keys within one channel, never the editable notes.
+            events: dict[bytes, tuple[str, int, str, str]] = {}
             for p_idx in range(n_patterns):
                 if pos + 5 > len(data):
                     break         # no more tracks are read
-                cells, starts, end = _read_track(data, pos)
+                cells, starts, end = _read_track(data, pos, events)
                 tracks[p_idx][ch] = (bytes(data[pos:end]), cells, starts)
                 if cells:
                     grids[p_idx][ch] = {row: ULTNote(smp, period, effect, effect2)
@@ -1114,16 +1125,13 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
     def _encode_track(self, pat: Pattern, p_idx: int, ch: int) -> bytes:
         stored = pat._ult_tracks[ch] if getattr(pat, '_ult_tracks', None) and ch < len(pat._ult_tracks) else None
-        notes = pat._stored_cells()
-        if notes is not None:     # the grid is not built: only the stored cells can hold anything
-            rows = cast('dict[int, ULTNote]', notes.get(ch, {}))   # ULT cells
-            current = {row: key for row, cell in rows.items() if row < 64 and (key := self._cell_key(cell)) != _EMPTY_CELL}
-        else:
-            column = cast('list[ULTNote]', pat.data[ch])   # ULT cells
-            current = {row: key for row in range(64) if (key := self._cell_key(column[row])) != _EMPTY_CELL}
-        if stored is not None and stored[1] == current:
-            return stored[0]   # unchanged: the stored bytes, runs and ignored values included
+        if stored is not None and pat._stored_cells() is not None:
+            return stored[0]
         column = cast('list[ULTNote]', pat.data[ch])
+        if stored is not None:
+            current = {row: key for row in range(64) if (key := self._cell_key(column[row])) != _EMPTY_CELL}
+            if stored[1] == current:
+                return stored[0]   # unchanged: the stored bytes, runs and ignored values included
         events = [self._encode_cell(column[row], f"Pattern {p_idx}, row {row}, channel {ch}") for row in range(64)]
         out = bytearray()
         row = 0

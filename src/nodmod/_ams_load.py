@@ -377,7 +377,7 @@ class _AMSLoaderMixin(_AMSSongBase):
         keys: dict[int, dict[int, tuple]] = {}
         stored_cells: dict = {}
         stored_commands: dict = {}
-        used = 0
+        used = most = 0
         for (ch, row), (note_byte, instrument, commands, chunks) in sorted(merged.items()):
             if ch >= visible:
                 self._hidden.append("cells on channels past the song's")
@@ -411,19 +411,26 @@ class _AMSLoaderMixin(_AMSSongBase):
                 setattr(note, column, text)
             if len(chunks) > 1:
                 self._hidden.append("a channel stored twice on a row")
-            key = _cell_key(note)
             if note.is_empty() and not commands and note_byte is None:
                 continue
             cells.setdefault(ch, {})[row] = note
+            used = max(used, ch + 1)
+            most = max(most, len(commands))
+            # A regular entry can be written directly from the note, even after a neighbouring edit.
+            # Preserve duplicates, ignored flag bits or note bytes, and nonstandard command order.
+            if (len(chunks) == 1 and not chunks[0][0] & 0x20
+                    and (note_byte is None or note.period or (note_byte == 0 and instrument))
+                    and (not commands or commands == self._note_commands(note))):
+                continue
+            key = _cell_key(note)
             keys.setdefault(ch, {})[row] = key
             stored_cells[(ch, row)] = (key, note_byte, instrument, commands, chunks)
             if commands:
                 stored_commands[(ch, row)] = commands
-            used = max(used, ch + 1)
         n_channels = self._n_channels if v1 else max(used, 1)
         pat = Pattern._from_cells(n_rows, n_channels, AMSNote, cells)
         pat._ams_stored = _StoredPattern(self._token, data, n_rows, self._n_channels if v1 else 0, keys,
-                                         stored_cells, stored_commands, header, name)
+                                         stored_cells, stored_commands, header, name, most)
         return pat
 
     @staticmethod

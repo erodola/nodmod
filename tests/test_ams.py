@@ -355,6 +355,21 @@ def test_unchanged_cells_keep_their_commands_and_changed_ones_are_rewritten(tmp_
     assert not back.load_warnings
 
 
+def test_unusual_entry_bytes_survive_a_neighbouring_edit(tmp_path) -> None:
+    """Keep ignored bits and empty fields, even though a freshly written cell would omit them."""
+    cells = {(0, 0): (50, 1, []), (1, 0): (0, 0, []), (2, 0): (122, 1, []),
+             (3, 0): (None, 0, [(0x0F, 4), ('v', 11), (0, 0)])}
+    rows = _rows(4, cells)
+    unusual = bytes([rows[0] | 0x20]) + rows[1:]
+    raw = _v2([(5, cells)], [0]).replace(rows, unusual)
+    song = _load(tmp_path, raw)
+    duration = song.get_song_duration()
+    assert song.to_bytes() == raw and song.patterns[0]._stored_cells() is not None
+    song.set_note(0, 0, 4, 1, 'D-4')
+    assert unusual in song.to_bytes()
+    assert _resave(tmp_path, song).get_song_duration() == pytest.approx(duration)
+
+
 def test_v1_files(tmp_path) -> None:
     data = _v1([{(0, 0): (36, 1, [(0x0F, 0x04)]), (1, 6): (None, 0, [(0x0F, 0x02)])}, {}], [0, 1],
                [(64, 0, 32, 0, b'one'), (0, 0, 0, 1, b'')], WAVE, channels=4, description=b'hi\x85there')
