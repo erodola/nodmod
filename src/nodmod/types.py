@@ -13,7 +13,7 @@ import array
 import copy
 import operator
 import os
-from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Protocol, TypeAlias, Union
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, TypeAlias, Union
 
 from .views import CellView
 
@@ -877,6 +877,11 @@ class ITSample(_PlanarSample):
     ``sustain_loop_type``. Loop points are kept even when the loop is disabled.
     """
 
+    if TYPE_CHECKING:
+        _it_filename_raw: bytes
+        _it_name_raw: bytes
+        _pending: tuple[Callable[..., list[array.array[int]]], tuple[bytes, int, int, int, bool, int, int], int]
+
     def __init__(self) -> None:
         """Create an empty IT sample with IT default settings."""
         super().__init__()
@@ -960,6 +965,10 @@ class ITInstrument:
     """
 
     _openmpt: Any = None    # (where its OpenMPT properties are stored, see _openmpt_ext: they go where it goes)
+
+    if TYPE_CHECKING:
+        _it_filename_raw: bytes
+        _it_name_raw: bytes
 
     def __init__(self) -> None:
         """Create an empty IT instrument with IT default settings."""
