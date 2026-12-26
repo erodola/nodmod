@@ -339,6 +339,9 @@ def sample_parity() -> None:
 
 
 def main() -> None:
+    effects = XMSong()
+    assert_type(effects.set_vibrato(0, 0, 0, 1, 2, if_occupied='raise'), int | None)
+    assert_type(effects.set_tempo(0, 1, 0, 125), int | None)
     mod_path, xm_path, s3m_path = MUSIC / "spice_it_up.mod", MUSIC / "catch_22.xm", MUSIC / "celestial_lullabye.s3m"
     song = loading(mod_path)
     probing(xm_path)
