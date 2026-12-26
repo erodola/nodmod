@@ -2,6 +2,7 @@
 are unwrapped by load_song, probe_file, probe_bytes, detect_format and detect_format_from_bytes."""
 from __future__ import annotations
 
+from pathlib import Path
 import bz2
 import gzip
 import io
@@ -22,9 +23,9 @@ from nodmod._containers import _COMPANION_EXTENSIONS, inner_name
 from nodmod._formats import EXTENSIONS
 
 MUSIC = os.path.join(os.path.dirname(__file__), '..', 'music')
-MOD = open(os.path.join(MUSIC, 'spice_it_up.mod'), 'rb').read()
-XM = open(os.path.join(MUSIC, 'catch_22.xm'), 'rb').read()
-S3M = open(os.path.join(MUSIC, 'celestial_lullabye.s3m'), 'rb').read()
+MOD = Path(os.path.join(MUSIC, 'spice_it_up.mod')).read_bytes()
+XM = Path(os.path.join(MUSIC, 'catch_22.xm')).read_bytes()
+S3M = Path(os.path.join(MUSIC, 'celestial_lullabye.s3m')).read_bytes()
 MiB = 1 << 20
 
 

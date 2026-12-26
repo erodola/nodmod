@@ -1,6 +1,7 @@
 """MOD order entries past the song length (#208): kept through save, edits and copies, never played."""
 from __future__ import annotations
 
+from pathlib import Path
 import io
 
 import pytest
@@ -196,7 +197,7 @@ def test_converted_soundtracker_module_keeps_hidden_patterns(tmp_dir: str) -> No
     path = f"{tmp_dir}/stk.mod"
     data = bytearray(_stk_file(path, {}, orders=[0, 1]))
     data[470] = 1  # song length 1: pattern 1 is named only past the end
-    open(path, 'wb').write(data)
+    Path(path).write_bytes(data)
     song = load_song(path)
     assert_true(song.soundtracker_version is not None and len(song.patterns) == 2, "hidden pattern loaded")
     song.convert_to_31_samples()

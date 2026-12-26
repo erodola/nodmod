@@ -1,6 +1,7 @@
 """Farandole Composer modules (#145): load, edit, save and time them as OpenMPT plays them."""
 from __future__ import annotations
 
+from pathlib import Path
 import struct
 
 import pytest
@@ -61,7 +62,7 @@ def test_new_song(tmp_path) -> None:
     assert song.get_song_duration() == pytest.approx(64 * 4 * TICK)
     path = _write(tmp_path, b'')
     song.save(path)
-    assert far_header_problem(open(path, 'rb').read()) is None
+    assert far_header_problem(Path(path).read_bytes()) is None
     back = load_song(path)
     assert type(back) is FARSong and back.diff(song) == [] and back.load_warnings == []
 
@@ -93,7 +94,7 @@ def test_load_cells_samples_and_save_byte_for_byte(tmp_path) -> None:
     assert song.get_song_duration() == pytest.approx((32 + 10) * 3 * TICK)     # F03 on the first row
     out = _write(tmp_path, b'', 'out.far')
     song.save(out)
-    assert open(out, 'rb').read() == data
+    assert Path(out).read_bytes() == data
     song.set_note(0, 3, 5, 1, 'B-8', 'F02', 0)
     song.message = 'changed'
     song.set_channel_enabled(1, True)
@@ -113,7 +114,7 @@ def test_break_row_and_its_channel(tmp_path) -> None:
     assert len(rows) == 7 + 16 and song.get_effective_row_count(0) == 7
     out = _write(tmp_path, b'', 'out.far')
     song.save(out)
-    assert open(out, 'rb').read() == data
+    assert Path(out).read_bytes() == data
     song.set_channel_enabled(0, False)             # the loader's break lands on a muted channel: not played
     assert song.get_effective_row_count(0) == 32
     song.set_channel_enabled(0, True)
@@ -241,7 +242,7 @@ def test_loads_and_saves_agree(tmp_path) -> None:
     song = load_song(_write(tmp_path, _build(patterns={0: _pattern(64), 1: _pattern(64)}, orders=(0, 1)), 'two.far'))
     song.add_pattern()
     song.save(path)
-    stored = open(path, 'rb').read()
+    stored = Path(path).read_bytes()
     at = 98 + 256
     assert stored[at] == 3                                # the stored pattern count follows the edit
 

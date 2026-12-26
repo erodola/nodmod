@@ -1,6 +1,7 @@
 """UltraTracker modules (#146): load, edit, save and time them as OpenMPT plays them."""
 from __future__ import annotations
 
+from pathlib import Path
 import struct
 
 import pytest
@@ -106,11 +107,11 @@ def test_load_cells_samples_and_save_byte_for_byte(tmp_path) -> None:
     assert (sixteen.repeat_point, sixteen.repeat_len, song.get_sample_loop_type(2)) == (2, 4, 'pingpong')
     out = str(tmp_path / 'out.ult')
     song.save(out)
-    assert open(out, 'rb').read() == data
+    assert Path(out).read_bytes() == data
     song.set_note(0, 1, 5, 2, 'E-4', 'F30')                  # an edited track is stored anew
     song.save(out)
     again = load_song(out)
-    assert again.diff(song) == [] and open(out, 'rb').read()[:400] == data[:400]
+    assert again.diff(song) == [] and Path(out).read_bytes()[:400] == data[:400]
 
 
 def test_effect2_api(tmp_path) -> None:
@@ -383,7 +384,7 @@ def test_orders_name_patterns_0_to_253(tmp_path) -> None:
     loaded = load_song(_write(tmp_path, data))
     assert len(loaded.patterns) == 256
     loaded.save(path)
-    assert open(path, 'rb').read() == data
+    assert Path(path).read_bytes() == data
     loaded.set_sequence([0, 254])
     with pytest.raises(ValueError, match="ULT orders name patterns 0-253"):
         loaded.save(path)
@@ -510,7 +511,7 @@ def test_stored_tracks_follow_their_channels(tmp_path) -> None:
     song.remove_channel(1)
     song.add_channel()
     song.save(path)
-    assert bytes([97, 0, 0, 0, 0]) not in open(path, 'rb').read()
+    assert bytes([97, 0, 0, 0, 0]) not in Path(path).read_bytes()
 
 
 def test_sample_addresses_past_32_bits(tmp_path) -> None:
@@ -542,7 +543,7 @@ def test_empty_order_list_saves(tmp_path) -> None:
     assert song.pattern_seq == [] and song.get_song_duration() == 0
     path = str(tmp_path / 'no_orders.ult')
     song.save(path)
-    assert open(path, 'rb').read() == data
+    assert Path(path).read_bytes() == data
     song = ULTSong()
     song.set_sequence([])
     song.save(path)

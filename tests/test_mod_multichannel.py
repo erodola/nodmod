@@ -1,6 +1,7 @@
 """Multi-channel MODs (#52): every tag family loads, plays and saves back with its tag."""
 from __future__ import annotations
 
+from pathlib import Path
 import os
 
 import pytest
@@ -27,9 +28,9 @@ def _cells(song: MODSong) -> list:
 
 
 def _retag(path: str, tag: bytes) -> None:
-    data = bytearray(open(path, 'rb').read())
+    data = bytearray(Path(path).read_bytes())
     data[1080:1084] = tag
-    open(path, 'wb').write(data)
+    Path(path).write_bytes(data)
 
 
 @pytest.mark.parametrize("n_channels, tag", [(1, b'1CHN'), (6, b'6CHN'), (8, b'8CHN'), (12, b'12CH'), (32, b'32CH')])
@@ -37,7 +38,7 @@ def test_channel_counts_round_trip(n_channels: int, tag: bytes, tmp_dir: str) ->
     song = _song(n_channels)
     path = os.path.join(tmp_dir, f"multi{n_channels}.mod")
     song.save(path)
-    data = open(path, 'rb').read()
+    data = Path(path).read_bytes()
     assert_true(data[1080:1084] == tag, f"saved with {tag!r}")
     assert_true(len(data) == 1084 + 2 * 64 * n_channels * 4 + 64, "two patterns of 64 rows x channels x 4 bytes")
     back = load_song(path)
@@ -45,7 +46,7 @@ def test_channel_counts_round_trip(n_channels: int, tag: bytes, tmp_dir: str) ->
     assert_true(back.get_song_duration() == song.get_song_duration(), "same length")
     again = os.path.join(tmp_dir, "again.mod")
     back.save(again)
-    assert_true(open(again, 'rb').read() == data, "byte for byte")
+    assert_true(Path(again).read_bytes() == data, "byte for byte")
     probe = probe_file(path)
     assert_true(probe.supported and probe.metadata['n_channels'] == n_channels, f"{probe}")
 
@@ -60,19 +61,19 @@ def test_other_tags_keep_their_tag(tag: bytes, n_channels: int, tmp_dir: str) ->
     assert_true(song.n_channels == n_channels, f"{tag!r}: {song.n_channels} channels")
     out = os.path.join(tmp_dir, "tagged_out.mod")
     song.save(out)
-    assert_true(open(out, 'rb').read() == open(path, 'rb').read(), f"{tag!r} saved back byte for byte")
+    assert_true(Path(out).read_bytes() == Path(path).read_bytes(), f"{tag!r} saved back byte for byte")
     song.add_channel()
     song.save(out)
     n = n_channels + 1
     expected = b'M.K.' if n == 4 else (f"{n}CHN" if n < 10 else f"{n}CH").encode()
-    assert_true(open(out, 'rb').read()[1080:1084] == expected, "a changed channel count gets the usual tag")
+    assert_true(Path(out).read_bytes()[1080:1084] == expected, "a changed channel count gets the usual tag")
 
 
 def test_flt8_patterns_are_two_four_channel_halves(tmp_dir: str) -> None:
     song = _song(8)
     path = os.path.join(tmp_dir, "eight.mod")
     song.save(path)
-    data = bytearray(open(path, 'rb').read())
+    data = bytearray(Path(path).read_bytes())
     # Rewrite as StarTrekker FLT8: orders doubled, each pattern as channels 0-3 then 4-7.
     data[1080:1084] = b'FLT8'
     data[952:952 + 3] = bytes(2 * x for x in data[952:952 + 3])
@@ -81,12 +82,12 @@ def test_flt8_patterns_are_two_four_channel_halves(tmp_dir: str) -> None:
         rows = [data[start + r * 32:start + r * 32 + 32] for r in range(64)]
         data[start:start + 2048] = b''.join(r[:16] for r in rows) + b''.join(r[16:] for r in rows)
     flt8 = os.path.join(tmp_dir, "flt8.mod")
-    open(flt8, 'wb').write(data)
+    Path(flt8).write_bytes(data)
     back = load_song(flt8)
     assert_true(back.n_channels == 8 and back.pattern_seq == [1, 0, 1] and _cells(back) == _cells(song), "FLT8 read")
     out = os.path.join(tmp_dir, "flt8_out.mod")
     back.save(out)
-    assert_true(open(out, 'rb').read() == bytes(data), "FLT8 saved back byte for byte")
+    assert_true(Path(out).read_bytes() == bytes(data), "FLT8 saved back byte for byte")
 
 
 def test_tracker_rules_of_noisetracker_and_startrekker(tmp_dir: str) -> None:
@@ -113,13 +114,13 @@ def test_flt8_order_tail_with_ff(tmp_dir: str) -> None:
     song = _song(8)
     path = os.path.join(tmp_dir, "e8.mod")
     song.save(path)
-    data = bytearray(open(path, 'rb').read())
+    data = bytearray(Path(path).read_bytes())
     data[1080:1084] = b'FLT8'
     data[952:952 + 5] = bytes([2, 0, 2, 0xFF, 0xFF])  # orders past the song length: 0xFF
     for p in range(2):
         start = 1084 + p * 2048
         rows = [data[start + r * 32:start + r * 32 + 32] for r in range(64)]
         data[start:start + 2048] = b''.join(r[:16] for r in rows) + b''.join(r[16:] for r in rows)
-    open(path, 'wb').write(data)
+    Path(path).write_bytes(data)
     back = load_song(path)
     assert_true(len(back.patterns) == 2 and not back.load_warnings, f"{len(back.patterns)} {back.load_warnings}")

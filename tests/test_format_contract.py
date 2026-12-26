@@ -105,6 +105,19 @@ def test_sample_pitch_and_exports(spec):
     assert all(s.__dict__.get('_pending') is old for s, old in zip(lazy._all_samples(), pending))
     assert lazy.to_midi().startswith(b'MThd')
     assert json.loads(lazy.to_json(include_waveforms=True))['samples'][0]['pcm_base64'][0]
+    edited = copy.copy(again)
+    if hasattr(edited, 'instruments'):
+        edited.instruments[0].name = 'Changed'
+    edited._all_samples()[0].waveform[0] = -9
+    edited.transpose(-1, out_of_range='clamp')
+    changed = edited.to_bytes()
+    assert again.to_bytes() == saved
+    restored = n.load_song_from_bytes(changed)
+    assert restored.to_bytes() == changed
+    assert next(restored.iter_note_events()).midi_note == 59
+    assert restored._all_samples()[0].waveform[0] == -9
+    if hasattr(restored, 'instruments'):
+        assert restored.instruments[0].name == 'Changed'
     for shift, bound in zip((-12, 12), song._note_index_bounds()):
         name = ('C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-')[bound % 12]
         song.set_note(0, 0, 0, 1, name + str(bound // 12))

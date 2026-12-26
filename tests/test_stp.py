@@ -1,6 +1,7 @@
 """Soundtracker Pro II modules (#151): load, edit, save and time them as OpenMPT plays them."""
 from __future__ import annotations
 
+from pathlib import Path
 import struct
 
 import pytest
@@ -73,7 +74,7 @@ def test_new_song(tmp_path) -> None:
     assert song.get_song_duration() == pytest.approx(64 * 6 * TICK)
     path = _write(tmp_path, b'')
     song.save(path)
-    assert stp_header_problem(open(path, 'rb').read()) is None
+    assert stp_header_problem(Path(path).read_bytes()) is None
     back = load_song(path)
     assert type(back) is STPSong and back.diff(song) == [] and back.load_warnings == []
     with pytest.raises(ValueError, match="no song title"):
@@ -106,7 +107,7 @@ def test_load_cells_samples_and_save_byte_for_byte(tmp_path, version) -> None:
     assert song.get_song_duration() == pytest.approx((16 + 8) * 5 * TICK)
     out = _write(tmp_path, b'', 'out.stp')
     song.save(out)
-    assert open(out, 'rb').read() == data
+    assert Path(out).read_bytes() == data
     song.set_note(0, 3, 5, 2, 'B-8', '4F03')
     song.set_sample_name(3, 'renamed')
     song.set_sample_loop(1, 2, 3)
@@ -225,7 +226,7 @@ def test_version_0(tmp_path) -> None:
     assert song.get_song_duration() == pytest.approx(96 * 3 * TICK)
     out = _write(tmp_path, b'', 'out.stp')
     song.save(out)
-    assert open(out, 'rb').read() == data
+    assert Path(out).read_bytes() == data
     with pytest.raises(ValueError, match="same row count"):
         song.resize_pattern(0, 16)
     with pytest.raises(NotImplementedError, match="finetune"):
@@ -349,7 +350,7 @@ def test_cut_sample_headers_raise_a_clear_error(tmp_path) -> None:
     song.load_sample_from_raw([0.1] * 20, 1)
     path = _write(tmp_path, b'')
     song.save(path)
-    data = open(path, 'rb').read()
+    data = Path(path).read_bytes()
     for cut in range(204, 240):
         try:
             load_song(_write(tmp_path, data[:cut], 'cut.stp'))

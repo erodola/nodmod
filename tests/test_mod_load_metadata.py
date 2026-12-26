@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 import os
 import shutil
 
@@ -86,11 +87,11 @@ def test_mod_names_round_trip_byte_for_byte(tmp_dir: str) -> None:
     path = os.path.join(tmp_dir, "utf8_bytes.mod")
     _make_song_with_title(path, "")
     _write_header_title(path, "café ♪".encode("utf-8"))  # any 8-bit bytes, e.g. a name written as UTF-8
-    original = open(path, "rb").read()
+    original = Path(path).read_bytes()
     song = MODSong()
     song.load(path, verbose=False)
     out = os.path.join(tmp_dir, "utf8_bytes_out.mod")
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # nothing is replaced with '?'
         song.save(out)
-    assert_true(open(out, "rb").read()[:20] == original[:20], "the name bytes are saved as loaded")
+    assert_true(Path(out).read_bytes()[:20] == original[:20], "the name bytes are saved as loaded")

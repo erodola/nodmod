@@ -1,6 +1,7 @@
 """15-sample Soundtracker modules (#59): recognized, timed as OpenMPT does, saved back in their layout."""
 from __future__ import annotations
 
+from pathlib import Path
 import os
 
 from nodmod import MODSong, load_song, probe_file
@@ -37,7 +38,7 @@ def _stk_file(path: str, effects: dict[tuple[int, int], tuple[int, int]], *, tem
                     cell[2], cell[3] = command, param
                 data += cell
     data += bytes((i * 7) & 0x7F for i in range(200))
-    open(path, 'wb').write(data)
+    Path(path).write_bytes(data)
     return bytes(data)
 
 
@@ -54,7 +55,7 @@ def test_ultimate_soundtracker(tmp_dir: str) -> None:
     assert_true(song.view().tracker == VERSIONS[1], "view().tracker")
     out = os.path.join(tmp_dir, "ust_out.mod")
     song.save(out)
-    assert_true(open(out, 'rb').read() == original, "saved back byte for byte")
+    assert_true(Path(out).read_bytes() == original, "saved back byte for byte")
     song.convert_to_31_samples()
     assert_true(song.get_note_raw(0, 4, 1).effect == '037' and song.get_note_raw(1, 8, 1).effect == '103',
                 "1xy -> 0xy arpeggio, 2x0y -> 10y portamento up")
@@ -100,7 +101,7 @@ def test_soundtracker_save_refuses_samples_past_15(tmp_dir: str) -> None:
 
 def test_random_bytes_are_not_a_soundtracker_module(tmp_dir: str) -> None:
     path = os.path.join(tmp_dir, "noise.mod")
-    open(path, 'wb').write(bytes((i * 37 + 11) & 0xFF for i in range(5000)))
+    Path(path).write_bytes(bytes((i * 37 + 11) & 0xFF for i in range(5000)))
     assert_true(not probe_file(path).supported, "not recognized")
     song = MODSong()
     assert_raises_msg(NotImplementedError, "Not a supported MOD file", song.load, path)
@@ -112,12 +113,12 @@ def test_review_fixes_soundtracker(tmp_dir: str) -> None:
     path = os.path.join(tmp_dir, "jjk.mod")
     data = bytearray(_stk_file(path, {}, tempo_byte=0x50))
     data[:20] = b'jjk55'.ljust(20, b'\x00')
-    open(path, 'wb').write(data)
+    Path(path).write_bytes(data)
     assert_true(load_song(path).soundtracker_tempo == 125.0, "jjk55 plays at 125")
     # Amiga-style names and .stk / .m15 files are detected.
     for name in ("mod.title", "song.stk", "song.m15"):
         other = os.path.join(tmp_dir, name)
-        open(other, 'wb').write(data)
+        Path(other).write_bytes(data)
         assert_true(detect_format(other) == 'mod', name)
     # A conversion that cannot place its tempo leaves the song unchanged.
     path = os.path.join(tmp_dir, "full_row.mod")
