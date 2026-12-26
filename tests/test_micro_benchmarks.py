@@ -10,6 +10,7 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CASES = ('fx.mod.load_song', 'fx.mod.iter_effects', 'syn.dbm.save_untouched', 'syn.dbm.set_vibrato_x2048',
+         'fx.mod.iter_note_events', 'fx.mod.to_dict', 'fx.mod.to_json', 'fx.mod.to_midi',
          'codec.ams.8bit_64k.load_decode', 'mem.fx_mod.lazy', 'codec.mdl.packed.load_song')
 
 
@@ -38,6 +39,10 @@ def test_micro_runs_compares_and_profiles(tmp_path, capsys) -> None:
         assert case['status'] == 'ok' and case['deterministic'], (name, case)
     assert report['cases']['mem.fx_mod.lazy']['bytes_per_cell'] > 0
     assert report['cases']['fx.mod.iter_effects']['check'].startswith('1431 items')
+    for op in ('iter_note_events', 'to_dict', 'to_json', 'to_midi'):
+        lazy = report['cases']['fx.mod.' + op]['lazy']
+        remaining, total = lazy.split('/')
+        assert remaining == total
     capsys.readouterr()
 
     assert micro.main(['--compare', str(out), str(out), '--markdown']) == 0

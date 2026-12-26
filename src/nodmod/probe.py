@@ -609,7 +609,7 @@ def _stk_pattern_problem(src: _module_io.Peek) -> str | None:
 
 
 def _probe_xm(path: str, src: _module_io.Peek) -> ProbeResult:
-    from ._xm_load import xm_header_problem, xm_pattern_problem
+    from ._xm_validation import xm_header_problem, xm_pattern_problem
     warnings: list[str] = []
     errors: list[str] = []
     metadata: dict[str, object] = {}

@@ -441,6 +441,9 @@ def _song_ops(prefix: str, load: Callable[[], Any], variant: Callable[[], Any] |
         Case(f'{prefix}.extract_subsong', lambda s: s.extract_subsong(s.discover_subsongs()[0].start_order), fresh,
              song_of=lambda r, a: r, check=lambda r, a: _sha(r.to_bytes())),
         Case(f'{prefix}.iter_note_events', lambda s: list(s.iter_note_events()), fresh, song_of=lambda r, a: a),
+        Case(f'{prefix}.to_dict', lambda s: s.to_dict(), fresh, song_of=lambda r, a: a),
+        Case(f'{prefix}.to_json', lambda s: s.to_json(), fresh, song_of=lambda r, a: a),
+        Case(f'{prefix}.to_midi', lambda s: s.to_midi(), fresh, song_of=lambda r, a: a),
         Case(f'{prefix}.to_ascii', lambda s: s.to_ascii(), fresh, song_of=lambda r, a: a),
         Case(f'{prefix}.decode_effect_loop', decode_loop, prepare=decode_prepare,
              check=lambda r, a: f"{len(a[1])} effects, {r} named"),
@@ -625,6 +628,9 @@ def _codec_cases(data: Data) -> list[Case]:
                  prepare=lambda fmt=fmt: data.packed_bytes(fmt), skip=skip),
             Case(f'{prefix}.save_untouched', lambda s: s.to_bytes(), load, song_of=lambda r, a: a, skip=skip),
         ]
+        if fmt == 'it':
+            cases.append(Case(f'{prefix}.save_preserve', lambda s: s.to_bytes(compress_samples='preserve'),
+                              load, song_of=lambda r, a: a, skip=skip))
     return cases
 
 
