@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from . import _ssb
 from ._song_util import _is_index
 from ._sequences import _MultiSequenceMixin, sequence_attribute
-from .itsong import ITSong, _VOLUME_COLUMN
+from .itsong import ITSong
 from ._openmpt_ext import OTHER_LIST, InstrumentProperties, instrument_block, tuning_map
 from .effects import _unnamed_effect_command
 from .playback import ORDER_END, ORDER_SKIP, RULES, TimingSetup
@@ -242,7 +242,6 @@ class MPTMSong(_MultiSequenceMixin, ITSong):
     _INITIAL_TEMPO_MIN = 32
     MAX_TEMPO = 1000
     _EFFECT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*'
-    _VOLUME_COLUMN = _VOLUME_COLUMN + (('o', 223, 232, 223),)
     GLOBAL_EFFECTS = ITSong.GLOBAL_EFFECTS | {'#'}
     _FORMAT_NAME = 'MPTM'
     # Mixing rate to time songs in whole samples, as OpenMPT renders them (None: exact durations).

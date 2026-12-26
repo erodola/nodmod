@@ -522,10 +522,12 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
 
 def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "",
                              decompress: bool = True,
-                             max_uncompressed_size: int = 64 * 1024 * 1024) -> str | None:
+                             max_uncompressed_size: int = 64 * 1024 * 1024, max_input_bytes: int | None = None,
+                             max_decompressed_bytes: int | None = None) -> str | None:
     """:func:`detect_format` for a module held in memory (``filename``, ``decompress`` and
-    ``max_uncompressed_size``: as there)."""
-    limit = _containers.check_limit(max_uncompressed_size)
+    ``max_uncompressed_size`` as there). Optional positive limits cap the input
+    buffer size and the number of bytes decompressed during detection."""
+    limit = _containers.byte_limits(data, max_input_bytes, max_decompressed_bytes, max_uncompressed_size)
     try:            # (read as a file object of the bytes is: from their head, #333 audit)
         with _module_io.Peek(_module_io.payload_reader(data), _HEAD_SIZE) as src, \
                 _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress, keep=False) as inner:
@@ -1128,7 +1130,7 @@ def _probe_stp(path: str, data: bytes) -> ProbeResult:
 
 
 def _probe_ult(path: str, data: bytes) -> ProbeResult:
-    from .ultsong import ULTSong, _sample_header_size, ult_header_problem
+    from .ultsong import ULTSong, _decode_title, _sample_header_size, ult_header_problem
     problem = ult_header_problem(data)
     if problem:
         return ProbeResult(path, 'ult', False, None, (), (f"Not an UltraTracker module: {problem}.",), {})
@@ -1139,7 +1141,7 @@ def _probe_ult(path: str, data: bytes) -> ProbeResult:
     orders = data[at:at + 256]
     metadata = {
         'version': version,
-        'songname': data[15:47].split(b'\x00', 1)[0].decode('latin-1').rstrip(' '),
+        'songname': _decode_title(data[15:47]),
         'n_channels': data[at + 256] + 1,
         'n_patterns': data[at + 257] + 1,
         'n_orders': sum(1 for order in orders.split(b'\xff', 1)[0] if order != 0xFE),
@@ -1664,10 +1666,12 @@ def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool 
 
 
 def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", decompress: bool = True,
-                max_uncompressed_size: int = 64 * 1024 * 1024) -> ProbeResult:
+                max_uncompressed_size: int = 64 * 1024 * 1024, max_input_bytes: int | None = None,
+                max_decompressed_bytes: int | None = None) -> ProbeResult:
     """:func:`probe_file` for a module held in memory (``filename``, ``decompress`` and
-    ``max_uncompressed_size``: as there; ``path`` is ``filename``, or '')."""
-    limit = _containers.check_limit(max_uncompressed_size)
+    ``max_uncompressed_size`` as there). Optional positive limits cap the input
+    buffer size and the number of bytes decompressed during probing."""
+    limit = _containers.byte_limits(data, max_input_bytes, max_decompressed_bytes, max_uncompressed_size)
     name = _module_io.name_hint(filename)
     src = _module_io.Peek.of(_module_io.as_payload(data))
     try:

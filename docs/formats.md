@@ -69,9 +69,12 @@ FastTracker 2.
 - Instruments load from and save to FastTracker II `.xi` files (#236): `save_instrument(instrument_idx, target, *, file_format=None)` writes the instrument (name, envelopes, sample map, vibrato, fadeout) and its samples (headers, then delta-coded data, as in XM files; at most 16), and `load_instrument(source)` adds one as a new instrument and returns its 1-based index. The only type is `'xi'`, which `file_format=None` gives for any target; an `.xi` file is known by its `Extended Instrument: ` header, and versions other than 1.02 raise `NotImplementedError`. A saved and reloaded instrument has no `diff()` from the original, and its file saves back byte for byte; an instrument without samples keeps no sample map (`sample_map == []`). Envelopes hold at most 12 points, in `.xi` files and modules alike: a larger stored count loads 12 points, and is saved back while the points are unchanged.
 - What an XM file stores after its last sample (OpenMPT's extension chunks: song message, MIDI configuration, pattern and channel names, plugin settings, and instrument and song properties) is kept as stored and saved back after the samples. The per-instrument properties follow the instrument list, as in IT songs (see [IT](#it)), and those repeating an instrument's own field (its fadeout, name and volume and panning envelopes) are stored again from it when it is set after loading, so the edit plays as set (XM instruments have no panning, global volume or MIDI settings for the properties to repeat).
 - Sample data loaded from XM files is decoded the first time it is read, and patterns keep only the cells the file stores until `pattern.data` is first used, so a scan that never looks at the audio never pays for decoding it.
-- A sample whose type byte has ModPlug's stereo flag (`0x20`) loads as one channel holding the file's data: its left channel, then its right one, each as long as half the sample. The flag, and the other bits of that byte nodmod does not model, are saved back as loaded, so players read the data as stereo again; stereo XM samples have no API of their own. A header shorter than FastTracker 2's (an order table of fewer than 256 entries, as some ModPlug versions write) is saved as loaded while the order list fits in it, and the envelope points past each envelope's count are saved as loaded. So are an instrument header's reserved bytes (where ModPlug stores MIDI settings, which players read) and the header bytes of an instrument without samples (players tell the tracker that wrote the file from its sample header size).
+- Stereo XM and XI samples (type bit 0x20) store the left and right delta streams separately. An XMSample has n_channels, is_stereo, waveform and waveform_right. Length and loop points count frames. To read the right channel use get_sample_pcm(instrument_idx, sample_idx, right=True) or sample.to_numpy(right=True). To write both channels pass equally long arrays to set_sample_pcm(instrument_idx, sample_idx, left, right=right). Omitting right makes the sample mono. WAV export keeps both channels. WAV import retains the existing mono mixdown. A stereo sample now reaches its natural end after its actual frame count. This can shorten a note event compared with 1.3.3, which counted both planes as one long channel. Row and song timing are unchanged.
+- Short headers are preserved while the order list fits. Unused envelope points, reserved instrument data and empty instrument headers are retained on save.
 
 ## S3M
+
+The effect text @xx stores a parameter with command byte zero. A later command can reuse the parameter.
 
 Scream Tracker 3.
 
@@ -85,6 +88,8 @@ Scream Tracker 3.
 - An order list saved as loaded is written as stored, with or without a `---` end marker (players start over at its end either way); an edited one gets the marker, and in files whose header says Scream Tracker 3.20 and nothing more, `---` entries up to a count telling the same tracker (a multiple of 16: ModPlug Tracker; another even number: Schism Tracker).
 
 ## IT
+
+The extended volume column accepts `o0` through `o9` for sample offsets (bytes 223–232). Use `set_volume_column(0, 0, 0, 'sample_offset', 9)` to write one. Note-event timing does not simulate these volume-column offsets.
 
 Impulse Tracker.
 
@@ -261,6 +266,8 @@ Velvet Studio and Extreme's Tracker: `AMShdr` files (Velvet Studio, format versi
 - Text is stored one byte per character (Latin-1 here); the trackers show it in code page 437, so `save()` warns when it writes characters outside ASCII. Unchanged files save back byte for byte.
 
 ## MED
+
+For sample notes, 0A and 0D both slide volume up by the high digit or down by the low digit per slide tick. A zero parameter leaves the level unchanged. Some renderers repeat the previous slide for 0A00, so the note-event comparison excludes affected channels.
 
 OctaMED: `MMD0` files (MED 3, OctaMED 1-4), `MMD1` files (OctaMED Professional 3-4), `MMD2` files (OctaMED Professional 5-6) and `MMD3` files (OctaMED SoundStudio). `MMDC` files are `MMD0` modules whose blocks are packed (each block's cells stored as runs of zero bytes, 1-128 of them, and runs of 1-128 bytes as they are): they load as the `MMD0` module they pack (`was_packed` is True, `version` 0), and `save()` writes that module unpacked, as an `MMD0` file stored anew (it plays the same; set `version` to save another one). A packed block cut short by the end of the file, or blocks that would unpack to more than 128 times the file's size in all (each packed byte gives at most 128), make `load()` raise `NotImplementedError`.
 

@@ -5,6 +5,8 @@
 *.bak
 /.claude/
 /plans/
+/datasets/
+/prototypes/
 /docs/*.txt
 !/docs/requirements.txt
 /docs/*.pdf

@@ -39,6 +39,7 @@ from ._song_timing import _SongTimingMixin
 from ._song_subsongs import _SongSubsongsMixin
 from ._song_edit import _SongEditMixin
 from ._song_samples import _SongSamplesMixin
+from ._song_export import _SongExportMixin
 from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView  # noqa: F401
 # The module helpers, in _song_util: the format modules (and tests) import them from here.
 from ._song_util import (
@@ -207,7 +208,8 @@ def _taking_numpy_ints(func: Callable[..., Any]) -> Callable[..., Any]:
 
 
 
-class Song(_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin, _SongSamplesMixin, _EffectHelpersMixin, ABC):
+class Song(_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin, _SongSamplesMixin,
+           _SongExportMixin, _EffectHelpersMixin, ABC):
     """
     A song is a collection of patterns played in a specific sequence, possibly with repetitions.
     Songs can be loaded from file (e.g., MOD, XM format) or composed from scratch.
@@ -315,6 +317,10 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin
         if preloaded is not None and (preloaded[0] is fname or preloaded[0] == fname):
             return preloaded[1]
         return _module_io.read(fname)
+
+    def __copy__(self: _SongT) -> _SongT:
+        """Return an independently editable song, as :meth:`copy` does."""
+        return self.copy()
 
     def _write_module(self, target: 'FileTarget', data: bytes | bytearray) -> None:
         """Write a saved module's bytes to ``target``: a path (the file is replaced) or a writable

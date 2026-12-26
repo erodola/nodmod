@@ -547,3 +547,20 @@ def test_empty_order_list_saves(tmp_path) -> None:
     song.set_sequence([])
     song.save(path)
     assert load_song(path).pattern_seq == []
+
+
+def test_embedded_nuls_in_title(tmp_path) -> None:
+    from nodmod import load_song_from_bytes, probe_bytes
+
+    data = bytearray(ULTSong().to_bytes())
+    data[15:47] = b'one\0two\0\0three '.ljust(32, b'\0')
+    path = tmp_path / 'title.ult'
+    path.write_bytes(data)
+    for result in (probe_bytes(data), probe_file(path)):
+        assert result.metadata['songname'] == 'one two  three'
+    song = load_song_from_bytes(data)
+    assert song.songname == 'one two  three'
+    assert song.to_bytes() == data
+    song.set_songname('edited')
+    assert load_song_from_bytes(song.to_bytes()).songname == 'edited'
+    assert song.to_bytes()[15:47] == b'edited'.ljust(32, b' ')

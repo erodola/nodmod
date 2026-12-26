@@ -23,6 +23,10 @@ class _SongQueryMixin(_SongBase):
     -------------------------------------
     '''
 
+    def get_effect_descriptions(self) -> dict[str, str]:
+        """Describe each named effect in this format, using its setter's units and signs."""
+        return _effects._descriptions(self._effect_format)
+
     def set_artist(self, artist_name: str):
         """Set the song artist metadata string."""
         self.artist = artist_name

@@ -211,6 +211,10 @@ class _SongTimingMixin(_SongBase):
             end = played.end   # the time the last row played has finished
         return end
 
+    def get_duration(self) -> float:
+        """Return the song's duration in seconds, as :meth:`get_song_duration` does."""
+        return self.get_song_duration()
+
     def get_song_info(self) -> dict:
         """
         Returns a quick song summary suitable for inspection or logging.

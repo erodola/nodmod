@@ -75,16 +75,29 @@ _COMPANION_NAMES = frozenset({
 })
 
 
-def check_limit(value: object) -> int:
+def check_limit(value: object, name: str = 'max_uncompressed_size') -> int:
     """``max_uncompressed_size`` as an int: a positive integer (``TypeError`` / ``ValueError`` otherwise)."""
     if isinstance(value, bool):
-        raise TypeError("max_uncompressed_size must be an int, not bool.")
+        raise TypeError(f"{name} must be an int, not bool.")
     try:
         limit = operator.index(value)  # type: ignore[arg-type]
     except TypeError:
-        raise TypeError(f"max_uncompressed_size must be an int, not {type(value).__name__}.") from None
+        raise TypeError(f"{name} must be an int, not {type(value).__name__}.") from None
     if limit <= 0:
-        raise ValueError(f"max_uncompressed_size must be positive, got {limit}.")
+        raise ValueError(f"{name} must be positive, got {limit}.")
+    return limit
+
+
+def byte_limits(data: bytes | bytearray | memoryview, max_input_bytes: int | None,
+                max_decompressed_bytes: int | None, max_uncompressed_size: int) -> int:
+    """Check buffer size before copying and apply the tighter container budget."""
+    if max_input_bytes is not None:
+        maximum = check_limit(max_input_bytes, 'max_input_bytes')
+        if memoryview(data).nbytes > maximum:
+            raise ValueError(f"Input exceeds max_input_bytes ({maximum} bytes).")
+    limit = check_limit(max_uncompressed_size)
+    if max_decompressed_bytes is not None:
+        limit = min(limit, check_limit(max_decompressed_bytes, 'max_decompressed_bytes'))
     return limit
 
 

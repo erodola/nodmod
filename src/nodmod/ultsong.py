@@ -65,6 +65,11 @@ _EMPTY_CELL = ('', 0, '', '')
 _HEX = '0123456789ABCDEF'
 
 
+def _decode_title(raw: bytes) -> str:
+    """ULT titles use the full field, with embedded NULs acting as spaces."""
+    return raw.replace(b'\x00', b' ').decode('latin-1').rstrip(' ')
+
+
 def _sample_header_size(version: int) -> int:
     return 66 if version >= 4 else 64
 
@@ -423,7 +428,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
     _SAMPLE_CLASS = staticmethod(_new_sample)
     _NOTE_CLASS = ULTNote
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty 4-channel UltraTracker module (version 4: UltraTracker 1.6) with one pattern."""
         super().__init__()
         self.samples = [_new_sample() for _ in range(self.MAX_SAMPLES)]
@@ -968,7 +973,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
         self.artist = ''
         self.version = version = data[14] - 0x30
         self._name_raw = bytes(data[15:47])
-        self.songname = self._decode_text(self._name_raw)
+        self.songname = _decode_title(self._name_raw)
         pos = _HEADER_SIZE + data[47] * _LINE
         self._message_raw = bytes(data[_HEADER_SIZE:pos])
         self.message = self._decode_message(self._message_raw)
@@ -1219,7 +1224,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
 
         out = bytearray(_SIGNATURE)
         out.append(0x30 + self.version)
-        if self._name_raw and self._decode_text(self._name_raw) == self.songname:
+        if self._name_raw and _decode_title(self._name_raw) == self.songname:
             out += self._name_raw
         else:
             name = _encode_latin1(self.songname, 'Song name')
@@ -1227,7 +1232,7 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
                 raise ValueError(f"Song name {self.songname!r} is longer than 32 characters.")
             out += name.ljust(32, b' ')
         if self._decode_message(self._message_raw) == self.message:
-            message = self._message_raw
+            message: bytes | bytearray = self._message_raw
         else:
             message = bytearray()
             for line in self.message.split('\n') if self.message else []:

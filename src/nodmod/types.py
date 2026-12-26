@@ -324,6 +324,7 @@ class ITNote(Note):
         'f' - Pitch slide up (0-9)
         'g' - Tone portamento (0-9)
         'h' - Vibrato depth (0-9)
+        'o' - Extended sample offset (0-9)
     """
 
     SPECIAL_PERIODS = frozenset({'off', 'cut', 'fade'})
@@ -610,7 +611,7 @@ class Sample:
 
         Floats in ``[-1.0, 1.0)`` by default (``float32``; values divided by 128
         or 32768), or with ``normalized=False`` the integers as ``int8`` /
-        ``int16``. ``right=True`` gives the right channel of a stereo IT, MPTM,
+        ``int16``. ``right=True`` gives the right channel of a stereo XM, IT, MPTM,
         S3M or MED sample. To write data back, use the song's ``set_sample_pcm``, which
         takes NumPy arrays (see :mod:`nodmod.pcm`).
         """
@@ -711,7 +712,34 @@ class Sample:
         self.repeat_len = length
 
 
-class XMSample(Sample):
+class _PlanarSample(Sample):
+    """Lazy PCM with an optional second channel."""
+
+    is_stereo = False
+    _waveform_right: 'array.array[int] | None' = None
+
+    @property
+    def waveform_right(self) -> 'array.array[int] | None':
+        """The right channel of a stereo sample, or ``None``."""
+        if '_pending' in self.__dict__:
+            self._decode_pending()
+        return self._waveform_right
+
+    @waveform_right.setter
+    def waveform_right(self, value: 'array.array[int] | None') -> None:
+        if '_pending' in self.__dict__:
+            self._decode_pending()
+        self._waveform_right = value
+
+    def _decode_pending(self) -> None:
+        decode, args, _ = self.__dict__.pop('_pending')
+        channels = decode(*args)
+        self._waveform = channels[0]
+        if len(channels) > 1:
+            self._waveform_right = channels[1]
+
+
+class XMSample(_PlanarSample):
     """
     Extended sample class for XM files.
     XM samples have additional attributes: panning, relative note, 16-bit support,
@@ -733,13 +761,35 @@ class XMSample(Sample):
         
         # Internal: reserved byte for byte-perfect round-trip (users can ignore, default 0 is correct)
         self._reserved: int = 0
-        # Bits of the sample type byte other than the loop type and 16-bit flag, as loaded and saved back (ModPlug's
-        # stereo flag 0x20: the waveform then holds the left channel, then the right one, as the file stores them)
-        self._type_extra: int = 0
-        
-        # Waveform: 8-bit uses 'b' (signed byte), 16-bit uses 'h' (signed short)
-        # Default to 8-bit, changed when loading 16-bit samples
-        self.waveform = array.array('b')
+        self.is_stereo = False
+        self._type_extra: int = 0  # Unmodelled bits of the sample type byte
+        self._loop_bytes: tuple[int, int, int] | None = None
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Recover the two delta streams from pre-1.3.4 stereo pickles."""
+        self.__dict__.update(state)
+        if 'is_stereo' in state or not state.get('_type_extra', 0) & 0x20:
+            return
+        from .xmsong import XMSong, _decode_xm_sample
+        self.is_stereo = True
+        self._type_extra &= ~0x20
+        width = 2 if self.is_16bit else 1
+        if '_pending' in state:
+            raw, length, _ = state['_pending'][1]
+        else:
+            raw = XMSong._encode_delta_samples(self._waveform, self.is_16bit)
+            length = len(raw)
+        frames = length // (2 * width)
+        size = frames * width
+        planes = raw[:size], raw[size:2 * size]
+        self.__dict__['_pending'] = (_decode_xm_sample, (planes, size, self.is_16bit), frames)
+        self.repeat_point //= 2
+        self.repeat_len //= 2
+
+    @property
+    def n_channels(self) -> int:
+        """One channel for mono, two for stereo. Length and loop points count frames."""
+        return 2 if self.is_stereo else 1
 
 
 class S3MSample(Sample):
@@ -800,7 +850,7 @@ class S3MSample(Sample):
 
 
 
-class ITSample(Sample):
+class ITSample(_PlanarSample):
     """
     Sample class for Impulse Tracker (IT) files.
 
@@ -854,27 +904,6 @@ class ITSample(Sample):
     def has_data(self) -> bool:
         """Return True if the sample slot holds PCM data, or an FM (OPL) patch."""
         return self._frame_count() > 0 or getattr(self, 'opl_patch', None) is not None
-
-    # Compressed sample data is decoded when first read (see Sample.waveform).
-    @property
-    def waveform_right(self) -> 'array.array | None':
-        """The right channel of a stereo sample, or ``None``."""
-        if '_pending' in self.__dict__:
-            self._decode_pending()
-        return self._waveform_right
-
-    @waveform_right.setter
-    def waveform_right(self, value) -> None:
-        if '_pending' in self.__dict__:
-            self._decode_pending()
-        self._waveform_right = value
-
-    def _decode_pending(self) -> None:
-        decode, args, _ = self.__dict__.pop('_pending')
-        channels = decode(*args)
-        self._waveform = channels[0]
-        if len(channels) > 1:
-            self._waveform_right = channels[1]
 
 
 class ITEnvelope:
@@ -1010,7 +1039,7 @@ class Instrument:
         self._header_size: int = 0
         
         # List of Sample objects belonging to this instrument
-        self.samples: list[Sample] = []
+        self.samples: list[XMSample] = []
         
         # Internal 0-based sample_map: which sample slot to use for each note index 0-95.
         # Public APIs expose 1-based sample indices and convert at the boundary.

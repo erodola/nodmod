@@ -69,6 +69,9 @@ def main() -> None:
         if "nodmod/py.typed" not in zf.namelist():
             sys.exit(f"check_dist: {wheel.name} has no nodmod/py.typed")
     with tarfile.open(sdist) as tf:
+        for name in tf.getnames():
+            if set(name.split('/')[1:]) & {'datasets', 'prototypes', 'plans'}:
+                sys.exit(f"check_dist: local asset included in sdist: {name}")
         if f"nodmod-{version}/src/nodmod/py.typed" not in tf.getnames():
             sys.exit(f"check_dist: {sdist.name} has no src/nodmod/py.typed")
     print(f"py.typed is in {wheel.name} and {sdist.name}")

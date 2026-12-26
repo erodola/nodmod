@@ -54,4 +54,4 @@ jobs:
         run: mypy src/nodmod
 
       - name: Type-check public API usage (tests/typing_smoke.py)
-        run: mypy tests/typing_smoke.py
+        run: mypy --strict tests/typing_smoke.py src/nodmod/_midi.py src/nodmod/_song_export.py

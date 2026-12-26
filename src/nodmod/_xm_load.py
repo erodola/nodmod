@@ -5,7 +5,7 @@ import warnings
 
 from ._openmpt_ext import OpenMPTExtensions
 from .effects import _UNNAMED_EFFECT_BASE
-from .song import _cut_sample_text, _frames_to_load, _Padding
+from ._song_util import _cut_sample_text, _planar_frames_to_load, _Padding
 from .types import FileSource, Instrument, Pattern, XMNote, XMSample
 from .xmsong import _decode_xm_sample, _FIELD_COUNT, _XMSongBase
 
@@ -493,21 +493,27 @@ class _XMLoaderMixin(_XMSongBase):
                             data_start = sample_data_start + sample_data_offset
                             sample_data_offset += sample_length
                             width = 2 if is_16bit else 1
-                            frames = sample_length // width
-                            kept = _frames_to_load(frames, len(instrument_data) - data_start, width, padding)
+                            channels = sample.n_channels
+                            frames = sample_length // (width * channels)
+                            if sample_length % (width * channels):
+                                self.load_warnings.append(
+                                    f"Sample {s + 1} of instrument {i + 1} ends in a partial frame. "
+                                    "The incomplete frame is discarded.")
+                            available = len(instrument_data) - data_start
+                            kept = _planar_frames_to_load(frames, available, width, channels, padding)
                             if kept < frames:
                                 self.load_warnings.append(
                                     _cut_sample_text(f"Sample {s + 1} of instrument {i + 1}", frames, kept))
-                                sample_length = kept * width
-                            raw_data = bytes(instrument_data[data_start:data_start + sample_length])
-                            if len(raw_data) < sample_length:
+                            elif available < sample_length:
                                 self.load_warnings.append(
                                     f"Sample {s + 1} of instrument {i + 1} is cut short by the end of the file; "
                                     "the missing part is silent.")
-                            # Decoded when the sample data is first read (see Sample.waveform).
-                            sample._pending = (_decode_xm_sample, (raw_data, sample_length, is_16bit),
-                                               sample_length // width)
-                    
+                            # Keep each plane at its original offset even when padding was limited.
+                            size = kept * width
+                            offsets = (data_start + ch * frames * width for ch in range(channels))
+                            planes = tuple(bytes(instrument_data[at:at + size]) for at in offsets)
+                            sample._pending = (_decode_xm_sample, (planes, size, is_16bit), kept)
+
                         total_inst_size = inst_header_size + n_samples * sample_header_size + total_sample_data_size
                 
                     # Move to next instrument

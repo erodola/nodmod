@@ -54,9 +54,10 @@ def _is_empty_cell(note: Note) -> bool:
     return note.period == '' and note.effect == '' and note.instrument_idx == 0 and getattr(note, 'vol_cmd', '') == ''
 
 
-def _decode_xm_sample(raw: bytes, length: int, is_16bit: bool) -> list[array.array]:
+def _decode_xm_sample(raw: tuple[bytes, ...] | bytes, length: int, is_16bit: bool) -> 'list[array.array[int]]':
     """Decode one stored XM sample (for Sample's deferred decoding)."""
-    return [XMSong._decode_delta_samples(raw, length, is_16bit)]
+    planes = (raw,) if isinstance(raw, bytes) else raw
+    return [XMSong._decode_delta_samples(plane, length, is_16bit) for plane in planes]
 
 
 if TYPE_CHECKING:
@@ -411,7 +412,9 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     @staticmethod
     def _encode_sample_header(sample: Any, where: str = 'Sample') -> bytes:
         """A sample's 40-byte header (ValueError naming ``where`` for a value its fields cannot hold)."""
-        width = 2 if sample.is_16bit else 1
+        width = (2 if sample.is_16bit else 1) * sample.n_channels
+        if sample.is_stereo and not sample.length and sample.waveform_right:
+            raise ValueError(f"{where} has a right channel without a left channel.")
         _check_field(f"{where} loop start", sample.repeat_point, 0, 0xFFFFFFFF // width)
         _check_field(f"{where} loop length", sample.repeat_len, 0, 0xFFFFFFFF // width)
         _check_field(f"{where} volume", sample.volume, 0, 0xFF)
@@ -420,16 +423,16 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         _check_field(f"{where} relative note", sample.relative_note, -0x80, 0xFF)
         _check_field(f"{where} loop type", sample.loop_type, 0, 3)
         data = bytearray()
-        # Calculate sample length in bytes (data not decoded yet stays so)
-        sample_len_bytes = sample.length * (2 if sample.is_16bit else 1)
-
-        # Loop values in bytes
-        if sample.is_16bit:
-            loop_start_bytes = sample.repeat_point * 2
-            loop_len_bytes = sample.repeat_len * 2
-        else:
-            loop_start_bytes = sample.repeat_point
-            loop_len_bytes = sample.repeat_len
+        _check_field(f"{where} length", sample.length, 0, 0xFFFFFFFF // width)
+        sample_len_bytes = sample.length * width
+        loop_start_bytes = sample.repeat_point * width
+        loop_len_bytes = sample.repeat_len * width
+        stored = getattr(sample, '_loop_bytes', None)
+        if stored is not None and stored[0] == width:
+            if stored[1] // width == sample.repeat_point:
+                loop_start_bytes = stored[1]
+            if stored[2] // width == sample.repeat_len:
+                loop_len_bytes = stored[2]
 
         data += sample_len_bytes.to_bytes(4, byteorder='little')
         data += loop_start_bytes.to_bytes(4, byteorder='little')
@@ -443,7 +446,9 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         data += bytes([finetune])
 
         # Sample type byte
-        sample_type = sample.loop_type & 0x03 | getattr(sample, '_type_extra', 0) & ~0x13
+        sample_type = sample.loop_type & 0x03 | getattr(sample, '_type_extra', 0) & ~0x33
+        if sample.is_stereo:
+            sample_type |= 0x20
         if sample.is_16bit:
             sample_type |= 0x10
         data += bytes([sample_type])
@@ -527,28 +532,43 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         sample.panning = panning
         sample.relative_note = relative_note
         sample._reserved = reserved
-        sample._type_extra = sample_type & ~0x13
+        sample._type_extra = sample_type & ~0x33
+        sample.is_stereo = bool(sample_type & 0x20)
+        if sample.is_stereo:
+            sample.waveform_right = array.array('h' if is_16bit else 'b')
         sample.loop_type = loop_type
         sample.is_16bit = is_16bit
-        # Loop values from bytes to samples
-        if is_16bit:
-            sample.repeat_point = loop_start // 2
-            sample.repeat_len = loop_length // 2
-        else:
-            sample.repeat_point = loop_start
-            sample.repeat_len = loop_length
+        width = (2 if is_16bit else 1) * sample.n_channels
+        sample.repeat_point = loop_start // width
+        sample.repeat_len = loop_length // width
+        if loop_start % width or loop_length % width:
+            sample._loop_bytes = width, loop_start, loop_length
         return sample, sample_length, is_16bit
 
     @staticmethod
-    def _sample_data_bytes(sample: Sample) -> bytes:
+    def _sample_data_bytes(sample: XMSample) -> bytes:
         """A sample's stored data: the loaded bytes while it is not decoded yet (and was loaded whole),
         else its waveform delta-encoded."""
         pending = sample.__dict__.get('_pending')
         if pending is not None and pending[0] is _decode_xm_sample:
-            raw, length, is_16bit = pending[1]
-            if is_16bit == bool(sample.is_16bit) and len(raw) == length and length % (2 if is_16bit else 1) == 0:
-                return raw    # decoding and encoding again gives these bytes back
-        return XMSong._encode_delta_samples(sample.waveform, sample.is_16bit)
+            planes, length, is_16bit = pending[1]
+            if (isinstance(planes, tuple) and len(planes) == sample.n_channels
+                    and is_16bit == sample.is_16bit and all(len(plane) == length for plane in planes)):
+                return b''.join(planes)
+        return b''.join(XMSong._encode_delta_samples(plane, sample.is_16bit)
+                        for plane in XMSong._sample_channels(sample))
+
+    @staticmethod
+    def _sample_channels(sample: XMSample) -> 'list[array.array[int]]':
+        left = sample.waveform
+        if not sample.is_stereo:
+            return [left]
+        right = sample.waveform_right
+        if right is None or len(right) != len(left):
+            raise ValueError("Stereo XM samples need waveform_right with the same length as waveform.")
+        if left.typecode != right.typecode or left.itemsize != (2 if sample.is_16bit else 1):
+            raise ValueError("Both channels must match the XM sample width.")
+        return [left, right]
 
     @staticmethod
     def _encode_delta_samples(values, is_16bit: bool) -> bytes:
@@ -568,7 +588,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         return bytes(out)
 
     @staticmethod
-    def _decode_delta_samples(raw: bytes, length: int, is_16bit: bool) -> array.array:
+    def _decode_delta_samples(raw: bytes, length: int, is_16bit: bool) -> 'array.array[int]':
         """Decode XM sample data: each value is stored as the difference from the previous one.
 
         ``length`` is the size in bytes the header gives; bytes missing from
@@ -1206,7 +1226,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         sample_idx = _index('sample index', sample_idx)   # TypeError for a bool or a non-int
         if sample_idx <= 0 or sample_idx > len(inst.samples):
             raise IndexError(f"Invalid sample index {sample_idx} ({_one_based_text(len(inst.samples), 'the instrument has no samples')}).")
-        return cast(XMSample, inst.samples[sample_idx - 1])   # an XM sample
+        return inst.samples[sample_idx - 1]
 
     @_inst_idx_keyword
     def remove_sample(self, instrument_idx: int, sample_idx: int) -> None:
@@ -1245,7 +1265,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         inst = self.get_instrument(instrument_idx)
         if len(inst.samples) != 1:
             return None
-        return cast(XMSample, inst.samples[0])   # an XM sample
+        return inst.samples[0]
 
     # XM has no sample rate: a sample with relative note 0 and finetune 0 plays
     # the note C-5 (FT2 calls it C-4) at 8363 Hz.
@@ -1307,18 +1327,19 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
     _SAMPLE_TUNING_FIELDS = ('relative_note', 'finetune')
 
     @_inst_idx_keyword
-    def get_sample_pcm(self, instrument_idx: int, sample_idx: int, *, normalized: bool = False):
-        """Return the data of an instrument's sample (8- or 16-bit).
+    def get_sample_pcm(self, instrument_idx: int, sample_idx: int, *, normalized: bool = False, right: bool = False):
+        """Return PCM data, with right=True for the right channel of a stereo sample.
 
         ``normalized=False`` gives a copy of the data, ``array('b')`` (8-bit) or
         ``array('h')`` (16-bit); ``normalized=True`` gives floats in ``[-1.0, 1.0)``
         (divided by 128 or 32768; see :mod:`nodmod.pcm`).
         """
-        return self._get_pcm(self.get_sample(instrument_idx, sample_idx), normalized)
+        return self._get_pcm(self.get_sample(instrument_idx, sample_idx), normalized, right)
 
     @_inst_idx_keyword
-    def set_sample_pcm(self, instrument_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None) -> None:
-        """Replace the data of an instrument's sample.
+    def set_sample_pcm(self, instrument_idx: int, sample_idx: int, pcm, *, sample_width: int | None = None,
+                       right=None) -> None:
+        """Write mono PCM, or stereo when right supplies an equally long second channel.
 
         ``pcm`` is ``array('b')`` / ``array('h')``, raw signed little-endian bytes,
         or floats in ``[-1.0, 1.0]`` (multiplied by 128 or 32768, rounded, clipped;
@@ -1327,7 +1348,21 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         Name, volume, tuning and everything that uses the sample stay; the loop
         stays too, cut to the new length.
         """
-        self._set_pcm(self.get_sample(instrument_idx, sample_idx), pcm, sample_width)
+        target = self.get_sample(instrument_idx, sample_idx)
+        if right is None:
+            self._set_pcm(target, pcm, sample_width)
+            return
+        from .pcm import as_pcm, _integer_width
+        width = sample_width
+        if width is None and _integer_width(pcm) is None:
+            width = 2 if target.is_16bit else 1
+        new = XMSample()
+        new.waveform = as_pcm(pcm, width)
+        new.waveform_right = as_pcm(right, new.waveform.itemsize)
+        new.is_stereo = True
+        new.is_16bit = new.waveform.itemsize == 2
+        self._sample_channels(new)
+        self._replace_sample_data(target, new, True, True, None)
 
     @_inst_idx_keyword
     def replace_sample(self, instrument_idx: int, sample_idx: int, source, *, keep_loop: bool = True,
@@ -1479,19 +1514,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         if src_sample_idx < 1 or src_sample_idx > len(src_inst.samples):
             raise IndexError(f"Invalid sample index {src_sample_idx} ({_one_based_text(len(src_inst.samples), 'the instrument has no samples')}).")
         smp = src_inst.samples[src_sample_idx - 1]
-        new_smp = XMSample()
-        new_smp.name = smp.name
-        new_smp.volume = smp.volume
-        new_smp.finetune = smp.finetune
-        new_smp.panning = smp.panning
-        new_smp.relative_note = smp.relative_note
-        new_smp._reserved = smp._reserved
-        new_smp._type_extra = getattr(smp, '_type_extra', 0)
-        new_smp.loop_type = smp.loop_type
-        new_smp.is_16bit = smp.is_16bit
-        new_smp.repeat_point = smp.repeat_point
-        new_smp.repeat_len = smp.repeat_len
-        new_smp.waveform = smp.waveform.__class__(smp.waveform.typecode, smp.waveform)
+        new_smp = copy.deepcopy(smp)
         return self.add_sample(instrument_idx, new_smp)
 
     @_copy_sample_keywords
@@ -1548,19 +1571,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
 
         # Samples
         for smp in inst.samples:
-            new_smp = XMSample()
-            new_smp.name = smp.name
-            new_smp.volume = smp.volume
-            new_smp.finetune = smp.finetune
-            new_smp.panning = smp.panning
-            new_smp.relative_note = smp.relative_note
-            new_smp._reserved = smp._reserved
-            new_smp._type_extra = getattr(smp, '_type_extra', 0)
-            new_smp.loop_type = smp.loop_type
-            new_smp.is_16bit = smp.is_16bit
-            new_smp.repeat_point = smp.repeat_point
-            new_smp.repeat_len = smp.repeat_len
-            new_smp.waveform = smp.waveform.__class__(smp.waveform.typecode, smp.waveform)
+            new_smp = copy.deepcopy(smp)
             self.add_sample(new_idx, new_smp)
 
         # Public 1-based sample map converted from the internal 0-based sample_map.
@@ -1650,7 +1661,12 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
                 raise ValueError(f"{label} is truncated: sample {s + 1} needs {length} bytes, "
                                  f"{max(0, len(data) - pos)} are left.")
             if length:
-                sample.waveform = self._decode_delta_samples(data[pos:pos + length], length, is_16bit)
+                width = 2 if is_16bit else 1
+                if length % (sample.n_channels * width):
+                    raise ValueError(f"{label} sample {s + 1} ends in a partial frame.")
+                size = length // (sample.n_channels * width) * width
+                planes = tuple(data[pos + c * size:pos + (c + 1) * size] for c in range(sample.n_channels))
+                sample._pending = (_decode_xm_sample, (planes, size, is_16bit), size // width)
             pos += length
             inst.samples.append(sample)
         self.instruments.append(inst)
@@ -1686,9 +1702,14 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         if len(smp.waveform) == 0:
             raise ValueError(f"Sample {sample_idx} has no waveform data")
 
-        audio = _wav.WavAudio(list(smp.waveform), 2 if smp.is_16bit else 1, 1, sample_rate)
+        width = 2 if smp.is_16bit else 1
+        channels = [_wav.WavAudio(list(plane), width, 1, sample_rate) for plane in self._sample_channels(smp)]
         if force_sample_rate is not None:
-            audio = _wav.resample(audio, force_sample_rate)
+            channels = [_wav.resample(channel, force_sample_rate) for channel in channels]
+        audio = channels[0]
+        if len(channels) == 2:
+            pcm = [value for frame in zip(audio.samples, channels[1].samples) for value in frame]
+            audio = _wav.WavAudio(pcm, width, 2, audio.rate)
         _samplefile.write(fname, audio, smp, kind, volume_max=self._SAMPLE_FILE_VOLUME_MAX)
 
     '''

@@ -113,6 +113,15 @@ class PlaybackRowView:
     cells: tuple[CellView, ...] = ()
 
 
+    @property
+    def start_seconds(self) -> float:
+        return self.start_sec
+
+    @property
+    def end_seconds(self) -> float:
+        return self.end_sec
+
+
 @_view
 @dataclass(frozen=True, slots=True)
 class NoteEvent:
@@ -155,6 +164,14 @@ class NoteEvent:
     order_idx: int
     pattern_idx: int
     row: int
+
+    @property
+    def start_seconds(self) -> float:
+        return self.start_sec
+
+    @property
+    def end_seconds(self) -> float:
+        return self.end_sec
 
 
 @_view
@@ -286,6 +303,18 @@ class LoopInfo:
     loop_end_order: int | None   # the last row played before it loops
     loop_end_row: int | None
 
+    @property
+    def total_seconds(self) -> float:
+        return self.total_sec
+
+    @property
+    def intro_seconds(self) -> float:
+        return self.intro_sec
+
+    @property
+    def loop_seconds(self) -> float:
+        return self.loop_sec
+
 
 @_view
 @dataclass(frozen=True, slots=True)
@@ -306,3 +335,15 @@ class SubsongInfo:
     intro_sec: float
     loop_sec: float
     termination_reason: str          # as in LoopInfo
+
+    @property
+    def duration_seconds(self) -> float:
+        return self.duration_sec
+
+    @property
+    def intro_seconds(self) -> float:
+        return self.intro_sec
+
+    @property
+    def loop_seconds(self) -> float:
+        return self.loop_sec
