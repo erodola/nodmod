@@ -125,6 +125,11 @@ def samples(out: Path) -> None:
     s3m.save_sample(s3m.load_sample(wav), io.BytesIO())
     it = ITSong()
     it.save_sample(it.load_sample(io.BytesIO(buffer.getvalue())), wav)
+    assert_type(it.get_sample_pcm(1).tobytes(), bytes)
+    assert_type(it.get_sample_pcm(1, normalized=True), list[float])
+    it.replace_sample(1, wav)
+    it.replace_sample(1, io.BytesIO(buffer.getvalue()))
+    it.replace_sample(1, it.get_sample(1))
     with gzip.open(out / "sample.wav.gz", "wb") as gz_out:
         it.save_sample(1, gz_out)
     with gzip.open(out / "sample.wav.gz", "rb") as gz_in:
@@ -339,6 +344,9 @@ def sample_parity() -> None:
 
 
 def main() -> None:
+    effects = XMSong()
+    assert_type(effects.set_vibrato(0, 0, 0, 1, 2, if_occupied='raise'), int | None)
+    assert_type(effects.set_tempo(0, 1, 0, 125), int | None)
     mod_path, xm_path, s3m_path = MUSIC / "spice_it_up.mod", MUSIC / "catch_22.xm", MUSIC / "celestial_lullabye.s3m"
     song = loading(mod_path)
     probing(xm_path)
