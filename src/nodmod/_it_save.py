@@ -200,26 +200,38 @@ def _encode_sample_blob(smp: ITSample, compress: str | None) -> tuple[bytes | me
     """
     if compress is None or _stored_opl_patch(smp) is not None or not smp._frame_count():
         return _encode_sample_data(smp), None
-    pending = smp.__dict__.get('_pending')
-    if pending is not None and pending[0] is _decompress_it_sample:
-        # Loaded compressed and not read since: its stored blocks are copied when they decode to it whole.
-        data, data_ptr, length, is_16bit, it215, n_channels, stored = pending[1]
-        loaded = 'it215' if it215 else 'it214'
-        # 'preserve' follows was_compressed and the delta bit of _cvt as they are now (#318).
-        preserved = (compress == 'preserve' and smp.was_compressed
-                     and bool(smp._cvt & it.CVT_DELTA) == it215)
-        if ((compress == loaded or preserved) and length == stored and is_16bit == smp.is_16bit
-                and n_channels == (2 if smp.is_stereo else 1)):
-            end = _compressed_extent(data, data_ptr, length, is_16bit, n_channels)
-            if end is not None:
-                return memoryview(data)[data_ptr:end], loaded
-    if compress == 'preserve':
+    preserve = compress == 'preserve'
+    if preserve:
         if not smp.was_compressed:
             return _encode_sample_data(smp), None
         compress = 'it215' if smp._cvt & it.CVT_DELTA else 'it214'
+    blocks = _stored_blocks(smp, compress, preserve)
+    if blocks is not None:
+        return blocks, compress
     channels = _sample_channels(smp)
     it215 = compress == 'it215'
     return b''.join(_compress_it_channel(pcm, smp.is_16bit, it215) for pcm in channels), compress
+
+
+def _stored_blocks(smp: ITSample, codec: str, preserve: bool) -> memoryview | None:
+    """Whole blocks that still describe this sample, without decoding pending data."""
+    pending = smp.__dict__.get('_pending')
+    if pending is not None and pending[0] is _decompress_it_sample:
+        source, digest = pending[1], None
+    elif preserve and smp._compressed_source is not None:
+        source, digest = smp._compressed_source
+    else:
+        return None
+    data, data_ptr, length, is_16bit, it215, n_channels, stored = source
+    if (codec != ('it215' if it215 else 'it214') or length != stored or length != smp._frame_count()
+            or is_16bit != smp.is_16bit or n_channels != (2 if smp.is_stereo else 1)):
+        return None
+    if digest is not None:
+        _sample_channels(smp)  # Check lengths and types before comparing the raw bytes.
+        if smp._pcm_digest() != digest:
+            return None
+    end = _compressed_extent(data, data_ptr, length, is_16bit, n_channels)
+    return None if end is None else memoryview(data)[data_ptr:end]
 
 
 def _sample_channels(smp: ITSample) -> list[array.array[int]]:

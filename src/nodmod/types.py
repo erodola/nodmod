@@ -914,6 +914,9 @@ class S3MSample(Sample):
 
 
 
+_ITDecodeArgs = tuple[bytes, int, int, int, bool, int, int]
+
+
 class ITSample(_PlanarSample):
     """
     Sample class for Impulse Tracker (IT) files.
@@ -930,7 +933,25 @@ class ITSample(_PlanarSample):
     if TYPE_CHECKING:
         _it_filename_raw: bytes
         _it_name_raw: bytes
-        _pending: tuple[Callable[..., list[array.array[int]]], tuple[bytes, int, int, int, bool, int, int], int]
+        _pending: tuple[Callable[..., list[array.array[int]]], _ITDecodeArgs, int]
+
+    _compressed_source: tuple[_ITDecodeArgs, bytes] | None = None
+
+    def _decode_pending(self) -> None:
+        from ._it_load import _decompress_it_sample
+        decode, args, _ = self._pending
+        super()._decode_pending()
+        if decode is _decompress_it_sample:
+            # Keep the immutable source shared across samples and copies. The arrays themselves
+            # are writable (even through a memoryview), so check their contents again on save.
+            self._compressed_source = args, self._pcm_digest()
+
+    def _pcm_digest(self) -> bytes:
+        from hashlib import sha256
+        digest = sha256(self.waveform)
+        if self.waveform_right is not None:
+            digest.update(self.waveform_right)
+        return digest.digest()
 
     def __init__(self) -> None:
         """Create an empty IT sample with IT default settings."""

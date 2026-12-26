@@ -846,6 +846,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """
         smp = self.get_sample(sample_idx)
         self._set_pcm(smp, pcm, sample_width)
+        smp._compressed_source = None
         smp.opl_patch = None                 # PCM now: no longer an FM instrument
 
     def replace_sample(self, sample_idx: int,
@@ -874,6 +875,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             if type(source) is not type(target):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
             target.__dict__.pop('_pending', None)     # (its old data is not decoded)
+            target._compressed_source = None
             target.waveform = array.array('b')
             target.waveform_right, target.is_stereo, target.is_16bit = None, False, source.is_16bit
             # The data flags its header stores are the OPL sample's own, none of the old data's (#318).
@@ -898,6 +900,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             return scratch.get_sample(scratch.load_sample(path))
 
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+        target._compressed_source = None
         target.opl_patch = None              # audio now: no longer an FM instrument
 
     def duplicate_sample(self, sample_idx: int) -> int:
