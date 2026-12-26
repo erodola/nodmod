@@ -502,6 +502,8 @@ class _SongEditMixin(_SongBase):
         """
         Copies one channel's note data to another channel, across the same or different patterns.
 
+        The destination channel is replaced in full, including effects. Extra source rows are
+        skipped and extra destination rows are cleared. Neither pattern changes length.
         A channel copied onto itself (the same pattern and channel) stays as it is.
         """
         src_pat = self._get_sequence_pattern(src_sequence_idx)
