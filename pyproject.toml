@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nodmod"
-version = "1.3.4"
+version = "1.3.5"
 description = "Read, edit, and write tracker modules (MOD, XM, S3M, IT, STM, STX, MTM, 669, DigiBooster, Oktalyzer, SoundFX, PolyTracker, Farandole, Soundtracker Pro II, UltraTracker, Imago Orpheus, OpenMPT, DigiBooster Pro, Digitrakker, Velvet Studio, Extreme's Tracker, OctaMED)."
 readme = "README.md"
 license = "MIT"

@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-26
+
+### Performance
+- Import format classes on demand while keeping the package exports and discovery names unchanged (#352).
+- Reduce memory use for lazy AMS, PTM and ULT patterns. IT and MPTM saves with
+  `compress_samples='preserve'` avoid intermediate copies of untouched compressed sample data (#352).
+
+### Development
+- Preserve named effect helper signatures for type checkers. Distinguish integer and normalized IT sample reads,
+  and describe byte paths in probe results (#353).
+- Separate IT loading, writing, layout and envelopes, and group format probes by how they read input (#353).
+- Add resumable corpus checks with per-file timeouts and grouped reports (#210). Extend benchmarks to cover
+  played note events, dictionary, JSON and MIDI exports, and compressed IT sample preservation (#352).
+
 ## [1.3.4] - 2026-12-26
 
 ### Added
