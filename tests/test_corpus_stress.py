@@ -82,6 +82,37 @@ def test_manifest_durations_buckets_and_retest(tmp_path):
     assert report['formats'][0]['duration_match_rate'] == 1
 
 
+def test_interrupted_run_retains_unchecked_references(tmp_path, monkeypatch):
+    song = MODSong()
+    paths = [tmp_path / f'{i}.mod' for i in range(102)]
+    data = song.to_bytes()
+    for path in paths:
+        path.write_bytes(data)
+    manifest = tmp_path / 'files.txt'
+    manifest.write_text(''.join(f'{path}\n' for path in paths), encoding='utf-8')
+    duration = song.get_song_duration()
+    refs = tmp_path / 'refs.csv'
+    with refs.open('w', encoding='utf-8', newline='') as stream:
+        csv.writer(stream).writerows((p, duration + (p == paths[-1])) for p in paths)
+    args = ['--manifest', str(manifest), '--resume', str(tmp_path / 'run.db'), '--checks', 'duration']
+
+    def interrupt(jobs, options):
+        # One file past the checkpoint, with one still waiting for a worker.
+        for _ in range(101):
+            job = next(jobs)
+            yield job, runner.check(job[0], options.checks, job[-1]), 0.01
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, 'run', interrupt)
+        assert runner.main(args + ['--durations', str(refs)]) == 130
+    refs.unlink()
+    assert runner.main(args) == 1
+    report = json.loads((tmp_path / 'run.db.json').read_text())
+    assert report['formats'][0]['comparisons'] == 102
+    assert report['buckets'][0]['kind'] == 'DurationMismatch'
+
+
 def test_timeout_and_replacement(tmp_path):
     for name in ('a.mod', 'b.mod'):
         (tmp_path / name).write_bytes(MODSong().to_bytes())

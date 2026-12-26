@@ -5,8 +5,9 @@
     python benchmarks/corpus_stress.py --manifest files.txt --resume quick.db --checks load,duration
 
 The manifest lists one file per line. Optional reference durations are CSV rows
-of path,seconds (no header). Relative paths use the working directory. When
-resuming without a CSV, previously supplied references are retained.
+of path,seconds (no header). Relative paths use the working directory. A CSV
+updates the listed paths before any work starts. References for other paths
+and for files not yet checked survive an interruption and a resume without CSV.
 Use one ledger per corpus and set of checks. Reports (run.db.json, run.db.md)
 cover the entire ledger, including earlier runs. Unchanged paths are skipped
 unless retesting failures. Exit 1 means failures remain in the ledger. Documented
@@ -249,7 +250,7 @@ def prepare(db, args):
             path TEXT, stage TEXT, kind TEXT, frame TEXT, template TEXT, message TEXT);
         CREATE INDEX IF NOT EXISTS by_path ON findings(path);
         CREATE TABLE IF NOT EXISTS config(checks TEXT, tolerance REAL);
-        CREATE TEMP TABLE durations(path TEXT PRIMARY KEY, seconds REAL);
+        CREATE TABLE IF NOT EXISTS durations(path TEXT PRIMARY KEY, seconds REAL NOT NULL);
     """)
     config = (','.join(sorted(args.checks)), args.tolerance)
     saved = db.execute('SELECT * FROM config').fetchone()
@@ -265,7 +266,7 @@ def prepare(db, args):
                 value = float(seconds)
                 if not math.isfinite(value) or value < 0:
                     raise ValueError(f'Invalid reference duration for {path}')
-                db.execute('INSERT INTO durations VALUES (?,?)', (os.path.abspath(path), value))
+                db.execute('INSERT OR REPLACE INTO durations VALUES (?,?)', (os.path.abspath(path), value))
     db.commit()
 
 
@@ -276,10 +277,9 @@ def jobs(db, args):
         if args.retest_failures and (not prev or prev[-1] != 'failed'):
             continue
         stat = os.stat(path)
-        reference = prev[2] if prev else None
-        if args.durations:
-            ref = db.execute('SELECT seconds FROM durations WHERE path=?', (path,)).fetchone()
-            reference = ref[0] if ref else None
+        ref = db.execute('SELECT seconds FROM durations WHERE path=?', (path,)).fetchone()
+        # Older ledgers stored the reference with completed results only.
+        reference = ref[0] if ref else (prev[2] if prev else None)
         job = (path, stat.st_size, stat.st_mtime_ns, reference)
         if args.retest_failures or not prev or prev[:3] != job[1:]:
             yield job
