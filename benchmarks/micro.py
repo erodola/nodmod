@@ -710,7 +710,7 @@ if raw:
     import hashlib
     print(elapsed, hashlib.sha256(song.to_bytes()).hexdigest())
 else:
-    print(loaded - start, nodmod.__version__)
+    print(loaded - start, nodmod.__name__)
 """
 
 
