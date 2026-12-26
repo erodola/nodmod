@@ -51,8 +51,8 @@ _EFFECT_HELPER_ARGS = """
           volume column does not remember them. Otherwise ``ValueError``.
         - ``'free_channel'``: write it on the same row of the first channel to
           the right (then to the left) whose effect column is free. Only for
-          global effects that work from another channel. A pattern loop
-          with channel-specific memory must stay on its playing channel.
+          global effects that work from another channel. Loop markers and
+          repeats that depend on channel memory must stay together.
         - ``'second_column'``: write it into the cell's next free effect column
           (``effect2``, in ULT, IMF, DBM, MDL, AMS and MED; then ``effect3`` and
           ``effect4`` in AMS and MED), else ``ValueError``.
@@ -224,17 +224,10 @@ class _EffectHelpersMixin:
         others = [getattr(note, column) for column in extra_columns]
 
         def write_at(target: int, column: str = 'effect') -> int:
-            if name == 'pattern_loop' and target != channel:
-                # The jump affects every channel, but its marker and repeat
-                # counter usually belong to one. A multi-column command can
-                # already be playing on the proposed destination (DBM).
-                setup = self._timing_setup()
-                if not setup.rules.shared_loop:
-                    loop = ('E', 0x60 + value) if setup.rules.e_commands else ('S', 0xB0 + value)
-                    pat = self._get_sequence_pattern(sequence_idx)
-                    if new not in (current, *others) or (target, *loop) not in setup.commands(pat, row):
-                        raise ValueError(f"Pattern loop {new} uses channel-specific memory. "
-                                         "Write both loop commands on the same channel.")
+            if name == 'pattern_loop' and target != channel and not self._can_move_loop(
+                    sequence_idx, channel, row, target, value, new in (current, *others)):
+                raise ValueError(f"Pattern loop {new} uses channel-specific memory. "
+                                 "Write both loop commands on the same channel.")
             self.set_effect(sequence_idx, target, row, new, column=column)
             return target
 
@@ -278,6 +271,27 @@ class _EffectHelpersMixin:
                         "too. Use a free channel (if_occupied='free_channel'), or clear it with set_effect2(..., '') "
                         "first.")
             return write_at(*self._playing_place(sequence_idx, channel, row, 'effect', new, policy))
+
+    def _can_move_loop(self, sequence_idx: int, channel: int, row: int, target: int,
+                       count: int, already_stored: bool) -> bool:
+        """A loop jumps on every channel, but its start and repeat counter usually belong to one."""
+        setup = self._timing_setup()
+        if setup.rules.shared_loop:
+            return True
+        letter, base = ('E', 0x60) if setup.rules.e_commands else ('S', 0xB0)
+        if already_stored:
+            # A DBM command in either column can already play on the destination.
+            pat = self._get_sequence_pattern(sequence_idx)
+            if (target, letter, base + count) in setup.commands(pat, row):
+                return True
+        # A lone repeat uses the same default start on either channel. Check
+        # all patterns because a loop start can survive a pattern change.
+        return count > 0 and not any(
+            ch in (channel, target) and cmd == letter and param >> 4 == base >> 4
+            for pattern in setup.patterns if pattern is not None
+            for r in range(pattern.n_rows)
+            for ch, cmd, param in setup.commands(pattern, r)
+        )
 
     def _playing_place(self, sequence_idx: int, channel: int, row: int, column: str, new: str,
                        policy: str) -> tuple[int, str]:
