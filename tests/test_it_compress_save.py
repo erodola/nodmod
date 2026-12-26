@@ -313,6 +313,7 @@ def test_preserve_after_waveform_diff_and_copy(cls, mode, typecode, stereo, monk
         patch.setattr('nodmod._it_save._compress_it_channel', unexpected_encode)
         for unchanged in (loaded, before, after):
             assert unchanged.to_bytes(compress_samples='preserve') == expected
+            assert unchanged.to_bytes(compress_samples=mode) == expected
             assert not (_sample_headers(unchanged.to_bytes())[0][0] & _SMP_COMPRESSED)
 
     # A writable view can change a channel without assigning to the sample.
@@ -331,6 +332,7 @@ def test_preserve_after_read_keeps_original_blocks_and_respects_encoding_edits(t
     assert list(smp.waveform) == values
     smp.name = 'Edited'
     assert blocks in song.to_bytes(compress_samples='preserve')
+    assert blocks in song.to_bytes(compress_samples='it214')
 
     smp._cvt |= _CVT_DELTA
     changed = song.to_bytes(compress_samples='preserve')

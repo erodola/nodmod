@@ -200,12 +200,11 @@ def _encode_sample_blob(smp: ITSample, compress: str | None) -> tuple[bytes | me
     """
     if compress is None or _stored_opl_patch(smp) is not None or not smp._frame_count():
         return _encode_sample_data(smp), None
-    preserve = compress == 'preserve'
-    if preserve:
+    if compress == 'preserve':
         if not smp.was_compressed:
             return _encode_sample_data(smp), None
         compress = 'it215' if smp._cvt & it.CVT_DELTA else 'it214'
-    blocks = _stored_blocks(smp, compress, preserve)
+    blocks = _stored_blocks(smp, compress)
     if blocks is not None:
         return blocks, compress
     channels = _sample_channels(smp)
@@ -213,12 +212,12 @@ def _encode_sample_blob(smp: ITSample, compress: str | None) -> tuple[bytes | me
     return b''.join(_compress_it_channel(pcm, smp.is_16bit, it215) for pcm in channels), compress
 
 
-def _stored_blocks(smp: ITSample, codec: str, preserve: bool) -> memoryview | None:
+def _stored_blocks(smp: ITSample, codec: str) -> memoryview | None:
     """Whole blocks that still describe this sample, without decoding pending data."""
     pending = smp.__dict__.get('_pending')
     if pending is not None and pending[0] is _decompress_it_sample:
         source, digest = pending[1], None
-    elif preserve and smp._compressed_source is not None:
+    elif smp._compressed_source is not None:
         source, digest = smp._compressed_source
     else:
         return None
