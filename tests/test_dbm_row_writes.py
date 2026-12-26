@@ -101,6 +101,16 @@ def test_rows_without_moved_commands_are_written_as_before() -> None:
     assert _commands(song) == [(0, 'A', 3), (1, 'S', 0xB0), (2, 'T', 0x80), (3, 'S', 0xE2)]
 
 
+@pytest.mark.parametrize('effects', [('E62', 'B01'), ('B01', 'E62')])
+def test_free_channel_preserves_a_loop_already_playing_on_the_destination(effects) -> None:
+    song = _song((0, 0, *effects))
+    before = _commands(song)
+    assert before == [(0, 'B', 1), (1, 'S', 0xB2)]
+    assert song.set_pattern_loop(0, 0, 0, 2, if_occupied='free_channel') == 1
+    assert _cells(song)[:2] == [effects, ('E62', '')]
+    assert _commands(song) == before
+
+
 def test_a_loop_already_in_the_cell_counts_only_where_it_plays() -> None:
     song = _song((0, 0, 'B01', 'E62'))                # the jump plays; the E62 it loses plays from channel 1
     assert _commands(song) == [(0, 'B', 1), (1, 'S', 0xB2)]
@@ -109,9 +119,6 @@ def test_a_loop_already_in_the_cell_counts_only_where_it_plays() -> None:
     for policy in ('raise', 'second_column'):
         with pytest.raises(ValueError, match="already holds B01"):
             song.set_pattern_loop(0, 0, 0, 2, if_occupied=policy)
-    assert song.set_pattern_loop(0, 0, 0, 2, if_occupied='free_channel') == 1
-    assert _cells(song)[:2] == [('B01', 'E62'), ('E62', '')]
-    assert _commands(song) == [(0, 'B', 1), (1, 'S', 0xB2)]
 
 
 @pytest.mark.parametrize('policy', ['replace', 'raise', 'second_column', 'free_channel'])

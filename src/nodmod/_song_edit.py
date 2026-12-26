@@ -513,7 +513,7 @@ class _SongEditMixin(_SongBase):
             "Notes" in the README for each range): ``'raise'`` (default) raises
             ``ValueError`` before anything changes, ``'clamp'`` uses the lowest /
             highest note, ``'skip'`` leaves that note as it is.
-        :raises IndexError: A channel or row index is negative, or a sequence position is invalid.
+        :raises IndexError: A channel, row or instrument number is negative, or a sequence position is invalid.
         """
         if not _is_index(semitones):
             raise TypeError(f"semitones must be an int (got {semitones!r}).")
@@ -532,7 +532,8 @@ class _SongEditMixin(_SongBase):
         wanted_rows = None if rows is None else (set(rows) if isinstance(rows, range)
                                                  else {_index('row index', r) for r in rows})
         wanted_instruments = None if instruments is None else {_index('instrument number', i) for i in instruments}
-        for label, selection in (('channel', wanted_channels), ('row', wanted_rows)):
+        for label, selection in (('channel', wanted_channels), ('row', wanted_rows),
+                                 ('instrument', wanted_instruments)):
             if selection and (first := min(selection)) < 0:
                 raise IndexError(f"Invalid {label} index {first} (expected a nonnegative index).")
         lowest, highest = self._note_index_bounds()

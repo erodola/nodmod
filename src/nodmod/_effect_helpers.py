@@ -232,7 +232,7 @@ class _EffectHelpersMixin:
                 if not setup.rules.shared_loop:
                     loop = ('E', 0x60 + value) if setup.rules.e_commands else ('S', 0xB0 + value)
                     pat = self._get_sequence_pattern(sequence_idx)
-                    if new not in others or (target, *loop) not in setup.commands(pat, row):
+                    if new not in (current, *others) or (target, *loop) not in setup.commands(pat, row):
                         raise ValueError(f"Pattern loop {new} uses channel-specific memory. "
                                          "Write both loop commands on the same channel.")
             self.set_effect(sequence_idx, target, row, new, column=column)
