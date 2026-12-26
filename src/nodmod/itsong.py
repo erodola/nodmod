@@ -9,7 +9,7 @@ import operator
 import struct
 import sys
 import warnings
-from typing import Any, Callable, Iterable, Literal, TypeVar
+from typing import Any, Callable, Iterable, Literal, TypeVar, overload
 
 from . import _envelope, _it_envelope, _it_layout as it, _it_load, _it_save, _module_io, _samplefile, _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
@@ -810,6 +810,18 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         self._on_mutation()
 
     _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ('c5speed',)
+
+    @overload
+    def get_sample_pcm(self, sample_idx: int, *, normalized: Literal[False] = False,
+                       right: bool = False) -> array.array[int]: ...
+
+    @overload
+    def get_sample_pcm(self, sample_idx: int, *, normalized: Literal[True],
+                       right: bool = False) -> list[float]: ...
+
+    @overload
+    def get_sample_pcm(self, sample_idx: int, *, normalized: bool,
+                       right: bool = False) -> array.array[int] | list[float]: ...
 
     def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False,
                        right: bool = False) -> array.array[int] | list[float]:

@@ -125,6 +125,8 @@ def samples(out: Path) -> None:
     s3m.save_sample(s3m.load_sample(wav), io.BytesIO())
     it = ITSong()
     it.save_sample(it.load_sample(io.BytesIO(buffer.getvalue())), wav)
+    assert_type(it.get_sample_pcm(1).tobytes(), bytes)
+    assert_type(it.get_sample_pcm(1, normalized=True), list[float])
     with gzip.open(out / "sample.wav.gz", "wb") as gz_out:
         it.save_sample(1, gz_out)
     with gzip.open(out / "sample.wav.gz", "rb") as gz_in:
