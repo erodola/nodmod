@@ -3,8 +3,31 @@ from __future__ import annotations
 
 import pytest
 
-from nodmod import ITSong, MODSong, S3MSong, XMSong
+from nodmod import DBMSong, ITSong, MODSong, MPTMSong, S3MSong, XMSong, load_song_from_bytes
 from .test_helpers import assert_raises_msg, assert_true
+
+
+@pytest.mark.parametrize("cls", [MODSong, XMSong, ITSong, MPTMSong, DBMSong])
+@pytest.mark.parametrize("count", [0, 2])
+def test_free_channel_keeps_pattern_loops_on_their_channel(cls, count):
+    song = cls()
+    song.set_pattern_loop(0, 0, 2 if count else 4, 0 if count else 2)
+    row = 4 if count else 2
+    song.set_vibrato(0, 0, row, 4, 1)
+    before = song.to_bytes()
+    with pytest.raises(ValueError, match="loop.*channel"):
+        song.set_pattern_loop(0, 0, row, count, if_occupied="free_channel")
+    assert song.to_bytes() == before
+    song.set_pattern_loop(0, 0, row, count)
+    assert len(list(load_song_from_bytes(song.to_bytes()).iter_playback_rows())) == 70
+
+
+def test_shared_pattern_loop_can_move_to_a_free_channel():
+    song = S3MSong()
+    song.set_pattern_loop(0, 0, 2, 0)
+    song.set_vibrato(0, 0, 4, 4, 1)
+    assert song.set_pattern_loop(0, 0, 4, 2, if_occupied="free_channel") == 1
+    assert len(list(load_song_from_bytes(song.to_bytes()).iter_playback_rows())) == 70
 
 
 def _cell(song, channel, row=0):

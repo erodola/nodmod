@@ -51,7 +51,8 @@ _EFFECT_HELPER_ARGS = """
           volume column does not remember them. Otherwise ``ValueError``.
         - ``'free_channel'``: write it on the same row of the first channel to
           the right (then to the left) whose effect column is free. Only for
-          global effects, which work from any channel; others raise ``ValueError``.
+          global effects that work from another channel. A pattern loop
+          with channel-specific memory must stay on its playing channel.
         - ``'second_column'``: write it into the cell's next free effect column
           (``effect2``, in ULT, IMF, DBM, MDL, AMS and MED; then ``effect3`` and
           ``effect4`` in AMS and MED), else ``ValueError``.
@@ -181,6 +182,7 @@ class _EffectHelpersMixin:
         def set_n_channels(self, n: int) -> None: ...
         def _global_effect_kind(self, effect: str) -> str: ...
         def _timing_setup(self) -> TimingSetup: ...
+        def _get_sequence_pattern(self, sequence_idx: int) -> Pattern: ...
         def _format_label(self) -> str: ...
         def _on_mutation(self) -> None: ...
 
@@ -220,6 +222,22 @@ class _EffectHelpersMixin:
         same_kind = bool(new_kind) and current_kind == new_kind
         extra_columns = self._EFFECT_COLUMNS[1:]   # effect2 (AMS: to effect4); none in most formats
         others = [getattr(note, column) for column in extra_columns]
+
+        def write_at(target: int, column: str = 'effect') -> int:
+            if name == 'pattern_loop' and target != channel:
+                # The jump affects every channel, but its marker and repeat
+                # counter usually belong to one. A multi-column command can
+                # already be playing on the proposed destination (DBM).
+                setup = self._timing_setup()
+                if not setup.rules.shared_loop:
+                    loop = ('E', 0x60 + value) if setup.rules.e_commands else ('S', 0xB0 + value)
+                    pat = self._get_sequence_pattern(sequence_idx)
+                    if new not in others or (target, *loop) not in setup.commands(pat, row):
+                        raise ValueError(f"Pattern loop {new} uses channel-specific memory. "
+                                         "Write both loop commands on the same channel.")
+            self.set_effect(sequence_idx, target, row, new, column=column)
+            return target
+
         if extra_columns and any(effect == new and self._column_plays(note, channel, column)
                                  for column, effect in zip(extra_columns, others)):
             return channel                   # another column already plays it: nothing to write
@@ -228,9 +246,7 @@ class _EffectHelpersMixin:
                 if effect and self._global_effect_kind(effect) == new_kind:
                     # The same kind of global effect in another column: replaced where it is, not left
                     # to compete with the new one.
-                    channel, column = self._playing_place(sequence_idx, channel, row, column, new, policy)
-                    self.set_effect(sequence_idx, channel, row, new, column=column)
-                    return channel
+                    return write_at(*self._playing_place(sequence_idx, channel, row, column, new, policy))
         # A cell is occupied when any of its effect columns holds something else.
         occupant = current or next((effect for effect in others if effect and effect != new), '')
         if policy == 'second_column' and not current:
@@ -245,7 +261,7 @@ class _EffectHelpersMixin:
             if policy == 'second_column':
                 self._write_in_second_column(sequence_idx, channel, row, new)
                 return channel
-            channel = self._free_effect_channel(sequence_idx, channel, row, new)
+            return write_at(self._free_effect_channel(sequence_idx, channel, row, new))
         else:
             if current_kind and current_kind != new_kind:
                 raise ValueError(
@@ -261,11 +277,7 @@ class _EffectHelpersMixin:
                         f"which sets what {new} would set "
                         "too. Use a free channel (if_occupied='free_channel'), or clear it with set_effect2(..., '') "
                         "first.")
-            channel, column = self._playing_place(sequence_idx, channel, row, 'effect', new, policy)
-            self.set_effect(sequence_idx, channel, row, new, column=column)
-            return channel
-        self.set_effect(sequence_idx, channel, row, new)
-        return channel
+            return write_at(*self._playing_place(sequence_idx, channel, row, 'effect', new, policy))
 
     def _playing_place(self, sequence_idx: int, channel: int, row: int, column: str, new: str,
                        policy: str) -> tuple[int, str]:
