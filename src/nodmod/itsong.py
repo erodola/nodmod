@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterable, Literal, TypeVar, overload
 
 from . import _envelope, _it_envelope, _it_layout as it, _it_load, _it_save, _module_io, _samplefile, _wav
 from .types import ITEnvelope, ITInstrument, ITNote, ITSample, Pattern, Sample, normalize_loop_type
-from .types import FileSource, FileTarget
+from .types import BinaryReader, FileSource, FileTarget
 from .effects import _UNNAMED_EFFECT_BASE, _played_effect_letter
 from . import scaling as _scaling
 from ._effect_helpers import _effect_helper
@@ -848,7 +848,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         self._set_pcm(smp, pcm, sample_width)
         smp.opl_patch = None                 # PCM now: no longer an FM instrument
 
-    def replace_sample(self, sample_idx: int, source: FileSource | ITSample, *,
+    def replace_sample(self, sample_idx: int,
+                       source: str | os.PathLike[str] | os.PathLike[bytes] | BinaryReader | ITSample, *,
                        keep_loop: bool = True, keep_tuning: bool = False) -> None:
         """Replace a sample's audio, keeping its slot, name, volume and everything that uses it.
 

@@ -127,6 +127,9 @@ def samples(out: Path) -> None:
     it.save_sample(it.load_sample(io.BytesIO(buffer.getvalue())), wav)
     assert_type(it.get_sample_pcm(1).tobytes(), bytes)
     assert_type(it.get_sample_pcm(1, normalized=True), list[float])
+    it.replace_sample(1, wav)
+    it.replace_sample(1, io.BytesIO(buffer.getvalue()))
+    it.replace_sample(1, it.get_sample(1))
     with gzip.open(out / "sample.wav.gz", "wb") as gz_out:
         it.save_sample(1, gz_out)
     with gzip.open(out / "sample.wav.gz", "rb") as gz_in:
