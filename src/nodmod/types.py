@@ -783,8 +783,22 @@ class XMSample(_PlanarSample):
         size = frames * width
         planes = raw[:size], raw[size:2 * size]
         self.__dict__['_pending'] = (_decode_xm_sample, (planes, size, self.is_16bit), frames)
+        if self.repeat_point % 2 or self.repeat_len % 2:
+            self._loop_bytes = 2 * width, self.repeat_point * width, self.repeat_len * width
         self.repeat_point //= 2
         self.repeat_len //= 2
+
+    def _loop_byte_fields(self) -> tuple[int, int]:
+        """Loop start and length as stored, retaining partial frames until edited."""
+        width = (2 if self.is_16bit else 1) * self.n_channels
+        start, length = self.repeat_point * width, self.repeat_len * width
+        stored = getattr(self, '_loop_bytes', None)
+        if stored is not None and stored[0] == width:
+            if stored[1] // width == self.repeat_point:
+                start = stored[1]
+            if stored[2] // width == self.repeat_len:
+                length = stored[2]
+        return start, length
 
     @property
     def n_channels(self) -> int:

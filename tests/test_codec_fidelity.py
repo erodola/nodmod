@@ -57,14 +57,45 @@ def test_stereo_channels_and_loop_units(width, code):
         again.to_bytes()
 
 
-def test_stereo_timing_and_legacy_pickle():
+@pytest.mark.parametrize('width, code', [(1, 'b'), (2, 'h')])
+@pytest.mark.parametrize('offset', ['', '901'])
+def test_stereo_xm_preserves_legacy_note_ends(width, code, offset):
     song = n.XMSong()
-    song.load_sample_from_raw(song.new_instrument(), bytes(8363), 1)
-    song.set_sample_pcm(1, 1, bytes(8363), right=bytes(8363))
-    song.set_note(0, 0, 0, 1, 'C-5')
-    again = n.load_song_from_bytes(song.to_bytes())
-    assert next(again.iter_note_events()).end_seconds == pytest.approx(1)
-    assert song.get_duration() == again.get_duration()
+    song.load_sample_from_raw(song.new_instrument(), bytes(2 * 8363 * width), width)
+    song.set_note(0, 0, 0, 1, 'C-5', effect=offset)
+    # Before stereo support the note clock saw both planes as one sequence of values.
+    expected = list(song.iter_note_events())
+    assert expected[0].end_seconds == pytest.approx(2 - (256 / 8363 if offset else 0))
+    duration = song.get_song_duration()
+    plane = array(code, [0]) * 8363
+    song.set_sample_pcm(1, 1, plane, right=plane)
+    for candidate in (song, n.load_song_from_bytes(song.to_bytes())):
+        assert candidate.get_sample(1, 1).length == 8363
+        assert candidate.get_sample_duration(1, 1) == pytest.approx(1)
+        assert list(candidate.iter_note_events()) == expected
+        assert candidate.get_song_duration() == duration
+
+
+@pytest.mark.parametrize('width', [1, 2])
+@pytest.mark.parametrize('start,length', [(0, 257), (1, 256), (256, 1)])
+def test_stereo_unaligned_loop_preserves_event_at_offset(width, start, length):
+    song = n.XMSong()
+    song.load_sample_from_raw(song.new_instrument(), bytes(1024 * width), width)
+    song.get_sample(1, 1).name = 'odd loop'
+    song.set_sample_loop(1, 1, start, length)
+    song.set_note(0, 0, 0, 1, 'C-5', effect='901')
+    expected = list(song.iter_note_events())
+    assert expected[0].end_reason == 'song_end'
+    data = bytearray(song.to_bytes())
+    data[data.index(b'odd loop') - 4] |= 0x20
+    again = n.load_song_from_bytes(data)
+    assert again.to_bytes() == data
+    assert list(again.iter_note_events()) == expected
+    again.set_sample_loop(1, 1, 0, 128)
+    assert not list(again.iter_note_events())
+
+
+def test_stereo_legacy_pickle():
     old = n.XMSample()
     del old.is_stereo
     old._type_extra = 0x20

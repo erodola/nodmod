@@ -425,14 +425,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         data = bytearray()
         _check_field(f"{where} length", sample.length, 0, 0xFFFFFFFF // width)
         sample_len_bytes = sample.length * width
-        loop_start_bytes = sample.repeat_point * width
-        loop_len_bytes = sample.repeat_len * width
-        stored = getattr(sample, '_loop_bytes', None)
-        if stored is not None and stored[0] == width:
-            if stored[1] // width == sample.repeat_point:
-                loop_start_bytes = stored[1]
-            if stored[2] // width == sample.repeat_len:
-                loop_len_bytes = stored[2]
+        loop_start_bytes, loop_len_bytes = sample._loop_byte_fields()
 
         data += sample_len_bytes.to_bytes(4, byteorder='little')
         data += loop_start_bytes.to_bytes(4, byteorder='little')
@@ -1109,6 +1102,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         smp.repeat_point = max(0, start)
         smp.repeat_len = max(0, length)
         smp.loop_type = loop_type
+        smp._loop_bytes = None
 
     @_inst_idx_keyword
     def validate_sample_loop(self, instrument_idx: int, sample_idx: int) -> None:
