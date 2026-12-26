@@ -1393,9 +1393,10 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         - ``'preserve'``: each sample compressed as loaded (:attr:`ITSample.was_compressed`, IT 2.14 or
           2.15); new samples and those loaded uncompressed stay uncompressed.
 
-        Empty samples and OPL patches are never compressed. A compressed sample whose data has not been
-        read since loading, stored whole, is written as loaded when its compression is kept (``'preserve'``,
-        or the same IT version), without decoding it. Writing compressed samples raises the header's
+        Empty samples and OPL patches are never compressed. Keeping the same compression reuses complete
+        original blocks without decoding them. After a waveform read, unchanged PCM and channel layout
+        still allow reuse. A channel mismatch raises ValueError even when loop validation is off.
+        Writing compressed samples raises the header's
         ``compatible_with`` to 0x0215 if it is lower and a sample is written IT 2.15 compressed: readers
         take a sample's IT 2.15 flag only from a file compatible with IT 2.15. ``created_with`` is kept,
         and so are both versions for IT 2.14 samples, which readers decode by their flag alone. Players
@@ -1418,8 +1419,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         self._save(fname, verbose, validate_samples, compress=compress)
 
     def validate_samples(self) -> None:
-        """Raise ValueError naming the first sample whose loop or sustain loop is on and empty, or does not
-        fit inside the sample (OPL instruments have no loops to check)."""
+        """Raise ValueError for the first inconsistent stereo flag or channel length, or an active
+        loop or sustain loop that is empty or outside the sample. OPL instruments have no loops to check."""
         for idx, smp in enumerate(self.samples, start=1):
             _it_save._check_stereo(smp, idx)
             if self._stored_opl_patch(smp) is not None:

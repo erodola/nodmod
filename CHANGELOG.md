@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-26
+
+### Added
+- Edit a single visit to a repeated pattern with `detach_pattern()`. Played notes expose the editable
+  `sequence_idx` when one exists (#380).
+- Inspect a stored cell with `get_cell()` without expanding sparse patterns. The immutable snapshot
+  stays independent of later edits (#381).
+
+### Fixed
+- Keep 15-sample MOD edits in the reloadable pitch range. Preserve untouched packed XM note bytes
+  and normalize empty XM fields across a save and reload (#379).
+- Resolve inherited instruments at the selected visits when transposing. Keep skip markers in place
+  when replacing repeated orders (#380).
+- Reject inconsistent IT and MPTM stereo channels before replacing samples or saving. Correct ULT
+  note typing and distinguish generic and format-specific note arguments (#382).
+
+### Performance
+- Reuse intact compressed IT and MPTM sample blocks after reading their waveforms when saving with
+  the same compression. Edited PCM is still encoded on save (#381).
+- Benchmark cold startup, sparse reads, editing and compressed saves with separate fidelity checks (#383).
+
 ## [1.3.5] - 2026-12-26
 
 ### Fixed
