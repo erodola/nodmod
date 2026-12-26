@@ -553,6 +553,9 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong[S3MNote]):
         return (smp.name, smp.filename, smp.volume, smp.c2spd, smp.is_16bit, smp.length > 0,
                 smp.repeat_point, smp.repeat_len, PTMSong._loop_type(smp))
 
+    def _fixed_order_count(self) -> int:
+        return getattr(self, '_n_orders', 0)
+
     def _orders_for_save(self) -> tuple[int, list[int]]:
         """``(number of orders, the 256 stored entries)``: the loaded ones while the sequence is unchanged."""
         seq = list(self.pattern_seq)

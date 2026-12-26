@@ -1,6 +1,7 @@
 """Edits at one order of a shared pattern, including stored orders with markers."""
 
 import pickle
+import struct
 
 import pytest
 
@@ -116,12 +117,83 @@ def test_detach_validation_is_atomic():
     assert s.detach_pattern(1) == 1
 
 
+@pytest.mark.parametrize('cls', [n.PTMSong, n.FARSong, n.ULTSong, n.OKTSong])
+def test_detach_in_fixed_order_table(cls):
+    song = cls()
+    song.set_sequence([0] * 5)
+    song = n.load_song_from_bytes(song.to_bytes())
+    song._order_raw = bytes([0, 254, 0, 255, 0]) + song._order_raw[5:]
+    song.set_sequence([0, 0])
+    song = n.load_song_from_bytes(song.to_bytes())
+    assert song._order_raw[:5] == bytes([0, 254, 0, 255, 0])
+    song.detach_pattern(1)
+    restored = n.load_song_from_bytes(song.to_bytes())
+    assert restored._order_raw[:5] == bytes([0, 254, 1, 255, 0])
+    assert restored.pattern_seq == [0, 1]
+
+
+def test_ptm_hidden_missing_pattern_cannot_be_activated():
+    s = n.PTMSong()
+    s.set_sequence([0] * 5)
+    data = bytearray(s.to_bytes())
+    data[96:101] = bytes([0, 254, 0, 255, 1])
+    s = n.load_song_from_bytes(data)
+    before = s.to_bytes()
+    with pytest.raises(ValueError, match='missing pattern|placeholder'):
+        s.detach_pattern(1)
+    assert s.to_bytes() == before
+
+
 def test_detach_does_not_activate_missing_patterns():
     s = _with_skip()
     s.order_list_raw[-1] = len(s.patterns)
     with pytest.raises(ValueError, match='missing pattern'):
         s.detach_pattern(1)
     assert len(s.patterns) == 1 and s.pattern_seq == [0, 0]
+
+
+def test_dbm_skipped_source_stays_skipped():
+    s = n.DBMSong()
+    s.add_pattern()
+    s.set_sequence([0, 1, 0])
+    data = bytearray(s.to_bytes())
+    at = data.index(b'PATT') + 8
+    data[at:at+2] = bytes(2)
+    s = n.load_song_from_bytes(data)
+    before = s.to_bytes()
+    with pytest.raises(ValueError, match='placeholder'):
+        s.detach_pattern(2)
+    assert s.to_bytes() == before
+
+
+def test_med_missing_source_stays_skipped():
+    s = n.MEDSong()
+    s.add_pattern()
+    s.set_sequence([0, 1, 1])
+    data = bytearray(s.to_bytes())
+    struct.pack_into('>I', data, struct.unpack_from('>I', data, 16)[0] + 4, 0)
+    s = n.load_song_from_bytes(data)
+    before = s.to_bytes()
+    with pytest.raises(ValueError, match='placeholder'):
+        s.detach_pattern(2)
+    assert s.to_bytes() == before
+
+
+@pytest.mark.parametrize("version", [0, 1, 2])
+def test_stp_detach_refuses_a_change_in_fractional_speed(version):
+    song = n.STPSong()
+    song.version = version
+    song.add_pattern()
+    song.set_effect(1, 0, 0, '0F62')
+    song.set_sequence([0, 1, 0])
+    before = song.to_bytes()
+    with pytest.raises(ValueError, match='fractional speed'):
+        song.detach_pattern(2)
+    assert song.to_bytes() == before
+    song.set_effect(1, 0, 0, '0F60')
+    duration = song.get_duration()
+    assert song.detach_pattern(2) == 2
+    assert n.load_song_from_bytes(song.to_bytes()).get_duration() == duration
 
 
 @formats

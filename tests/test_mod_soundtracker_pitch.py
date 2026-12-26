@@ -79,6 +79,28 @@ def test_loaded_periods_belong_to_individual_cells(tmp_path) -> None:
         changed.to_bytes()
 
 
+def test_off_table_pitch_uses_standard_encoding_after_conversion_or_copy(tmp_path) -> None:
+    data = bytearray(_stk_file(str(tmp_path / 'test.mod'), {}))
+    data[600:602] = (427).to_bytes(2, 'big')
+    song = _load(data)
+    dest = MODSong()
+    dest.copy_pattern_from(song, 0)
+    assert song.to_bytes() == data
+    song.convert_to_31_samples()
+    for edited in (song, dest):
+        saved = edited.to_bytes()
+        assert load_song_from_bytes(saved).to_bytes() == saved
+
+
+def test_zero_transpose_preserves_out_of_range_original(tmp_path) -> None:
+    data = bytearray(_stk_file(str(tmp_path / 'test.mod'), {}))
+    data[605] = 107
+    song = _load(data)
+    for mode in ('raise', 'clamp', 'skip'):
+        song.transpose(0, out_of_range=mode)
+        assert song.to_bytes() == data
+
+
 def test_excessive_original_outliers_still_fail_recognition(tmp_path) -> None:
     data = bytearray(_stk_file(str(tmp_path / 'test.mod'), {}))
     for row in range(8):

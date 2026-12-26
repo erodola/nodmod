@@ -1506,7 +1506,7 @@ class MODSong(_ProTrackerSong[Note]):
         period, effect command nibble and parameter."""
         try:
             effect = self._canonical_effect(note.effect)
-            pd = note._raw_pitch if isinstance(note, _SoundtrackerNote) else 0
+            pd = note._raw_pitch if self._stk_version is not None and isinstance(note, _SoundtrackerNote) else 0
             if not pd:
                 period = self._canonical_note(note.period)
                 pd = MODSong.INV_PERIOD_TABLE[period] if period else 0

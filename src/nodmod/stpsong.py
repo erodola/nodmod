@@ -472,6 +472,12 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong[STPNote]):
             raise ValueError(f"Source pattern {src_pattern_idx}: {exc}") from None
         super()._check_copied_pattern(pat, src_pattern_idx)    # a copied placeholder is saved
 
+    def _check_detached_pattern(self, clone: Pattern, src_pattern_idx: int) -> None:
+        super()._check_detached_pattern(clone, src_pattern_idx)
+        delays = self._fine_delays(extra=clone)
+        if delays.get(id(self.patterns[src_pattern_idx])) != delays[id(clone)]:
+            raise ValueError("Detaching this STP pattern would change its fractional speed in file order.")
+
     def remove_unused_patterns(self) -> dict[int, int]:
         """See :meth:`Song.remove_unused_patterns`. The patterns keep their order in the file, which
         fractional speeds depend on; a removed pattern that sets the fraction (``0Fxy``,
@@ -648,7 +654,7 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong[STPNote]):
 
     # Timing --------------------------------------------------------------------------
 
-    def _fine_delays(self) -> dict[int, dict[int, int]]:
+    def _fine_delays(self, *, extra: Pattern | None = None) -> dict[int, dict[int, int]]:
         """For each stored pattern (by ``id``), the rows that get an extra tick and the channel it goes on.
 
         The speed fraction starts at the header's and changes with ``0Fxy`` and
@@ -656,10 +662,15 @@ class STPSong(_PlaceholderPatterns, _ProTrackerSong[STPNote]):
         """
         frac = self._speed_frac & 0xFF
         out: dict[int, dict[int, int]] = {}
-        for entry in self._save_order():
+        order = self._save_order()
+        patterns = self.patterns
+        if extra is not None:
+            order.append(('pat', len(patterns)))
+            patterns = [*patterns, extra]
+        for entry in order:
             cell: Callable[[int, int], tuple[int, int]]   # (row, channel) -> (command, parameter)
             if entry[0] == 'pat':
-                pat = self.patterns[entry[1]]
+                pat = patterns[entry[1]]
                 n_rows, n_ch = pat.n_rows, self._stored_channels(pat)
                 stored = pat._stored_cells()
 

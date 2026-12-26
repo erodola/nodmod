@@ -1089,6 +1089,9 @@ class ULTSong(_LoopTypeSamples, _ScreamTrackerSong[ULTNote]):
         return (smp.name, smp.filename, smp.volume, smp.c2spd, getattr(smp, 'finetune', 0), smp.is_16bit,
                 len(smp.waveform), smp.repeat_point, smp.repeat_len, ULTSong._loop_type(smp))
 
+    def _fixed_order_count(self) -> int:
+        return len(self._order_raw)
+
     def _orders_for_save(self) -> list[int]:
         """The 256 stored order entries: the loaded ones while the sequence is unchanged.
 

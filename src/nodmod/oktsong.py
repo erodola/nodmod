@@ -482,6 +482,9 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong[Note]):
 
     # Saving ---------------------------------------------------------------------------
 
+    def _fixed_order_count(self) -> int:
+        return self._n_orders_raw or 0
+
     def _orders_for_save(self) -> tuple[int, bytes]:
         """``(number of orders, 128-byte order list)``: the loaded ones when the sequence is unchanged."""
         seq = list(self.pattern_seq)

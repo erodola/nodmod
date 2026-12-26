@@ -673,6 +673,9 @@ class FARSong(_ScreamTrackerSong[S3MNote]):
     def _sample_fields(smp: S3MSample) -> tuple:
         return (smp.name, smp.volume, smp.is_16bit, smp.repeat_point, smp.repeat_len, smp.waveform.tobytes())
 
+    def _fixed_order_count(self) -> int:
+        return self._order_counts[1]
+
     def _orders_for_save(self) -> tuple[int, list[int]]:
         """``(number of orders, the 256 stored entries)``: the loaded ones while the sequence is unchanged."""
         seq = list(self.pattern_seq)

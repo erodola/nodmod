@@ -234,6 +234,8 @@ class _SongEditMixin(_SongBase):
         Return the new 0-based pattern index. Keep using the same sequence
         position to edit it. No order is inserted, so jumps and restart
         positions stay in place. Even a pattern played once gets a new copy.
+        Raises ValueError if the copy would activate a missing pattern or
+        change STP fractional timing, or if the pattern limit is reached.
         """
         sequence_idx = _index('sequence index', sequence_idx)
         pat = self._get_sequence_pattern(sequence_idx)
@@ -241,19 +243,54 @@ class _SongEditMixin(_SongBase):
         new_idx = len(self.patterns)
         # A previously skipped order (even after a stop) must not start
         # playing the new pattern, or a blank placeholder forced into storage.
-        stored = getattr(self, '_stored_pattern_count', None)
-        if stored is not None and stored() < new_idx:
+        if self._is_placeholder(pat):
+            raise ValueError("Cannot detach a placeholder for a skipped pattern.")
+        if self._stored_pattern_count() < new_idx:
             raise ValueError("Cannot detach while trailing patterns are unstored placeholders.")
         for seq in getattr(self, 'sequences', (self,)):
             if new_idx in seq.pattern_seq or new_idx in getattr(seq, 'order_list_raw', ()):
                 raise ValueError(f"An existing order already names missing pattern {new_idx}.")
+        raw = self._detached_order_bytes(sequence_idx, new_idx)
         clone = copy.deepcopy(pat)
-        self._check_copied_pattern(clone, self.pattern_seq[sequence_idx])
+        self._check_detached_pattern(clone, self.pattern_seq[sequence_idx])
         self.patterns.append(clone)
         self.pattern_seq[sequence_idx] = new_idx
+        if raw is not None:
+            self._order_raw = raw
         self._sequence_changed()
         self._on_mutation()
         return new_idx
+
+    @staticmethod
+    def _is_placeholder(pat) -> bool:
+        return getattr(pat, '_unstored', False)
+
+    def _stored_pattern_count(self) -> int:
+        return len(self.patterns)
+
+    def _fixed_order_count(self) -> int:
+        """Used length of a fixed byte table with skip and end markers, if present."""
+        return 0
+
+    def _detached_order_bytes(self, position: int, new_idx: int) -> bytes | None:
+        """Keep the original table when the format still uses it for playback."""
+        count = self._fixed_order_count()
+        if not count:
+            return None
+        raw = self._order_raw[:count]
+        end = raw.index(self._ORDER_END) if self._ORDER_END in raw else count
+        slots = [i for i, order in enumerate(raw[:end]) if order != self._ORDER_SKIP]
+        if [raw[i] for i in slots] != list(self.pattern_seq):
+            return None
+        if new_idx in raw:
+            raise ValueError(f"An existing order already names missing pattern {new_idx}.")
+        table = bytearray(self._order_raw)
+        table[slots[position]] = new_idx
+        return bytes(table)
+
+    def _check_detached_pattern(self, clone, src_pattern_idx: int) -> None:
+        """Check the copy before replacing a single order."""
+        self._check_copied_pattern(clone, src_pattern_idx)
 
     @_renamed_keywords(src_song='src')    # called ``src_song`` before 1.3.0
     def copy_pattern_from(self, src: 'Song', src_pattern_idx: int) -> int:
@@ -607,6 +644,9 @@ class _SongEditMixin(_SongBase):
                             continue
                     elif number not in wanted_instruments:
                         continue
+                if semitones == 0:  # even a pitch outside the editable range can be preserved as loaded
+                    count += 1
+                    continue
                 index = int(text[2]) * 12 + PERIOD_SEQ.index(text[:2]) + semitones
                 lo, hi = self._note_bounds_for(note, lowest, highest)
                 if not lo <= index <= hi:
