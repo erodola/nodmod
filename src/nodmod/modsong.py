@@ -844,6 +844,14 @@ class MODSong(_ProTrackerSong[Note]):
                 continue
             self._canonical_note(note.period)
 
+    def _check_copied_pattern(self, pat: Pattern, src_pattern_idx: int) -> None:
+        super()._check_copied_pattern(pat, src_pattern_idx)
+        if self._stk_version is None:
+            # A copied legacy marker can represent an empty cell in the standard layout.
+            for _, _, note in pat._cells_by_channel():
+                if isinstance(note, _SoundtrackerNote):
+                    note._raw_pitch = 0
+
     def _renumber_notes(self, mapping: dict[int, int]) -> None:
         super()._renumber_notes(mapping)
         if self._loaded_past_15:
@@ -1300,6 +1308,8 @@ class MODSong(_ProTrackerSong[Note]):
         for pat in self.patterns:
             for column in pat.data:
                 for note in column:
+                    if isinstance(note, _SoundtrackerNote):
+                        note._raw_pitch = 0
                     if note.effect:
                         effect = _stk.played_effect(note.effect, version, self._stk_auto_slides)
                         note.effect = '' if effect in ('F00',) else effect

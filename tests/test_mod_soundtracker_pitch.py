@@ -92,6 +92,19 @@ def test_off_table_pitch_uses_standard_encoding_after_conversion_or_copy(tmp_pat
         assert load_song_from_bytes(saved).to_bytes() == saved
 
 
+def test_legacy_empty_pitch_loses_its_marker_only_in_standard_layout(tmp_path) -> None:
+    data = bytearray(_stk_file(str(tmp_path / 'test.mod'), {}))
+    data[604:608] = bytes([15, 255, 0, 0])
+    song = _load(data)
+    dest = MODSong()
+    dest.copy_pattern_from(song, 0)
+    assert not song.get_note_raw(0, 0, 1).is_empty() and song.to_bytes() == data
+    song.convert_to_31_samples()
+    for edited, pos in ((song, 0), (dest, 1)):
+        assert edited.get_note_raw(pos, 0, 1).is_empty()
+        assert load_song_from_bytes(edited.to_bytes()).get_note_raw(pos, 0, 1).is_empty()
+
+
 def test_zero_transpose_preserves_out_of_range_original(tmp_path) -> None:
     data = bytearray(_stk_file(str(tmp_path / 'test.mod'), {}))
     data[605] = 107
