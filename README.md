@@ -187,6 +187,7 @@ print(probe_file("songs/pack.zip").container)            # 'zip'
 
 ## Indices and coordinates
 
+- **Writing notes.** The fourth argument to `set_note` is `sample_idx` in MOD and `instrument_idx` in XM, IT and S3M. S3M accepts `volume=` on the same call. For a volume edit that also works in MOD, IT and XM, use `set_volume(sequence_idx, channel, row, volume)`.
 - **Sequence position vs pattern.** `song.pattern_seq` is the order list: position `i` plays stored pattern `pattern_seq[i]`. Cell functions (`set_note`, `set_effect`, `get_note`, the effect helpers) take a *sequence position* and edit the stored pattern behind it, so every position that plays the same pattern changes too. `add_pattern()` appends a new pattern *and* a new sequence position and returns the pattern's index in `song.patterns`; `insert_pattern()` and `duplicate_pattern()` copy an existing pattern.
 - **Argument order.** Writers take `(sequence_idx, channel, row, ...)`: `set_note`, `set_effect`, `clear_note` and every effect helper. Readers take `(sequence_idx, row, channel)`: `get_note`, `get_note_raw`. The `*_rc` variants (`set_note_rc`, `set_effect_rc`, `clear_note_rc`, `get_note_rc`) all take `(sequence_idx, row, channel)`. Passing `channel=` and `row=` by name works everywhere and avoids mix-ups.
 - **Index bases.** Sequence positions, channels and rows are 0-based. Sample and instrument numbers are 1-based, as in trackers (`0` in a cell means "none"); `song.samples[0]` is sample 1.
@@ -246,6 +247,8 @@ assert encode_mod_effect("F", 125) == "F7D"
 ```
 
 ## Sample PCM & NumPy
+
+**Stereo samples.** Calling `set_sample_pcm` with a single channel replaces both channels with mono audio. In XM, pass the second channel with `right=` and supply the same number of frames on each side. In IT and MPTM, use `replace_sample` with a stereo sample object of the same format to retain both channels.
 
 Sample data, in every format and without NumPy: `get_sample_pcm` gives `array('b')` / `array('h')` or, with `normalized=True`, floats in `[-1.0, 1.0)`; `set_sample_pcm` takes either (or raw little-endian bytes) and keeps the sample's name, volume, tuning and loop. Integers become floats divided by 128 (8-bit) or 32768 (16-bit), and floats become integers multiplied back, rounded and clipped, so the round trip is exact (`nodmod.pcm` has the conversions):
 

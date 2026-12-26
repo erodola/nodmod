@@ -6,6 +6,12 @@ All notable changes to this project will be documented in this file.
 
 ## [1.3.5] - 2026-12-26
 
+### Fixed
+- Prevent `if_occupied='free_channel'` from moving a pattern loop to a channel with different loop memory (#194).
+- Reject invalid note octaves, XM volume commands and negative transpose filters before editing the song (#194).
+- Keep the omitted field when editing an XM volume command or value. Report `sequence_idx=None` when XM plays
+  pattern zero without an order list (#194).
+
 ### Performance
 - Import format classes on demand while keeping the package exports and discovery names unchanged (#352).
 - Reduce memory use for lazy AMS, PTM and ULT patterns. IT and MPTM saves with
