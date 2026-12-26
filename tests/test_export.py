@@ -88,6 +88,19 @@ def test_tempo_map_and_notes(mode, count, tmp_path):
     assert target.read_bytes() == stream.getvalue() == data
 
 
+def test_midi_includes_med_jump_without_a_pattern_row():
+    song = n.MEDSong()
+    song.version = 2
+    song.resize_pattern(0, 16)
+    song.add_pattern(16)
+    song.add_pattern(16)
+    song.sequences[0].pattern_seq = [0, 1, 2]
+    song.sequences[0].commands = [(1, 2, bytes([0, 2])), (2, 2, bytes(2))]
+    loaded = n.load_song_from_bytes(song.to_bytes())
+    assert loaded.get_song_duration() == pytest.approx(2.04)
+    assert _read_midi(loaded.to_midi())[2] == pytest.approx([loaded.get_song_duration()])
+
+
 def test_long_silence_and_invalid_arguments():
     song = n.ITSong()
     song.set_default_speed(255)

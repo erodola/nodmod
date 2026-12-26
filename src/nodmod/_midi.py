@@ -6,6 +6,7 @@ from bisect import bisect_right
 from typing import TYPE_CHECKING
 
 from ._song_util import _index
+from .playback import simulate
 
 if TYPE_CHECKING:
     from .song import Song
@@ -30,11 +31,13 @@ class _Clock:
         self.ticks = [0]
         self.tempos = [500_000]
         self.end = 0
-        for row in song.iter_playback_rows():
+        # A MED jump can take a row of time without a pattern cell. The public
+        # row iterator omits those rows because they have no source coordinates.
+        for row in simulate(song._sequence_timing_setup(None)):
             # Some formats have fractional tempos or lie outside MIDI's range.
             tempo = min(0xFFFFFF, max(1, round(60_000_000 / row.tempo))) if row.tempo > 0 else 500_000
             if tempo != self.tempos[-1]:
-                tick = self.tick(row.start_sec)
+                tick = self.tick(row.start)
                 if tick == self.ticks[-1]:
                     self.tempos[-1] = tempo
                 else:
@@ -42,7 +45,7 @@ class _Clock:
                     self.seconds.append(self.seconds[-1] + elapsed)
                     self.ticks.append(tick)
                     self.tempos.append(tempo)
-            self.end = self.tick(row.end_sec)
+            self.end = self.tick(row.end)
 
     def tick(self, seconds: float) -> int:
         i = bisect_right(self.seconds, seconds) - 1
