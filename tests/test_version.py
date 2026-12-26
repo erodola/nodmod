@@ -25,3 +25,11 @@ def _pyproject_version() -> str:
 
 def test_version_matches_pyproject() -> None:
     assert nodmod.__version__ == _pyproject_version()
+
+
+def test_checkout_lock_matches_package() -> None:
+    lock = PYPROJECT.with_name("uv.lock")
+    if not lock.exists():  # source distributions omit the development lockfile
+        return
+    versions = re.findall(r'^name = "nodmod"\nversion = "([^"]+)"$', lock.read_text(encoding="utf-8"), re.MULTILINE)
+    assert versions == [nodmod.__version__]
