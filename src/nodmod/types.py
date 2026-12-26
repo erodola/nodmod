@@ -241,6 +241,45 @@ class XMNote(Note):
                self.effect == '' and self.vol_cmd == ''
 
 
+class _StoredPitch(Note):
+    """Keep an exceptional file value until the cell's pitch is assigned.
+
+    Only the two subclasses for these cells need the extra slot. The value
+    follows the cell through copies and moves, outside the displayed fields.
+    """
+
+    __slots__ = ()
+    _raw_pitch: int
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == 'period':
+            object.__setattr__(self, '_raw_pitch', 0)
+        object.__setattr__(self, name, value)
+
+    def __copy__(self):
+        copied = super().__copy__()
+        copied._raw_pitch = self._raw_pitch
+        return copied
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {**self._fields(), '_raw_pitch': self._raw_pitch}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        super().__setstate__(state)
+        self._raw_pitch = state['_raw_pitch']
+
+    def is_empty(self) -> bool:
+        return not self._raw_pitch and super().is_empty()
+
+
+class _SoundtrackerNote(_StoredPitch):
+    __slots__ = ('_raw_pitch',)
+
+
+class _PackedXMNote(_StoredPitch, XMNote):
+    __slots__ = ('_raw_pitch',)
+
+
 class S3MNote(Note):
     """
     Note class for S3M files.

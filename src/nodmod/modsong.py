@@ -9,7 +9,7 @@ from ._sample_bank import _SampleBankMixin
 from ._effect_helpers import _old_pattern_keyword
 from .song import _check_cell_index, Song, _InvalidNote, _Padding, _check_field, _cut_sample_text, _encode_name, _frames_to_load, _user_stacklevel
 from ._song_util import _int_in_range, _is_index
-from .types import FileSource, FileTarget, Sample, Pattern, Note
+from .types import FileSource, FileTarget, Sample, Pattern, Note, _SoundtrackerNote
 import array
 import contextlib
 import copy
@@ -56,7 +56,7 @@ _EMPTY_CELL = bytes(4)   # a stored cell with no note, sample or effect
 
 def _is_blank(note: Note) -> bool:
     """Whether a cell holds no note, sample or effect, as created (stored as an empty cell, with nothing to check)."""
-    return note.period == '' and note.effect == '' and type(note.instrument_idx) is int and note.instrument_idx == 0
+    return type(note.instrument_idx) is int and note.is_empty()
 
 
 def _first_played_pattern(song: Song) -> Pattern | None:
@@ -806,6 +806,7 @@ class MODSong(_ProTrackerSong):
 
     def _set_stk_version(self, version: int | None) -> None:
         self._stk_version = version
+        self._NOTE_OCTAVES = (4, 6) if version is not None else MODSong._NOTE_OCTAVES
         self._CELL_INSTRUMENT_MAX = self.n_sample_slots   # what set_note takes
         self._loaded_past_15 = frozenset()
 
@@ -829,6 +830,10 @@ class MODSong(_ProTrackerSong):
             past = sorted({note.instrument_idx for note in notes if 15 < note.instrument_idx <= MODSong.SAMPLES})
         if past:
             raise ValueError(self._past_15_text(past))
+        for note in notes:
+            if src is self and isinstance(note, _SoundtrackerNote) and note._raw_pitch:
+                continue
+            self._canonical_note(note.period)
 
     def _renumber_notes(self, mapping: dict[int, int]) -> None:
         super()._renumber_notes(mapping)
@@ -1154,7 +1159,7 @@ class MODSong(_ProTrackerSong):
             print('done.')
 
     @staticmethod
-    def _decode_pattern(block: bytes, n_channels: int, flt8: bool = False) -> Pattern:
+    def _decode_pattern(block: bytes, n_channels: int, flt8: bool = False, *, stk: bool = False) -> Pattern:
         """A stored 64-row pattern: its cells (4 bytes each, row by row; FLT8: channels 0-3 of all
         rows, then channels 4-7). Only cells that are not empty (four zero bytes) are decoded, and the
         grid is built when first used (see ``Pattern._from_cells``)."""
@@ -1168,7 +1173,15 @@ class MODSong(_ProTrackerSong):
                 row, channel = cell // 16, half * 4 + cell % 16 // 4
             else:
                 row, channel = divmod(at // 4, n_channels)
-            cells.setdefault(channel, {})[row] = MODSong._decode_cell(note_raw)
+            note = MODSong._decode_cell(note_raw)
+            if stk:
+                period = ((note_raw[0] & 15) << 8) | note_raw[1]
+                if period and period not in _stk._PERIODS:
+                    # Preserve both off-table periods and exact notes outside the editable range.
+                    original = _SoundtrackerNote(note.instrument_idx, note.period, note.effect)
+                    original._raw_pitch = period
+                    note = original
+            cells.setdefault(channel, {})[row] = note
         return Pattern._from_cells(MODSong.ROWS, n_channels, Note, cells)
 
     @staticmethod
@@ -1229,7 +1242,7 @@ class MODSong(_ProTrackerSong):
             if base + _stk.PATTERN_SIZE > len(data):
                 self.load_warnings.append("The file ends inside the pattern data; the missing part is empty.")
             block = bytes(data[base:base + _stk.PATTERN_SIZE]).ljust(_stk.PATTERN_SIZE, b'\x00')
-            self.patterns.append(MODSong._decode_pattern(block, 4))
+            self.patterns.append(MODSong._decode_pattern(block, 4, stk=True))
         self._loaded_past_15 = frozenset(self._new_past_15(note for pat in self.patterns for note in pattern_notes(pat)))
 
     @property
@@ -1421,12 +1434,23 @@ class MODSong(_ProTrackerSong):
         # Write the pattern data
         # ----------------------------
 
+        illegal = 0
         for p in range(len(self.patterns)):
 
             if p > last_pattern:  # the file stores the patterns up to the highest one an order names
                 break
 
-            data += self._encode_pattern(p, flt8)
+            block = self._encode_pattern(p, flt8)
+            if stk:
+                # Moving or duplicating loaded exceptions can put a file over the recognition limits.
+                score = _stk.malformed_cells(block, False)
+                if p in self.pattern_seq:
+                    illegal += score
+                if ((p == 0 and score > _stk.MAX_FIRST_PATTERN_ERRORS)
+                        or illegal > _stk.max_pattern_errors(last_pattern + 1)):
+                    raise ValueError(f"Too many unusual cells for a recognizable 15-sample MOD (pattern {p}); "
+                                     "call convert_to_31_samples() first.")
+            data += block
 
         # ----------------------------
         # Write the sample data
@@ -1473,7 +1497,10 @@ class MODSong(_ProTrackerSong):
         period, effect command nibble and parameter."""
         try:
             effect = self._canonical_effect(note.effect)
-            period = self._canonical_note(note.period)
+            pd = note._raw_pitch if isinstance(note, _SoundtrackerNote) else 0
+            if not pd:
+                period = self._canonical_note(note.period)
+                pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
             number = note.instrument_idx
             if number.__class__ is not int or number not in self._loaded_past_15:
                 self._check_cell_instrument(number)
@@ -1481,7 +1508,6 @@ class MODSong(_ProTrackerSong):
             raise ValueError(f"Pattern {p}, row {r}, channel {c}: {exc}") from None
         efx_type = int(effect[0], 16) if effect else 0
         efx_param = int(effect[1:], 16) if effect else 0
-        pd = MODSong.INV_PERIOD_TABLE[period] if period else 0
         return bytes(((note.instrument_idx & 0xF0) | ((pd & 0xF00) >> 8), pd & 0xFF,
                       ((note.instrument_idx & 0x0F) << 4) | efx_type, efx_param))
 
@@ -1742,7 +1768,7 @@ class MODSong(_ProTrackerSong):
         if period_raw in MODSong.PERIOD_TABLE:
             return MODSong.PERIOD_TABLE[period_raw]
         # A period not in the table plays as the nearest note
-        # (a tie goes to the higher note). Saving writes that note's period.
+        # (a tie goes to the higher note). 15-sample files also retain the original value.
         periods = MODSong._SORTED_PERIODS  # high to low
         for i, table_period in enumerate(periods):
             if period_raw >= table_period:

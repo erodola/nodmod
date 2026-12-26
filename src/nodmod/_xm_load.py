@@ -6,7 +6,7 @@ import warnings
 from ._openmpt_ext import OpenMPTExtensions
 from .effects import _UNNAMED_EFFECT_BASE
 from ._song_util import _cut_sample_text, _planar_frames_to_load, _Padding
-from .types import FileSource, Instrument, Pattern, XMNote, XMSample
+from .types import FileSource, Instrument, Pattern, XMNote, XMSample, _PackedXMNote
 from ._xm_validation import xm_header_problem, xm_pattern_problem
 from .xmsong import _decode_xm_sample, _FIELD_COUNT, _XMSongBase
 
@@ -152,7 +152,7 @@ class _XMLoaderMixin(_XMSongBase):
             def get_volume(volume_byte) -> tuple[str, int]:
 
                 volume_cmd = ''
-                volume_val = 0
+                volume_val = -1
                 cmd_nibble = volume_byte & 0xF0
                 val_nibble = volume_byte & 0x0F
 
@@ -329,7 +329,14 @@ class _XMLoaderMixin(_XMSongBase):
                             # own writer do). Normalize to the canonical 3-char form, e.g. 'C00'.
                             effect = f"{effect}{get_efx_param(effect, 0)}"
 
-                        if instrument or period or effect or volume_cmd:
+                        if effect == '000':
+                            effect = ''
+                        if note_byte is not None and note_byte & 0x80:
+                            # The low seven bits give the displayed pitch, which can even be empty.
+                            packed = _PackedXMNote(instrument, period, effect, volume_cmd, volume_val)
+                            packed._raw_pitch = note_byte
+                            cells.setdefault(c, {})[r] = packed
+                        elif instrument or period or effect or volume_cmd:
                             cells.setdefault(c, {})[r] = XMNote(instrument, period, effect, volume_cmd, volume_val)
 
                 self.patterns.append(Pattern._from_cells(n_rows, self.n_channels, XMNote, cells))

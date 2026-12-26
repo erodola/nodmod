@@ -36,6 +36,12 @@ UST1_00, UST1_80, ST2_00_EXTERMINATOR, ST_III, ST_IX, MST1_00, ST2_00 = range(le
 _PERIODS = (856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320,
             302, 285, 269, 254, 240, 226, 214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113)
 _NEAR_PERIODS = frozenset(p + d for p in _PERIODS for d in (-1, 0, 1))  # some files are off by one
+MAX_FIRST_PATTERN_ERRORS = 16
+
+
+def max_pattern_errors(n_patterns: int) -> int:
+    """Maximum total malformed-cell score across the played patterns."""
+    return max(512, n_patterns * 128)
 
 
 def _bogus(byte: int) -> bool:
@@ -116,7 +122,8 @@ def looks_like_soundtracker(data: bytes | bytearray) -> bool:
         return False
     if tempo_byte == 0 and song_length == 0 and max_pattern == 0:
         return False
-    return malformed_cells(data[HEADER_SIZE:HEADER_SIZE + PATTERN_SIZE], False) <= 16 and not soundfx_header(data)
+    first = data[HEADER_SIZE:HEADER_SIZE + PATTERN_SIZE]
+    return malformed_cells(first, False) <= MAX_FIRST_PATTERN_ERRORS and not soundfx_header(data)
 
 
 def soundfx_header(data: bytes | bytearray) -> bool:
@@ -194,7 +201,7 @@ def guess_version(data: bytes | bytearray, n_patterns: int) -> tuple[int, bool]:
         block = data[HEADER_SIZE + pat * PATTERN_SIZE:HEADER_SIZE + (pat + 1) * PATTERN_SIZE].ljust(PATTERN_SIZE, b'\x00')
         if pat in orders:
             illegal += malformed_cells(block, False)
-            if illegal > max(512, n_patterns * 128):
+            if illegal > max_pattern_errors(n_patterns):
                 raise ValueError("Too much invalid pattern data for a Soundtracker module.")
         n_dxx = pattern_auto_slides = empty_after_dxx = 0
         has_0xy_arpeggio = has_1xy_arpeggio = False
