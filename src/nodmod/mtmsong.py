@@ -129,7 +129,7 @@ def _encode_pcm(waveform: array.array) -> bytes:
 _MTMSongT = TypeVar('_MTMSongT', bound='MTMSong')   # copy() returns the song's own class
 
 
-class MTMSong(_ProTrackerSong):
+class MTMSong(_ProTrackerSong[Note]):
     """A MultiTracker module (``.mtm``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'MTM'   # in error messages

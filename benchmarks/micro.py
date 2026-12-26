@@ -16,6 +16,12 @@ are skipped when they are not there.
 
 Case groups (``group.subject.operation``):
 
+- ``cold``: import and first MOD load in fresh interpreters. Child timings exclude
+  interpreter launch and file I/O. OS caches may be warm. No parent memory figures.
+- ``inspect_copy`` reads one stored cell per order and copies the song.
+  ``edit_roundtrip`` times a fresh load, inspection, copy, transpose and save.
+  ``preserve_after_read`` times a compressed save after decoding generated PCM.
+  Waveform-aware diff and byte stability are checked outside the timed interval.
 - ``fx``: the bundled modules (``fx.xm`` catch_22.xm, ``fx.s3m`` celestial_lullabye.s3m,
   ``fx.mod`` spice_it_up.mod): probing, loading, scans, views, copies, diffs, edits, saving.
 - ``syn``: 32 channels x 32 patterns x 64 rows songs (about a quarter of the cells set,
@@ -353,8 +359,9 @@ class Case:
     check: Callable[[Any, Any], str] | None = None
     song_of: Callable[[Any, Any], Any] | None = None   # the song to report lazy patterns / pending samples of
     prepare: Callable[[], Any] | None = None
-    kind: str = 'time'                                   # 'time' or 'memory'
+    kind: str = 'time'                                   # 'time', 'cold' or 'memory'
     skip: Callable[[], str | None] | None = None         # gives the reason to skip the case, if any
+    verify: Callable[[Any, Any], dict] | None = None
 
 
 def _check(result: Any, arg: Any = None) -> str:
@@ -405,6 +412,18 @@ def _materialize(song: Any) -> Any:
     return song
 
 
+def _inspect_copy(song: Any) -> Any:
+    for pos in range(len(song.pattern_seq)):
+        song.get_cell(pos, row=0, channel=0)
+    return song.copy()
+
+
+def _verify_save(song: Any, raw: bytes, **options: Any) -> dict:
+    restored = nm.load_song_from_bytes(raw)
+    return {'semantic_match': not song.diff(restored, waveforms=True, max_differences=1),
+            'byte_stable': restored.to_bytes(**options) == raw}
+
+
 def _song_ops(prefix: str, load: Callable[[], Any], variant: Callable[[], Any] | None = None) -> list[Case]:
     """Operations on a loaded song; ``load()`` loads a fresh one."""
     fresh = load
@@ -428,7 +447,15 @@ def _song_ops(prefix: str, load: Callable[[], Any], variant: Callable[[], Any] |
     def diff_setup() -> Any:
         return load(), (variant or load)()
 
+    def edit(_: Any) -> tuple[Any, bytes]:
+        song = _inspect_copy(load())
+        song.transpose(1, out_of_range='clamp')
+        return song, song.to_bytes()
+
     cases = [
+        Case(f'{prefix}.inspect_copy', _inspect_copy, fresh, song_of=lambda r, a: r),
+        Case(f'{prefix}.edit_roundtrip', edit,
+             check=lambda r, a: _check(r[1]), verify=lambda r, a: _verify_save(*r)),
         Case(f'{prefix}.get_song_duration', lambda s: s.get_song_duration(), fresh, song_of=lambda r, a: a),
         Case(f'{prefix}.get_used_samples', lambda s: s.get_used_samples(), fresh, song_of=lambda r, a: a),
         Case(f'{prefix}.get_song_info', lambda s: s.get_song_info(), fresh, song_of=lambda r, a: a),
@@ -586,6 +613,23 @@ def _decode_all(song: Any) -> tuple[int, int, str]:
 
 def _codec_cases(data: Data) -> list[Case]:
     cases = []
+    for fmt in ('it', 'mptm'):
+        for size in CODEC_SIZES:
+            prefix = f'codec.{fmt}.{size}'
+
+            def inspected(fmt=fmt, size=size, prefix=prefix):
+                def build():
+                    raw = data.codec_song(fmt, size).to_bytes(compress_samples='it215')
+                    return data._record(prefix + '.compressed', raw)
+                raw = data._get(('compressed', fmt, size), build)
+                song = nm.load_song_from_bytes(raw)
+                _decode_all(song)
+                return song, raw
+
+            cases.append(Case(f'{prefix}.preserve_after_read',
+                              lambda pair: pair[0].to_bytes(compress_samples='preserve'), inspected,
+                              verify=lambda r, a: {**_verify_save(a[0], r, compress_samples='preserve'),
+                                                   'matches_source': r == a[1]}))
     for fmt in CODEC_FORMATS:
         for size in CODEC_SIZES:
             prefix = f'codec.{fmt}.{size}'
@@ -652,8 +696,35 @@ def _memory_cases(data: Data) -> list[Case]:
     return cases
 
 
+_COLD = """
+import gc, sys, time
+sys.path.insert(0, sys.argv[1])
+raw = sys.stdin.buffer.read()
+gc.disable()
+start = time.perf_counter_ns()
+import nodmod
+loaded = time.perf_counter_ns()
+if raw:
+    song = nodmod.load_song_from_bytes(raw)
+    elapsed = time.perf_counter_ns() - loaded
+    import hashlib
+    print(elapsed, hashlib.sha256(song.to_bytes()).hexdigest())
+else:
+    print(loaded - start, nodmod.__name__)
+"""
+
+
+def _cold(raw: bytes) -> tuple[int, str]:
+    src = os.path.dirname(os.path.dirname(os.path.abspath(nm.__file__)))
+    output = subprocess.check_output([sys.executable, '-I', '-c', _COLD, src], input=raw, timeout=60)
+    elapsed, check = output.decode().split()
+    return int(elapsed), check
+
+
 def all_cases(data: Data) -> list[Case]:
-    return (_fixture_cases(data) + _synthetic_cases(data) + _big_cases(data) + _codec_cases(data)
+    cold = [Case('cold.import', _cold, lambda: b'', kind='cold'),
+            Case('cold.mod.first_load', _cold, lambda: data.fixture_bytes('mod'), kind='cold')]
+    return (cold + _fixture_cases(data) + _synthetic_cases(data) + _big_cases(data) + _codec_cases(data)
             + _memory_cases(data))
 
 
@@ -675,6 +746,8 @@ def select(cases: list[Case], patterns: list[str]) -> list[Case]:
 
 def _timed(case: Case, arg: Any, number: int) -> tuple[int, Any]:
     fn = case.fn
+    if case.kind == 'cold':
+        return fn(arg)
     gc.collect()
     gc.disable()
     try:
@@ -721,6 +794,11 @@ def run_time_case(case: Case, warmup: int, repeats: int, min_time: float, peak: 
             out['lazy'], out['pending'] = _song_state(case.song_of(result, arg))
         if i == 0 or i == runs - 1:
             checks.append((case.check or _check)(result, arg))
+            if case.verify:
+                verification = case.verify(result, arg)
+                out.update(verification)
+                if not all(verification.values()):
+                    return {**out, 'status': 'error', 'reason': f"save verification failed: {verification}"}
         del arg, result
     samples.sort()
     quartiles = statistics.quantiles(samples, n=4) if len(samples) > 1 else [samples[0]] * 3
@@ -728,6 +806,8 @@ def run_time_case(case: Case, warmup: int, repeats: int, min_time: float, peak: 
         'median_ns': int(statistics.median(samples)),
         'min_ns': samples[0],
         'max_ns': samples[-1],
+        'p95_ns': samples[math.ceil(0.95 * repeats) - 1],
+        'p99_ns': samples[math.ceil(0.99 * repeats) - 1],
         'q1_ns': int(quartiles[0]),
         'q3_ns': int(quartiles[2]),
         'samples_ns': samples,
@@ -739,7 +819,7 @@ def run_time_case(case: Case, warmup: int, repeats: int, min_time: float, peak: 
     })
     if not out['deterministic']:
         out['checks'] = checks
-    if peak:
+    if peak and case.kind != 'cold':
         arg = case.setup() if case.setup else context
         gc.collect()
         tracemalloc.start()

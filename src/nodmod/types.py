@@ -241,6 +241,45 @@ class XMNote(Note):
                self.effect == '' and self.vol_cmd == ''
 
 
+class _StoredPitch(Note):
+    """Keep an exceptional file value until the cell's pitch is assigned.
+
+    Only the two subclasses for these cells need the extra slot. The value
+    follows the cell through copies and moves, outside the displayed fields.
+    """
+
+    __slots__ = ()
+    _raw_pitch: int
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == 'period':
+            object.__setattr__(self, '_raw_pitch', 0)
+        object.__setattr__(self, name, value)
+
+    def __copy__(self):
+        copied = super().__copy__()
+        copied._raw_pitch = self._raw_pitch
+        return copied
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {**self._fields(), '_raw_pitch': self._raw_pitch}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        super().__setstate__(state)
+        self._raw_pitch = state['_raw_pitch']
+
+    def is_empty(self) -> bool:
+        return not self._raw_pitch and super().is_empty()
+
+
+class _SoundtrackerNote(_StoredPitch):
+    __slots__ = ('_raw_pitch',)
+
+
+class _PackedXMNote(_StoredPitch, XMNote):
+    __slots__ = ('_raw_pitch',)
+
+
 class S3MNote(Note):
     """
     Note class for S3M files.
@@ -875,6 +914,9 @@ class S3MSample(Sample):
 
 
 
+_ITDecodeArgs = tuple[bytes, int, int, int, bool, int, int]
+
+
 class ITSample(_PlanarSample):
     """
     Sample class for Impulse Tracker (IT) files.
@@ -882,6 +924,10 @@ class ITSample(_PlanarSample):
     ``waveform`` holds the PCM data (``array('b')`` for 8-bit, ``array('h')``
     for 16-bit). For stereo samples ``waveform`` is the left channel and
     ``waveform_right`` the right channel (``None`` for mono samples).
+
+    For stereo set ``is_stereo=True`` with equally long ``waveform`` and
+    ``waveform_right`` arrays. Set ``is_16bit=True`` for typecode 'h' or
+    ``False`` for 'b' on both channels.
 
     The regular loop uses ``repeat_point``/``repeat_len`` plus ``loop_type``;
     the sustain loop uses ``sustain_loop_start``/``sustain_loop_len`` plus
@@ -891,7 +937,25 @@ class ITSample(_PlanarSample):
     if TYPE_CHECKING:
         _it_filename_raw: bytes
         _it_name_raw: bytes
-        _pending: tuple[Callable[..., list[array.array[int]]], tuple[bytes, int, int, int, bool, int, int], int]
+        _pending: tuple[Callable[..., list[array.array[int]]], _ITDecodeArgs, int]
+
+    _compressed_source: tuple[_ITDecodeArgs, bytes] | None = None
+
+    def _decode_pending(self) -> None:
+        from ._it_load import _decompress_it_sample
+        decode, args, _ = self._pending
+        super()._decode_pending()
+        if decode is _decompress_it_sample:
+            # Keep the immutable source shared across samples and copies. The arrays themselves
+            # are writable (even through a memoryview), so check their contents again on save.
+            self._compressed_source = args, self._pcm_digest()
+
+    def _pcm_digest(self) -> bytes:
+        from hashlib import sha256
+        digest = sha256(self.waveform)
+        if self.waveform_right is not None:
+            digest.update(self.waveform_right)
+        return digest.digest()
 
     def __init__(self) -> None:
         """Create an empty IT sample with IT default settings."""

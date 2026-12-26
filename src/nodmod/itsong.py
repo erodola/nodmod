@@ -66,7 +66,7 @@ def _version_raise_text(created_with: int, compatible_with: int, reserved: bytes
             "to keep the versions.")
 
 
-class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
+class ITSong(_InstrumentListMixin, InstrumentMemoryMixin[ITNote], Song):
     """Impulse Tracker song.
 
     Notes reference instruments when :attr:`uses_instruments` is True
@@ -788,14 +788,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if not len(smp.waveform):
             raise ValueError(f"Sample {sample_idx} has no waveform data"
                              + (" (it is an FM instrument)." if smp.opl_patch is not None else "."))
-        channels = [smp.waveform]
-        if smp.is_stereo:       # its channels as save() checks them
-            right = smp.waveform_right
-            if right is None or len(right) != len(smp.waveform):
-                found = 'none' if right is None else f"{len(right)} frames"
-                raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
-                                 f"waveform ({len(smp.waveform)} frames; found {found}).")
-            channels.append(right)
+        channels = _it_save._sample_channels(smp, sample_idx)
         pcm = array.array(smp.waveform.typecode, [0] * (len(smp.waveform) * len(channels)))
         for offset, channel in enumerate(channels):
             pcm[offset::len(channels)] = channel
@@ -846,6 +839,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """
         smp = self.get_sample(sample_idx)
         self._set_pcm(smp, pcm, sample_width)
+        smp._compressed_source = None
         smp.opl_patch = None                 # PCM now: no longer an FM instrument
 
     def replace_sample(self, sample_idx: int,
@@ -873,7 +867,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             # An FM (OPL) instrument: it takes the patch instead of audio.
             if type(source) is not type(target):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
+            _it_save._check_stereo(source)
             target.__dict__.pop('_pending', None)     # (its old data is not decoded)
+            target._compressed_source = None
             target.waveform = array.array('b')
             target.waveform_right, target.is_stereo, target.is_16bit = None, False, source.is_16bit
             # The data flags its header stores are the OPL sample's own, none of the old data's (#318).
@@ -898,7 +894,11 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             return scratch.get_sample(scratch.load_sample(path))
 
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+        target._compressed_source = None
         target.opl_patch = None              # audio now: no longer an FM instrument
+
+    def _check_replacement_sample(self, new: ITSample, keep_tuning: bool) -> None:
+        _it_save._sample_channels(new)
 
     def duplicate_sample(self, sample_idx: int) -> int:
         """Append a copy of a sample and return the copy's 1-based index."""
@@ -1387,15 +1387,16 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         ``compress_samples`` chooses how sample data is stored:
 
         - ``False`` (the default): uncompressed signed PCM.
-        - ``True`` or ``'it215'``: every sample with PCM data compressed as IT 2.15 (double delta, the
-          smaller files).
+        - ``True`` or ``'it215'``: every sample with PCM data compressed as IT 2.15 (double delta).
+          Which compression gives smaller files depends on the waveform.
         - ``'it214'``: every sample with PCM data compressed as IT 2.14 (single delta).
         - ``'preserve'``: each sample compressed as loaded (:attr:`ITSample.was_compressed`, IT 2.14 or
           2.15); new samples and those loaded uncompressed stay uncompressed.
 
-        Empty samples and OPL patches are never compressed. A compressed sample whose data has not been
-        read since loading, stored whole, is written as loaded when its compression is kept (``'preserve'``,
-        or the same IT version), without decoding it. Writing compressed samples raises the header's
+        Empty samples and OPL patches are never compressed. Keeping the same compression reuses complete
+        original blocks without decoding them. After a waveform read, unchanged PCM and channel layout
+        still allow reuse. A channel mismatch raises ValueError even when loop validation is off.
+        Writing compressed samples raises the header's
         ``compatible_with`` to 0x0215 if it is lower and a sample is written IT 2.15 compressed: readers
         take a sample's IT 2.15 flag only from a file compatible with IT 2.15. ``created_with`` is kept,
         and so are both versions for IT 2.14 samples, which readers decode by their flag alone. Players
@@ -1418,9 +1419,10 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         self._save(fname, verbose, validate_samples, compress=compress)
 
     def validate_samples(self) -> None:
-        """Raise ValueError naming the first sample whose loop or sustain loop is on and empty, or does not
-        fit inside the sample (OPL instruments have no loops to check)."""
+        """Raise ValueError for the first inconsistent stereo flag, channel length or width, or an active
+        loop or sustain loop that is empty or outside the sample. OPL instruments have no loops to check."""
         for idx, smp in enumerate(self.samples, start=1):
+            _it_save._check_stereo(smp, idx)
             if self._stored_opl_patch(smp) is not None:
                 continue
             frames = smp._frame_count()          # (data not decoded yet stays so)

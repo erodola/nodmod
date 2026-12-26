@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import MISSING, FrozenInstanceError, dataclass, fields
+from dataclasses import MISSING, FrozenInstanceError, dataclass, field as _field, fields
 from typing import Any, TypeVar
 
 __all__ = [
@@ -130,7 +130,8 @@ class NoteEvent:
     - ``channel``: the 0-based channel that struck it.
     - ``start_sec``, ``end_sec``: seconds from the start of playback, as in :class:`PlaybackRowView`.
       ``end_sec`` is when the note can no longer be heard.
-    - ``period``: the note as the cell holds it, in the format's own octaves.
+    - ``period``: the triggered pitch in the format's octaves. A retrigger
+      can inherit this pitch from an earlier row even if its own cell has no note.
     - ``midi_note``: the pitch that sounds, as a MIDI note number, or None outside 0-127. 60 (middle C) is the note
       that plays a sample at 8363 Hz, whatever the format calls it: ``C-5`` in MOD, XM, IT, ...; ``C-4`` in S3M,
       FAR, PTM, ULT, MDL and AMS; ``C-2`` in STM and STX. The instrument's note map, its relative note (XM, AMS)
@@ -150,6 +151,9 @@ class NoteEvent:
     - ``order_idx``, ``pattern_idx``, ``row``: the row that struck it. ``order_idx`` is a position in the order
       list as the file stores it, markers included (S3M, IT and others have them), which is what ``start_order``
       takes; without markers it is the position in ``pattern_seq``.
+    - ``sequence_idx``: the editable position in the played sequence, or None
+      for a hidden order. Select that sequence before editing. A retrigger's
+      row can sound a pitch inherited from an earlier row.
     """
 
     channel: int
@@ -164,6 +168,7 @@ class NoteEvent:
     order_idx: int
     pattern_idx: int
     row: int
+    sequence_idx: int | None = _field(default=None, compare=False)
 
     @property
     def start_seconds(self) -> float:

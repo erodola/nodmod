@@ -5,9 +5,9 @@ import warnings
 from ._openmpt_ext import instrument_block
 from .playback import cell_columns
 from .song import _check_fields, _encode_name, _user_stacklevel
-from .types import FileTarget, XMNote
+from .types import FileTarget, XMNote, _PackedXMNote
 from ._xm_validation import xm_volume_byte
-from .xmsong import _is_empty_cell, _XMSongBase
+from .xmsong import _XMSongBase
 
 
 class _XMWriterMixin(_XMSongBase):
@@ -118,11 +118,12 @@ class _XMWriterMixin(_XMSongBase):
             for r in range(pat.n_rows):
                 for c in range(pat.n_channels):
                     note = columns[c][r]
-                    if note is empty_note or _is_empty_cell(note):
+                    if note is empty_note or note.is_empty():
                         packed_pattern.append(0x80)   # an empty cell: a pack byte with no fields
                         continue
                     try:
-                        note_byte = self._encode_note(note.period)
+                        raw = note._raw_pitch if isinstance(note, _PackedXMNote) else 0
+                        note_byte = raw or self._encode_note(note.period)
                         efx_type, efx_param = self._encode_effect(note.effect)
                         vol_byte = xm_volume_byte(getattr(note, 'vol_cmd', ''), getattr(note, 'vol_val', -1))
                     except ValueError as exc:

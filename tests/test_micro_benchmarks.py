@@ -63,6 +63,25 @@ def _run(cases: dict) -> dict:
     return {'meta': meta, 'cases': cases}
 
 
+def test_workflow_benchmarks_check_state_and_fidelity(tmp_path):
+    micro = _micro()
+    out = tmp_path / 'workflows.json'
+    names = ['cold.import', 'cold.mod.first_load', 'fx.mod.inspect_copy', 'fx.mod.edit_roundtrip',
+             'codec.it.8bit_64k.preserve_after_read', 'codec.mptm.8bit_64k.preserve_after_read']
+    assert micro.main(['--quick', '--filter', ','.join(names), '--peak', '--json', str(out)]) == 0
+    results = json.loads(out.read_text())['cases']
+    assert set(results) == set(names)
+    for name, result in results.items():
+        assert result['status'] == 'ok' and result['deterministic']
+        assert len(result['samples_ns']) == 2
+        assert result['median_ns'] <= result['p95_ns'] <= result['p99_ns'] <= result['max_ns']
+        assert ('peak_bytes' in result) == (not name.startswith('cold.'))
+    left, total = results['fx.mod.inspect_copy']['lazy'].split('/')
+    assert left == total
+    for name in names[3:]:
+        assert results[name]['semantic_match'] and results[name]['byte_stable']
+
+
 def _summary_rows(text: str) -> list[list[str]]:
     return [line.split()[:4] for line in text.splitlines() if line.startswith('all ')]
 

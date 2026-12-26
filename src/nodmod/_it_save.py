@@ -200,40 +200,81 @@ def _encode_sample_blob(smp: ITSample, compress: str | None) -> tuple[bytes | me
     """
     if compress is None or _stored_opl_patch(smp) is not None or not smp._frame_count():
         return _encode_sample_data(smp), None
-    pending = smp.__dict__.get('_pending')
-    if pending is not None and pending[0] is _decompress_it_sample:
-        # Loaded compressed and not read since: its stored blocks are copied when they decode to it whole.
-        data, data_ptr, length, is_16bit, it215, n_channels, stored = pending[1]
-        loaded = 'it215' if it215 else 'it214'
-        # 'preserve' follows was_compressed and the delta bit of _cvt as they are now (#318).
-        preserved = (compress == 'preserve' and smp.was_compressed
-                     and bool(smp._cvt & it.CVT_DELTA) == it215)
-        if ((compress == loaded or preserved) and length == stored and is_16bit == smp.is_16bit
-                and n_channels == (2 if smp.is_stereo else 1)):
-            end = _compressed_extent(data, data_ptr, length, is_16bit, n_channels)
-            if end is not None:
-                return memoryview(data)[data_ptr:end], loaded
     if compress == 'preserve':
         if not smp.was_compressed:
             return _encode_sample_data(smp), None
         compress = 'it215' if smp._cvt & it.CVT_DELTA else 'it214'
+    blocks = _stored_blocks(smp, compress)
+    if blocks is not None:
+        return blocks, compress
     channels = _sample_channels(smp)
     it215 = compress == 'it215'
     return b''.join(_compress_it_channel(pcm, smp.is_16bit, it215) for pcm in channels), compress
 
 
-def _sample_channels(smp: ITSample) -> list[array.array[int]]:
-    """The channels of a sample's PCM (left then right for stereo), checked for saving."""
-    expected = 'h' if smp.is_16bit else 'b'
-    channels = [smp.waveform]
-    if smp.is_stereo and (len(smp.waveform) or (smp.waveform_right is not None and len(smp.waveform_right))):
-        # (an empty stereo sample stores no data; a right channel without a left one is refused)
-        if smp.waveform_right is None or len(smp.waveform_right) != len(smp.waveform):
+def _stored_blocks(smp: ITSample, codec: str) -> memoryview | None:
+    """Whole blocks that still describe this sample, without decoding pending data."""
+    pending = smp.__dict__.get('_pending')
+    if pending is not None and pending[0] is _decompress_it_sample:
+        source, digest = pending[1], None
+    elif smp._compressed_source is not None:
+        source, digest = smp._compressed_source
+    else:
+        return None
+    data, data_ptr, length, is_16bit, it215, n_channels, stored = source
+    if (codec != ('it215' if it215 else 'it214') or length != stored or length != smp._frame_count()
+            or is_16bit != smp.is_16bit or n_channels != (2 if smp.is_stereo else 1)):
+        return None
+    if digest is not None:
+        _sample_channels(smp)  # Check lengths and types before comparing the raw bytes.
+        if smp._pcm_digest() != digest:
+            return None
+    end = _compressed_extent(data, data_ptr, length, is_16bit, n_channels)
+    return None if end is None else memoryview(data)[data_ptr:end]
+
+
+def _check_stereo(smp: ITSample, sample_idx: int | None = None) -> None:
+    """Check channel counts, lengths and PCM widths without decoding pending data."""
+    frames = smp._frame_count()
+    pending = smp.__dict__.get('_pending')
+    if pending is not None:
+        # Both IT decoders return the requested frame count for each stored channel.
+        right_frames = frames if pending[1][5] == 2 else None
+    else:
+        right = smp.waveform_right
+        right_frames = None if right is None else len(right)
+    if not smp.is_stereo and right_frames:
+        label = 'IT sample' if sample_idx is None else f"Sample {sample_idx}"
+        raise ValueError(f"{label} has waveform_right data but is_stereo is false.")
+    if smp.is_stereo and (right_frames or 0) != frames:
+        if sample_idx is None:
             raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
+        found = 'none' if right_frames is None else f"{right_frames} frames"
+        raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
+                         f"waveform ({frames} frames; found {found}).")
+    if frames:
+        expected = 'h' if smp.is_16bit else 'b'
+        if pending is not None:
+            decode, args, _ = pending
+            wide = args[3] if decode is _decompress_it_sample else args[4]
+            wrong = 'waveform' if bool(wide) != smp.is_16bit else None
+        elif smp.waveform.typecode != expected:
+            wrong = 'waveform'
+        elif smp.is_stereo and smp.waveform_right is not None and smp.waveform_right.typecode != expected:
+            wrong = 'waveform_right'
+        else:
+            wrong = None
+        if wrong:
+            prefix = '' if sample_idx is None else f"Sample {sample_idx} "
+            raise ValueError(f"{prefix}{wrong}: IT {16 if smp.is_16bit else 8}-bit samples need array('{expected}') data.")
+
+
+def _sample_channels(smp: ITSample, sample_idx: int | None = None) -> list[array.array[int]]:
+    """The channels of a sample's PCM (left then right for stereo), checked for saving."""
+    _check_stereo(smp, sample_idx)
+    channels = [smp.waveform]
+    if smp.is_stereo and smp.waveform_right:
         channels.append(smp.waveform_right)
-    for pcm in channels:
-        if pcm.typecode != expected:
-            raise ValueError(f"IT {'16' if smp.is_16bit else '8'}-bit samples need array('{expected}') data.")
     return channels
 
 
@@ -241,6 +282,7 @@ def _encode_sample_data(smp: ITSample) -> bytes:
     """Encode sample PCM as little-endian signed data (left then right for stereo)."""
     patch = _stored_opl_patch(smp)
     if patch is not None:
+        _check_stereo(smp)
         return patch
     expected = 'h' if smp.is_16bit else 'b'
     out = bytearray()
@@ -282,7 +324,12 @@ def build_file(song: ITSong, compress: str | None = None) -> bytes:
     compatible_with = song.compatible_with
     if song.instruments:                 # written in the IT 2.x layout, which needs 0x200
         compatible_with = max(compatible_with, 0x200)
-    blobs = [_encode_sample_blob(smp, compress) for smp in song.samples]
+    blobs = []
+    for idx, smp in enumerate(song.samples, start=1):
+        try:
+            blobs.append(_encode_sample_blob(smp, compress))
+        except ValueError as exc:
+            raise ValueError(f"Sample {idx} {exc}") from exc
     if compatible_with < 0x215 and any(codec == 'it215' for _, codec in blobs):
         # Readers take a sample's IT 2.15 flag only from a file compatible with IT 2.15 (IT 2.14 samples
         # are read by their flag alone, whatever the versions).

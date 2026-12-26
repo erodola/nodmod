@@ -343,7 +343,48 @@ def sample_parity() -> None:
     assert_type(S3MSong().get_sample_loop_type(1), str)
 
 
+def common_notes(song: Song) -> None:
+    song.set_note(0, 1, 0, 1, period="C-4")
+    song.set_note_rc(0, 4, 1, 0, period="D-4")
+    assert_type(song.get_note_raw(0, 4, 1), nodmod.Note)
+    assert_type(song.get_note(0, 4, 1), nodmod.Note)
+    assert_type(song.get_note_rc(0, 4, 1), nodmod.Note)
+    assert_type(song.iter_cells(resolved=False), Iterator[CellView])
+    assert_type(song.iter_rows(resolved=False), Iterator[nodmod.RowView])
+
+
+def concrete_notes() -> None:
+    mod = MODSong()
+    mod.set_note_rc(0, 4, 1, sample_idx=1, period="C-4")
+    xm = XMSong()
+    xm.set_note(0, 1, 4, instrument_idx=1, period="C-4")
+    assert_type(xm.get_note(0, 4, 1, resolved=False), nodmod.XMNote)
+    assert_type(xm.get_note_rc(0, 4, 1), nodmod.XMNote)
+    assert_type(xm.iter_cells(resolved=False), Iterator[CellView])
+    assert_type(xm.iter_rows(), Iterator[nodmod.RowView])
+    assert_type(ITSong().get_note_rc(0, 4, 1), nodmod.ITNote)
+    assert_type(AMSSong().get_note(0, 4, 1), nodmod.AMSNote)
+    ult = nodmod.ULTSong()
+    for song in (mod, xm, ITSong(), ult, AMSSong()):
+        common_notes(song)
+    ult.set_effect2_rc(0, 4, 1, "C20")
+    raw = assert_type(ult.get_note_raw(0, 4, 1), nodmod.ULTNote)
+    assert_type(ult.get_note(0, 4, 1), nodmod.ULTNote)
+    resolved = assert_type(ult.get_note_rc(0, 4, 1), nodmod.ULTNote)
+    assert raw.instrument_idx == 0 and resolved.instrument_idx == 1
+    assert_type(raw.effect2, str)
+    assert raw.effect2 == resolved.effect2 == "C20"
+    assert_type(nodmod.MEDSong().get_note_raw(0, 0, 0), nodmod.MEDNote)
+    assert_type(nodmod.STPSong().get_note_raw(0, 0, 0), nodmod.STPNote)
+    assert_type(nodmod.DIGISong().get_note(0, 0, 0), nodmod.Note)
+    assert_type(nodmod.OKTSong().get_note(0, 0, 0), nodmod.Note)
+    assert_type(nodmod.STMSong().get_note(0, 0, 0), nodmod.S3MNote)
+    assert_type(nodmod.PTMSong().get_note(0, 0, 0), nodmod.S3MNote)
+    assert_type(nodmod.FARSong().get_note(0, 0, 0), nodmod.S3MNote)
+
+
 def main() -> None:
+    concrete_notes()
     effects = XMSong()
     assert_type(effects.set_vibrato(0, 0, 0, 1, 2, if_occupied='raise'), int | None)
     assert_type(effects.set_tempo(0, 1, 0, 125), int | None)

@@ -7,7 +7,7 @@ from .effects import EffectInfo, decode_effect
 from . import effects as _effects
 from . import _diff
 from .views import CellView, EffectView, RowView, SampleView, SongDifference, SongView
-from ._song_util import _is_index, _rebuild_order_list
+from ._song_util import _check_cell_index, _index, _is_index, _rebuild_order_list
 from ._song_base import _SongBase
 
 if TYPE_CHECKING:
@@ -156,6 +156,29 @@ class _SongQueryMixin(_SongBase):
     ) -> CellView:
         """Build one immutable cell snapshot from a concrete note object (its class knows its fields)."""
         return note._cell_view(sequence_idx, pattern_idx, row, channel)
+
+    def get_cell(self, sequence_idx: int, row: int, channel: int) -> CellView:
+        """Return a read-only snapshot of a stored cell without building a sparse pattern's grid.
+
+        All indices are zero-based. Instrument memory is not applied. For
+        the resolved note use ``get_note``, for a live note use ``get_note_raw``.
+        """
+        sequence_idx = _index('sequence index', sequence_idx)
+        pat = self._get_sequence_pattern(sequence_idx)
+        row, channel = _check_cell_index(row, channel)
+        if not 0 <= row < pat.n_rows:
+            raise IndexError(f"Invalid row index {row} (expected 0-{pat.n_rows - 1}).")
+        if not 0 <= channel < pat.n_channels:
+            raise IndexError(f"Invalid channel index {channel} (expected 0-{pat.n_channels - 1}).")
+        cells = pat._stored_cells()
+        if cells is None:
+            note = pat.data[channel][row]
+        else:
+            note = cells.get(channel, {}).get(row)
+            if note is None:
+                note = pat._note_class()
+        return self._make_cell_view(sequence_idx=sequence_idx, pattern_idx=self.pattern_seq[sequence_idx],
+                                    row=row, channel=channel, note=note)
 
     def iter_cells(self, *, sequence_only: bool = True) -> Iterator[CellView]:
         """Yield immutable cell snapshots in deterministic sequence,row,channel order.

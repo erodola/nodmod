@@ -826,7 +826,7 @@ class _Player:
                 played, sound = voice.played, voice.sound
                 yield NoteEvent(voice.channel, voice.start, voice.end, voice.cell, sound.midi_note,
                                 sound.instrument_idx, sound.sample_idx, round(voice.volume), voice.reason,
-                                played.order_idx, played.pattern_idx, played.row)
+                                played.order_idx, played.pattern_idx, played.row, played.sequence_idx)
         if done:
             del self.pending[:done]
 

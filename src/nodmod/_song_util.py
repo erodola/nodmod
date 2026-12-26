@@ -49,6 +49,9 @@ def _rebuild_order_list(raw: list[int], seq: list[int], skip: int = ORDER_SKIP_M
     old = [order for order in head if order != skip]
     if old == list(seq):
         return list(raw)
+    if len(old) == len(seq):  # positional substitutions keep every marker at its raw index
+        replacements = iter(seq)
+        return [skip if order == skip else next(replacements) for order in head] + tail
     # skips[i]: the +++ entries before old[i]; skips[-1]: those after the last order.
     skips: list[list[int]] = [[]]
     for order in head:
@@ -58,11 +61,18 @@ def _rebuild_order_list(raw: list[int], seq: list[int], skip: int = ORDER_SKIP_M
             skips.append([])
     new_skips: list[list[int]] = [[] for _ in range(len(seq) + 1)]
     carried: list[int] = []  # +++ entries of removed orders, waiting for the next kept one
-    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, list(seq), autojunk=False).get_opcodes():
+    # Match the unchanged prefix first. A longer match later in a repeated
+    # pattern run must not pull a skip past an order we kept in place.
+    prefix = 0
+    while prefix < min(len(old), len(seq)) and old[prefix] == seq[prefix]:
+        prefix += 1
+    new_skips[:prefix] = skips[:prefix]
+    matcher = SequenceMatcher(None, old[prefix:], seq[prefix:], autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         for k in range(i2 - i1):
-            carried += skips[i1 + k]
+            carried += skips[prefix + i1 + k]
             if j1 + k < j2:  # old[i1+k] is kept (or replaced) at seq[j1+k]
-                new_skips[j1 + k] += carried
+                new_skips[prefix + j1 + k] += carried
                 carried = []
     new_skips[-1] += carried + skips[-1]
     out: list[int] = []

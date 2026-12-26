@@ -189,13 +189,34 @@ print(probe_file("songs/pack.zip").container)            # 'zip'
 
 - **Writing notes.** The fourth argument to `set_note` is `sample_idx` in MOD and `instrument_idx` in XM, IT and S3M. S3M accepts `volume=` on the same call. For a volume edit that also works in MOD, IT and XM, use `set_volume(sequence_idx, channel, row, volume)`.
 - **Sequence position vs pattern.** `song.pattern_seq` is the order list: position `i` plays stored pattern `pattern_seq[i]`. Cell functions (`set_note`, `set_effect`, `get_note`, the effect helpers) take a *sequence position* and edit the stored pattern behind it, so every position that plays the same pattern changes too. `add_pattern()` appends a new pattern *and* a new sequence position and returns the pattern's index in `song.patterns`; `insert_pattern()` and `duplicate_pattern()` copy an existing pattern.
-- **Argument order.** Writers take `(sequence_idx, channel, row, ...)`: `set_note`, `set_effect`, `clear_note` and every effect helper. Readers take `(sequence_idx, row, channel)`: `get_note`, `get_note_raw`. The `*_rc` variants (`set_note_rc`, `set_effect_rc`, `clear_note_rc`, `get_note_rc`) all take `(sequence_idx, row, channel)`. Passing `channel=` and `row=` by name works everywhere and avoids mix-ups.
+- **Argument order.** Writers take `(sequence_idx, channel, row, ...)`: `set_note`, `set_effect`, `clear_note` and every effect helper. Readers take `(sequence_idx, row, channel)`: `get_note`, `get_note_raw`. The `*_rc` variants (`set_note_rc`, `set_effect_rc`, `clear_note_rc`, `get_note_rc`) all take `(sequence_idx, row, channel)`. Concrete writers accept `channel=` and `row=` by name. When the type is the shared `Song`, pass the first four arguments to `set_note` and `set_note_rc` positionally for static type checking.
 - **Index bases.** Sequence positions, channels and rows are 0-based. Sample and instrument numbers are 1-based, as in trackers (`0` in a cell means "none"); `song.samples[0]` is sample 1.
 - **Notes.** A cell's `period` field holds the note name (`"C-5"`, or `"off"` / `"cut"` / `"fade"`), checked against the format's range. Most formats share one octave numbering, where `C-5` plays a sample at its base rate; S3M, MDL and AMS call that note `C-4`, STM and STX `C-2`.
 - **Effect values are hexadecimal**, as in trackers: `T96` is tempo 150, `A06` is speed 6. The named helpers take plain integers and write the hex text for you.
 - **Editing cells directly.** `song.patterns[p].data[channel][row]` is the stored note object; changing it skips the checks `set_note` makes, and needs `song.invalidate_caches()` afterwards so resolved views (sample and instrument memory) see the change.
 
 The [usage guide](https://erodola.github.io/nodmod/usage.html#indices-and-coordinates) ([source](https://github.com/erodola/nodmod/blob/main/docs/usage.md)) has the rest: each format's note range and sample tuning, the `load_sample` arguments per format, panning scales, global effects, removing unused samples and instruments, iteration order and muting.
+
+### Editing one repeat
+
+`get_cell(sequence_idx, row, channel)` takes an immutable snapshot of the stored cell without expanding a sparse pattern. Use `get_note` to resolve instrument memory or `get_note_raw` for direct access to the live note.
+
+```python
+from nodmod import XMSong
+
+song = XMSong()
+song.set_note_rc(0, 8, 1, 1, "C-5")
+song.set_sequence([0, 0])
+before = song.get_cell(1, row=8, channel=1)
+song.detach_pattern(1)  # replace the second visit with a fresh copy, keeping all order positions
+song.transpose(2, sequence_idx=1)
+assert song.get_cell(0, 8, 1).period == before.period == "C-5"
+assert song.get_cell(1, 8, 1).period == "D-5"
+```
+
+`detach_pattern` returns the new stored pattern index. Keep editing at the same sequence position. Without detaching, a transpose filtered by instrument changes a shared cell once if **any** selected visit matches, and every visit hears the edit.
+
+For a played note, `event.sequence_idx` locates the triggering row in the played sequence. Select that sequence before editing. A hidden order has `sequence_idx=None`. The raw `event.order_idx` counts markers, and a retrigger can inherit its pitch from an earlier row.
 
 ## Core Model
 

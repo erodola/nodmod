@@ -78,7 +78,7 @@ def _hex_digits(byte: int) -> int:
     return (((byte // 10) << 4) + byte % 10) & 0xFF
 
 
-class _ScreamTracker2Song(_ScreamTrackerSong):
+class _ScreamTracker2Song(_ScreamTrackerSong[S3MNote]):
     """What STM and STX share (internal): Scream Tracker 2's 4 channels, speed byte and timing."""
 
     _FORMAT_NAME = 'STM'   # in error messages
@@ -344,7 +344,7 @@ def _sample_span(header: bytes, size: int, padding: _Padding | None) -> tuple[in
 class STMSong(_ScreamTracker2Song):
     """A Scream Tracker 2 module (``.stm``). See the module docstring for how it differs from S3M."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty Scream Tracker 2.21 module: 4 channels, one pattern, speed 6 at 125 BPM."""
         super().__init__()
         self.dos_eof = 0x1A

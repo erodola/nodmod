@@ -726,7 +726,7 @@ _AMSSongT = TypeVar('_AMSSongT', bound='AMSSong')   # copy() returns the song's 
 
 
 if TYPE_CHECKING:
-    class _AMSSongBase(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
+    class _AMSSongBase(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin[AMSNote], _PlaceholderPatterns):
         """What the mixins of :class:`AMSSong` see of it when type checked: its other bases, and the types of
         the attributes ``__init__`` declares."""
         initial_tempo: int | float
@@ -743,7 +743,7 @@ from ._ams_load import _AMSLoaderMixin  # noqa: E402  (the mixins import the nam
 from ._ams_save import _AMSWriterMixin  # noqa: E402  (the mixins import the names above)
 
 
-class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
+class AMSSong(_AMSLoaderMixin, _AMSWriterMixin, _NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin[AMSNote], _PlaceholderPatterns):
     """A Velvet Studio (2.x) or Extreme's Tracker (1.x) module (``.ams``). See the module docstring."""
 
     _NOTE_CLASS = AMSNote                  # (_InstrumentBankMixin)

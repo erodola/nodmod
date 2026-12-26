@@ -289,3 +289,73 @@ def test_encoding_calls_per_frame_are_bounded() -> None:
     profile.disable()
     calls = pstats.Stats(profile).total_calls      # type: ignore[attr-defined]
     assert calls < len(values) * (1 if sys.version_info >= (3, 12) else 2), calls
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+@pytest.mark.parametrize('mode', ['it214', 'it215'])
+@pytest.mark.parametrize('typecode, stereo', [('b', False), ('h', True)])
+def test_preserve_after_waveform_diff_and_copy(cls, mode, typecode, stereo, monkeypatch) -> None:
+    song = cls()
+    left = array.array(typecode, range(-100, 100))
+    right = array.array(typecode, reversed(left)) if stereo else None
+    song.add_sample(_sample(left, right))
+    loaded = _reload(song.to_bytes(compress_samples=mode), song.file_extension)
+    expected = loaded.to_bytes(compress_samples='preserve')
+    before = loaded.copy()
+    assert loaded.diff(before, waveforms=True) == []
+    assert '_pending' not in vars(loaded.samples[0])
+    after = loaded.copy()
+
+    def unexpected_encode(*args):
+        pytest.fail('Unchanged compressed data was encoded again')
+
+    with monkeypatch.context() as patch:
+        patch.setattr('nodmod._it_save._compress_it_channel', unexpected_encode)
+        for unchanged in (loaded, before, after):
+            assert unchanged.to_bytes(compress_samples='preserve') == expected
+            assert unchanged.to_bytes(compress_samples=mode) == expected
+            assert not (_sample_headers(unchanged.to_bytes())[0][0] & _SMP_COMPRESSED)
+
+    # A writable view can change a channel without assigning to the sample.
+    sample = after.samples[0]
+    memoryview(sample.waveform_right if stereo else sample.waveform)[-1] = -12
+    got = _reload(after.to_bytes(compress_samples='preserve'), song.file_extension).samples[0]
+    assert (got.waveform, got.waveform_right) == (sample.waveform, sample.waveform_right)
+    assert loaded.samples[0].waveform == left and loaded.samples[0].waveform_right == right
+    assert loaded.to_bytes(compress_samples='preserve') == expected
+
+
+def test_preserve_after_read_keeps_original_blocks_and_respects_encoding_edits(tmp_path) -> None:
+    path, values, blocks = _compressed_file(tmp_path, it215=False)
+    song = load_song(path, verbose=False)
+    smp = song.samples[0]
+    assert list(smp.waveform) == values
+    smp.name = 'Edited'
+    assert blocks in song.to_bytes(compress_samples='preserve')
+    assert blocks in song.to_bytes(compress_samples='it214')
+
+    smp._cvt |= _CVT_DELTA
+    changed = song.to_bytes(compress_samples='preserve')
+    assert _sample_headers(changed)[0][1] & _CVT_DELTA
+    assert list(_reload(changed).samples[0].waveform) == values
+
+    smp._cvt &= ~_CVT_DELTA
+    smp.waveform = array.array('b', smp.waveform.tobytes())
+    smp.is_16bit = False
+    assert _reload(song.to_bytes(compress_samples='preserve')).samples[0].waveform == smp.waveform
+
+
+def test_preserve_after_read_checks_channel_layout_and_type() -> None:
+    song = ITSong()
+    song.add_sample(_sample(array.array('b', range(50)), array.array('b', range(50, 100))))
+    loaded = _reload(song.to_bytes(compress_samples=True))
+    smp = loaded.samples[0]
+    smp.waveform.extend(smp.waveform_right)
+    smp.is_stereo = False
+    smp.waveform_right = None
+    got = _reload(loaded.to_bytes(compress_samples='preserve')).samples[0]
+    assert not got.is_stereo and list(got.waveform) == list(range(100))
+
+    smp.waveform = array.array('B', smp.waveform.tobytes())
+    with pytest.raises(ValueError, match='8-bit samples'):
+        loaded.to_bytes(compress_samples='preserve')

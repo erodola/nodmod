@@ -41,7 +41,10 @@ def _flip_sign(raw: bytes, is_16bit: bool) -> bytes:
 
 _UNPARSED: Any = object()  # cache-miss marker (it stands in for a cached value)
 
-class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPatterns):
+_NoteT = TypeVar('_NoteT', bound=Note)
+
+
+class _ScreamTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, _PlaceholderPatterns):
     """Scream Tracker cells, effects and samples: what S3M, STM, STX, 669, PTM and FAR share (internal).
 
     Not a format: S3MSong adds S3M's channel table, header and file layout; STMSong,
@@ -126,7 +129,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
             raise ValueError(f"{self._FORMAT_NAME} patterns have fixed 64 rows (got {n_rows}).")
         self._get_sequence_pattern(sequence_idx)
 
-    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> S3MNote:
+    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> _NoteT:
         """Return the stored note at a given sequence position, row, and compact channel.
 
         The instrument is exactly what the cell stores (``0`` = no instrument in
@@ -215,7 +218,8 @@ class _ScreamTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, _PlaceholderPa
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, volume)
 
     @_effect_helper
-    def set_volume(self, sequence_idx: int, channel: int, row: int, volume: int, *, if_occupied: str = 'replace'):
+    def set_volume(self: _ScreamTrackerSong[S3MNote], sequence_idx: int, channel: int, row: int, volume: int,
+                   *, if_occupied: str = 'replace'):
         """Set the note volume, 0-64, in the cell's volume column (S3M has no set-volume effect)."""
         volume = self._check_range("volume", volume, 0, 64)
         self.get_note_raw(sequence_idx, row, channel).volume = volume
@@ -918,7 +922,7 @@ def _pattern_spans(read: Callable[[int, int], bytes], size: int,
         yield span
 
 
-class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
+class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong[S3MNote]):
     """Scream Tracker 3 song format with a MOD-like sample-oriented API.
 
     PCM samples (8- or 16-bit, mono or stereo) and Adlib (OPL2 FM) instruments
