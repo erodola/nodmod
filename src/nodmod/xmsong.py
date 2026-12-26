@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .effects import _unnamed_effect_command
 from ._effect_helpers import _effect_helper, _renamed_keywords
+from ._xm_validation import xm_volume_byte
 from .song import _check_cell_index, Song, _encode_name
 from ._song_util import _check_field, _check_fields, _index, _is_index, _one_based_text
 from .types import XMSample, Sample, Instrument, EnvelopePoint, Note, Pattern, XMNote, normalize_loop_type
@@ -666,8 +667,9 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         :param instrument_idx: The 1-based instrument index to write.
         :param period: The note period (pitch) to write, e.g. "C-4".
         :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
-        :param vol_cmd: Volume-column command, or ``None`` to keep the existing command.
-        :param vol_val: Volume-column parameter, or ``None`` to keep the existing value.
+        :param vol_cmd: Volume-column command, ``''`` to clear, or ``None`` to keep the existing command.
+        :param vol_val: Integer value (0–64 for volume or panning, 0–15 otherwise), or ``None``
+            to keep the existing value. Panning is stored in steps of four, up to 60.
         :return: None.
         :raises ValueError: XM cannot store the note, effect or instrument number.
         """
@@ -699,12 +701,17 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         new_note.period = period
         new_note.effect = effect
 
-        if vol_cmd is None and vol_val is None:
-            new_note.vol_cmd = getattr(cur_note, 'vol_cmd', '')
-            new_note.vol_val = getattr(cur_note, 'vol_val', -1)
-        else:
-            new_note.vol_cmd = vol_cmd if vol_cmd is not None else ''
-            new_note.vol_val = vol_val if vol_val is not None else -1
+        command = getattr(cur_note, 'vol_cmd', '') if vol_cmd is None else vol_cmd
+        value = getattr(cur_note, 'vol_val', -1) if vol_val is None else _index('volume-column value', vol_val)
+        if isinstance(vol_cmd, str) and vol_cmd == '' and vol_val is None:
+            value = -1
+        encoded = xm_volume_byte(command, value)
+        new_note.vol_cmd = command
+        if command == 'p':
+            value = (encoded & 15) * 4
+        elif not command and (vol_val is not None or vol_cmd is not None):
+            value = -1
+        new_note.vol_val = value
 
         pat.data[channel][row] = new_note
         self._on_mutation()
@@ -1843,6 +1850,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         tempo = min(max(self.default_tempo, 32), 1000) if self.default_tempo else 125
         orders = list(self.pattern_seq) or ([] if self._empty_order_list_is_empty() else [0])
         return TimingSetup(rules=self._timing_rules(), orders=orders, patterns=self.patterns,
+                           sequence_positions=[None] if orders and not self.pattern_seq else None,
                            commands=commands, tick_duration=self.get_tick_duration, speed=self.default_speed or 6, tempo=tempo,
                            restart=self.song_restart)
 

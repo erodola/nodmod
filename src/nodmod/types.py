@@ -197,7 +197,7 @@ class XMNote(Note):
         self.effect = effect
         # XM-specific: volume column command and value
         # vol_cmd is a single character (v, d, c, b, a, u, h, p, l, r, g) or empty
-        # vol_val is 0-64 for most commands, or -1 if no volume column data
+        # Volume and panning use 0-64, other commands use 0-15 and -1 means no volume data.
         self.vol_cmd = vol_cmd
         self.vol_val = vol_val
 

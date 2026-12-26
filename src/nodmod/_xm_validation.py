@@ -1,9 +1,30 @@
-"""Shared header and pattern checks for XM probing and loading."""
+"""Shared XM header, pattern and volume column checks."""
 
 from collections.abc import Callable
 
+from ._song_util import _index
+
 
 _MAX_CHANNELS = 127
+_VOLUME_BASES = {cmd: 0x60 + 16 * i for i, cmd in enumerate('dcbauhplrg')}
+
+
+def xm_volume_byte(command: str, value: int) -> int:
+    """Encode a volume column without allowing a parameter to spill into the next command."""
+    if not isinstance(command, str) or (command not in ('', 'v') and command not in _VOLUME_BASES):
+        raise ValueError(f"Invalid XM volume-column command {command!r}.")
+    if type(value) is not int:
+        value = _index('volume-column value', value)
+    if command == '':
+        if value not in (-1, 0):  # an unpacked empty volume byte can have value 0
+            raise ValueError("An XM volume-column value needs a command.")
+        return 0
+    limit = 64 if command in ('v', 'p') else 15
+    if not 0 <= value <= limit:
+        raise ValueError(f"Invalid XM volume-column value {value} for {command!r} (expected 0-{limit}).")
+    if command == 'v':
+        return 0x10 + value
+    return _VOLUME_BASES[command] + (min(15, value // 4) if command == 'p' else value)
 
 
 def xm_header_problem(data: bytes | bytearray, size: int | None = None) -> str | None:
