@@ -1378,6 +1378,10 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
             return scratch.get_sample(inst, scratch.load_sample(inst, path))
 
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
+        if not keep_loop:
+            # Partial-frame offsets belong to the loop, even when both samples
+            # expose the same whole-frame start and length.
+            target._loop_bytes = getattr(source, '_loop_bytes', None) if isinstance(source, XMSample) else None
 
     @_inst_idx_keyword
     @_samplefile.loads_sample_files(lambda result, args: (args['instrument_idx'], result))

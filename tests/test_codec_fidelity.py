@@ -95,6 +95,25 @@ def test_stereo_unaligned_loop_preserves_event_at_offset(width, start, length):
     assert not list(again.iter_note_events())
 
 
+@pytest.mark.parametrize('length', [256, 257])
+def test_stereo_replacement_takes_the_source_loop_bytes(length):
+    song = n.XMSong()
+    song.load_sample_from_raw(song.new_instrument(), bytes(1024), 1)
+    song.get_sample(1, 1).name = 'replacement'
+    song.set_note(0, 0, 0, 1, 'C-5', effect='901')
+
+    def loaded(size):
+        song.set_sample_loop(1, 1, 0, size)
+        data = bytearray(song.to_bytes())
+        data[data.index(b'replacement') - 4] |= 0x20
+        return n.load_song_from_bytes(data)
+
+    target, source = loaded(513 - length), loaded(length)
+    target.replace_sample(1, 1, source.get_sample(1, 1), keep_loop=False)
+    assert target.to_bytes() == source.to_bytes()
+    assert list(target.iter_note_events()) == list(source.iter_note_events())
+
+
 def test_stereo_legacy_pickle():
     old = n.XMSample()
     del old.is_stereo
