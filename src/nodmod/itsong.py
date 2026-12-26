@@ -1387,8 +1387,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin[ITNote], Song):
         ``compress_samples`` chooses how sample data is stored:
 
         - ``False`` (the default): uncompressed signed PCM.
-        - ``True`` or ``'it215'``: every sample with PCM data compressed as IT 2.15 (double delta, the
-          smaller files).
+        - ``True`` or ``'it215'``: every sample with PCM data compressed as IT 2.15 (double delta).
+          Which compression gives smaller files depends on the waveform.
         - ``'it214'``: every sample with PCM data compressed as IT 2.14 (single delta).
         - ``'preserve'``: each sample compressed as loaded (:attr:`ITSample.was_compressed`, IT 2.14 or
           2.15); new samples and those loaded uncompressed stay uncompressed.
@@ -1419,7 +1419,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin[ITNote], Song):
         self._save(fname, verbose, validate_samples, compress=compress)
 
     def validate_samples(self) -> None:
-        """Raise ValueError for the first inconsistent stereo flag or channel length, or an active
+        """Raise ValueError for the first inconsistent stereo flag, channel length or width, or an active
         loop or sustain loop that is empty or outside the sample. OPL instruments have no loops to check."""
         for idx, smp in enumerate(self.samples, start=1):
             _it_save._check_stereo(smp, idx)

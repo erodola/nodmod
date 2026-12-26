@@ -98,3 +98,30 @@ def test_replacement_checks_stereo_channel_widths() -> None:
     with pytest.raises(ValueError, match='8-bit samples'):
         song.replace_sample(1, donor)
     assert not song.get_sample(1).has_data
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+@pytest.mark.parametrize('mode', [False, 'it214', 'it215'])
+def test_stereo_exports_cannot_discard_or_widen_right_pcm(cls, mode):
+    song = cls()
+    song.load_sample_from_raw(bytes(8), 2)
+    sample = song.get_sample(1)
+    sample.is_stereo = True
+    sample.waveform_right = array.array('h', [1, 2, 3, 4])
+    saved = song.to_bytes(compress_samples=mode)
+    loaded = load_song_from_bytes(saved)
+    sample = loaded.get_sample(1)
+    pending = '_pending' in vars(sample)
+    loaded.validate_samples()
+    assert ('_pending' in vars(sample)) == pending
+    sample.is_stereo = False
+    with pytest.raises(ValueError, match='Sample 1.*is_stereo'):
+        loaded.to_dict(include_waveforms=True)
+    sample.is_stereo = True
+    sample.waveform_right = array.array('b', [1, 2, 3, 4])
+    for call in (loaded.validate_samples, loaded.to_bytes,
+                 lambda: loaded.to_json(include_waveforms=True)):
+        with pytest.raises(ValueError, match='Sample 1.*waveform_right.*16-bit'):
+            call()
+    sample.waveform_right = array.array('h', [1, 2, 3, 4])
+    assert loaded.to_bytes(compress_samples='preserve') == saved

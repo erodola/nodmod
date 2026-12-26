@@ -234,7 +234,7 @@ def _stored_blocks(smp: ITSample, codec: str) -> memoryview | None:
 
 
 def _check_stereo(smp: ITSample, sample_idx: int | None = None) -> None:
-    """Check that the stereo flag agrees with the available channels, even before decoding."""
+    """Check channel counts, lengths and PCM widths without decoding pending data."""
     frames = smp._frame_count()
     pending = smp.__dict__.get('_pending')
     if pending is not None:
@@ -252,18 +252,29 @@ def _check_stereo(smp: ITSample, sample_idx: int | None = None) -> None:
         found = 'none' if right_frames is None else f"{right_frames} frames"
         raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
                          f"waveform ({frames} frames; found {found}).")
+    if frames:
+        expected = 'h' if smp.is_16bit else 'b'
+        if pending is not None:
+            decode, args, _ = pending
+            wide = args[3] if decode is _decompress_it_sample else args[4]
+            wrong = 'waveform' if bool(wide) != smp.is_16bit else None
+        elif smp.waveform.typecode != expected:
+            wrong = 'waveform'
+        elif smp.is_stereo and smp.waveform_right is not None and smp.waveform_right.typecode != expected:
+            wrong = 'waveform_right'
+        else:
+            wrong = None
+        if wrong:
+            prefix = '' if sample_idx is None else f"Sample {sample_idx} "
+            raise ValueError(f"{prefix}{wrong}: IT {16 if smp.is_16bit else 8}-bit samples need array('{expected}') data.")
 
 
 def _sample_channels(smp: ITSample, sample_idx: int | None = None) -> list[array.array[int]]:
     """The channels of a sample's PCM (left then right for stereo), checked for saving."""
     _check_stereo(smp, sample_idx)
-    expected = 'h' if smp.is_16bit else 'b'
     channels = [smp.waveform]
     if smp.is_stereo and smp.waveform_right:
         channels.append(smp.waveform_right)
-    for pcm in channels:
-        if pcm.typecode != expected:
-            raise ValueError(f"IT {'16' if smp.is_16bit else '8'}-bit samples need array('{expected}') data.")
     return channels
 
 
@@ -313,7 +324,12 @@ def build_file(song: ITSong, compress: str | None = None) -> bytes:
     compatible_with = song.compatible_with
     if song.instruments:                 # written in the IT 2.x layout, which needs 0x200
         compatible_with = max(compatible_with, 0x200)
-    blobs = [_encode_sample_blob(smp, compress) for smp in song.samples]
+    blobs = []
+    for idx, smp in enumerate(song.samples, start=1):
+        try:
+            blobs.append(_encode_sample_blob(smp, compress))
+        except ValueError as exc:
+            raise ValueError(f"Sample {idx} {exc}") from exc
     if compatible_with < 0x215 and any(codec == 'it215' for _, codec in blobs):
         # Readers take a sample's IT 2.15 flag only from a file compatible with IT 2.15 (IT 2.14 samples
         # are read by their flag alone, whatever the versions).

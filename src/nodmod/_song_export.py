@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from . import _module_io
 from ._pcm_codec import le_pcm_bytes
-from .types import FileTarget
+from .types import FileTarget, ITSample
 
 if TYPE_CHECKING:
     from .song import Song
@@ -47,6 +47,9 @@ def _samples(song: Song, audio: bool) -> list[dict[str, Any]]:
             if hasattr(sample, field):
                 item[field] = _metadata(getattr(sample, field))
         if audio:
+            if isinstance(sample, ITSample):
+                from ._it_save import _check_stereo
+                _check_stereo(sample, view.sample_idx)
             planes = [sample.waveform]
             if stereo:
                 right = sample.waveform_right

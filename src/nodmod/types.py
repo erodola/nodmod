@@ -925,6 +925,10 @@ class ITSample(_PlanarSample):
     for 16-bit). For stereo samples ``waveform`` is the left channel and
     ``waveform_right`` the right channel (``None`` for mono samples).
 
+    For stereo set ``is_stereo=True`` with equally long ``waveform`` and
+    ``waveform_right`` arrays. Set ``is_16bit=True`` for typecode 'h' or
+    ``False`` for 'b' on both channels.
+
     The regular loop uses ``repeat_point``/``repeat_len`` plus ``loop_type``;
     the sustain loop uses ``sustain_loop_start``/``sustain_loop_len`` plus
     ``sustain_loop_type``. Loop points are kept even when the loop is disabled.
