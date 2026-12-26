@@ -394,6 +394,8 @@ class Pattern:
 
     if TYPE_CHECKING:
         _cells: Mapping[int, Mapping[int, Note]]   # for type checkers only: see below
+        _unstored: bool
+        _digi_raw: tuple[bytes, int, list[list[tuple[str, int, str]]]]
 
     # A loaded pattern can keep only its stored cells, ``_cells = {channel: {row: note}}``
     # (rows in increasing order), and build the grid of ``data`` when it is first used.
@@ -563,6 +565,12 @@ class Sample:
     LOOP_NONE = 0
     LOOP_FORWARD = 1
     LOOP_PINGPONG = 2
+
+    if TYPE_CHECKING:
+        _mtm_finetune: int
+        _mtm_attribute: int
+        _mtm_length: int
+        _mtm_loop: tuple[int, int, int, int]
 
     def __init__(self):
         """Create an empty sample with MOD-compatible defaults."""
@@ -764,6 +772,9 @@ class XMSample(_PlanarSample):
         self.is_stereo = False
         self._type_extra: int = 0  # Unmodelled bits of the sample type byte
         self._loop_bytes: tuple[int, int, int] | None = None
+
+    if TYPE_CHECKING:
+        _pending: tuple[Callable[..., list[array.array[int]]], tuple[tuple[bytes, ...], int, bool], int]
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Recover the two delta streams from pre-1.3.4 stereo pickles."""
@@ -1048,6 +1059,10 @@ class Instrument:
     """
 
     # (envelope point counts stored past 12, with the points loaded: written back while those stay; #324)
+    if TYPE_CHECKING:
+        _envelope_bytes: tuple[bytes, bytes]
+        _reserved_tail: bytes
+
     _envelope_counts: tuple[int, tuple[tuple[int, int], ...], int, tuple[tuple[int, int], ...]] | None = None
     _openmpt: Any = None    # (where its OpenMPT properties are stored, see _openmpt_ext: they go where it goes)
 

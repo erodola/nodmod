@@ -89,7 +89,9 @@ else:
         # their first use. The MIDI encoder has always loaded on demand.
         from pkgutil import iter_modules
         modules = {m.name for m in iter_modules(__path__) if m.name != '_midi'}
-        hidden = {'_exports', '_typing', '_import_module', '__getattr__', '__dir__', '_xm_validation'}
+        hidden = {'_exports', '_typing', '_import_module', '__getattr__', '__dir__', '_xm_validation',
+                  '_it_layout', '_it_load', '_it_save', '_it_envelope',
+                  '_probe_head', '_probe_med', '_probe_samples', '_probe_seeking', '_probe_whole'}
         return sorted((globals().keys() | set(__all__) | modules) - hidden)
 
 __all__ = [

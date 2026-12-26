@@ -59,11 +59,11 @@ def _loop_played(loop_start: int, loop_length: int, length: int) -> tuple[int, i
     return 0, 0
 
 
-def _cell_key(note: Note) -> tuple:
+def _cell_key(note: Note) -> tuple[str, int, str]:
     return note.period, note.instrument_idx, note.effect
 
 
-def _grid_keys(pat: Pattern) -> list[list[tuple]]:
+def _grid_keys(pat: Pattern) -> list[list[tuple[str, int, str]]]:
     """Every cell's key, by channel then row (from the stored cells while the grid is not built)."""
     return [[_cell_key(c) for c in col] for col in cell_columns(pat, Note())]
 
