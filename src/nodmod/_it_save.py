@@ -234,14 +234,33 @@ def _stored_blocks(smp: ITSample, codec: str, preserve: bool) -> memoryview | No
     return None if end is None else memoryview(data)[data_ptr:end]
 
 
-def _sample_channels(smp: ITSample) -> list[array.array[int]]:
+def _check_stereo(smp: ITSample, sample_idx: int | None = None) -> None:
+    """Check that the stereo flag agrees with the available channels, even before decoding."""
+    frames = smp._frame_count()
+    pending = smp.__dict__.get('_pending')
+    if pending is not None:
+        # Both IT decoders return the requested frame count for each stored channel.
+        right_frames = frames if pending[1][5] == 2 else None
+    else:
+        right = smp.waveform_right
+        right_frames = None if right is None else len(right)
+    if not smp.is_stereo and right_frames:
+        label = 'IT sample' if sample_idx is None else f"Sample {sample_idx}"
+        raise ValueError(f"{label} has waveform_right data but is_stereo is false.")
+    if smp.is_stereo and (right_frames or 0) != frames:
+        if sample_idx is None:
+            raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
+        found = 'none' if right_frames is None else f"{right_frames} frames"
+        raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
+                         f"waveform ({frames} frames; found {found}).")
+
+
+def _sample_channels(smp: ITSample, sample_idx: int | None = None) -> list[array.array[int]]:
     """The channels of a sample's PCM (left then right for stereo), checked for saving."""
+    _check_stereo(smp, sample_idx)
     expected = 'h' if smp.is_16bit else 'b'
     channels = [smp.waveform]
-    if smp.is_stereo and (len(smp.waveform) or (smp.waveform_right is not None and len(smp.waveform_right))):
-        # (an empty stereo sample stores no data; a right channel without a left one is refused)
-        if smp.waveform_right is None or len(smp.waveform_right) != len(smp.waveform):
-            raise ValueError("Stereo IT samples need waveform_right with the same length as waveform.")
+    if smp.is_stereo and smp.waveform_right:
         channels.append(smp.waveform_right)
     for pcm in channels:
         if pcm.typecode != expected:
@@ -253,6 +272,7 @@ def _encode_sample_data(smp: ITSample) -> bytes:
     """Encode sample PCM as little-endian signed data (left then right for stereo)."""
     patch = _stored_opl_patch(smp)
     if patch is not None:
+        _check_stereo(smp)
         return patch
     expected = 'h' if smp.is_16bit else 'b'
     out = bytearray()

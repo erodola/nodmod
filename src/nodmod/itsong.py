@@ -788,14 +788,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         if not len(smp.waveform):
             raise ValueError(f"Sample {sample_idx} has no waveform data"
                              + (" (it is an FM instrument)." if smp.opl_patch is not None else "."))
-        channels = [smp.waveform]
-        if smp.is_stereo:       # its channels as save() checks them
-            right = smp.waveform_right
-            if right is None or len(right) != len(smp.waveform):
-                found = 'none' if right is None else f"{len(right)} frames"
-                raise ValueError(f"Sample {sample_idx} is stereo: waveform_right needs the same length as "
-                                 f"waveform ({len(smp.waveform)} frames; found {found}).")
-            channels.append(right)
+        channels = _it_save._sample_channels(smp, sample_idx)
         pcm = array.array(smp.waveform.typecode, [0] * (len(smp.waveform) * len(channels)))
         for offset, channel in enumerate(channels):
             pcm[offset::len(channels)] = channel
@@ -874,6 +867,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             # An FM (OPL) instrument: it takes the patch instead of audio.
             if type(source) is not type(target):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
+            _it_save._check_stereo(source)
             target.__dict__.pop('_pending', None)     # (its old data is not decoded)
             target._compressed_source = None
             target.waveform = array.array('b')
@@ -902,6 +896,9 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         self._replace_sample_data(target, source, keep_loop, keep_tuning, load)
         target._compressed_source = None
         target.opl_patch = None              # audio now: no longer an FM instrument
+
+    def _check_replacement_sample(self, new: ITSample, keep_tuning: bool) -> None:
+        _it_save._sample_channels(new)
 
     def duplicate_sample(self, sample_idx: int) -> int:
         """Append a copy of a sample and return the copy's 1-based index."""
@@ -1424,6 +1421,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         """Raise ValueError naming the first sample whose loop or sustain loop is on and empty, or does not
         fit inside the sample (OPL instruments have no loops to check)."""
         for idx, smp in enumerate(self.samples, start=1):
+            _it_save._check_stereo(smp, idx)
             if self._stored_opl_patch(smp) is not None:
                 continue
             frames = smp._frame_count()          # (data not decoded yet stays so)
