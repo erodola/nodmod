@@ -908,6 +908,13 @@ def test_med_dense_blocks_take_no_more_than_their_grids_claim(fmt: str, n: int, 
     assert peak < _grids_claim([(tracks, rows)] * n, n) + (256 << 10), peak
 
 
+def test_med_equal_effects_share_storage_across_blocks() -> None:
+    song = _load_med(_dense_med('MMD1', 2, tracks=4, rows=8))
+    first, second = (pattern.data[1][2] for pattern in song.patterns)
+    assert first is not second
+    assert first.effect == "0302" and first.effect is second.effect
+
+
 def _tight_claim(data: bytes, n_patterns: int) -> int:
     """What the patterns of an MMD0 or MMDC file claim, its packed blocks holding at most as many cells that are
     not empty as the bytes they store as they are (see medsong._grids_too_large)."""
@@ -973,9 +980,7 @@ def test_med_blocks_read_without_their_grids_take_no_more_than_their_claim(read:
     # within the claim (and with no slack, within what dense blocks earn: see the test below).
     from nodmod.medsong import _grids_claim
     data = _dense_med(fmt, n, tracks, rows, played=True)
-    # Warm up first: the first read of these effects fills process-wide tables that every later song shares
-    # (what interning this file's 700 distinct effect strings allocates, about 1 MB here, and the effect decoding
-    # cache, at most 4,096 entries), which the earlier tests fill when the file runs whole.
+    # Warm up the shared effect decoding cache (at most 4,096 entries), as earlier tests do in a full run.
     _READS[read](_load_med(data))
     song, peak = _peak_built(data, read)
     assert isinstance(song, MEDSong) and len(song.patterns) == n, song

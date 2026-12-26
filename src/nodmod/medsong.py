@@ -477,10 +477,9 @@ def _decode_cell(raw: bytes | bytearray, at: int, version: int) -> tuple[int, in
 
 def _cell_model(note: int, instrument: int, command: int, param: int,
                 names: list[str] = _NOTE_NAMES) -> tuple[str, int, str]:
-    """``(period, instrument, effect)`` as nodmod models a stored cell. The effect is interned: the cells of a
-    loaded song share one string for each effect they hold (see ``_LOAD_GRID_SLACK``)."""
+    """``(period, instrument, effect)`` as nodmod models a stored cell."""
     return (names[note] if note <= 72 else '', instrument,
-            sys.intern(f"{command:02X}{param:02X}") if command or param else '')
+            f"{command:02X}{param:02X}" if command or param else '')
 
 
 def _effect_bytes(effect: str) -> tuple[int, int]:
