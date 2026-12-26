@@ -227,6 +227,33 @@ class _SongEditMixin(_SongBase):
 
         return n
 
+    def detach_pattern(self, sequence_idx: int) -> int:
+        """Replace one position in the active sequence with a fresh copy of its pattern.
+
+        Return the new 0-based pattern index. Keep using the same sequence
+        position to edit it. No order is inserted, so jumps and restart
+        positions stay in place. Even a pattern played once gets a new copy.
+        """
+        sequence_idx = _index('sequence index', sequence_idx)
+        pat = self._get_sequence_pattern(sequence_idx)
+        self._check_new_pattern(new_orders=0)
+        new_idx = len(self.patterns)
+        # A previously skipped order (even after a stop) must not start
+        # playing the new pattern, or a blank placeholder forced into storage.
+        stored = getattr(self, '_stored_pattern_count', None)
+        if stored is not None and stored() < new_idx:
+            raise ValueError("Cannot detach while trailing patterns are unstored placeholders.")
+        for seq in getattr(self, 'sequences', (self,)):
+            if new_idx in seq.pattern_seq or new_idx in getattr(seq, 'order_list_raw', ()):
+                raise ValueError(f"An existing order already names missing pattern {new_idx}.")
+        clone = copy.deepcopy(pat)
+        self._check_copied_pattern(clone, self.pattern_seq[sequence_idx])
+        self.patterns.append(clone)
+        self.pattern_seq[sequence_idx] = new_idx
+        self._sequence_changed()
+        self._on_mutation()
+        return new_idx
+
     @_renamed_keywords(src_song='src')    # called ``src_song`` before 1.3.0
     def copy_pattern_from(self, src: 'Song', src_pattern_idx: int) -> int:
         """
@@ -503,6 +530,8 @@ class _SongEditMixin(_SongBase):
 
         Each stored pattern is changed once, however often the order list plays
         it. Effects, the volume column and note off / cut / fade stay as they are.
+        An inherited instrument matches if any selected visit uses it. All
+        visits hear the change. Use ``detach_pattern`` first to edit just one.
 
         :param sequence_idx: Order-list position(s) whose patterns change; ``None`` (default) for every stored pattern.
         :param channels: Only these channels (0-based); ``None`` for all.
@@ -519,14 +548,19 @@ class _SongEditMixin(_SongBase):
             raise TypeError(f"semitones must be an int (got {semitones!r}).")
         if out_of_range not in ('raise', 'clamp', 'skip'):
             raise ValueError(f"Invalid out_of_range {out_of_range!r} (expected 'raise', 'clamp' or 'skip').")
+        visits: dict[int, list[int]] = {}
         if sequence_idx is None:
             targets = list(range(len(self.patterns)))
+            if instruments is not None:
+                for pos, pattern_idx in enumerate(self.pattern_seq):
+                    visits.setdefault(pattern_idx, []).append(pos)
         else:
             single = isinstance(sequence_idx, (str, bytes)) or not hasattr(sequence_idx, '__iter__')
             positions: list[Any] = [sequence_idx] if single else list(sequence_idx)   # type: ignore[arg-type]
-            for pos in positions:
-                self._get_sequence_pattern(pos)  # TypeError for a non-int, IndexError for a bad position
-            targets = list(dict.fromkeys(self.pattern_seq[pos] for pos in positions))  # each pattern once
+            for pos in dict.fromkeys(_index('sequence index', p) for p in positions):
+                self._get_sequence_pattern(pos)
+                visits.setdefault(self.pattern_seq[pos], []).append(pos)
+            targets = list(visits)
         # each element an int, as sequence_idx's: a bool or float would match the channel (row, instrument) it equals
         wanted_channels = None if channels is None else {_index('channel index', c) for c in channels}
         wanted_rows = None if rows is None else (set(rows) if isinstance(rows, range)
@@ -541,13 +575,12 @@ class _SongEditMixin(_SongBase):
         highest_text = f"{PERIOD_SEQ[highest % 12]}{highest // 12}"
 
         changes: list[tuple[Any, str]] = []  # (note object, new note text)
+        count = 0
         edited = []   # the patterns with changes
         for pattern_idx in targets:
             pat = self.patterns[pattern_idx]
             n_changes = len(changes)
-            # Notes without a number play the channel's last one; read it at the
-            # pattern's first order position (the order the song reaches it in).
-            first_pos = self.pattern_seq.index(pattern_idx) if pattern_idx in self.pattern_seq else None
+            selected = visits.get(pattern_idx)
             for channel, row, note in pat._cells_by_channel():   # the cells a pattern does not store are empty
                 if wanted_channels is not None and channel not in wanted_channels:
                     continue
@@ -558,9 +591,11 @@ class _SongEditMixin(_SongBase):
                     continue  # empty, off, cut, fade
                 if wanted_instruments is not None:
                     number = note.instrument_idx
-                    if number == 0 and first_pos is not None:
-                        number = self.get_note(first_pos, row, channel).instrument_idx
-                    if number not in wanted_instruments:
+                    if number == 0 and selected:
+                        if not any(self.get_note(pos, row, channel).instrument_idx in wanted_instruments
+                                   for pos in selected):
+                            continue
+                    elif number not in wanted_instruments:
                         continue
                 index = int(text[2]) * 12 + PERIOD_SEQ.index(text[:2]) + semitones
                 lo, hi = self._note_bounds_for(note, lowest, highest)
@@ -574,7 +609,10 @@ class _SongEditMixin(_SongBase):
                             f"leaves the {self.file_extension.upper()} range {lowest_text} to {top} "
                             f"(nothing was changed; out_of_range='clamp' or 'skip' handle such notes).")
                     index = min(max(index, lo), hi)
-                changes.append((note, f"{PERIOD_SEQ[index % 12]}{index // 12}"))
+                count += 1
+                new_text = f"{PERIOD_SEQ[index % 12]}{index // 12}"
+                if new_text != text:  # even assigning the same pitch can reset its original file encoding
+                    changes.append((note, new_text))
             if len(changes) > n_changes:
                 edited.append(pat)
         for pat in edited:
@@ -583,7 +621,7 @@ class _SongEditMixin(_SongBase):
             note.period = text
         if changes:
             self._on_mutation()
-        return len(changes)
+        return count
 
     # Removing what the song does not use. Order: patterns first (their notes
     # are what uses instruments and samples), then instruments, then samples.

@@ -1593,8 +1593,13 @@ class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceM
 
     def _sequence_changed(self) -> None:
         seq = self._seq()
-        if [order for order in seq.order_list_raw if order < _SEQ_SKIP] != list(seq.pattern_seq):
-            seq.order_list_raw = list(seq.pattern_seq)     # (an edited one stores no skipped entries)
+        limit = min(_SEQ_SKIP, max(len(self.patterns), self.MAX_PATTERNS))
+        slots = [i for i, order in enumerate(seq.order_list_raw) if order < limit]
+        if len(slots) == len(seq.pattern_seq):
+            for i, order in zip(slots, seq.pattern_seq):
+                seq.order_list_raw[i] = order
+        else:
+            seq.order_list_raw = list(seq.pattern_seq)
 
     def _sequence_orders(self, seq: MEDSequence) -> list[int]:
         """The entries to store for a play sequence: as stored while they give the blocks it plays (entries from

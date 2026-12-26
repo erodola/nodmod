@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import MISSING, FrozenInstanceError, dataclass, fields
+from dataclasses import MISSING, FrozenInstanceError, dataclass, field as _field, fields
 from typing import Any, TypeVar
 
 __all__ = [
@@ -150,6 +150,9 @@ class NoteEvent:
     - ``order_idx``, ``pattern_idx``, ``row``: the row that struck it. ``order_idx`` is a position in the order
       list as the file stores it, markers included (S3M, IT and others have them), which is what ``start_order``
       takes; without markers it is the position in ``pattern_seq``.
+    - ``sequence_idx``: the editable position in the played sequence, or None
+      for a hidden order. Select that sequence before editing. A retrigger's
+      row can sound a pitch inherited from an earlier row.
     """
 
     channel: int
@@ -164,6 +167,7 @@ class NoteEvent:
     order_idx: int
     pattern_idx: int
     row: int
+    sequence_idx: int | None = _field(default=None, compare=False)
 
     @property
     def start_seconds(self) -> float:
