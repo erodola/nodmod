@@ -673,7 +673,7 @@ def _f_kind(text: str) -> str | None:
 
 
 if TYPE_CHECKING:
-    class _DBMSongBase(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
+    class _DBMSongBase(_InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin[DBMNote], _PlaceholderPatterns):
         """What the mixins of :class:`DBMSong` see of it when type checked: its other bases, and the types of
         the attributes ``__init__`` declares."""
         instruments: list[DBMInstrument]
@@ -693,7 +693,7 @@ from ._dbm_load import _DBMLoaderMixin  # noqa: E402  (the mixins import the nam
 from ._dbm_save import _DBMWriterMixin  # noqa: E402  (the mixins import the names above)
 
 
-class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
+class DBMSong(_DBMLoaderMixin, _DBMWriterMixin, _InstrumentBankMixin, _MultiSequenceMixin, InstrumentMemoryMixin[DBMNote], _PlaceholderPatterns):
     """A DigiBooster Pro module (``.dbm``). See the module docstring for the format."""
 
     _NOTE_CLASS = DBMNote                  # (_InstrumentBankMixin)

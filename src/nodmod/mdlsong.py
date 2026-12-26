@@ -771,7 +771,7 @@ _MDLSongT = TypeVar('_MDLSongT', bound='MDLSong')   # copy() returns the song's 
 
 
 if TYPE_CHECKING:
-    class _MDLSongBase(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, Song):
+    class _MDLSongBase(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin[MDLNote], Song):
         """What the mixins of :class:`MDLSong` see of it when type checked: its other bases, and the types of
         the attributes ``__init__`` declares."""
         pattern_names: list[str]
@@ -795,7 +795,7 @@ from ._mdl_load import _MDLLoaderMixin  # noqa: E402  (the mixins import the nam
 from ._mdl_save import _MDLWriterMixin  # noqa: E402  (the mixins import the names above)
 
 
-class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, Song):
+class MDLSong(_MDLLoaderMixin, _MDLWriterMixin, _NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin[MDLNote], Song):
     """A Digitrakker module (``.mdl``). See the module docstring for the format."""
 
     _NOTE_CLASS = MDLNote                  # (_InstrumentBankMixin)

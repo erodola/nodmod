@@ -66,7 +66,7 @@ def _version_raise_text(created_with: int, compatible_with: int, reserved: bytes
             "to keep the versions.")
 
 
-class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
+class ITSong(_InstrumentListMixin, InstrumentMemoryMixin[ITNote], Song):
     """Impulse Tracker song.
 
     Notes reference instruments when :attr:`uses_instruments` is True

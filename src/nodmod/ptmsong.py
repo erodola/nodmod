@@ -224,7 +224,7 @@ class _PTMVolumes(_scaling._S3MVolumes):
 _PTMSongT = TypeVar('_PTMSongT', bound='PTMSong')   # copy() returns the song's own class
 
 
-class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
+class PTMSong(_LoopTypeSamples, _ScreamTrackerSong[S3MNote]):
     """A PolyTracker module (``.ptm``). See the module docstring for how it differs from S3M."""
 
     _FORMAT_NAME = 'PTM'   # in error messages
@@ -250,7 +250,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong):
     _VOLUMES = _PTMVolumes
     _SAMPLE_CLASS = staticmethod(_new_sample)
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty 4-channel PolyTracker module with one pattern."""
         super().__init__()
         self.samples = [_new_sample() for _ in range(self.MAX_SAMPLES)]

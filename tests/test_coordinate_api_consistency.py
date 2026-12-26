@@ -1,4 +1,4 @@
-from nodmod import MODSong, S3MSong, XMSong
+from nodmod import MODSong, S3MSong, ULTSong, ULTNote, XMSong, load_song_from_bytes
 from .test_helpers import assert_true
 
 
@@ -89,8 +89,23 @@ def test_s3m_coordinate_wrappers() -> None:
     )
 
 
+def test_ult_note_type_and_instrument_memory() -> None:
+    song = ULTSong()
+    song.set_note(0, channel=1, row=0, instrument_idx=1, period="C-4")
+    song.set_note_rc(0, 4, 1, 0, period="D-4", effect2="C20")
+    for current in (song, load_song_from_bytes(song.to_bytes())):
+        raw = current.get_note_raw(0, 4, 1)
+        assert current.get_note(0, 4, 1, resolved=False) is raw
+        assert isinstance(raw, ULTNote)
+        assert (raw.instrument_idx, raw.effect2) == (0, "C20")
+        for resolved in (current.get_note(0, 4, 1), current.get_note_rc(0, 4, 1)):
+            assert isinstance(resolved, ULTNote)
+            assert (resolved.instrument_idx, resolved.effect2) == (1, "C20")
+
+
 if __name__ == "__main__":
     test_mod_coordinate_wrappers()
     test_xm_coordinate_wrappers()
     test_s3m_coordinate_wrappers()
+    test_ult_note_type_and_instrument_memory()
     print("OK: test_coordinate_api_consistency.py")

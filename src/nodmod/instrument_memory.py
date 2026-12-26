@@ -26,9 +26,10 @@ from __future__ import annotations
 
 import operator
 import copy
-from typing import TYPE_CHECKING, Iterator, Sequence
+from typing import TYPE_CHECKING, Generic, Iterator, Sequence, TypeVar
 
-from .views import PlaybackRowView, RowView
+from .types import Note
+from .views import CellView, PlaybackRowView, RowView
 
 if TYPE_CHECKING:
     from .song import Song
@@ -42,12 +43,20 @@ __all__: list[str] = []
 _NON_TRIGGER_PERIODS = frozenset({'', 'off', 'cut', 'fade', 'stp', 'brk'})   # SoundFX stp / brk play no sample
 
 
-class InstrumentMemoryMixin(_Host):
+_NoteT = TypeVar('_NoteT', bound=Note)
+_CellT = TypeVar('_CellT', bound=Note)
+
+
+class InstrumentMemoryMixin(Generic[_NoteT], _Host):
     """Resolved instrument-memory read APIs for formats with per-channel instrument recall.
 
-    Mix in before ``Song`` (``class XMSong(InstrumentMemoryMixin, Song)``). The
+    Mix in before ``Song`` (``class XMSong(InstrumentMemoryMixin[XMNote], Song)``). The
     host class must provide ``get_note_raw(sequence_idx, row, channel)``.
     """
+
+    if TYPE_CHECKING:
+        def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> _NoteT: ...
+        def get_note_rc(self, sequence_idx: int, row: int, channel: int) -> _NoteT: ...
 
     # Class-level defaults so caches work regardless of __init__ ordering and
     # for instances created through copy()/load().
@@ -146,7 +155,7 @@ class InstrumentMemoryMixin(_Host):
                 yield played
 
     @staticmethod
-    def _memory_view_note(raw_note, effective: int | None):
+    def _memory_view_note(raw_note: _CellT, effective: int | None) -> _CellT:
         """Return ``raw_note`` itself, or a detached copy carrying the effective instrument."""
         if effective is None:
             return raw_note
@@ -231,7 +240,7 @@ class InstrumentMemoryMixin(_Host):
 
     # -- public read APIs -----------------------------------------------
 
-    def get_note(self, sequence_idx: int, row: int, channel: int, *, resolved: bool = True):
+    def get_note(self, sequence_idx: int, row: int, channel: int, *, resolved: bool = True) -> _NoteT:
         """Return a note cell with raw or effective instrument semantics.
 
         - ``resolved=True`` (default): a note cell without an instrument reports
@@ -254,7 +263,7 @@ class InstrumentMemoryMixin(_Host):
             override = overrides.get((operator.index(sequence_idx), operator.index(row), operator.index(channel)))
         return self._memory_view_note(raw_note, override)
 
-    def iter_cells(self, *, sequence_only: bool = True, resolved: bool = True):
+    def iter_cells(self, *, sequence_only: bool = True, resolved: bool = True) -> Iterator[CellView]:
         """Yield immutable cell snapshots.
 
         With ``resolved=True`` (default) and ``sequence_only=True``,
@@ -275,7 +284,8 @@ class InstrumentMemoryMixin(_Host):
                 yield make_view(sequence_idx=sequence_idx, pattern_idx=pattern_idx, row=row, channel=channel,
                                 note=note)
 
-    def iter_rows(self, *, sequence_only: bool = True, reachable_only: bool = False, resolved: bool = True):
+    def iter_rows(self, *, sequence_only: bool = True, reachable_only: bool = False,
+                  resolved: bool = True) -> Iterator[RowView]:
         """Yield immutable row snapshots.
 
         With ``resolved=True`` (default), ``CellView.instrument_idx`` follows

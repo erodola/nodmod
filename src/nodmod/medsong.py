@@ -1124,7 +1124,7 @@ def _loaded_body(smp: Sample) -> bytes | None:
 
 
 if TYPE_CHECKING:
-    class _MEDSongBase(_MultiSequenceMixin, _ProTrackerSong, _PlaceholderPatterns):
+    class _MEDSongBase(_MultiSequenceMixin, _ProTrackerSong[MEDNote], _PlaceholderPatterns):
         """What the mixins of :class:`MEDSong` see of it when type checked: its other bases, and the types of
         the attributes ``__init__`` declares."""
         _regions: dict[tuple, tuple[int, int]]
@@ -1147,7 +1147,7 @@ from ._med_load import _MEDLoaderMixin  # noqa: E402  (the mixins import the nam
 from ._med_save import _MEDWriterMixin  # noqa: E402  (the mixins import the names above)
 
 
-class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceMixin, _ProTrackerSong,
+class MEDSong(_MEDTimingMixin, _MEDLoaderMixin, _MEDWriterMixin, _MultiSequenceMixin, _ProTrackerSong[MEDNote],
               _PlaceholderPatterns):
     """An OctaMED module, MMD0 to MMD3 (``.med``). See the module docstring for how it differs from MOD.
 

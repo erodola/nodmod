@@ -127,7 +127,7 @@ class _FARVolumes(_scaling._S3MVolumes):
 _FARSongT = TypeVar('_FARSongT', bound='FARSong')   # copy() returns the song's own class
 
 
-class FARSong(_ScreamTrackerSong):
+class FARSong(_ScreamTrackerSong[S3MNote]):
     """A Farandole Composer module (``.far``). See the module docstring for how it differs from S3M."""
 
     _FORMAT_NAME = 'FAR'   # in error messages
@@ -155,7 +155,7 @@ class FARSong(_ScreamTrackerSong):
     GLOBAL_EFFECTS = frozenset({'F'})
     _VOLUMES = _FARVolumes
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty Farandole module: 16 channels, speed 4 and one 64-row pattern."""
         super().__init__()
         self.songname = ''

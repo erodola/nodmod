@@ -71,7 +71,7 @@ def _grid_keys(pat: Pattern) -> list[list[tuple[str, int, str]]]:
 _DIGISongT = TypeVar('_DIGISongT', bound='DIGISong')   # copy() returns the song's own class
 
 
-class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
+class DIGISong(_PlaceholderPatterns, _ProTrackerSong[Note]):
     """A DigiBooster 1.x module (``.digi``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'DigiBooster'   # in error messages
@@ -83,7 +83,7 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
     MAX_SAMPLE_BYTES = 0xFFFFFFFF
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'E6', 'EE'})
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty DigiBooster 1.7 module: 4 channels, one pattern, packed patterns."""
         super().__init__()
         self.version_text = 'V1.7'
@@ -376,10 +376,10 @@ class DIGISong(_PlaceholderPatterns, _ProTrackerSong):
             out += struct.pack('>31I', *(f[column] for f in fields))
         out += bytes(f[3] for f in fields) + bytes(f[4] for f in fields)
 
-        name_raw = self._songname_raw
-        if name_raw.split(b'\x00', 1)[0].decode('latin-1') != self.songname:
-            name_raw = _encode_name(self.songname, 32)
-        out += name_raw[:32].ljust(32, b'\x00')
+        song_name_raw = self._songname_raw
+        if song_name_raw.split(b'\x00', 1)[0].decode('latin-1') != self.songname:
+            song_name_raw = _encode_name(self.songname, 32)
+        out += song_name_raw[:32].ljust(32, b'\x00')
         for smp in self.samples:
             name_raw = getattr(smp, '_digi_name_raw', None)
             if name_raw is None or name_raw.split(b'\x00', 1)[0].decode('latin-1') != smp.name:

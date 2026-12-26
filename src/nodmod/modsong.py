@@ -15,7 +15,7 @@ import contextlib
 import copy
 import struct
 import warnings
-from typing import Any, Iterable, TypeVar
+from typing import TYPE_CHECKING, Any, Iterable, TypeVar
 from . import _samplefile, _wav
 from .playback import ORDER_END, RULES, TimingSetup, pattern_notes, row_cells, simulate
 from .probe import mod_tag_channels
@@ -66,12 +66,21 @@ def _first_played_pattern(song: Song) -> Pattern | None:
     return None if first is None else song.patterns[first.pattern_idx]
 
 
-class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
+_NoteT = TypeVar('_NoteT', bound=Note)
+
+
+class _ProTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, Song):
     """ProTracker-style cells, effects and samples: what MOD, MTM, DIGI, OKT, SFX and STP share (internal).
 
     Not a format: MODSong adds MOD's own file layout, format tag, Soundtracker support and
     timing rules; MTMSong, DIGISong and OKTSong their own.
     """
+
+    if TYPE_CHECKING:
+        # This family uses the default writers, including their sample_idx keyword.
+        from ._song_edit import _SongEditMixin
+        set_note = _SongEditMixin.set_note
+        set_note_rc = _SongEditMixin.set_note_rc
 
     _FORMAT_NAME = 'MOD'   # in error messages
     _MAX_ORDERS = 128
@@ -584,7 +593,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
     '''
 
 
-    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> Note:
+    def get_note_raw(self, sequence_idx: int, row: int, channel: int) -> _NoteT:
         """Return the stored raw note cell without sample-memory resolution.
 
         Raw sample values are the exact cell number (ProTracker stores `00..31`).
@@ -605,7 +614,7 @@ class _ProTrackerSong(InstrumentMemoryMixin, _SampleBankMixin, Song):
 _MODSongT = TypeVar('_MODSongT', bound='MODSong')   # copy() returns the song's own class
 
 
-class MODSong(_ProTrackerSong):
+class MODSong(_ProTrackerSong[Note]):
     """A ProTracker MOD module (``.mod``): 4 channels, or 1-32 in multi-channel variants (``6CHN``, ``8CHN``, ...)."""
 
     _MAX_PATTERNS = 128

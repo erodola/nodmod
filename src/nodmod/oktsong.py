@@ -104,7 +104,7 @@ def _decode_cell(raw: bytes | bytearray) -> tuple[str, int, str]:
 _OKTSongT = TypeVar('_OKTSongT', bound='OKTSong')   # copy() returns the song's own class
 
 
-class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
+class OKTSong(_PlaceholderPatterns, _ProTrackerSong[Note]):
     """An Oktalyzer module (``.okt``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'Oktalyzer'   # in error messages
@@ -122,15 +122,15 @@ class OKTSong(_PlaceholderPatterns, _ProTrackerSong):
     MAX_SAMPLE_BYTES = 0xFFFFFFFE
     GLOBAL_EFFECTS = frozenset({'P', 'S'})
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Create an empty Oktalyzer module: 4 unsplit channels, one 64-row pattern, speed 6."""
         super().__init__()
         self.samples = [self._new_sample() for _ in range(self.SAMPLES)]
         self.channel_split = [0, 0, 0, 0]
         self.initial_speed = _DEFAULT_SPEED
         self._order_raw = bytes(128)
-        self._n_orders_raw = None
-        self._n_patterns_raw = None
+        self._n_orders_raw: int | None = None
+        self._n_patterns_raw: int | None = None
         self._okt_ready = True
 
     @property

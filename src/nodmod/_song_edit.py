@@ -9,6 +9,7 @@ from ._effect_helpers import _renamed_keywords
 from ._song_util import _is_index, ORDER_END_MARKER, ORDER_SKIP_MARKER, PERIOD_SEQ, _PITCH_NAMES
 from ._song_util import _check_cell_index, _check_index, _index
 from ._song_base import _SongBase
+from .types import Note
 
 if TYPE_CHECKING:
     from .song import Song
@@ -344,7 +345,7 @@ class _SongEditMixin(_SongBase):
     -------------------------------------
     '''
 
-    def get_note_rc(self, sequence_idx: int, row: int, channel: int):
+    def get_note_rc(self, sequence_idx: int, row: int, channel: int) -> Note:
         """Return a note using canonical coordinate order (sequence, row, channel)."""
         return self.get_note(sequence_idx, row, channel)
 
@@ -356,17 +357,24 @@ class _SongEditMixin(_SongBase):
         sample_idx: int,
         period: str,
         effect: str | None = None,
-    ):
-        """Write a note using canonical coordinate order (sequence, row, channel)."""
+    ) -> None:
+        """Write a note using canonical coordinate order (sequence, row, channel).
+
+        In code shared by formats, pass the first four arguments positionally.
+        Some formats name the fourth argument ``instrument_idx``.
+        """
         self.set_note(sequence_idx, channel, row, sample_idx, period, effect)
 
     def clear_note_rc(self, sequence_idx: int, row: int, channel: int):
         """Clear one note using canonical coordinate order (sequence, row, channel)."""
         self.clear_note(sequence_idx, channel, row)
 
-    def set_note(self, sequence_idx:int, channel: int, row: int, sample_idx: int, period: str, effect: str | None = None):
+    def set_note(self, sequence_idx: int, channel: int, row: int, sample_idx: int, period: str,
+                 effect: str | None = None) -> None:
         """
         Writes a note in the given pattern, channel and row with the given sample.
+        In code shared by formats, pass the first four arguments positionally.
+        Some formats name the fourth argument ``instrument_idx``.
         Without ``effect`` the cell keeps its current effect.
 
         :param sequence_idx: The 0-based sequence index to write to.

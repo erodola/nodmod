@@ -436,7 +436,7 @@ class _IMFVolumes(_scaling._Volumes):
 _IMFSongT = TypeVar('_IMFSongT', bound='IMFSong')   # copy() returns the song's own class
 
 
-class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin, _PlaceholderPatterns):
+class IMFSong(_NestedSamplesMixin, _InstrumentBankMixin, InstrumentMemoryMixin[IMFNote], _PlaceholderPatterns):
     """An Imago Orpheus module (``.imf``). See the module docstring for the format."""
 
     _NOTE_CLASS = IMFNote                  # (_InstrumentBankMixin)

@@ -201,7 +201,7 @@ class _STPVolumes(_scaling._Volumes):
 _STPSongT = TypeVar('_STPSongT', bound='STPSong')   # copy() returns the song's own class
 
 
-class STPSong(_PlaceholderPatterns, _ProTrackerSong):
+class STPSong(_PlaceholderPatterns, _ProTrackerSong[STPNote]):
     """A Soundtracker Pro II module (``.stp``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'STP'   # in error messages

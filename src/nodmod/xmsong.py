@@ -57,7 +57,7 @@ def _decode_xm_sample(raw: tuple[bytes, ...] | bytes, length: int, is_16bit: boo
 
 
 if TYPE_CHECKING:
-    class _XMSongBase(_InstrumentBankMixin, InstrumentMemoryMixin, Song):
+    class _XMSongBase(_InstrumentBankMixin, InstrumentMemoryMixin[XMNote], Song):
         """What the mixins of :class:`XMSong` see of it when type checked: its other bases."""
 else:
     _XMSongBase = object
@@ -67,7 +67,7 @@ from ._xm_load import _XMLoaderMixin  # noqa: E402  (the mixins import the names
 from ._xm_save import _XMWriterMixin  # noqa: E402  (the mixins import the names above)
 
 
-class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMemoryMixin, Song):
+class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMemoryMixin[XMNote], Song):
     """
     XM (FastTracker 2 Extended Module) song format.
     
@@ -651,7 +651,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         effect: str | None = None,
         vol_cmd: str | None = None,
         vol_val: int | None = None,
-    ):
+    ) -> None:
         """
         Writes an XM note in the given sequence pattern, channel, and row.
         Without ``effect`` the cell keeps its current effect.
@@ -725,7 +725,7 @@ class XMSong(_XMLoaderMixin, _XMWriterMixin, _InstrumentBankMixin, InstrumentMem
         effect: str | None = None,
         vol_cmd: str | None = None,
         vol_val: int | None = None,
-    ):
+    ) -> None:
         """Write an XM note using canonical coordinate order (sequence, row, channel)."""
         self.set_note(sequence_idx, channel, row, instrument_idx, period, effect, vol_cmd, vol_val)
 

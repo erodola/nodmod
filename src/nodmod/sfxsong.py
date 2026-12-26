@@ -143,7 +143,7 @@ class _SFXVolumes(_scaling._Volumes):
 _SFXSongT = TypeVar('_SFXSongT', bound='SFXSong')   # copy() returns the song's own class
 
 
-class SFXSong(_ProTrackerSong):
+class SFXSong(_ProTrackerSong[Note]):
     """A SoundFX module (``.sfx``). See the module docstring for how it differs from MOD."""
 
     _FORMAT_NAME = 'SoundFX'   # in error messages

@@ -137,7 +137,7 @@ class _669Volumes(_scaling._S3MVolumes):
 _Composer669SongT = TypeVar('_Composer669SongT', bound='Composer669Song')   # copy() returns the song's own class
 
 
-class Composer669Song(_ScreamTrackerSong):
+class Composer669Song(_ScreamTrackerSong[S3MNote]):
     """A Composer 669 or UNIS 669 module (``.669``). See the module docstring for how it differs from S3M."""
 
     _FORMAT_NAME = '669'   # in error messages

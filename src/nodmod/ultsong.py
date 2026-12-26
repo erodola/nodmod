@@ -400,7 +400,7 @@ class _ULTVolumes(_scaling._Volumes):
 _ULTSongT = TypeVar('_ULTSongT', bound='ULTSong')   # copy() returns the song's own class
 
 
-class ULTSong(_LoopTypeSamples, _ScreamTrackerSong):
+class ULTSong(_LoopTypeSamples, _ScreamTrackerSong[ULTNote]):
     """An UltraTracker module (``.ult``). See the module docstring for how it differs from S3M."""
 
     _FORMAT_NAME = 'ULT'   # in error messages
