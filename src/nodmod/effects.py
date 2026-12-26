@@ -20,6 +20,8 @@ import operator
 from dataclasses import dataclass
 from typing import Any
 
+from .views import EffectView
+
 # Effect commands past a format's last letter (S3M/IT command bytes 27-255, XM
 # effect types 36-255) have no letter, but some trackers store them. They load as
 # the Private Use Area character U+E000 + command, so they cannot be mistaken for
@@ -127,8 +129,10 @@ def encode_mod_effect(command: str, arg: int) -> str:
     return f"{cmd}{arg:02X}"
 
 
-def decode_mod_effect(effect: str) -> EffectInfo:
+def decode_mod_effect(effect: str | EffectInfo | EffectView) -> EffectInfo:
     """Decode a MOD-style three-character effect string."""
+    if isinstance(effect, (EffectInfo, EffectView)):
+        effect = effect.raw
     if not isinstance(effect, str):
         raise TypeError(f"Invalid effect type {type(effect).__name__} (expected str).")
     raw = effect.strip().upper()
@@ -159,7 +163,7 @@ def decode_mod_effect(effect: str) -> EffectInfo:
 _EFFECT_COMMANDS = {
     'mod': '0123456789ABCDEF',
     'xm': '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-    's3m': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    's3m': '@ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     'it': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     'mptm': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*',  # IT's, then MPTM's own: #, \\, :, + and *
     'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
@@ -198,7 +202,7 @@ def _check_format(fmt: str) -> str:
     return key
 
 
-def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
+def decode_effect(effect: str | EffectInfo | EffectView, fmt: str = 'mod') -> EffectInfo:
     """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'mptm'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'``, ``'imf'``, ``'dbm'``, ``'mdl'``, ``'ams'`` or ``'med'``).
 
     Effects are a command character and two hex digits, except in Soundtracker
@@ -216,6 +220,8 @@ def decode_effect(effect: str, fmt: str = 'mod') -> EffectInfo:
 
     :raises ValueError: The format cannot store ``effect``.
     """
+    if isinstance(effect, (EffectInfo, EffectView)):
+        effect = effect.raw
     if type(effect) is str and type(fmt) is str:
         return _decode_effect_cached(effect, fmt)
     return _decode_effect(effect, fmt)
@@ -281,7 +287,7 @@ def _decode_byte_pair_effect(effect: str, raw: str, key: str) -> EffectInfo:
                       extended_cmd=f"{cmd}{x:X}" if is_extended else None, name=name, value=value)
 
 
-def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
+def is_speed_effect(effect: str | EffectInfo | EffectView, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the speed (ticks per row): ``F01``-``F1F`` in MOD/XM/DBM, ``A01``-``AFF`` in
     S3M/IT/STM, ``4F01``-``4F1F`` and ``0Fxy`` (``x`` from 1) in STP, ``F00``-``F2F`` in ULT, ``F01``-``FFF`` in MDL,
     ``0F01``-``0F1F`` in AMS, ``0901``-``0920`` in MED."""
@@ -293,7 +299,7 @@ def is_speed_effect(effect: str, fmt: str = 'mod') -> bool:
     return info.name == 'speed' and info.value is not None and info.value >= 1   # (MED: 0901-0920)
 
 
-def is_tempo_effect(effect: str, fmt: str = 'mod') -> bool:
+def is_tempo_effect(effect: str | EffectInfo | EffectView, fmt: str = 'mod') -> bool:
     """Return True if ``effect`` sets the tempo (BPM): ``F20``-``FFF`` in MOD/XM/DBM, ``T20``-``TFF`` in S3M/IT,
     ``4F20``-``4FFF`` and ``F001``-``FFFF`` (a CIA timer value) in STP, ``F30``-``FFF`` in ULT, ``701``-``7FF``
     in MDL (Digitrakker sets any tempo from 1; ``700`` sets none), ``0F20``-``0FFF`` in AMS, ``0F01``-``0FF0`` in
@@ -931,6 +937,70 @@ _DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi', 'p
 _EFFECT_LABELS = {
     'midi_macro': "The filter cutoff effect (set_filter_cutoff, IT's Zxx MIDI macro)",
 }
+
+
+_DESCRIPTIONS = {
+    'arpeggio': 'Cycle through the note and two pitch offsets in semitones.',
+    'channel_volume': 'Set the channel volume in tracker volume units.',
+    'channel_volume_slide': 'Slide channel volume up (positive) or down (negative).',
+    'envelope_position': 'Set the envelope position in ticks.',
+    'fine_pattern_delay': 'Extend the row by a number of ticks.',
+    'fine_vibrato': 'Modulate pitch with the given speed and fine depth.',
+    'finetune': 'Adjust sample tuning in format-specific pitch steps.',
+    'glissando': 'Switch semitone steps on or off during tone portamento.',
+    'global_volume': 'Set the volume of the whole song in tracker volume units.',
+    'global_volume_slide': 'Slide global volume up (positive) or down (negative).',
+    'high_sample_offset': 'Set the high part of the sample offset in units of 65536 frames.',
+    'key_off': 'Release the note after the specified number of ticks.',
+    'midi_macro': 'Send a MIDI macro parameter (0 to 255).',
+    'note_cut': 'Silence the note at the specified tick of this row.',
+    'note_delay': 'Delay the note by a number of ticks.',
+    'panbrello': 'Modulate panning with the given speed and depth.',
+    'panbrello_waveform': 'Select the waveform for panning modulation.',
+    'panning': 'Pan from 0 (left) to 255 (right), rounded to the available positions.',
+    'panning_slide': 'Slide panning right (positive) or left (negative) in panning steps.',
+    'past_note_action': 'Cut, release or fade notes still sounding on this channel.',
+    'pattern_break': 'Continue at the given zero-based row of the next order.',
+    'pattern_delay': 'Hold the current row for additional row durations.',
+    'pattern_loop': 'Mark a loop start with zero or repeat the loop the given number of times.',
+    'position_jump': 'Jump to a zero-based order position.',
+    'retrigger': 'Restart the note at the given interval in ticks.',
+    'retrigger_volume_slide': 'Retrigger at an interval in ticks and adjust volume on each repeat.',
+    'reverb': 'Switch reverb on or off for this channel.',
+    'sample_offset': 'Start playback at an offset in units of 256 sample positions.',
+    'speed': 'Set the speed in ticks per row.',
+    'surround': 'Switch surround panning on or off.',
+    'tempo': 'Set the tempo in beats per minute (BPM).',
+    'tone_portamento': 'Slide toward the target note at the given pitch slide rate.',
+    'tone_portamento_volume_slide': 'Continue tone portamento and slide volume up (positive) or down (negative).',
+    'tremolo': 'Modulate volume with the given speed and depth.',
+    'tremolo_waveform': 'Select the waveform for volume modulation.',
+    'tremor': 'Alternate audible and silent intervals measured in ticks.',
+    'vibrato': 'Modulate pitch with the given speed and depth.',
+    'vibrato_volume_slide': 'Continue vibrato and slide volume up (positive) or down (negative).',
+    'vibrato_waveform': 'Select the waveform for pitch modulation.',
+    'volume': 'Set note volume in tracker volume units.',
+    'volume_slide': 'Slide volume up (positive) or down (negative) in volume steps per slide tick.',
+}
+
+
+def _descriptions(key: str) -> dict[str, str]:
+    """Describe named effects without depending on the interpreter retaining docstrings."""
+    descriptions = {}
+    for name in EFFECT_CODES[key]:
+        if name.endswith(('_up', '_down')):
+            action, direction = name.rsplit('_', 1)
+            unit = 'pitch' if 'portamento' in action else 'volume'
+            precision = 'extra fine ' if action.startswith('extra') else 'fine ' if action.startswith('fine') else ''
+            text = f'Slide {unit} {direction} in {precision}{unit} steps.'
+        else:
+            text = _DESCRIPTIONS[name]
+        if name == 'sample_offset' and key == 'ult':
+            text = 'Start playback at an offset in units of 1024 sample positions.'
+        if name == 'tempo' and key == 'med':
+            text = 'Set the nearest available tempo in BPM using the song’s tempo mode.'
+        descriptions[name] = text
+    return descriptions
 
 
 def format_named_effect(fmt: str, name: str, value: int) -> str:

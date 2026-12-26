@@ -74,6 +74,8 @@ raw = probe_file("songs/tune.mdz", decompress=False)   # the bytes as they are: 
 - `decompress=False` (keyword-only) reads the bytes as they are, as before. `ProbeResult.container` is `'gzip'`, `'bzip2'`, `'xz'` or `'zip'`, or None for a module that was not in one.
 - Other archives (`.rar`, `.7z`, `.lha`, PowerPacker and XPK) are not read, and `save()` writes no container: compress `song.to_bytes()` with `gzip.compress()` and the like.
 
+For in-memory input, `load_song_from_bytes`, `probe_bytes` and `detect_format_from_bytes` accept two additional positive byte limits. `max_input_bytes` checks the whole buffer before copying it. `max_decompressed_bytes` caps the bytes read from a compressed container, subject also to `max_uncompressed_size`. The tighter limit applies. A probe can finish before reading the whole module. Apply the limits again when loading it.
+
 ## Indices and coordinates
 
 - **Sequence position vs pattern.** `song.pattern_seq` is the order list: position `i` plays stored pattern `pattern_seq[i]`. Cell functions (`set_note`, `set_effect`, `get_note`, the effect helpers) take a *sequence position* and edit the stored pattern behind it, so every position that plays the same pattern changes too. `add_pattern()` appends a new pattern *and* a new sequence position and returns the pattern's index in `song.patterns`; `insert_pattern()` and `duplicate_pattern()` copy an existing pattern.
@@ -107,6 +109,42 @@ for event in song.iter_note_events():
 - **Other songs in the file:** `start_order` starts at a later position of the order list (a hidden subsong), `sequence` plays another sequence (MPTM, DBM), neither changing the song.
 
 Sample ends follow the note's pitch, not pitch slides or vibrato, and global and channel volumes are not applied; the method's documentation lists every approximation.
+
+## JSON and MIDI export
+
+```python
+import io
+import json
+from nodmod import load_song
+
+song = load_song("music/catch_22.xm")
+snapshot = json.loads(song.to_json())
+assert snapshot == song.to_dict()
+assert snapshot["duration_seconds"] == song.get_loop_info().total_seconds
+output = io.BytesIO()
+song.save_midi(output, ppq=960)
+assert output.getvalue() == song.to_midi(ppq=960)
+```
+
+### Snapshot schema 1
+
+`to_dict()` returns a detached snapshot. `to_json(indent=2)` formats it for reading. Both accept the same three selection flags.
+
+* `schema_version` is 1. Song fields include `format`, `songname`, `artist`, `message`, `n_channels`, `default_speed`, `default_tempo` and `duration_seconds`.
+* `pattern_seq` lists stored pattern numbers in order. `sequences`, `current_sequence` and `sections` preserve additional order lists and their selection when present.
+* `patterns` holds each stored pattern once, with `pattern_idx`, `n_rows`, `n_channels` and `cells`. Each cell has the stored note and effect fields plus its zero-based row and channel. Empty cells are omitted unless `include_empty_cells=True`. With `sequence_only=True`, patterns appear at first use in the selected order list, followed by any remaining references in other sequences.
+* `samples` uses the indices from `iter_samples()`. Length and loop points count frames. Set `include_waveforms=True` to add `pcm_base64`, one base64 string per channel, left first. Decode each string to signed little-endian PCM of `sample_width` bytes per value. The default leaves deferred PCM data undecoded.
+* `instruments` lists instrument settings in slot order with the format's native maps and envelopes. `envelopes` holds shared envelope tables. Keep the original module for editing and playback. File layout and private extension data are outside this schema.
+
+### MIDI timing and channels
+
+`to_midi()` returns a type 1 Standard MIDI File. `save_midi()` writes the same bytes to a binary stream or path. The tempo track follows played rows. Note starts and ends use the times from `iter_note_events()`, rounded to MIDI ticks. All tracks end at the song duration rounded to the same clock. `ppq` sets ticks per quarter note (1–32767, default 480).
+
+`channel_mode="by_channel"` groups notes by tracker channel. `"by_instrument"` groups them by instrument number. Each group of 16 uses another MIDI port. A receiver that ignores ports may combine channels. Overlapping notes with the same pitch on one MIDI channel may share a release. Velocity scales the starting volume to 1–127, including a minimum of 1 for a note that fades in. Pitches outside 0–127 are omitted. MIDI carries no sample audio, patch selection or effect automation.
+
+### Timing and effect names
+
+`song.get_duration()` returns the same seconds as `get_song_duration()`. Row and note times, loop times and subsong durations have read-only `*_seconds` aliases for their `*_sec` fields. `song.get_effect_descriptions()` describes each named effect in the song's format. Pass an effect string, `EffectInfo` or `EffectView` to `decode_effect` with the format name. Structured inputs are decoded from their raw text.
 
 ## Used samples and instruments
 

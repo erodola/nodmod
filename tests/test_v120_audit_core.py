@@ -1,6 +1,7 @@
 """v1.2.0 audit follow-ups in shared code (#195, and the core parts of #196, #197 and #198)."""
 from __future__ import annotations
 
+from pathlib import Path
 import array
 import os
 import struct
@@ -47,22 +48,22 @@ def test_scrm_at_byte_44_does_not_hijack_dbm_mdl_ams(tmp_dir: str) -> None:
 
     # The same files without an extension: the content decides.
     for name in ('x.dbm', 'x.mdl', 'v2.ams', 'v1.ams'):
-        data = open(os.path.join(tmp_dir, name), 'rb').read()
+        data = Path(os.path.join(tmp_dir, name)).read_bytes()
         bare = os.path.join(tmp_dir, name.replace('.', '_'))
-        open(bare, 'wb').write(data)
+        Path(bare).write_bytes(data)
         assert_true(detect_format(bare) == os.path.splitext(name)[1][1:], f"{name} without extension")
 
 
 def test_s3m_with_damaged_header_is_still_s3m(tmp_dir: str) -> None:
     path = os.path.join(tmp_dir, 'x.s3m')
     S3MSong().save(path)
-    data = bytearray(open(path, 'rb').read())
+    data = bytearray(Path(path).read_bytes())
     data[28] = 0                   # a missing EOF marker loads
-    open(path, 'wb').write(data)
+    Path(path).write_bytes(data)
     _check(path, 's3m')
     data[29] = 0x11                # a wrong type does not, but the file is still reported as an S3M
     bare = os.path.join(tmp_dir, 'damaged')
-    open(bare, 'wb').write(data)
+    Path(bare).write_bytes(data)
     probe = probe_file(bare)
     assert_true(probe.detected_format == 's3m' and not probe.supported, f"{probe}")
 
@@ -77,7 +78,7 @@ def test_dbm0_title_does_not_hijack_other_formats(tmp_dir: str) -> None:
     path = os.path.join(tmp_dir, 'dbm0_stk.mod')
     data = bytearray(_stk_file(path, {}))
     data[:20] = b'DBM0 title'.ljust(20, b'\x00')
-    open(path, 'wb').write(data)
+    Path(path).write_bytes(data)
     _check(path, 'mod')
 
 
@@ -85,7 +86,7 @@ def test_damaged_signatures_fall_back(tmp_dir: str) -> None:
     # A damaged DigiBooster Pro or Digitrakker file is still reported as one, whatever its name.
     for magic, fmt in ((b'DBM0\x09\x00\x00\x00', 'dbm'), (b'DMDL\x11', 'mdl')):
         path = os.path.join(tmp_dir, f'damaged_{fmt}.bin')
-        open(path, 'wb').write(magic + bytes(200))
+        Path(path).write_bytes(magic + bytes(200))
         probe = probe_file(path)
         assert_true(detect_format(path) == fmt and probe.detected_format == fmt and not probe.supported,
                     f"{fmt}: {probe}")
@@ -96,7 +97,7 @@ def test_soundtracker_titles_do_not_look_like_damaged_modules(tmp_dir: str) -> N
         path = os.path.join(tmp_dir, 'stk.mod')
         data = bytearray(_stk_file(path, {}))
         data[:20] = title.ljust(20, b'\x00')
-        open(path, 'wb').write(data)
+        Path(path).write_bytes(data)
         _check(path, 'mod')
 
 
@@ -104,8 +105,8 @@ def test_mdl_and_ams_probe_report_load_warnings_as_warnings(tmp_dir: str) -> Non
     for cls, ext in ((MDLSong, 'mdl'), (AMSSong, 'ams')):
         path = os.path.join(tmp_dir, f'cut.{ext}')
         cls().save(path)
-        data = open(path, 'rb').read()
-        open(path, 'wb').write(data[:-1])
+        data = Path(path).read_bytes()
+        Path(path).write_bytes(data[:-1])
         probe = probe_file(path)
         assert_true(probe.supported and probe.warnings and not probe.errors, f"{ext}: {probe}")
 
@@ -126,11 +127,11 @@ def _dbm_build(header: bytes, chunks: list[tuple[bytes, bytes]]) -> bytes:
 def test_dbm_probe_orders_without_songs(tmp_dir: str) -> None:
     path = os.path.join(tmp_dir, 'nosongs.dbm')
     DBMSong().save(path)
-    data = open(path, 'rb').read()
+    data = Path(path).read_bytes()
     chunks = _dbm_chunks(data)
     info = next(payload for tag, payload in chunks if tag == b'INFO')
     patched = info[:4] + struct.pack('>H', 0) + info[6:]           # INFO: no songs (the SONG chunk stays)
-    open(path, 'wb').write(_dbm_build(data[:8], [(t, patched if t == b'INFO' else p) for t, p in chunks]))
+    Path(path).write_bytes(_dbm_build(data[:8], [(t, patched if t == b'INFO' else p) for t, p in chunks]))
     song = load_song(path)
     assert_true(probe_file(path).metadata['n_orders'] == len(song.pattern_seq) == 0,
                 f"{probe_file(path).metadata} vs {song.pattern_seq}")
@@ -225,12 +226,12 @@ def test_effective_row_count_of_unplayed_patterns(tmp_dir: str) -> None:
     song.set_sequence([0, 1])
     path = os.path.join(tmp_dir, 'skip.dbm')
     song.save(path)
-    data = open(path, 'rb').read()
+    data = Path(path).read_bytes()
     chunks = _dbm_chunks(data)
     patt = next(payload for tag, payload in chunks if tag == b'PATT')
     first = 6 + struct.unpack_from('>I', patt, 2)[0]
     patt = patt[:first] + struct.pack('>HI', 0, 0)
-    open(path, 'wb').write(_dbm_build(data[:8], [(t, patt if t == b'PATT' else p) for t, p in chunks]))
+    Path(path).write_bytes(_dbm_build(data[:8], [(t, patt if t == b'PATT' else p) for t, p in chunks]))
     loaded = load_song(path)
     assert_true(loaded.get_effective_row_count(0) == 64 and loaded.get_effective_row_count(1) == 0,
                 f"{loaded.get_effective_row_count(1)}")
@@ -243,9 +244,9 @@ def test_effective_row_count_of_unplayed_patterns(tmp_dir: str) -> None:
     song.set_note(0, 0, 0, 0, 'C-4')
     path = os.path.join(tmp_dir, 'missing.ams')
     song.save(path)
-    data = open(path, 'rb').read()
+    data = Path(path).read_bytes()
     for cut in range(1, 200):
-        open(path, 'wb').write(data[:-cut])
+        Path(path).write_bytes(data[:-cut])
         loaded = load_song(path)
         if any('ends before pattern 1' in text for text in loaded.load_warnings):
             break
@@ -260,9 +261,9 @@ def test_effective_row_count_of_unplayed_patterns(tmp_dir: str) -> None:
     s3m.set_sequence([0, 1])
     path = os.path.join(tmp_dir, 'unstored.s3m')
     s3m.save(path)
-    data = bytearray(open(path, 'rb').read())
+    data = bytearray(Path(path).read_bytes())
     data[97] = 5
-    open(path, 'wb').write(data)
+    Path(path).write_bytes(data)
     loaded = load_song(path)
     assert_true(loaded.pattern_seq == [0, 5] and loaded.get_effective_row_count(1) == 0,
                 f"{loaded.pattern_seq} {loaded.get_effective_row_count(1)}")

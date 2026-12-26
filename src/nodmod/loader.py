@@ -111,7 +111,8 @@ def __getattr__(name: str) -> type[Song]:
 
 
 def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = "", verbose: bool = False,
-                         decompress: bool = True, max_uncompressed_size: int = 64 * 1024 * 1024) -> Song:
+                         decompress: bool = True, max_uncompressed_size: int = 64 * 1024 * 1024,
+                         max_input_bytes: int | None = None, max_decompressed_bytes: int | None = None) -> Song:
     """:func:`load_song` for a module held in memory.
 
     :param data: The module's bytes.
@@ -120,6 +121,9 @@ def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str 
     :param verbose: True to print progress messages (default: quiet).
     :param decompress: As for :func:`load_song`.
     :param max_uncompressed_size: As for :func:`load_song`.
+    :param max_input_bytes: Refuse a larger input buffer before copying it.
+    :param max_decompressed_bytes: Additional ceiling on bytes decompressed from a container.
     """
+    limit = _containers.byte_limits(data, max_input_bytes, max_decompressed_bytes, max_uncompressed_size)
     return load_song(io.BytesIO(_module_io.as_payload(data)), verbose=verbose, filename=filename,
-                     decompress=decompress, max_uncompressed_size=max_uncompressed_size)
+                     decompress=decompress, max_uncompressed_size=limit)

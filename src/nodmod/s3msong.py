@@ -931,6 +931,9 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
 
     _MAX_PATTERNS = 0xFE    # orders name patterns 0-253 (254 and 255 are +++ and ---)
     _STEREO_SAMPLES = True
+    _FIRST_EFFECT_COMMAND = 0
+    _EFFECT_LETTERS = '@ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    _EFFECT_COMMANDS_TEXT = 'A-Z or @'
 
     def get_sample_pcm(self, sample_idx: int, *, normalized: bool = False, right: bool = False):
         """Return a sample's data (8- or 16-bit); ``right=True``: a stereo sample's right channel.
@@ -1579,10 +1582,10 @@ class S3MSong(_S3MSampleHeaders, _ScreamTrackerSong):
                 command = packed_data[pos]
                 info = packed_data[pos + 1]
                 pos += 2
-                if command != 0:
-                    # A = 1 ... Z = 26; later commands have no letter and are kept as is
-                    letter = chr(ord('A') + command - 1) if command <= 26 else chr(_UNNAMED_EFFECT_BASE + command)
-                    effect = f"{letter}{info:02X}"
+                # Command zero (@) can set parameter memory. A stored @00 also
+                # differs from an absent effect column in the packed stream.
+                letter = chr(ord('@') + command) if command <= 26 else chr(_UNNAMED_EFFECT_BASE + command)
+                effect = f"{letter}{info:02X}"
 
             compact_channel = self.raw_to_compact_channel.get(raw_channel)
             if compact_channel is None:

@@ -53,5 +53,7 @@ jobs:
       - name: Type-check the package
         run: mypy src/nodmod
 
-      - name: Type-check public API usage (tests/typing_smoke.py)
-        run: mypy tests/typing_smoke.py
+      - name: Strictly check the installed exports and public API usage
+        run: |
+          mypy --strict -m nodmod._midi -m nodmod._song_export
+          mypy --strict tests/typing_smoke.py

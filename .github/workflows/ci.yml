@@ -55,6 +55,14 @@ jobs:
       - name: Run tests with NumPy
         run: python -m pytest -q tests
 
+      - name: Run seeded edits and synthetic contracts with warnings as errors
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        env:
+          NODMOD_RELEASE_CHECKS: "1"
+        run: >-
+          python -W error -m pytest -q tests/test_format_contract.py tests/test_codec_fidelity.py
+          tests/test_export.py tests/test_release_contract.py
+
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 15

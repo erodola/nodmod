@@ -1,6 +1,7 @@
 """v1.2.0 follow-ups in shared code (#212): detection, multi-column effect writes, scale_tempo."""
 from __future__ import annotations
 
+from pathlib import Path
 import io
 import os
 
@@ -26,7 +27,7 @@ def _saved(song) -> bytes:
 def _check_not_s3m(tmp_path, data: bytes, fmt: str, name: str) -> None:
     assert data[44:48] == b'SCRM' and data[29] == 0x10        # what an S3M header has there
     path = os.path.join(tmp_path, name)
-    open(path, 'wb').write(data)
+    Path(path).write_bytes(data)
     assert detect_format(path) == fmt and detect_format_from_bytes(data) == fmt
     probe = probe_file(path)
     assert probe.detected_format == fmt and probe.supported, probe
@@ -86,7 +87,7 @@ def test_an_s3m_titled_like_another_format_is_still_an_s3m(tmp_path) -> None:
         data = _saved(song)
         assert detect_format_from_bytes(data) == 's3m', title
         path = os.path.join(tmp_path, 'x.s3m')
-        open(path, 'wb').write(data)
+        Path(path).write_bytes(data)
         assert probe_file(path).supported and isinstance(load_song(path), S3MSong)
 
 

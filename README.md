@@ -179,6 +179,8 @@ A file object is read from its current position (`probe_file` and `detect_format
 `load_song`, `load_song_from_bytes`, `probe_file`, `probe_bytes`, `detect_format` and `detect_format_from_bytes` unwrap a module stored in a gzip (`.gz`, and `.mdz`, `.xmz`, `.s3z`, `.itz`), bzip2 (`.bz2`), xz (`.xz`) or single-module zip container, told by its first bytes, so bytes and file objects work too. `ProbeResult.container` names the container. Decompression stops past `max_uncompressed_size` bytes (default 64 MiB) with `ValueError`; `decompress=False` reads the bytes as they are. See the [usage guide](https://erodola.github.io/nodmod/usage.html#compressed-modules) for the details.
 
 ```python
+from nodmod import load_song, probe_file
+
 song = load_song("songs/tune.mdz")                       # a gzip-compressed .mod
 print(probe_file("songs/pack.zip").container)            # 'zip'
 ```
@@ -256,7 +258,7 @@ song.set_sample_pcm(1, [v * 0.5 for v in floats])   # 6 dB quieter
 # XM, S3M, IT, MPTM, MTM, PTM, FAR, ULT, IMF, DBM, MDL, AMS and MED can store floats as 16-bit: set_sample_pcm(..., floats, sample_width=2)
 ```
 
-NumPy is optional (`pip install "nodmod[numpy]"`). `sample.to_numpy()` gives the data as a `float32` array in `[-1.0, 1.0)` (`normalized=False`: the integers as `int8` / `int16`; `right=True`: the right channel of a stereo IT, S3M or MED sample), and `set_sample_pcm` takes NumPy arrays: `int8` / `int16` arrays are integer samples, float arrays normalized ones, quantized with the rule above (`float32` and `float64` give the same integers as plain Python floats). Arrays convert without a Python loop:
+NumPy is optional (`pip install "nodmod[numpy]"`). `sample.to_numpy()` gives the data as a `float32` array in `[-1.0, 1.0)` (`normalized=False`: the integers as `int8` / `int16`; `right=True`: the right channel of a stereo XM, IT, MPTM, S3M or MED sample), and `set_sample_pcm` takes NumPy arrays: `int8` / `int16` arrays are integer samples, float arrays normalized ones, quantized with the rule above (`float32` and `float64` give the same integers as plain Python floats). Arrays convert without a Python loop:
 
 ```python
 import numpy as np
@@ -270,6 +272,11 @@ raw = song.get_sample(1).to_numpy(normalized=False)   # int8
 WAV and 8SVX files load and save in every format (`load_sample`, `save_sample`, `replace_sample`; see the usage guide for each format's arguments). `load_sample` tells them apart by their header bytes; `save_sample` picks the type from the keyword `file_format` (`'wav'`, `'8svx'`, `'its'` in IT and MPTM) or, with `file_format=None`, from the target's extension (WAV for any other). Instruments, with their samples, save and load as `.xi` files in XM and `.iti` files in IT and MPTM:
 
 ```python
+import io
+
+buffer = io.BytesIO()
+it_song = load_song("music/sketch.it")
+xm_song = load_song("music/lead.xm")
 song.save_sample(1, "kick.8svx")                      # 8SVX, from the extension (8-bit mono samples)
 song.save_sample(1, buffer, file_format="wav")        # a file object: the type is named
 idx = it_song.load_sample("snare.its")                # an Impulse Tracker sample, with its loops and vibrato
@@ -284,6 +291,22 @@ pcm = song.get_sample_pcm_i8(1)
 song.set_sample_pcm_i8(1, pcm, reset_meta=False)
 song.set_sample_loop_bytes(1, start_byte=128, length_byte=256)
 ```
+
+## JSON and MIDI export
+
+Use JSON to inspect stored patterns and MIDI to follow the notes in playback order.
+
+```python
+from nodmod import load_song
+
+song = load_song("music/catch_22.xm")
+snapshot = song.to_dict(sequence_only=True)
+print(snapshot["duration_seconds"], len(snapshot["patterns"]))
+text = song.to_json(indent=2)
+song.save_midi("music/sketch.mid", channel_mode="by_instrument")
+```
+
+The [usage guide](https://erodola.github.io/nodmod/usage.html#json-and-midi-export) covers the schema, optional PCM data and MIDI timing.
 
 ## Playback Timing
 

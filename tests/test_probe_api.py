@@ -1,3 +1,4 @@
+from pathlib import Path
 import array
 import os
 import struct
@@ -124,7 +125,7 @@ def test_mod_tag_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
         song.load_sample_from_raw([0.5, -0.5] * 600)
     path = os.path.join(tmp_dir, f"tagged.{song.file_extension}")
     song.save(path)
-    data = bytearray(open(path, 'rb').read())
+    data = bytearray(Path(path).read_bytes())
     data[1080:1084] = b'M.K.'
     with open(path, 'wb') as f:
         f.write(bytes(data))
@@ -141,7 +142,7 @@ def test_ptmf_by_chance_does_not_win(tmp_dir: str, cls: str) -> None:
         song.add_pattern()
     path = os.path.join(tmp_dir, f"ptmf.{song.file_extension}")
     song.save(path)
-    data = bytearray(open(path, 'rb').read())
+    data = bytearray(Path(path).read_bytes())
     data[44:48] = b'PTMF'
     with open(path, 'wb') as f:
         f.write(bytes(data))
@@ -186,7 +187,7 @@ def test_weak_signatures_do_not_claim_other_formats(tmp_path) -> None:
 
 
 def _xm_variants():
-    data = open(os.path.join(os.path.dirname(__file__), '..', 'music', 'catch_22.xm'), 'rb').read()
+    data = Path(os.path.join(os.path.dirname(__file__), '..', 'music', 'catch_22.xm')).read_bytes()
     start = 60 + struct.unpack_from('<I', data, 60)[0]                    # the first pattern header
     variants = {}
     for label, at, value in (('byte 37', 37, b'\x00'), ('version', 58, b'\x03\x01'),

@@ -438,6 +438,9 @@ def _not_compared(song: Song) -> set[int] | None:
     """The channels with commands the events leave out (None: the whole song)."""
     skip: set[int] = set()
     for effect in song.iter_effects():
+        # MED defines 0A00 as a zero slide. A renderer may repeat the previous slide here.
+        if song.file_extension == "med" and effect.raw.upper() == "0A00":
+            skip.add(effect.channel)
         name = effect.name
         if name is None:
             continue

@@ -8,6 +8,7 @@ from typing import cast, Mapping
 
 from .song import _encode_latin1, _rebuild_order_list, Song
 from .types import FileTarget, Pattern, Sample
+from .playback import row_cells
 from .dbmsong import (
     _cell_key, _DBMSongBase, _decode_bank_pcm, _effect_bytes, _EMPTY_CELL, _encode_bank_entry, _ENV_LOOP, _ENV_ON,
     _ENV_POINTS, _ENV_SUSTAIN, _ENV_SUSTAIN2, _INST_NAME, _is_int, _LOOP_FORWARD, _LOOP_PINGPONG, _MAGIC,
@@ -181,8 +182,7 @@ class _DBMWriterMixin(_DBMSongBase):
     def _encode_rows(self, pat: Pattern, p_idx: int | None) -> bytes:
         out = bytearray()
         for row in range(pat.n_rows):
-            for ch in range(pat.n_channels):
-                cell = pat.data[ch][row]
+            for ch, cell in row_cells(pat, row):
                 inst = cell.instrument_idx
                 if inst or type(inst) is not int:
                     self._check_cell_instrument(inst)    # an int: False or 0.0 is refused as True is, on an empty cell too

@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-26
+
+### Added
+- Export stored patterns, instrument settings and optional PCM as dictionaries or JSON. Export played notes and tempo changes as type 1 Standard MIDI Files (#238).
+- XM stereo samples expose left and right PCM, frame counts and loop positions. Note event ends retain their 1.3.3 timing (#365).
+- Added read-only timing aliases in seconds, effect descriptions and structured effect decoding. In-memory loading, probing and detection accept explicit input and decompression budgets.
+
+### Fixed
+- ULT titles retain text after embedded NULs in both probes and loaded songs (#364).
+- Preserve S3M command-zero parameters and IT volume-column sample offsets on save.
+- Python's `copy.copy(song)` now isolates edits as `song.copy()` does.
+
+### Clarified
+- OctaMED sample commands `0A00` and `0D00` leave the volume unchanged (#366).
+
 ## [1.3.3] - 2026-12-22
 
 ### Fixed

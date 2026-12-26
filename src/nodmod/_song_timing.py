@@ -173,6 +173,8 @@ class _SongTimingMixin(_SongBase):
 
         - Where a sample without a loop ends follows the note's pitch, not pitch slides, vibrato, arpeggios or
           pitch envelopes (a slide up ends it sooner); tone portamento counts as reaching its pitch at once.
+        - For compatibility with 1.3.3, stereo XM note ends count both channels' PCM values. An unlooped
+          sample can sustain an event for twice its audio duration. Use ``get_sample_duration()`` for the audio.
         - Volume envelopes start over with each note, also those set to carry on (IT, MPTM).
         - Global, channel, instrument and mixing volumes, tremolo and tremor are left out: a note they silence goes
           on. A sample whose own global volume is 0 (IT) is not heard.
@@ -210,6 +212,10 @@ class _SongTimingMixin(_SongBase):
         for played in self._simulate():
             end = played.end   # the time the last row played has finished
         return end
+
+    def get_duration(self) -> float:
+        """Return the song's duration in seconds, as :meth:`get_song_duration` does."""
+        return self.get_song_duration()
 
     def get_song_info(self) -> dict:
         """

@@ -4,6 +4,7 @@ companion files."""
 
 from __future__ import annotations
 
+from pathlib import Path
 import io
 import lzma
 import os
@@ -18,7 +19,7 @@ from nodmod import (detect_format, detect_format_from_bytes, load_song, load_son
 from nodmod._containers import _LZMA_DICTIONARY, ContainerError
 
 MUSIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'music')
-MOD = open(os.path.join(MUSIC, 'spice_it_up.mod'), 'rb').read()
+MOD = Path(os.path.join(MUSIC, 'spice_it_up.mod')).read_bytes()
 
 
 def _zip(members: dict[str, bytes], method: int = zipfile.ZIP_DEFLATED) -> bytes:

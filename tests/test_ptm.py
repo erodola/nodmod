@@ -1,6 +1,7 @@
 """PolyTracker modules (#144): load, edit, save and time them as OpenMPT plays them."""
 from __future__ import annotations
 
+from pathlib import Path
 import struct
 
 import pytest
@@ -76,7 +77,7 @@ def test_new_song(tmp_path) -> None:
     assert [song.get_default_channel_panning(ch) for ch in range(4)] == [0x34, 0xC4, 0x34, 0xC4]
     path = _write(tmp_path, b'')
     song.save(path)
-    assert ptm_header_problem(open(path, 'rb').read()) is None
+    assert ptm_header_problem(Path(path).read_bytes()) is None
     back = load_song(path)
     assert type(back) is PTMSong and back.diff(song) == [] and back.load_warnings == []
 
@@ -103,12 +104,12 @@ def test_load_cells_and_save_byte_for_byte(tmp_path) -> None:
     assert (smp.name, smp.filename, smp.c2spd, list(smp.waveform)) == ('lead', 'LEAD.SMP', 8363, [1, 2, -2, 0])
     out = _write(tmp_path, b'', 'out.ptm')
     song.save(out)
-    assert open(out, 'rb').read() == data
+    assert Path(out).read_bytes() == data
     song.set_note(0, 0, 3, 1, 'D-4')                         # an edit re-encodes the pattern...
     song.save(out)
     back = load_song(out)
     assert back.diff(song) == []
-    raw = open(out, 'rb').read()
+    raw = Path(out).read_bytes()
     assert bytes([0x43, 0x18, 0x55]) in raw and bytes([0x81, 90]) in raw   # ...keeping unchanged cells' bytes
 
 
@@ -159,11 +160,11 @@ def test_orders_skip_end_and_unstored_patterns(tmp_path) -> None:
     assert song.get_song_duration() == pytest.approx(2 * 64 * 6 * 2.5 / 125)   # pattern 5 is not stored
     out = _write(tmp_path, b'', 'out.ptm')
     song.save(out)
-    assert open(out, 'rb').read() == data
+    assert Path(out).read_bytes() == data
     song.set_sequence([1, 0])
     song.save(out)
     back = load_song(out)
-    assert back.pattern_seq == [1, 0] and struct.unpack_from('<H', open(out, 'rb').read(), 32)[0] == 2
+    assert back.pattern_seq == [1, 0] and struct.unpack_from('<H', Path(out).read_bytes(), 32)[0] == 2
 
 
 def test_effects() -> None:

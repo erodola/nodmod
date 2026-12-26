@@ -603,7 +603,10 @@ class _Sounds:
         if not 0 <= local < len(inst.samples):
             return None
         sample = inst.samples[local]
-        frames = sample._frame_count()
+        # XM note events have always counted individual PCM values, including both
+        # stereo planes. Keep that clock for offsets, loops and ends while the
+        # waveform API and sample durations count simultaneous frames.
+        frames = sample._frame_count() * sample.n_channels
         shifted = note + sample.relative_note
         if not frames or not 11 <= shifted <= 130:
             return None                         # (FastTracker's range)
@@ -613,10 +616,15 @@ class _Sounds:
             envelope = self._envelope(inst.volume_envelope,
                                       (inst.volume_sustain_point,) * 2 if kind & 2 else None, points,
                                       (inst.volume_loop_start, inst.volume_loop_end) if kind & 4 else None)
+        width = 2 if sample.is_16bit else 1
+        start_bytes, length_bytes = sample._loop_byte_fields()
+        start = start_bytes // width
+        end = min(frames, start + length_bytes // width)
+        loop = (start, end) if sample.loop_type and 0 <= start < end else None
         rate = 8363 * 2 ** ((shifted - 60 + sample.finetune / 128) / 12)
         return _Sound(number, local + 1, self._midi(shifted), sample, frames, rate, float(min(64, sample.volume)),
                       envelope=envelope, fadeout=inst.volume_fadeout * 2, instrument=inst, wide=sample.is_16bit,
-                      **self._loops(song.get_sample_loop_type(number, local + 1), sample))
+                      loop=loop, pingpong=sample.loop_type == sample.LOOP_PINGPONG)
 
     def _it(self, number: int, note: int) -> _Sound | None:
         song = self.song

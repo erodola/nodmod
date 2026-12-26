@@ -596,12 +596,13 @@ class _EffectHelpersMixin:
         'tone_portamento': ('g', {'xm': 15, 'it': 9}),
         'vibrato_speed': ('u', {'xm': 15}),
         'vibrato_depth': ('h', {'xm': 15, 'it': 9}),
+        'sample_offset': ('o', {'it': 9}),
         'panning_slide_left': ('l', {'xm': 15}),
         'panning_slide_right': ('r', {'xm': 15}),
     }
     for _letter, _limits in VOLUME_COLUMN_COMMANDS.values():
         if 'it' in _limits:
-            _limits['mptm'] = _limits['it']            # MPTM's volume column is IT's (plus offset)
+            _limits['mptm'] = _limits['it']
     del _letter, _limits
 
     @_effect_helper

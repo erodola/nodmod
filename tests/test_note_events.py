@@ -681,3 +681,17 @@ def test_digi_volume_slide_00_slides_again() -> None:
     events = [_events(_song(cls, cells, loop=True)) for cls in (nodmod.DIGISong, MODSong)]
     assert events[0][0].end_reason == 'volume_zero' and events[0][0].end_sec == near(4 * ROW + TICK)
     assert events[1][0].end_reason == 'song_end'
+
+
+@pytest.mark.parametrize('command', ['0A', '0D'])
+def test_med_zero_slide_has_no_memory(command: str) -> None:
+    cells = {(0, 0): ('C-5', 1, ''), (0, 1): ('', 0, command + '04')}
+    song = _song(MEDSong, cells, loop=True)
+    before = _events(song)
+    assert before[0].end_reason == 'song_end'
+    for row in range(2, 8):
+        song.set_effect(0, 0, row, command + '00')
+    assert _events(song) == before
+    for row in range(2, 8):
+        song.set_effect(0, 0, row, command + '04')
+    assert _events(song)[0].end_reason == 'volume_zero'

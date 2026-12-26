@@ -290,6 +290,9 @@ class _MEDLoaderMixin(_MEDSongBase):
         self._claim_grids(data, head)
         self._unplayable = []
         stored: dict[int, Pattern] = {}
+        # Share identical strings across blocks and pages for this load only.
+        # Growing the process-wide intern table can exceed the song's grid budget.
+        effects: dict[str, str] = {}
         high_notes = 0
         for idx, at in enumerate(self._block_ptrs):
             if not at or at == _NO_BLOCK:
@@ -336,6 +339,8 @@ class _MEDLoaderMixin(_MEDSongBase):
                     if note > 72:
                         high_notes += 1
                     period, instrument, effect = _cell_model(note, instrument, command, param, names)
+                    if effect:
+                        effect = effects.setdefault(effect, effect)
                     if period or instrument or effect:
                         cells.setdefault(ch, {})[row] = MEDNote(instrument, period, effect)
             block_info = self._load_block_info(idx, info, rows, tracks) if version >= 1 else {}
@@ -349,7 +354,8 @@ class _MEDLoaderMixin(_MEDSongBase):
                         held = cells.setdefault(ch, {}).get(row)
                         if held is None:
                             held = cells[ch][row] = MEDNote()
-                        setattr(held, column, sys.intern(f"{page[2 * cell]:02X}{page[2 * cell + 1]:02X}"))
+                        text = f"{page[2 * cell]:02X}{page[2 * cell + 1]:02X}"
+                        setattr(held, column, effects.setdefault(text, text))
             # Only the stored cells are kept; the grid is built when first used (see Pattern._from_cells).
             pat = Pattern._from_cells(rows, tracks, MEDNote, cells)
             pat._med_raw = (rows, tracks, body)
