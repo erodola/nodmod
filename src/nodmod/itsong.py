@@ -1868,7 +1868,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         return patch if patch is not None and not smp._frame_count() else None
 
     @staticmethod
-    def _encode_sample_blob(smp: ITSample, compress: str | None) -> tuple[bytes, str | None]:
+    def _encode_sample_blob(smp: ITSample, compress: str | None) -> tuple[bytes | memoryview, str | None]:
         """Encode a sample's data for the ``compress`` mode of :meth:`save` (None: uncompressed).
 
         :return: ``(the bytes, 'it214' / 'it215' when they are compressed, else None)``.
@@ -1887,7 +1887,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                     and n_channels == (2 if smp.is_stereo else 1)):
                 end = _compressed_extent(data, data_ptr, length, is_16bit, n_channels)
                 if end is not None:
-                    return bytes(data[data_ptr:end]), loaded
+                    return memoryview(data)[data_ptr:end], loaded
         if compress == 'preserve':
             if not smp.was_compressed:
                 return ITSong._encode_sample_data(smp), None
@@ -1999,7 +1999,8 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
 
         tables_pos = _HEADER_SIZE + len(orders)
         pos = tables_pos + 4 * (n_ins + n_smp + n_pat) + len(extras)
-        body = bytearray()
+        # Keep the original compressed blocks as views until the final join copies them into the file.
+        body: list[bytes | memoryview] = []
 
         message_bytes = b''
         message_offset = 0
@@ -2008,25 +2009,24 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             if len(message_bytes) > 0xFFFF:
                 raise ValueError("IT song message is too long.")
             message_offset = pos
-            body += message_bytes
+            body.append(message_bytes)
             pos += len(message_bytes)
 
         instrument_ptrs = []
         for inst in self.instruments:
             instrument_ptrs.append(pos)
-            body += self._encode_instrument(inst)
+            body.append(self._encode_instrument(inst))
             pos += _INSTRUMENT_SIZE
 
         sample_ptrs = []
         data_pos = pos + _SAMPLE_HEADER_SIZE * n_smp
         for smp, (blob, codec) in zip(self.samples, blobs):
             sample_ptrs.append(pos)
-            body += self._encode_sample_header(smp, data_pos, codec)
+            body.append(self._encode_sample_header(smp, data_pos, codec))
             pos += _SAMPLE_HEADER_SIZE
             data_pos += len(blob)
-        for blob, _ in blobs:
-            body += blob
-            pos += len(blob)
+        body.extend(blob for blob, _ in blobs)
+        pos = data_pos
 
         pattern_ptrs = []
         for pat_idx, pat in enumerate(self.patterns):
@@ -2041,7 +2041,7 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
                 continue
             pattern_ptrs.append(pos)
             block = struct.pack('<HH4x', len(packed), pat.n_rows) + packed
-            body += block
+            body.append(block)
             pos += len(block)
         if pattern_ptrs and not any(pattern_ptrs) and not self.samples and self._has_extension_tail():
             # Readers find OpenMPT's extension data after the last sample or pattern data: with none
@@ -2049,12 +2049,12 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
             packed = self._encode_pattern(self.patterns[0])
             pattern_ptrs[0] = pos
             block = struct.pack('<HH4x', len(packed), self.patterns[0].n_rows) + packed
-            body += block
+            body.append(block)
             pos += len(block)
         if anchor_pattern:
             pattern_ptrs.append(pos)
             block = struct.pack('<HH4x', self.ROWS, self.ROWS) + bytes(self.ROWS)
-            body += block
+            body.append(block)
             pos += len(block)
 
         header = bytearray(_HEADER_SIZE)
@@ -2084,10 +2084,10 @@ class ITSong(_InstrumentListMixin, InstrumentMemoryMixin, Song):
         header[0x40:0x80] = bytes(self.channel_panning[:64])   # the header holds 64 channels
         header[0x80:0xC0] = bytes(self.channel_volume[:64])
 
-        body += self._extension_tail(pos)   # after the last sample and pattern data, where readers look for it
+        body.append(self._extension_tail(pos))   # after the last sample and pattern data, where readers look for it
 
         tables = struct.pack(f'<{n_ins + n_smp + n_pat}I', *instrument_ptrs, *sample_ptrs, *pattern_ptrs)
-        return bytes(header) + bytes(orders) + tables + bytes(extras) + bytes(body)
+        return b''.join((header, bytes(orders), tables, extras, *body))
 
     _TIMING_RULES = RULES['it']
 

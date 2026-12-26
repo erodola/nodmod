@@ -197,6 +197,32 @@ def test_preserve_copies_untouched_samples_without_decoding(tmp_path, it215: boo
     assert blocks not in other and list(_reload(other).samples[0].waveform) == values
 
 
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+@pytest.mark.parametrize('mode', ['it214', 'it215'])
+def test_preserve_reuses_stored_data_alongside_edits(cls, mode) -> None:
+    song = cls()
+    left = array.array('h', range(500))
+    right = array.array('h', reversed(left))
+    song.samples.extend([_sample(left, right), _sample(left, right)])
+    song.set_note(0, 0, 0, 2, 'C-5')
+    loaded = _reload(song.to_bytes(compress_samples=mode), song.file_extension)
+    loaded.message = 'Shift the data offsets'
+    edited, kept = loaded.samples
+    edited.waveform_right[0] = -32768
+    kept.name = 'New name'
+
+    blob, codec = loaded._encode_sample_blob(kept, 'preserve')
+    assert codec == mode
+    assert isinstance(blob, memoryview) and blob.obj is kept._pending[1][0]
+    saved = loaded.to_bytes(compress_samples='preserve', validate_samples=True)
+    assert '_pending' in kept.__dict__
+    again = _reload(saved, song.file_extension)
+    assert again.samples[0].waveform_right[0] == -32768
+    assert again.samples[1].name == kept.name
+    assert again.samples[1].waveform == left and again.samples[1].waveform_right == right
+    assert again.get_note_raw(0, 0, 0).instrument_idx == 2
+
+
 def test_preserve_re_encodes_changed_and_cut_samples(tmp_path) -> None:
     path, values, blocks = _compressed_file(tmp_path, it215=True)
     song = load_song(path, verbose=False)
