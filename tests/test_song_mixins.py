@@ -26,7 +26,7 @@ def test_song_composes_its_mixins() -> None:
     assert Song.get_loop_info is _SongSubsongsMixin.get_loop_info
     assert Song.transpose is _SongEditMixin.transpose
     assert Song.scale_volume is _SongSamplesMixin.scale_volume
-    assert len(_SONG_CLASSES) == 22   # Song and the 21 formats
+    assert set(_SONG_CLASSES) == {Song, *(spec.load_class() for spec in nodmod._formats.FORMATS)}
 
 
 @pytest.mark.parametrize("cls", _SONG_CLASSES[1:] if _SONG_CLASSES[0] is Song else _SONG_CLASSES,

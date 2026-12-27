@@ -7,9 +7,9 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-21-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
+[![Formats](https://img.shields.io/badge/formats-25-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
 
-NodMOD is a Python library for reading, editing, and writing tracker modules, in 21 formats from ProTracker MOD to OpenMPT's MPTM.
+NodMOD is a Python library for reading, editing, and writing tracker modules in 25 formats, including MOD, XM, IT and MPTM.
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk or to memory. It needs nothing outside the Python standard library.
 
@@ -30,6 +30,10 @@ The project is built around direct programmatic editing. You load or create a so
 | DIGI | `DIGISong` | `.digi` | 1-8 | 31 samples | — | 1 | forward | — | — |
 | OKT | `OKTSong` | `.okt`, `.okta` | 4-8 (4 splittable) | 36 samples | — | 1 | forward | — | — |
 | SFX | `SFXSong` | `.sfx`, `.sfx2`, `.mms` | 4 | 15 or 31 samples | — | 1 | forward | — | — |
+| DSM | `DSMSong` | `.dsm` | 1-16 | 255 samples | volume 0-64 | 1 | forward | — | — |
+| GDM | `GDMSong` | `.gdm` | 1-32 | 256 sample headers, 255 addressable | — | 4 | forward | — | — |
+| AMF | `AMFSong` | `.amf` | 1-32 by version, Asylum 8 | DSMI 255 samples, Asylum 64 | DSMI 0-64 | 1 | forward | — | — |
+| PSM | `PSMSong` | `.psm` | 1-32 | 255 samples | volume 0-64 | 1 | forward | — | chunked PSM |
 | PTM | `PTMSong` | `.ptm` | 1-32 | 255 samples | volume 0-64 | 1 | forward, ping-pong | — | — |
 | FAR | `FARSong` | `.far` | 16 | 64 samples | volume 0-15 | 1 | forward | yes | — |
 | STP | `STPSong` | `.stp` | as stored (4 in a new song) | 255 samples | — | 1 | forward | — | — |
@@ -47,7 +51,7 @@ Each format's details (limits, effects, timing rules, what is kept as stored) ar
 
 ## What It Does
 
-- Load and save all 21 formats, edited or newly created (including IT compressed and stereo samples, and S3M stereo samples and Adlib instruments), from and to files or memory
+- Load and save all 25 formats, edited or newly created (including IT compressed and stereo samples, and S3M stereo samples and Adlib instruments), from and to files or memory
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, and XM, IT, MPTM, IMF, DBM, MDL and AMS instruments and their envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
@@ -112,7 +116,7 @@ and [how to label reopened sample stems](https://erodola.github.io/nodmod/stems.
 ```python
 from nodmod import load_song
 
-song = load_song("music/spice_it_up.mod")   # any of the 21 formats, detected from the file
+song = load_song("music/spice_it_up.mod")   # any of the 25 formats, detected from the file
 print(song.songname, song.get_song_duration())
 
 # Channels and rows are 0-based. Remove the notes of channels 2 and 3, keeping
@@ -306,7 +310,7 @@ from nodmod import load_song
 song = load_song("music/spice_it_up.mod")
 floats = song.get_sample_pcm(1, normalized=True)    # XM, IMF, MDL, AMS: get_sample_pcm(instrument, sample, ...)
 song.set_sample_pcm(1, [v * 0.5 for v in floats])   # 6 dB quieter
-# XM, S3M, IT, MPTM, MTM, PTM, FAR, ULT, IMF, DBM, MDL, AMS and MED can store floats as 16-bit: set_sample_pcm(..., floats, sample_width=2)
+# XM, S3M, IT, MPTM, MTM, PTM, FAR, ULT, IMF, DBM, MDL, AMS, GDM and MED can store floats as 16-bit: set_sample_pcm(..., floats, sample_width=2)
 ```
 
 NumPy is optional (`pip install "nodmod[numpy]"`). `sample.to_numpy()` gives the data as a `float32` array in `[-1.0, 1.0)` (`normalized=False`: the integers as `int8` / `int16`; `right=True`: the right channel of a stereo XM, IT, MPTM, S3M or MED sample), and `set_sample_pcm` takes NumPy arrays: `int8` / `int16` arrays are integer samples, float arrays normalized ones, quantized with the rule above (`float32` and `float64` give the same integers as plain Python floats). Arrays convert without a Python loop:
@@ -418,7 +422,7 @@ Effects can be written as raw text (`song.set_effect(0, channel, row, "H63")`) o
 | `set_filter_cutoff(…, 0-127)`, `set_new_note_action` | IT resonant filter, overlapping notes | — | IT `Zxx`, `S73`-`S76` |
 | `set_sample_offset`, `set_finetune`, `set_vibrato_waveform`, `set_tremolo_waveform` | sample start, tuning, LFO shapes | `9xx`, `E5x`, `E4x`, `E7x` | `Oxx`, `S2x`, `S3x`, `S4x` |
 
-Helpers whose effect a format does not have raise `NotImplementedError`; out-of-range values raise `ValueError`. `nodmod.effects.EFFECT_CODES` lists the command used for every effect name and format. Helper values are plain integers (`set_tempo(..., 150)` writes `T96` in S3M/IT); raw effect text is hexadecimal. A helper overwrites the cell's effect, except a global effect of another kind (speed, tempo, jump, break, loop, delay, global volume), which it refuses to replace. In dense songs, `if_occupied=` chooses what happens when the cell already holds an effect: `'raise'`, `'volume_column'` (XM/IT: put it in the volume column when that column has the exact same effect; AMS: an even volume into the cell's volume), `'free_channel'` (speed, tempo, jumps and other global effects: use the nearest channel with a free effect column) or `'second_column'` (ULT, IMF, DBM and MDL: put it in the cell's second effect column when that one is free; AMS and MED: in the next free one of their four). Helpers return the channel they wrote to (`None` for the volume column):
+Helpers whose effect a format does not have raise `NotImplementedError`; out-of-range values raise `ValueError`. `nodmod.effects.EFFECT_CODES` lists the command used for every effect name and format. Helper values are plain integers (`set_tempo(..., 150)` writes `T96` in S3M/IT); raw effect text is hexadecimal. A helper overwrites the cell's effect, except a global effect of another kind (speed, tempo, jump, break, loop, delay, global volume), which it refuses to replace. In dense songs, `if_occupied=` chooses what happens when the cell already holds an effect: `'raise'`, `'volume_column'` (XM/IT: put it in the volume column when that column has the exact same effect; AMS: an even volume into the cell's volume), `'free_channel'` (speed, tempo, jumps and other global effects: use the nearest channel with a free effect column) or `'second_column'` (ULT, IMF, DBM and MDL: put it in the cell's second effect column when that one is free; AMS, GDM and MED use the next free one of their four). Helpers return the channel they wrote to (`None` for the volume column):
 
 ```python
 from nodmod import ULTSong, XMSong
@@ -545,7 +549,7 @@ python3 benchmarks/micro.py --profile fx.s3m.iter_effects            # cProfile 
 
 ## Project Status
 
-nodmod reads, edits, writes and times 21 tracker formats with one API: editing cells, writing effects by name, moving sample data, scanning what a song uses and computing its timing go through the same calls in every format, and each format's own features have their own calls. Song lengths are checked against an external reference player, and every file of the test corpus that nodmod loads saves and reloads unchanged (see "Timing & verification"). Formats not in the table above, and IT ADPCM-compressed samples, are not supported. Each release's changes, deprecations included, are listed in the [changelog](https://github.com/erodola/nodmod/blob/main/CHANGELOG.md).
+nodmod reads, edits, writes and times 25 tracker formats. The same API covers cells, named effects, samples and playback timing. Each format also exposes its native features. We check song lengths and saved audio against independent playback (see “Timing & verification”). Formats not in the table above, and IT ADPCM-compressed samples, are not supported. Each release's changes, deprecations included, are listed in the [changelog](https://github.com/erodola/nodmod/blob/main/CHANGELOG.md).
 
 ## Contributing
 
@@ -555,7 +559,7 @@ Useful contributions include:
 
 - bug reports with a module that loads, saves, times or renders wrong (`tests/test_local_corpus.py` runs the round-trip and length checks on a folder of your own files)
 - bug fixes and behavioral cleanup
-- round-trip and timing coverage for more files in any of the 21 formats
+- round-trip and timing coverage for more files in any of the 25 formats
 - better public examples and documentation
 - support for more tracker operations and formats
 

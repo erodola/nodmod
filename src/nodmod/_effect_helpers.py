@@ -54,8 +54,8 @@ _EFFECT_HELPER_ARGS = """
           global effects that work from another channel. Loop markers and
           repeats that depend on channel memory must stay together.
         - ``'second_column'``: write it into the cell's next free effect column
-          (``effect2``, in ULT, IMF, DBM, MDL, AMS and MED; then ``effect3`` and
-          ``effect4`` in AMS and MED), else ``ValueError``.
+          (``effect2`` in ULT, IMF, DBM, MDL, AMS, GDM and MED, then ``effect3``
+          and ``effect4`` in AMS, GDM and MED), else ``ValueError``.
 
         In cells with several effect columns, a cell does not always play every
         column (an AMS cell plays one command; ULT, IMF and MDL cells play a
@@ -608,7 +608,8 @@ class _EffectHelpersMixin:
     # 128, 255), XM's is 0-15 (times 16). S3M, STM (and STX, which uses STM's
     # effects) and 669 cells hold only a volume.
     VOLUME_COLUMN_COMMANDS: dict[str, tuple[str, dict[str, int]]] = {
-        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64, 'stm': 64, '669': 15, 'ptm': 64, 'far': 15}),
+        'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64, 'stm': 64, '669': 15, 'ptm': 64, 'far': 15,
+                         'dsm': 64, 'amf': 64, 'psm': 64}),
         'panning': ('p', {'xm': 64, 'it': 64}),
         'volume_slide_up': ('c', {'xm': 15, 'it': 9}),
         'volume_slide_down': ('d', {'xm': 15, 'it': 9}),

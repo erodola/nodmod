@@ -470,7 +470,7 @@ def test_container_loads_like_raw(path: Path, container: str, tmp_path: Path) ->
 # with a global volume command.
 _PITCH_SLIDES = ("portamento_up", "portamento_down", "note_slide", "channel_volume", "tremor", "tremolo", "backward",
                  "reverse", "cutoff", "resonance", "filter", "midi_macro")
-_VOLUME_DOWN = ("s3m", "stm", "mtm", "669", "far")     # their muted channels lose their commands
+_VOLUME_DOWN = ("s3m", "stm", "mtm", "669", "far", "dsm", "gdm", "amf", "psm")  # muting also stops commands
 
 
 def _constant_samples(song: Song) -> None:
@@ -514,14 +514,19 @@ def _not_compared(song: Song) -> set[int] | None:
     return skip
 
 
-@pytest.mark.parametrize("path", FILES, ids=IDS)
-def test_note_events_sound_when_openmpt_does(path: Path, monkeypatch) -> None:
-    """A channel sounds in libopenmpt's render while ``iter_note_events()`` has a note on it, within 10% of the time
-    (what is left out can add up: pitch envelopes, envelopes that carry on)."""
+def channel_tools():
+    """Load optional dependencies only for channel comparisons."""
     np = pytest.importorskip("numpy")
     lib = libopenmpt()
     if lib is None:
         pytest.skip("the libopenmpt library is not installed (set LIBOPENMPT)")
+    return np, lib
+
+
+@pytest.mark.parametrize("path", FILES, ids=IDS)
+def test_note_events_match_channel_audio(path: Path, monkeypatch) -> None:
+    """Allow 10% disagreement for pitch envelopes and envelopes that carry over."""
+    np, lib = channel_tools()
     monkeypatch.setattr(Song, "_SLIDE_TEMPO_PER_TICK", False)
     monkeypatch.setattr(Song, "get_tick_duration", staticmethod(
         lambda bpm: (RATE * 50000 // (round(bpm * 10000) * 2)) / RATE))

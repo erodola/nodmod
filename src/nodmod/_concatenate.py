@@ -418,7 +418,8 @@ def concatenate_songs(songs: Sequence[_SongT], *, on_overflow: str = 'raise') ->
         joined._order_raw = b''
     joined._sequence_changed()
     joined.invalidate_caches()
-    set_restart = getattr(joined, 'set_restart_position', None)
+    # A single song class can also cover layouts with no stored restart.
+    set_restart = getattr(joined, 'set_restart_position', None) if joined._view_restart_position() is not None else None
     if set_restart is not None:
         set_restart(base + restart)
     loop = None

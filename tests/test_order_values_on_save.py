@@ -7,8 +7,9 @@ import pytest
 
 import nodmod
 
-# The highest pattern an order can name in each format's file (MTM: the song's last pattern; MED: an MMD1 block).
-TOP = {"AMSSong": 0xFFFF, "Composer669Song": 127, "DBMSong": 0xFFFD, "DIGISong": 255, "FARSong": 253,
+# Last legal index in a new song. AMF, DSM, PSM and MTM require patterns to exist.
+TOP = {"AMFSong": 0, "DSMSong": 0, "GDMSong": 253, "PSMSong": 0,
+       "AMSSong": 0xFFFF, "Composer669Song": 127, "DBMSong": 0xFFFD, "DIGISong": 255, "FARSong": 253,
        "IMFSong": 254, "ITSong": 253, "MDLSong": 255, "MEDSong": 255, "MPTMSong": 3999, "MODSong": 255,
        "MTMSong": 0, "OKTSong": 253, "PTMSong": 127, "S3MSong": 253, "SFXSong": 255, "STMSong": 63,
        "STPSong": 255, "STXSong": 63, "ULTSong": 253, "XMSong": 255}

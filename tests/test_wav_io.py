@@ -272,7 +272,8 @@ import nodmod  # noqa: E402
 from nodmod import _wav  # noqa: E402
 
 _ONE_SAMPLE_ARG = {"MODSong", "MTMSong", "DIGISong", "OKTSong", "SFXSong", "STPSong", "S3MSong", "STMSong", "STXSong",
-                   "Composer669Song", "FARSong", "PTMSong", "ULTSong", "ITSong", "MPTMSong", "DBMSong", "MEDSong"}
+                   "Composer669Song", "FARSong", "PTMSong", "ULTSong", "ITSong", "MPTMSong", "DBMSong", "MEDSong",
+                   "AMFSong", "DSMSong", "GDMSong", "PSMSong"}
 _ALL_FORMATS = sorted(n for n in nodmod.__all__ if n.endswith("Song") and n != "Song")
 
 
@@ -306,7 +307,7 @@ class _UnseekableRaw(io.RawIOBase):
 
 
 def test_every_format_has_load_sample() -> None:
-    assert len(_ALL_FORMATS) == 21 and all(hasattr(getattr(nodmod, n), "load_sample") for n in _ALL_FORMATS)
+    assert len(_ALL_FORMATS) == len(nodmod._formats.FORMATS) and all(hasattr(getattr(nodmod, n), "load_sample") for n in _ALL_FORMATS)
 
 
 @pytest.mark.parametrize("cls_name", _ALL_FORMATS)

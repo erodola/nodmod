@@ -1,6 +1,6 @@
 # Supported formats
 
-nodmod loads, edits, saves and times 21 tracker formats. `load_song` recognizes each by its content (and, for untagged 15-sample Soundtracker MODs, by its name), so the extensions below are only the usual ones.
+nodmod loads, edits, saves and times 25 tracker formats. `load_song` recognizes each by its content (and, for untagged 15-sample Soundtracker MODs, by its name), so the extensions below are only the usual ones.
 
 | Format | Class | Extensions | Channels | Samples / instruments | Volume column | Effect columns | Sample loops | Mutes stored in file | Multiple sequences |
 |---|---|---|---|---|---|---|---|---|---|
@@ -15,6 +15,10 @@ nodmod loads, edits, saves and times 21 tracker formats. `load_song` recognizes 
 | [DIGI](#digi) | `DIGISong` | `.digi` | 1-8 | 31 samples | — | 1 | forward | — | — |
 | [OKT](#okt) | `OKTSong` | `.okt`, `.okta` | 4-8 (4 splittable) | 36 samples | — | 1 | forward | — | — |
 | [SFX](#sfx) | `SFXSong` | `.sfx`, `.sfx2`, `.mms` | 4 | 15 or 31 samples | — | 1 | forward | — | — |
+| [DSM](#dsm) | `DSMSong` | `.dsm` | 1-16 | 255 samples | volume 0-64 | 1 | forward | — | — |
+| [GDM](#gdm) | `GDMSong` | `.gdm` | 1-32 | 256 sample headers, 255 addressable | — | 4 | forward | — | — |
+| [AMF](#amf) | `AMFSong` | `.amf` | 1-32 by version, Asylum 8 | DSMI 255 samples, Asylum 64 | DSMI 0-64 | 1 | forward | — | — |
+| [PSM](#psm) | `PSMSong` | `.psm` | 1-32 | 255 samples | volume 0-64 | 1 | forward | — | chunked PSM |
 | [PTM](#ptm) | `PTMSong` | `.ptm` | 1-32 | 255 samples | volume 0-64 | 1 | forward, ping-pong | — | — |
 | [FAR](#far) | `FARSong` | `.far` | 16 | 64 samples | volume 0-15 | 1 | forward | yes | — |
 | [STP](#stp) | `STPSong` | `.stp` | as stored (4 in a new song) | 255 samples | — | 1 | forward | — | — |
@@ -40,10 +44,10 @@ The rest of this page has each format's details: what it stores, how nodmod edit
 - Pattern order and pattern storage are separate concepts, as they are in tracker files. Sequence positions, rows and channels behave like normal Python indices (0-based), while sample and instrument slots follow tracker conventions (1-based in the public API: MOD, S3M and the other sample formats' sample slots, XM instrument and sample indices, IT instrument and sample indices, and so on).
 - Instrument and sample memory: MOD read APIs (`get_note`, `iter_cells`, `iter_rows`, `get_used_samples`) resolve sample memory by default: note rows with sample `00` inherit the last latched sample in the same channel. XM, S3M and IT read APIs (`get_note`, `iter_cells`, `iter_rows`, `get_used_samples`, and XM `get_used_instruments`) resolve instrument memory the same way: a note cell without an instrument (`0`) reports the instrument last latched on that channel. Key-off (`off`), IT note cut and fade, and empty cells never take the latched instrument; instrument-only cells update it. Pass `resolved=False`, or use `get_note_raw(...)`, for the stored cell values (in MOD, the exact raw sample nibbles).
 - Resolved results are cached and refreshed by every nodmod mutator; if you edit `pattern.data` directly, call `song.invalidate_caches()` afterwards.
-- Sample-loop safety: `Sample.validate_loop` and `Sample.sanitize_loop` work in every format. `validate_samples`, `sanitize_samples` and `save(..., validate_samples=True)` (strict pre-save validation) exist in every format: MOD, MTM, DIGI, OKT, SFX, STP and MED share MOD's; S3M (and STM, STX, 669, PTM, FAR and ULT) has the same sample-bank calls (`validate_samples`, `validate_sample_loop`, `sanitize_samples`, `copy_samples_from`, `keep_sample`), with these formats' loop rules: a loop is on when its length is above 0, and in S3M and STX it must end at frame 2 or later to play. IMF, DBM, MDL and AMS have `validate_samples`, `validate_sample_loop`, `sanitize_samples` and `copy_samples_from` too, checking every sample of every instrument; XM has them too (since 1.3.0, `sanitize_samples`), and IT and MPTM check and fix both the loop and the sustain loop of every sample but OPL instruments (`validate_samples`, `sanitize_samples`). `get_sample_loop_type` (with `get_sample`'s arguments) gives `'none'`, `'forward'` or `'pingpong'` in every format, by the format's loop rules (in the ProTracker family a loop of 2 frames or fewer is none, except in DIGI, where any loop above 0 frames is on, MTM, where a loop of 4 bytes or fewer is none, and MED, where a loop of 2 frames or more, cut at the sample's end, is on; IT's sustain loop aside), and `list_samples()` gives every sample: the sample bank in the sample formats, IT, MPTM and DBM, and a new flat list in `iter_samples` order in XM, IMF, MDL and AMS.
+- Sample-loop safety: `Sample.validate_loop` and `Sample.sanitize_loop` work in every format. `validate_samples`, `sanitize_samples` and `save(..., validate_samples=True)` (strict pre-save validation) exist in every format: MOD, MTM, DIGI, OKT, SFX, STP and MED share MOD's; S3M (and STM, STX, 669, PTM, FAR, ULT, DSM, GDM, AMF and PSM) has the same sample-bank calls (`validate_samples`, `validate_sample_loop`, `sanitize_samples`, `copy_samples_from`, `keep_sample`), with these formats' loop rules: a loop is on when its length is above 0, and in S3M and STX it must end at frame 2 or later to play. IMF, DBM, MDL and AMS have `validate_samples`, `validate_sample_loop`, `sanitize_samples` and `copy_samples_from` too, checking every sample of every instrument; XM has them too (since 1.3.0, `sanitize_samples`), and IT and MPTM check and fix both the loop and the sustain loop of every sample but OPL instruments (`validate_samples`, `sanitize_samples`). `get_sample_loop_type` (with `get_sample`'s arguments) gives `'none'`, `'forward'` or `'pingpong'` in every format, by the format's loop rules (in the ProTracker family a loop of 2 frames or fewer is none, except in DIGI, where any loop above 0 frames is on, MTM, where a loop of 4 bytes or fewer is none, and MED, where a loop of 2 frames or more, cut at the sample's end, is on; IT's sustain loop aside), and `list_samples()` gives every sample: the sample bank in the sample formats, IT, MPTM and DBM, and a new flat list in `iter_samples` order in XM, IMF, MDL and AMS.
 - Samples cut short by the end of the file: up to 0x40000 frames, a sample keeps its stored length and the missing part is silent (zeros); a longer one keeps only the frames the file holds, with a load warning. The zeros one load adds, in all, are at most the file's size plus 1 MiB: past that, cut-short samples keep only the frames the file holds too, so a small damaged file of many sample headers claiming long samples past its end loads in about that much memory. This applies to 669, AMS, DBM, DIGI, FAR, IMF, IT, MDL, MED, MOD, MPTM, MTM, PTM, S3M, SFX, STM, STX, ULT and XM. A stereo IT, MPTM, S3M or MED sample stores its left channel, then its right one: cut short, it keeps the frames the file holds of its left channel, its right channel read where the file stores it and the rest silent (past the budget, only the frames both channels hold).
 - Sample and instrument files (#236): every format's `load_sample` reads WAV and Amiga IFF 8SVX files, told apart by their header bytes (`RIFF....WAVE`, `FORM....8SVX`; the extension does not matter), and every `save_sample` writes either, picked by the keyword `file_format` (`'wav'` or `'8svx'`). With `file_format=None` (the default) the target's extension picks the type, case-insensitively: `.8svx`, `.iff` and `.svx` give 8SVX, and any other extension, a file object without a name (such as `io.BytesIO`), or an extension naming a type the format or the sample cannot take (`.its` outside IT and MPTM; an 8SVX extension for a 16-bit or stereo sample, or one past 65535 Hz) gives WAV, so calls without `file_format` write the WAV they wrote before. An explicit `file_format` the format or the sample cannot take raises `ValueError`: 8SVX files hold 8-bit mono samples at 1-65535 Hz, and only IT and MPTM write `'its'`. A loaded 8SVX file becomes an 8-bit sample converted as an 8-bit WAV is, at its `samplesPerSec` rate, and keeps its name (`NAME`), volume (`VHDR` volume, `0x10000` full, scaled to the format's sample volume: 0-64, AMS 0-127, MDL and ULT 0-255; 669 samples have none) and forward loop (`oneShotHiSamples` / `repeatHiSamples`, moved with the audio where the format resamples it, and in MOD and OKT, which store loops in words, ending on the even frame at or before the file's loop end); a `name` argument wins over the file's. Fibonacci-delta data is decoded; other compression raises `NotImplementedError`. A file of several octaves loads its first one, and a stereo file (`CHAN` 6) both channels in IT, MPTM and S3M and its left channel elsewhere, each with a warning. Saved 8SVX files are uncompressed, with `VHDR`, `NAME` and `BODY`; a ping-pong loop is saved as a forward one (8SVX has no other kind). Malformed or cut-short files raise `ValueError`. IT and MPTM also read and write `.its` sample files, and XM `.xi` and IT and MPTM `.iti` instrument files (`load_instrument` / `save_instrument`), see their sections.
-- `get_sample_duration` gives how long a sample plays, in seconds, at a note (by default the note `get_sample_rate` refers to): MOD and IT `(sample_idx, period='C-5')` (MTM, DIGI, OKT, SFX, STP, MED, MPTM and DBM too; DBM's `sample_idx` is the instrument's number), XM and IMF `(instrument_idx, sample_idx, period='C-5')`, MDL and AMS `(instrument_idx, sample_idx, period='C-4')`, S3M `(sample_idx, period=None)` (`C-4`, also in PTM, FAR and ULT; STM and STX `C-2`, 669 `C-5`). A rate of 0 plays at 8363 Hz, S3M and STX rates under 1024 Hz at 1024 Hz, and IT rates under 256 Hz at 256 Hz.
+- `get_sample_duration` gives how long a sample plays, in seconds, at a note (by default the note `get_sample_rate` refers to): MOD and IT `(sample_idx, period='C-5')` (MTM, DIGI, OKT, SFX, STP, MED, MPTM and DBM too; DBM's `sample_idx` is the instrument's number), XM and IMF `(instrument_idx, sample_idx, period='C-5')`, MDL and AMS `(instrument_idx, sample_idx, period='C-4')`, S3M `(sample_idx, period=None)` (`C-4`, also in PTM, FAR, ULT, DSM, GDM, AMF and PSM; STM and STX `C-2`, 669 `C-5`). A rate of 0 plays at 8363 Hz, S3M and STX rates under 1024 Hz at 1024 Hz, and IT rates under 256 Hz at 256 Hz.
 
 ## MOD
 
@@ -82,7 +86,7 @@ Scream Tracker 3.
 - S3M notes reference sample / instrument slots directly; slots are 1-based.
 - PCM S3M modules are supported for load, edit, save, and round-trip tests.
 - Samples are edited with the same calls as in the other formats: `load_sample` / `save_sample` (WAV or 8SVX, see above; stereo WAVs stay stereo, more channels are mixed to mono), `load_sample_from_raw`, `remove_sample`, `set_sample_name` / `_volume` / `_loop` / `_rate`; the song with `set_default_speed` / `set_default_tempo` and `set_default_channel_panning`.
-- Stereo samples (sample header flag `0x02`) load, edit and save: the file stores the left channel, then the right one, each as long as the header's length (8- or 16-bit, signed or unsigned as the song's `sample_type` says). `waveform` holds the left channel and `waveform_right` the right one (`None` for mono samples), as in IT; `get_sample_pcm(..., right=True)` and `sample.to_numpy(right=True)` read it, `set_sample_pcm` makes the sample mono, and saving refuses a stereo sample whose channels differ in length. Scream Tracker 3 itself never plays stereo samples: they come from the format's definition of the flag, and nodmod reads and writes them as defined. A sample (mono or stereo) cut short by the end of the file is padded with silence as in the other formats (see above), with a load warning; so is an STX one. A stereo sample's `waveform_right` is read only while `is_stereo` is set. Saving refuses a stereo sample whose `waveform_right` is missing or of another length, or set without a `waveform`, and data of the other width (an `array('b')` in a 16-bit sample, an `array('h')` in an 8-bit one); `bytes` are signed PCM and other sequences are clamped to the sample's width. STM, STX, 669, PTM, FAR and ULT samples are mono: saving refuses a stereo sample.
+- Stereo samples (sample header flag `0x02`) load, edit and save: the file stores the left channel, then the right one, each as long as the header's length (8- or 16-bit, signed or unsigned as the song's `sample_type` says). `waveform` holds the left channel and `waveform_right` the right one (`None` for mono samples), as in IT; `get_sample_pcm(..., right=True)` and `sample.to_numpy(right=True)` read it, `set_sample_pcm` makes the sample mono, and saving refuses a stereo sample whose channels differ in length. Scream Tracker 3 itself never plays stereo samples: they come from the format's definition of the flag, and nodmod reads and writes them as defined. A sample (mono or stereo) cut short by the end of the file is padded with silence as in the other formats (see above), with a load warning; so is an STX one. A stereo sample's `waveform_right` is read only while `is_stereo` is set. Saving refuses a stereo sample whose `waveform_right` is missing or of another length, or set without a `waveform`, and data of the other width (an `array('b')` in a 16-bit sample, an `array('h')` in an 8-bit one); `bytes` are signed PCM and other sequences are clamped to the sample's width. STM, STX, 669, PTM, FAR, ULT, DSM, GDM, AMF and PSM samples are mono: saving refuses a stereo sample.
 - Adlib (OPL2 FM) instruments load and save as stored: `sample.is_adlib` is True, `sample.opl_registers` holds the 12 OPL2 register bytes (`instrument_type` 2 for melody, 3-7 for drums), and `volume`, `c2spd`, `name` edit as for PCM samples. They have no waveform, so sample-data calls (`set_sample_pcm`, `save_sample`, ...) refuse them. Patterns, timing and analysis treat them like any instrument, and `render()` plays them through the external renderer's OPL emulation, which plays melody instruments only.
 - A muted channel (`set_channel_enabled`) is stored in the channel settings; Scream Tracker 3 plays no effect on it, so its speed, tempo and jump commands no longer count.
 - Timing reads which tracker wrote the file from the header and follows that tracker's rules.
@@ -173,6 +177,111 @@ SoundFX 1.x and 2.0, MultiMedia Sound.
 - Effects are SoundFX's own: `1xy` arpeggio, `2x0` / `20y` portamento down / up, `3xx` / `4xx` filter on / off, `5xx` / `6xx` raise / lower the volume from the sample's, `7xy` / `8xy` note slides (`x` semitones at speed `y`) and `9xy` (an automatic slide). `set_arpeggio` and `set_portamento` write them; `decode_effect(..., 'sfx')` names the others. Two cells fill the whole cell and are notes in nodmod: `'stp'` stops the note and `'brk'` ends the pattern (`set_pattern_break(seq, channel, row, 0)` writes it; a break always goes to row 0). Neither takes a sample or an effect, and `clear_channel_notes` keeps a channel's breaks. `scale_volume` scales `5xx` / `6xx` with the sample's volume.
 - Timing: every row lasts 6 ticks, and the header's timer value gives the tempo (`14565 * 122 / timer`, 122 BPM by default; `set_default_tempo` and `scale_tempo` change it); there is no speed or tempo command. The "Operation Stealth" conversions whose first sample is `BASSE2.AMI` or `PRA1.AMI` read `brk` cells as `stp`.
 - Bytes the player ignores (in special cells, sample data past the played length, after the samples) are saved back unchanged.
+
+## DSM
+
+`DSMSong` reads DSIK files with a RIFF header and the `DSMF` form type.
+Older files starting with `DSM` and a version byte, and Dynamic Studio files,
+share the suffix but have different layouts. Use `probe_file()` to check support.
+
+Each pattern has 64 rows. Notes run from `C-0` to `B-9`. DSM has no `off`
+note. A cell can set a sample, a note, a volume and an
+effect independently. Samples are mono 8-bit PCM. The API exposes signed
+values for both signed and unsigned files. Loop start and length count frames.
+`set_panning()` maps 0–255 to the 129 positions of `800`–`880`.
+`set_surround()` writes `8A4` when enabled and centers the channel (`840`)
+when disabled. `F01`–`F1F` set speed and `F20`–`FFF` set BPM.
+Pattern breaks use decimal digits, so `D16` goes to row 16.
+
+## GDM
+
+`GDMSong` stores a title and artist of up to 32 bytes each. The 64-row
+patterns support notes from C-0 through B-7 and four effect slots. The
+sample rate is the playback rate of C-4. PCM is mono, 8-bit or 16-bit.
+
+Use the `column` keyword to address an individual slot. The last main
+command in packet order takes precedence. When a file repeats a slot,
+the next command uses a free display column. `GDMNote.chain_order` gives
+the original slot numbers in playback order, or an empty tuple for ordinary
+column order. Volume and panning can share a cell with a main command.
+Use the named helpers to guard existing timing commands.
+
+```python
+from nodmod import GDMSong, load_song_from_bytes
+
+module = GDMSong()
+module.set_note(0, channel=0, row=2, instrument_idx=1, period="C-4", volume=32)
+module.set_panning(0, 0, 2, 128, if_occupied="second_column")
+module.set_tempo(0, 0, 2, 140, if_occupied="second_column")
+cell = load_song_from_bytes(module.to_bytes()).get_note_raw(0, row=2, channel=0)
+assert (cell.effect, cell.effect2, cell.effect3) == ("C20", "U88", "V8C")
+```
+
+`Fxx` sets speed, `V20`–`VFF` set BPM and `Dxx` gives a hexadecimal break row.
+`V0x` slides tempo down and `V1x` slides it up. `V00` recalls the last slide.
+For example, `D10` goes to row 16.
+
+## AMF
+
+`AMFSong()` creates a DSMI v14 module. The `family` and `version` properties
+identify the stored layout. DSMI v1 and v8–14 are supported. Versions 2–7
+are rejected. A DSMI order refers to one track per channel. Distinct
+patterns can share a track without sharing later edits. If two orders
+use the same pattern, call `detach_pattern(order)` first to change just
+one occurrence. Rows per pattern
+are fixed at 64 through v13. Version 14 allows 1–256 rows. Before v13 the
+initial speed and tempo are fixed at 6 and 125 BPM. Use a first-row command
+to change them. DSMI uses `Axx` for speed, `Txx` for tempo and a hexadecimal
+row in `Cxx` for a break.
+
+`AMFSong(family="asylum")` creates an eight-channel Asylum V1.0 module.
+It has 64-row patterns and no title or volume column. Use `set_volume()`
+to write a volume effect. A break uses decimal digits in `Dxx`. Both
+families use C-4 as the sample's base pitch. Pass the family's effect key
+when decoding raw commands outside a song. Asylum loops need at least three
+frames. Asylum can store a restart order. DSMI restarts at zero.
+Pattern copies and joins require the same AMF family.
+
+```python
+from nodmod import AMFSong, decode_effect
+
+for module in (AMFSong(), AMFSong(family="asylum")):
+    module.set_speed(0, channel=0, row=0, ticks=5)
+    key = "amf" if module.family == "dsmi" else "asylum"
+    raw = module.get_note_raw(0, row=0, channel=0).effect
+    assert decode_effect(raw, key).name == "speed"
+```
+
+## PSM
+
+`PSMSong()` creates a chunked MASI file. Choose `dialect="sinaria"` for
+eight-byte pattern identifiers or `dialect="old"` for the legacy PSM16
+layout. Loading and saving retain the original dialect. A legacy sample
+number requires a note in the same cell. The chunked layouts can store
+multiple songs and break to row zero. Commands that cannot be encoded
+exactly in the selected dialect raise `ValueError`. Pattern copies and joins
+require the same dialect. PSM16 has no stored restart order.
+
+Use `select_sequence()` to choose a native song. Its order list, speed,
+tempo, channel settings and restart position belong to that sequence.
+Patterns and samples are shared. The first argument to `set_note()`
+is an order position within the selected sequence. Detach a shared pattern
+before editing only one occurrence. `discover_subsongs()` also accounts
+for starts found through playback, which can differ from the stored songs.
+
+```python
+from nodmod import PSMSong, load_song_from_bytes
+
+module = PSMSong()
+second = module.add_sequence("B", copy_of=0)
+module.select_sequence(second)
+module.detach_pattern(0)  # Order 0 in song B
+module.set_note(0, 0, 0, 1, "E-4")
+saved = load_song_from_bytes(module.to_bytes())  # Reopens on song 0
+assert saved.get_note_raw(0, 0, 0).is_empty()
+saved.select_sequence(second)
+assert saved.get_note_raw(0, 0, 0).period == "E-4"
+```
 
 ## PTM
 

@@ -16,6 +16,16 @@ from .test_format_contract import populated
 _TITLES = ['ImpMix', 'IMPMix', 'Extended Module: Hi']
 
 
+@pytest.mark.parametrize("title", [b'RIFF1234DSMF', b'PSM\xfe', b'PSM 1234FILE', b'AMF\x0e', b'GDM\xfe'])
+def test_dos_signature_in_mod_title(title):
+    data = n.MODSong().to_bytes()
+    data = title + data[len(title):]
+    for source in (data, gzip.compress(data)):
+        assert n.detect_format_from_bytes(source) == 'mod'
+        assert n.probe_bytes(source, filename='wrong.psm').detected_format == 'mod'
+        assert isinstance(n.load_song_from_bytes(source), n.MODSong)
+
+
 def _check_dispatch(song, tmp_path, capsys):
     data = song.to_bytes()
     direct = type(song)()

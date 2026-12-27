@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.9] - 2026-12-27
+
+### Added
+- Read, inspect, edit, time and save DSIK RIFF modules with `DSMSong`. Preserve
+  unknown chunks and lazy signed or unsigned PCM (#359).
+- Edit four effect slots per cell, panning, timing and 8-bit or 16-bit samples
+  in General DigiMusic modules with `GDMSong` (#357).
+- Work with DSMI AMF v1 and v8–14 and Asylum V1.0 using `AMFSong`. Retain the
+  original layout and isolate changes to shared tracks (#360).
+- Edit legacy ProTracker Studio and chunked MASI modules with `PSMSong`,
+  including Sinaria pattern identifiers and multiple native songs (#358).
+
+### Fixed
+- Check for a competing module header when a title resembles a DOS format signature.
+
 ## [1.3.8] - 2026-12-27
 
 ### Fixed

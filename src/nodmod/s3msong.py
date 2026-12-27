@@ -158,16 +158,17 @@ class _ScreamTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, _Place
         """Write a note into a pattern slot.
 
         Without ``effect`` the cell keeps its current effect.
-        If ``volume`` is ``None``, the existing S3M volume-column value is kept.
+        If ``volume`` is ``None``, the existing volume-column value is kept.
 
         :param sequence_idx: The 0-based sequence index to modify.
         :param channel: The 0-based compact channel index to modify.
         :param row: The 0-based row index to modify.
         :param instrument_idx: The 1-based sample index to write, or 0 for none.
-        :param period: Note text such as ``C-5`` or ``off``.
+        :param period: Note text such as ``C-5``. DSM accepts ``C-0`` through
+            ``B-9`` and an empty string. Only formats with a note cut accept ``off``.
         :param effect: Effect text. Omitted (``None``): the cell keeps its current effect. ``''``: the effect is cleared unless it is a global one (speed, tempo, jump, break, pattern loop or delay, global volume), which is kept.
-        :param volume: S3M volume-column value in ``0..64``, or ``None`` to preserve it.
-        :raises ValueError: S3M cannot store the note, effect, sample number or volume.
+        :param volume: Volume-column value in ``0..64``, or ``None`` to preserve it.
+        :raises ValueError: The format cannot store the note, effect, sample number or volume.
         """
         period = self._canonical_note(period)
         instrument_idx = self._check_cell_instrument(instrument_idx)
@@ -241,7 +242,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, _Place
 
     def _slot_is_free(self, sample: S3MSample) -> bool:
         """An empty slot that is not an Adlib instrument (which has no waveform)."""
-        return len(sample.waveform) == 0 and sample.instrument_type in (0, 1)
+        return sample.length == 0 and sample.instrument_type in (0, 1)
 
     _SAMPLE_CLASS: Callable[[], S3MSample] = S3MSample
     _NOTE_CLASS: type[Note] = S3MNote
@@ -367,9 +368,11 @@ class _ScreamTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, _Place
         """Create a sample from raw mono PCM and return its 1-based index.
 
         :param raw: Signed little-endian PCM bytes, or floats in ``[-1.0, 1.0]``.
-        :param sample_width: 1 (8-bit) or 2 (16-bit).
+        :param sample_width: 1 for 8-bit PCM. Formats with 16-bit support, including
+            S3M and GDM, also accept 2. DSM, AMF and PSM require 1.
         :param c2spd: Rate in Hz the note ``_RATE_NOTE`` (``C-4`` in S3M) plays the sample at.
-        :param name: Sample name (at most 28 characters).
+        :param name: Sample name. S3M and DSM allow 28 characters, GDM and
+            DSMI AMF 32, Asylum AMF 22, PSM16 24 and chunked PSM 33.
         :param sample_idx: Slot to fill (1 to ``MAX_SAMPLES``); ``None`` for the first empty one.
         """
         sample_width = _index('sample_width', sample_width)   # TypeError for a bool or a non-int

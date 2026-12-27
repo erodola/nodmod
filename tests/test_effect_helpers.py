@@ -118,7 +118,8 @@ def test_format_named_effect_lookup() -> None:
         format_named_effect('mod', 'reverb', 9)
     with pytest.raises(ValueError):
         format_named_effect('xyz', 'vibrato', 0)
-    assert_true(set(EFFECT_CODES) == {'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'mtm', '669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm', 'mdl', 'ams', 'med'}, "formats")
+    assert_true(set(EFFECT_CODES) == {'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'mtm', '669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm', 'mdl', 'ams', 'med',
+                                       'dsm', 'amf', 'asylum', 'psm', 'gdm'}, "formats")
 
 
 def test_speed_and_tempo_getters_follow_the_format() -> None:
