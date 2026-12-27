@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 from ._note_events import _Sounds
 from ._song_util import _is_index
+from .effects import _played_effect_letter
+from .pcm import as_pcm
+from .playback import row_cells
 from .views import CellView, MusicalDifference, PlaybackRowView
 
 if TYPE_CHECKING:
@@ -55,15 +58,16 @@ def _parameters(item: Any, names: tuple[str, ...]) -> tuple[Any, ...]:
                  and (key != 'panning' or getattr(item, 'use_panning', True)))
 
 
+_ENVELOPES = ('volume_envelope', 'panning_envelope', 'pitch_envelope')
 _SAMPLE = ('panning', 'global_volume', 'reverse', 'vibrato_type', 'vibrato_sweep', 'vibrato_speed',
            'vibrato_depth', 'vibrato_rate', 'sustain_loop_type', 'loop_type', 'opl_registers', 'opl_patch',
-           'hold', 'decay', 'volume_envelope', 'panning_envelope', 'pitch_envelope')
+           'hold', 'decay')
 _INSTRUMENT = ('new_note_action', 'duplicate_check_type', 'duplicate_check_action', 'pitch_pan_separation',
                'pitch_pan_center', 'random_volume', 'random_panning', 'filter_cutoff', 'filter_resonance',
                'use_filter_cutoff', 'use_filter_resonance', 'midi_channel', 'midi_program', 'midi_bank',
                'volume_type', 'volume_sustain_point', 'volume_loop_start', 'volume_loop_end', 'panning_type',
                'panning_sustain_point', 'panning_loop_start', 'panning_loop_end', 'filter_envelope',
-               'vibrato_envelope', 'vibrato_amplify') + _SAMPLE
+               'vibrato_envelope', 'vibrato_amplify') + _SAMPLE + _ENVELOPES
 _CHANNEL = ('channel_panning', 'channel_volume', 'channel_chorus', 'channel_reverb', 'channel_status',
             '_track_pans', '_track_vols')
 
@@ -96,7 +100,9 @@ class _Reader:
             settings.append(pan & 15 if pan & 32 else ('side', bool(song.channel_settings[raw] & 8)))
         return tuple(settings)
 
-    def _plane(self, plane: Any, end: int | None) -> _PCM:
+    def _plane(self, plane: Any, end: int | None, width: int) -> _PCM:
+        if isinstance(plane, (bytes, bytearray, memoryview)):
+            plane = as_pcm(plane, width)
         value = _PCM.read(plane, end)
         return self.planes.setdefault(value, value)
 
@@ -104,7 +110,9 @@ class _Reader:
         try:
             note = self.song._note_number(cell.period)
         except ValueError:
-            note = self.last_note.get(cell.channel, 60)
+            if cell.channel not in self.last_note:
+                return ()  # Instrument memory alone has no pitch to select a sample.
+            note = self.last_note[cell.channel]
         else:
             self.last_note[cell.channel] = note
         sound = self.sounds.get(cell.instrument_idx, note)
@@ -112,27 +120,39 @@ class _Reader:
             return ()
         sample: Any = sound.key
         end = sound.loop[1] if sound.loop and not sound.sustain else None
+        if end is not None and self.song.file_extension == 'xm' and sample.is_stereo:
+            end = (end + 1) // 2  # XM's event clock counts both planes.
         if self.song.file_extension == 'mod' and sound.loop and not sound.loop[0]:
             end = None  # The first pass may play the whole sample.
         key = (id(sample), end)
         if key not in self.samples:
             fields: list[tuple[str, Any]] = [('settings', _parameters(sample, _SAMPLE))]
+            if self.song.file_extension == 'mdl':
+                for name in _ENVELOPES:
+                    table = getattr(self.song, name + 's')
+                    env = table.get(getattr(sample, name)) if getattr(sample, name + '_enabled') else None
+                    fields.append((name, env._plays() if env is not None else None))
             if hasattr(sample, 'waveform'):
-                left = self._plane(sample.waveform, end)
+                width = 2 if getattr(sample, 'is_16bit', False) else 1
+                left = self._plane(sample.waveform, end, width)
                 right = getattr(sample, 'waveform_right', None) if getattr(sample, 'is_stereo', False) else None
-                fields.extend((('waveform', left), ('waveform_right', self._plane(right, end) if right is not None
-                                                    else left)))
+                fields.extend((('waveform', left),
+                               ('waveform_right', self._plane(right, end, width) if right is not None else left)))
             self.samples[key] = tuple(fields)
         inst = sound.instrument
         if id(inst) not in self.instruments:
             self.instruments[id(inst)] = _parameters(inst, _INSTRUMENT)
-        return (('rate', sound.rate), ('volume', sound.volume), ('loop', sound.loop), ('sustain', sound.sustain),
+        # A non-PCM voice has no sample clock to express the mapped pitch.
+        pitch = ('midi_note', sound.midi_note) if math.isinf(sound.frames) else ('rate', sound.rate)
+        return (pitch, ('volume', sound.volume), ('loop', sound.loop), ('sustain', sound.sustain),
                 ('pingpong', sound.pingpong), ('fadeout', sound.fadeout),
                 ('instrument', self.instruments[id(inst)])) + self.samples[key]
 
     def read(self, row: PlaybackRowView) -> tuple[tuple[Any, ...], dict[int, _Fields]]:
         commands: list[tuple[str, str]] = []
         channels = {}
+        pat = self.song.patterns[row.pattern_idx]
+        explicit = {ch for ch, note in row_cells(pat, row.row) if note.instrument_idx}
         for cell in row.cells:
             fields: list[tuple[str, Any]] = []
             for name in ('period', 'vol_cmd', 'vol_val', 'volume', 'effect', 'effect2', 'effect3', 'effect4'):
@@ -140,6 +160,8 @@ class _Reader:
                 if value is None or value == '':
                     continue
                 if name.startswith('effect'):
+                    if self.song.file_extension in ('it', 'mptm', 's3m'):
+                        value = _played_effect_letter(value) + value[1:]
                     kind = self.song._global_effect_kind(value)
                     if kind:
                         fmt = self.song.file_extension
@@ -159,7 +181,12 @@ class _Reader:
                         continue
                 fields.append((name, value))
             if cell.instrument_idx or cell.period:
-                fields.extend(self._sound(cell))
+                sound = self._sound(cell)
+                if sound and cell.period:
+                    # Explicit numbers can restore the sample volume even when
+                    # the channel already recalls exactly the same sound.
+                    fields.append(('explicit instrument', cell.channel in explicit))
+                fields.extend(sound)
             if fields:
                 fields.append(('channel settings', self.channels[cell.channel]))
                 channels[cell.channel] = tuple(fields)
@@ -264,8 +291,8 @@ def musical_diff(a: Song, b: Song, *, time_tol: float = 1e-4, ignore_channel_ord
     global commands independent of channel placement, and channel cells with
     their resolved sounds. Ignore titles, slot numbers and unused patterns.
     With ``ignore_channel_order=True`` a consistent channel permutation must
-    preserve channel settings across all visits. Stop at the first positive
-    ``max_differences`` results if supplied. An empty list means no differences
+    preserve channel settings across all visits. Supply a positive
+    ``max_differences`` to stop early. An empty list means no differences
     were found in this model. It does not certify rendered audio equivalence.
     """
     from .song import Song

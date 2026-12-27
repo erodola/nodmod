@@ -144,3 +144,66 @@ def test_limit_accepts_numpy():
     np = pytest.importorskip('numpy')
     diff, = tune().musical_diff(tune(channel=1), max_differences=np.int64(1))
     assert diff.visit_idx == 4
+
+
+def test_mapped_pitch_without_pcm():
+    a = n.ITSong()
+    a.new_instrument('External')
+    a.instruments[0].midi_channel = 1
+    a.set_note(0, 0, 1, 1, 'C-5')
+    b = a.copy()
+    b.instruments[0].keyboard[60] = (72, 0)
+    change, = a.musical_diff(b)
+    assert (change.visit_idx, change.a, change.b) == (1, 60, 72)
+
+
+def test_envelope_numbers_and_played_values():
+    a = n.MDLSong()
+    a.load_sample_from_raw(a.new_instrument('Test'), bytes([0, 40] * 64), 1)
+    a.set_note(0, 0, 2, 1, 'C-4')
+    a.set_volume_envelope(1, [(0, 63)], number=1)
+    b = a.copy()
+    b.set_volume_envelope(1, [(0, 0)], number=1)
+    assert a.musical_diff(b)[0].visit_idx == 2
+    b.set_volume_envelope(1, [(0, 63)], number=2)
+    assert a.musical_diff(b, ignore_channel_order=True) == []
+
+
+def test_instrument_only_without_pitch_does_not_read_an_unused_sample():
+    a = n.ITSong()
+    for _ in range(2):
+        a.load_sample_from_raw(bytes([0, 40] * 64), 1)
+    a.new_instrument('Test', sample_idx=1)
+    a.instruments[0].keyboard[60] = (60, 2)
+    a.set_note(0, 0, 0, 1, '')
+    a.set_note(0, 0, 3, 0, 'D-5')
+    b = a.copy()
+    b.samples[1].waveform[1] += 1
+    assert a.musical_diff(b) == []
+    b.samples[0].waveform[1] += 1
+    assert a.musical_diff(b)[0].visit_idx == 3
+
+
+def test_explicit_retrigger_resets_volume():
+    a = tune()
+    a.set_effect(0, 0, 4, 'C10')
+    b = a.copy()
+    b.set_note(0, 0, 7, 1, 'D-4')
+    assert [event.volume for event in a.iter_note_events()] == [16, 16]
+    assert [event.volume for event in b.iter_note_events()] == [16, 64]
+    assert a.musical_diff(b)[0].visit_idx == 7
+
+
+def test_stereo_loop_end_is_in_frames():
+    a = n.XMSong()
+    a.load_sample_from_raw(a.new_instrument('Test'), bytes([0, 40] * 64), 1)
+    a.set_note(0, 0, 0, 1, 'C-4')
+    sample = a.instruments[0].samples[0]
+    sample.is_stereo = True
+    sample.waveform_right = sample.waveform[:]
+    sample.repeat_point, sample.repeat_len, sample.loop_type = 4, 12, 1
+    b = a.copy()
+    trimmed = b.instruments[0].samples[0]
+    trimmed.waveform = trimmed.waveform[:16]
+    trimmed.waveform_right = trimmed.waveform_right[:16]
+    assert not a.musical_diff(b)
