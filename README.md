@@ -80,6 +80,22 @@ uv venv
 uv pip install -e .
 ```
 
+## Inspect files from the terminal
+
+```sh
+python -m nodmod probe first.mod second.xm --json
+python -m nodmod info first.mod
+python -m nodmod dump first.mod --sequence 2
+python -m nodmod dump first.mod --pattern 0
+```
+
+These commands only read files. `probe` checks headers and keeps going after
+an error. `info` loads one song and includes its playback duration. Add
+`--json` for an array of probe results or a single info object. `dump`
+prints tracker rows in order. Select one zero-based order position with
+`--sequence` or one stored pattern with `--pattern`. Input errors go to
+stderr and return exit code 1. Invalid command syntax returns 2.
+
 ## Quick Start
 
 ```python
