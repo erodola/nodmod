@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 from ._note_events import _Sounds
 from ._song_util import _is_index
-from .effects import _played_effect_letter
+from .effects import _played_effect_letter, _winning_effect
 from .pcm import as_pcm
 from .playback import row_cells
 from .views import CellView, MusicalDifference, PlaybackRowView
@@ -61,10 +61,10 @@ def _parameters(item: Any, names: tuple[str, ...]) -> tuple[Any, ...]:
 _ENVELOPES = ('volume_envelope', 'panning_envelope', 'pitch_envelope')
 _SAMPLE = ('panning', 'global_volume', 'reverse', 'vibrato_type', 'vibrato_sweep', 'vibrato_speed',
            'vibrato_depth', 'vibrato_rate', 'sustain_loop_type', 'loop_type', 'opl_registers', 'opl_patch',
-           'hold', 'decay')
+           'hold', 'decay', 'sample_type', 'midi_channel', 'midi_preset', 'default_pitch')
 _INSTRUMENT = ('new_note_action', 'duplicate_check_type', 'duplicate_check_action', 'pitch_pan_separation',
                'pitch_pan_center', 'random_volume', 'random_panning', 'filter_cutoff', 'filter_resonance',
-               'use_filter_cutoff', 'use_filter_resonance', 'midi_channel', 'midi_program', 'midi_bank',
+               'use_filter_cutoff', 'use_filter_resonance', 'midi_program', 'midi_bank',
                'volume_type', 'volume_sustain_point', 'volume_loop_start', 'volume_loop_end', 'panning_type',
                'panning_sustain_point', 'panning_loop_start', 'panning_loop_end', 'filter_envelope',
                'vibrato_envelope', 'vibrato_amplify') + _SAMPLE + _ENVELOPES
@@ -83,6 +83,7 @@ class _Reader:
         self.instruments: dict[int, tuple[Any, ...]] = {}
         self.channels = [self._channel(i) for i in range(song.n_channels)]
         self.last_note: dict[int, int] = {}
+        self.last_sample: dict[int, object] = {}
         self.volume = getattr(song, 'global_volume', 64)
 
     def _channel(self, index: int) -> tuple[Any, ...]:
@@ -94,6 +95,8 @@ class _Reader:
                 settings.append(values[index])
         if song.file_extension == 'mod':
             settings.append(index % 4 in (0, 3))
+        if song.file_extension == 'okt':
+            settings.append(song.is_split_channel(index))
         if song.file_extension == 's3m':
             raw = song.compact_to_raw_channel[index]
             pan = song.default_panning[raw] if song.default_pan_flag == 252 and song.default_panning else 0
@@ -106,7 +109,7 @@ class _Reader:
         value = _PCM.read(plane, end)
         return self.planes.setdefault(value, value)
 
-    def _sound(self, cell: CellView) -> _Fields:
+    def _sound(self, cell: CellView, explicit: bool) -> _Fields:
         try:
             note = self.song._note_number(cell.period)
         except ValueError:
@@ -132,6 +135,13 @@ class _Reader:
                     table = getattr(self.song, name + 's')
                     env = table.get(getattr(sample, name)) if getattr(sample, name + '_enabled') else None
                     fields.append((name, env._plays() if env is not None else None))
+            if self.song.file_extension == 'med' and sample.synth is not None:
+                synth = sample.synth._diff_view()
+                fields.append(('program', _parameters(synth, ('volume_table', 'waveform_table',
+                                                             'volume_speed', 'waveform_speed'))))
+                if synth.sample is not None:
+                    fields.append(('hybrid', self._plane(synth.sample, None, 1)))
+                fields.extend((f'wave {i}', self._plane(wave, None, 1)) for i, wave in enumerate(synth.waveforms))
             if hasattr(sample, 'waveform'):
                 width = 2 if getattr(sample, 'is_16bit', False) else 1
                 left = self._plane(sample.waveform, end, width)
@@ -144,7 +154,14 @@ class _Reader:
             self.instruments[id(inst)] = _parameters(inst, _INSTRUMENT)
         # A non-PCM voice has no sample clock to express the mapped pitch.
         pitch = ('midi_note', sound.midi_note) if math.isinf(sound.frames) else ('rate', sound.rate)
-        return (pitch, ('volume', sound.volume), ('loop', sound.loop), ('sustain', sound.sustain),
+        # A keyboard can select a different sample even when the instrument
+        # is inherited. IT reloads its volume, including for identical PCM.
+        previous = self.last_sample.get(cell.channel)
+        self.last_sample[cell.channel] = sample
+        reset = explicit or (self.song.file_extension in ('it', 'mptm') and previous is not None
+                             and previous is not sample)
+        return (pitch, ('volume', sound.volume), ('volume reset', reset),
+                ('loop', sound.loop), ('sustain', sound.sustain),
                 ('pingpong', sound.pingpong), ('fadeout', sound.fadeout),
                 ('instrument', self.instruments[id(inst)])) + self.samples[key]
 
@@ -155,6 +172,7 @@ class _Reader:
         explicit = {ch for ch, note in row_cells(pat, row.row) if note.instrument_idx}
         for cell in row.cells:
             fields: list[tuple[str, Any]] = []
+            winner = None
             for name in ('period', 'vol_cmd', 'vol_val', 'volume', 'effect', 'effect2', 'effect3', 'effect4'):
                 value = getattr(cell, name)
                 if value is None or value == '':
@@ -164,7 +182,15 @@ class _Reader:
                         value = _played_effect_letter(value) + value[1:]
                     kind = self.song._global_effect_kind(value)
                     if kind:
+                        if not self.song._channel_plays_effects(cell.channel):
+                            continue
                         fmt = self.song.file_extension
+                        if winner is None:
+                            winner = _winning_effect(fmt, cell)
+                            if winner is not None:
+                                commands.append((winner[0], str(winner[1])))
+                        if winner is not None:
+                            continue
                         if fmt in ('it', 'mptm', 's3m', 'mod', 'xm'):
                             # The simulator already applied direct speed and tempo settings.
                             # Preserve stops, slides and zero-parameter memory commands.
@@ -181,12 +207,7 @@ class _Reader:
                         continue
                 fields.append((name, value))
             if cell.instrument_idx or cell.period:
-                sound = self._sound(cell)
-                if sound and cell.period:
-                    # Explicit numbers can restore the sample volume even when
-                    # the channel already recalls exactly the same sound.
-                    fields.append(('explicit instrument', cell.channel in explicit))
-                fields.extend(sound)
+                fields.extend(self._sound(cell, cell.channel in explicit))
             if fields:
                 fields.append(('channel settings', self.channels[cell.channel]))
                 channels[cell.channel] = tuple(fields)
@@ -197,7 +218,7 @@ class _Reader:
 
 def _first_field(a: _Fields, b: _Fields) -> tuple[str, Any, Any]:
     left, right = dict(a), dict(b)
-    for name in left.keys() | right.keys() if False else dict.fromkeys((*left, *right)):
+    for name in dict.fromkeys((*left, *right)):
         x, y = left.get(name), right.get(name)
         if x == y:
             continue

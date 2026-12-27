@@ -207,3 +207,70 @@ def test_stereo_loop_end_is_in_frames():
     trimmed.waveform = trimmed.waveform[:16]
     trimmed.waveform_right = trimmed.waveform_right[:16]
     assert not a.musical_diff(b)
+
+
+def test_okt_channel_split_and_sample_type():
+    a = n.OKTSong()
+    a.set_sample_pcm(1, array('b', [0, 40, -40, 0] * 16))
+    a.set_note(0, 0, 4, 1, 'C-5')
+    b = a.copy()
+    b.set_sample_type(1, 0)
+    assert a.musical_diff(b)[0].visit_idx == 4
+    b = a.copy()
+    b.set_channel_split(0, True)
+    assert a.musical_diff(b)[0].visit_idx == 4
+
+
+@pytest.mark.parametrize('name', ['midi_channel', 'midi_preset'])
+def test_med_external_destination(name):
+    a = n.MEDSong()
+    a.samples[0].midi_channel = 1
+    a.set_note(0, 0, 2, 1, 'C-5')
+    b = a.copy()
+    setattr(b.samples[0], name, 2)
+    assert a.musical_diff(b)[0].visit_idx == 2
+
+
+@pytest.mark.parametrize('cls', [n.ITSong, n.MPTMSong])
+def test_implicit_volume_reset_on_keyboard_sample_change(cls):
+    a = cls()
+    for _ in range(2):
+        a.load_sample_from_raw(bytes([0, 40] * 64), 1)
+    a.new_instrument('Test', sample_idx=1)
+    a.set_note(0, 0, 1, 1, 'C-5', vol_cmd='v', vol_val=16)
+    a.set_note(0, 0, 2, 0, 'D-5')
+    b = a.copy()
+    b.instruments[0].keyboard[62] = (62, 2)
+    assert [e.volume for e in a.iter_note_events()] == [16, 16]
+    assert [e.volume for e in b.iter_note_events()] == [16, 64]
+    assert a.musical_diff(b)[0].visit_idx == 2
+
+
+def test_med_hybrid_pcm():
+    a = n.MEDSong()
+    a.samples[0].synth = n.MEDSynth(sample=bytes([0, 40] * 64))
+    a.set_note(0, 0, 2, 1, 'C-5')
+    b = a.copy()
+    b.samples[0].synth.sample[1] += 1
+    assert a.musical_diff(b, ignore_channel_order=True)[0].visit_idx == 2
+
+
+@pytest.mark.parametrize('cls, speed, volume', [
+    (n.IMFSong, '106', 'V30'), (n.MDLSong, 'F06', 'C30'), (n.AMSSong, '0F06', '2C30'),
+])
+def test_moving_a_suppressed_command_can_make_it_play(cls, speed, volume):
+    a = cls()
+    a.set_effect(0, 0, 1, speed)
+    b = a.copy()
+    a.set_effect2(0, 0, 1, volume)
+    b.set_effect(0, 1, 1, volume)
+    assert a.musical_diff(b)[0].visit_idx == 1
+
+
+def test_disabled_channel_cannot_play_global_volume():
+    a = n.S3MSong()
+    a.set_channel_enabled(0, False)
+    b = a.copy()
+    a.set_global_volume(0, 0, 1, 0)
+    b.set_global_volume(0, 1, 1, 0)
+    assert a.musical_diff(b)[0].visit_idx == 1
