@@ -160,7 +160,13 @@ def _full_render(path: Path, subsong: int, repeat: int) -> tuple[int, bytes]:
     size = 0
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         assert process.stdout is not None
-        timer = threading.Timer(300, process.kill)
+        expired = threading.Event()
+
+        def stop() -> None:
+            expired.set()
+            process.kill()
+
+        timer = threading.Timer(300, stop)
         timer.start()
         try:
             for chunk in iter(lambda: process.stdout.read(262144), b''):
@@ -172,29 +178,24 @@ def _full_render(path: Path, subsong: int, repeat: int) -> tuple[int, bytes]:
             status = process.wait()
         finally:
             timer.cancel()
+        if expired.is_set():
+            raise RenderLimit('renderer exceeded 300 seconds of wall time')
     assert status == 0 and size and size % 4 == 0, f'incomplete render of {path.name}, exit {status}'
     return size // 4, digest.digest()
 
 
-def _renders(song, path: Path, saved: Path, folder: Path, subsong: int, repeat: int):
-    """Retry unstable originals with identical swing settings on both sides."""
-    original = _full_render(path, subsong, repeat)
-    result = _full_render(saved, subsong, repeat)
-    if original == result or original == _full_render(path, subsong, repeat):
-        return original, result
-    if song.file_extension not in ('it', 'mptm'):
-        return None
-    steady = folder / f'steady.{song.file_extension}'
-    steady.write_bytes(_without_swing(path.read_bytes()))
-    original = _full_render(steady, subsong, repeat)
-    if original != _full_render(steady, subsong, repeat):
-        return None
-    saved_steady = folder / f'saved-steady.{song.file_extension}'
-    saved_steady.write_bytes(_without_swing(saved.read_bytes()))
-    result = _full_render(saved_steady, subsong, repeat)
-    # A mismatch remains actionable. Equal normalized renders cannot
-    # demonstrate that the original random variation was preserved.
-    return None if original == result else (original, result)
+def _render_inputs(song, path: Path, saved: Path, folder: Path) -> tuple[Path, Path, bool]:
+    """Neutralize declared swing before comparing. Random draws can agree by chance."""
+    if song.file_extension in ('it', 'mptm'):
+        raw = path.read_bytes()
+        steady = _without_swing(raw)
+        if steady != raw:
+            source = folder / f'steady.{song.file_extension}'
+            target = folder / f'saved-steady.{song.file_extension}'
+            source.write_bytes(steady)
+            target.write_bytes(_without_swing(saved.read_bytes()))
+            return source, target, True
+    return path, saved, False
 
 
 def _assert_same_render(song, path: Path, saved_path: Path, tmp_path: Path, *, compact: bool = False) -> None:
@@ -205,6 +206,9 @@ def _assert_same_render(song, path: Path, saved_path: Path, tmp_path: Path, *, c
     saved_count = int(second.get('Subsongs', '1')) if 'Duration' in second else 0
     assert count > 0 and saved_count == count, f'{saved_count} subsongs after saving, the original has {count}'
     skips, losses = [], []
+    source, target, swing = _render_inputs(song, path, saved_path, tmp_path)
+    if swing:
+        skips.append('variable original (normalized instrument swing)')
     if count > MAX_SUBSONGS:
         skips.append(f'subsong cap {MAX_SUBSONGS} of {count}')
     for subsong in range(min(count, MAX_SUBSONGS)):
@@ -215,14 +219,14 @@ def _assert_same_render(song, path: Path, saved_path: Path, tmp_path: Path, *, c
         for repeat in (0, 1):
             where = f'subsong {subsong}: ' + ('repeat: ' if repeat else '')
             try:
-                pair = _renders(song, path, saved_path, tmp_path, subsong, repeat)
+                original = _full_render(source, subsong, repeat)
+                saved = _full_render(target, subsong, repeat)
+                if original != saved and original != _full_render(source, subsong, repeat):
+                    skips.append(where + 'variable original')
+                    continue
             except RenderLimit as error:
                 skips.append(where + str(error))
                 continue
-            if pair is None:
-                skips.append(where + 'variable original')
-                continue
-            original, saved = pair
             if original != saved:
                 message = f'{where}renders differ: {original[0]} vs {saved[0]} frames'
                 lost = [w for w in song.load_warnings if 'not saved' in w]

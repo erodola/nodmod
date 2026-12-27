@@ -184,3 +184,16 @@ def test_swing_normalization_does_not_certify_an_unstable_original(tmp_path, mon
     saved.write_bytes(b'saved')
     with pytest.raises(pytest.skip.Exception, match='variable'):
         oracle._assert_same_render(SimpleNamespace(file_extension='it'), original, saved, tmp_path, compact=True)
+
+
+def test_declared_swing_cannot_pass_on_matching_random_draws(tmp_path, monkeypatch):
+    song = ITSong()
+    song.load_sample_from_raw(bytes([20, 40] * 128), 1)
+    song.new_instrument('pulse', sample_idx=1)
+    song.set_instrument_random_variation(1, volume=3)
+    song.set_note(0, 0, 0, 1, 'C-5', 'B00')
+    a, b = (oracle._save(song, tmp_path, stem) for stem in ('a', 'b'))
+    monkeypatch.setattr(oracle, '_info', lambda path: {'Duration': '00:01.000'})
+    monkeypatch.setattr(oracle, '_full_render', lambda *args: (16, b'same'))
+    with pytest.raises(pytest.skip.Exception, match='variable'):
+        oracle._assert_same_render(song, a, b, tmp_path, compact=True)
