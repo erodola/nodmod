@@ -49,6 +49,10 @@ means editing either order later affects both. Use `detach_pattern()` to make a
 separate copy again. A successful pass can replace objects in the song, so
 get fresh references to its patterns, instruments and samples after compaction.
 
+The optional channel, effect and jump edits can expand sparse patterns into
+grids. If that could allocate more than a million cells, the pass is skipped
+and the reason appears in `report.skipped`.
+
 **Order pruning can delete music.** Only enable it if you want to keep playback
 from each sequence's normal starting point. The pass supports MOD, XM, S3M,
 IT, MPTM and DBM. It follows jumps through end markers. In one sequence it

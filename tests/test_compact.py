@@ -346,3 +346,45 @@ def test_changed_sound_on_reload_rejects_pass(monkeypatch):
 def test_documented_example():
     text = (Path(__file__).parents[1] / 'docs' / 'compaction.md').read_text(encoding='utf-8')
     exec(text.split('```python\n', 1)[1].split('```', 1)[0], {})
+
+
+def test_s3m_memoryview_planes_across_checked_copies():
+    song = S3MSong()
+    song.load_sample_from_raw(bytes(8), 2)
+    sample = song.get_sample(1)
+    sample.waveform = memoryview(bytearray(8))
+    sample.is_stereo = True
+    sample.waveform_right = memoryview(b'\x01\x00' * 4)
+    song._sample_changed(sample)
+    song.set_note(0, 0, 0, 1, 'C-4')
+    song.duplicate_pattern(0)
+    saved = load_song_from_bytes(song.to_bytes())
+    assert song.compact().patterns_merged == 1
+    sample.waveform[0] = 4
+    assert not song.musical_diff(saved)
+    assert not song.musical_diff(load_song_from_bytes(song.to_bytes()))
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong, S3MSong, DBMSong])
+def test_removed_order_is_not_a_stored_reference(cls):
+    song = cls()
+    song.add_pattern()
+    song.set_note(1, 0, 1, 1, 'C-4')
+    edited = load_song_from_bytes(song.to_bytes())
+    edited.pattern_seq.pop()
+    assert edited.compact().patterns_removed == 1
+    assert not load_song_from_bytes(edited.to_bytes()).compact().actions
+
+
+def test_large_sparse_grids_are_not_expanded_on_channel_pruning(monkeypatch):
+    s = MPTMSong()
+    s.set_n_channels(127)
+    s.resize_pattern(0, 1024)
+    s.set_note(0, 0, 0, 1, 'C-5', 'B00')
+    song = load_song_from_bytes(s.to_bytes())
+    for _ in range(8):
+        song.duplicate_pattern(0)
+    song = load_song_from_bytes(song.to_bytes())
+    monkeypatch.setattr(type(song.patterns[0]), '_build_grid', lambda self: pytest.fail('expanded sparse grid'))
+    report = song.compact(remove_empty_channels=True, merge_patterns=False)
+    assert any('grid' in reason for reason in report.skipped)

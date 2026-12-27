@@ -12,6 +12,12 @@ def _sequences(song):
     return getattr(song, 'sequences', (song,))
 
 
+def _check_grid_budget(song) -> None:
+    """Bound additional cells allocated by edits that require a mutable grid."""
+    if sum(p.n_rows * p.n_channels for p in song.patterns if p._stored_cells() is not None) > 1_000_000:
+        raise ValueError("the edit could expand sparse grids by over one million cells")
+
+
 def _pattern_key(pat: Pattern) -> tuple:
     # Include the full cell state (including exceptional pitches) and ignore the
     # storage choice. A sparse pattern must not acquire a grid just for comparison.
@@ -45,6 +51,10 @@ def _fixed_orders(song, mapping: dict[int, int]) -> None:
 
 def remove_unused_patterns(song) -> list[str]:
     _check_patterns(song)
+    if song.file_extension in ('it', 'mptm', 's3m', 'dbm'):
+        for seq in _sequences(song):
+            seq.order_list_raw = _rebuild_order_list(seq.order_list_raw, seq.pattern_seq,
+                                                     song._ORDER_SKIP, song._ORDER_END)
     count = song._fixed_order_count()
     if count and any(v < song._ORDER_SKIP and v not in song.pattern_seq for v in song._order_raw[:count]):
         raise ValueError("additional references in stored orders")
@@ -135,6 +145,7 @@ def prune_unreachable_orders(song) -> list[str]:
         else:
             seq.pattern_seq = kept
         if min(drop) < last:
+            _check_grid_budget(song)
             song._renumber_jumps(positions.get)
             if restart and restart in positions:
                 song.set_restart_position(positions[restart])
@@ -142,6 +153,7 @@ def prune_unreachable_orders(song) -> list[str]:
 
 
 def remove_empty_channels(song) -> list[str]:
+    _check_grid_budget(song)
     if any(getattr(p, '_mptm_pc', None) for p in song.patterns) or getattr(song, '_plugin_data', None):
         raise ValueError("plugin channels")
     if song.file_extension in ('mod', 'digi') and any(
@@ -161,6 +173,7 @@ def remove_empty_channels(song) -> list[str]:
 
 
 def strip_noop_effects(song: Any) -> list[str]:
+    _check_grid_budget(song)
     # Only local volume settings on channels that can never start a voice,
     # or local commands on channels whose effects the format itself ignores.
     fmt = song.file_extension
