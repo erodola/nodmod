@@ -12,6 +12,7 @@ if _typing.TYPE_CHECKING:
     )
     from .song import Song
     from ._musical_diff import musical_diff
+    from ._concatenate import concatenate_songs
     from .views import MusicalDifference
     from .effects import (
         EffectInfo, EFFECT_CODES, decode_effect, decode_mod_effect, encode_mod_effect, format_named_effect,
@@ -53,6 +54,7 @@ else:
                  'S3MNote S3MSample Sample XMNote XMSample',
         'song': 'Song',
         '_musical_diff': 'musical_diff',
+        '_concatenate': 'concatenate_songs',
         'effects': 'EffectInfo EFFECT_CODES decode_effect decode_mod_effect encode_mod_effect format_named_effect '
                    'is_speed_effect is_tempo_effect merge_xy split_xy',
         'views': 'CellView EffectView LoopInfo NoteEvent PlaybackRowView RowView SampleView SongDifference '
@@ -99,6 +101,7 @@ else:
 
 __all__ = [
     'MusicalDifference', 'musical_diff',
+    'concatenate_songs',
     'AMSEnvelope', 'AMSInstrument', 'AMSNote', 'AMSSample', 'AMSSong', 'as_pcm', 'CellView', 'Composer669Song', 'DBMEnvelope', 'DBMInstrument', 'DBMNote', 'DBMSample',
     'DBMSequence', 'DBMSong', 'decode_effect', 'decode_mod_effect', 'detect_format', 'detect_format_from_bytes', 'DIGISong',
     'EFFECT_CODES', 'EffectInfo', 'EffectView', 'encode_mod_effect', 'EnvelopePoint', 'FARSong', 'floats_to_pcm',
