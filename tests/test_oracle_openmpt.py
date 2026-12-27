@@ -8,8 +8,9 @@ These tests carry the ``oracle`` marker, which the default run deselects. Run th
 module's extension, and for OctaMED files (``MMD0`` to ``MMD3``, ``MMDC``) whatever their name. The run ends with
 the formats, and the OctaMED versions, the folder has no file for. openmpt123 does not load ``MMDC``. The
 ``openmpt123`` program comes from ``OPENMPT123`` or the ``PATH``; without it the tests that need it skip.
-``NODMOD_ORACLE_END_TIME`` (seconds, default 60) bounds each render, and ``NODMOD_ORACLE_SUBSONGS`` (default 8) the
-subsongs compared in each module.
+Use NODMOD_ORACLE_END_TIME for edit previews. Complete comparisons stream the initial traversal and a
+repeat, up to NODMOD_ORACLE_FULL_SECONDS per run (default 1800) and NODMOD_ORACLE_SUBSONGS starts
+(default 256). Exceeding either cap makes the result inconclusive.
 
 - Untouched round trip: the original and nodmod's untouched save render to the same 16-bit PCM, every
   subsong openmpt123 finds, and so do IT and MPTM saves with IT 2.14 / 2.15 compressed samples.
@@ -30,6 +31,8 @@ from __future__ import annotations
 
 import bz2
 import gzip
+import hashlib
+import threading
 import inspect
 import io
 import lzma
@@ -54,10 +57,12 @@ from .test_local_corpus import _openmpt_tick
 
 ORACLE_DIR = os.environ.get("NODMOD_ORACLE_DIR") or os.environ.get("NODMOD_CORPUS_DIR", "")
 END_TIME = float(os.environ.get("NODMOD_ORACLE_END_TIME", "60"))
-MAX_SUBSONGS = max(1, int(os.environ.get("NODMOD_ORACLE_SUBSONGS", "8")))
+MAX_SUBSONGS = max(1, int(os.environ.get("NODMOD_ORACLE_SUBSONGS", "256")))
+FULL_SECONDS = max(1, int(os.environ.get("NODMOD_ORACLE_FULL_SECONDS", "1800")))
 # Fixed render settings: 48 kHz, stereo, 16-bit integers, linear interpolation, no dither.
-RENDER_ARGS = ["--batch", "--stdout", "--quiet", "--no-float", "--samplerate", "48000", "--channels", "2",
-               "--filter", "2", "--dither", "0", "--ramping", "0", "--end-time", str(END_TIME)]
+PCM_ARGS = ["--batch", "--stdout", "--quiet", "--no-float", "--samplerate", "48000", "--channels", "2",
+             "--filter", "2", "--dither", "0", "--ramping", "0"]
+RENDER_ARGS = [*PCM_ARGS, "--end-time", str(END_TIME)]
 INFO_FIELDS = ("Channels", "Orders", "Patterns", "Instruments", "Samples", "Title", "Subsongs")
 
 
@@ -119,11 +124,16 @@ def _save(song, folder: Path, stem: str) -> Path:
     return path
 
 
-def _render(path: Path, subsong: int = 0) -> bytes:
-    """Render a subsong of ``path`` to raw 16-bit stereo PCM; fail on any openmpt123 error."""
+def _renderer_command(*, preview: bool = False) -> list[str]:
+    """Reuse the configured executable and PCM settings without the edit preview limit."""
     assert OPENMPT123 is not None
-    done = subprocess.run([OPENMPT123, *RENDER_ARGS, "--subsong", str(subsong), "--", str(path)], capture_output=True,
-                          timeout=300)
+    return [OPENMPT123, *(RENDER_ARGS if preview else PCM_ARGS)]
+
+
+def _render(path: Path, subsong: int = 0) -> bytes:
+    """Preview a bounded portion of an edited song."""
+    command = [*_renderer_command(preview=True), '--subsong', str(subsong), '--', str(path)]
+    done = subprocess.run(command, capture_output=True, timeout=300)
     if done.returncode != 0 or not done.stdout:
         raise AssertionError(f"openmpt123 failed on {path.name}, subsong {subsong} (exit {done.returncode}): "
                              f"{done.stderr.decode(errors='replace').strip()[-500:]}")
@@ -138,65 +148,114 @@ def _original_info(path: Path) -> dict[str, str]:
     return info
 
 
-def _pcm_mismatch(a: bytes, b: bytes) -> str:
-    """Describe how two 16-bit stereo renders differ: lengths, the first differing frame, the largest difference."""
-    x, y = array("h", a[:len(a) // 2 * 2]), array("h", b[:len(b) // 2 * 2])
-    n = min(len(x), len(y))
-    first = next((i for i in range(n) if x[i] != y[i]), None)
-    peak = max((abs(x[i] - y[i]) for i in range(first, n)), default=0) if first is not None else 0
-    where = (f"first differing frame {first // 2} ({first // 2 / 48000:.3f} s), max |diff| {peak}"
-             if first is not None else "identical common part")
-    return f"{len(a) // 4} vs {len(b) // 4} frames; {where}"
+class RenderLimit(Exception):
+    """A bounded render could not cover the requested traversal."""
 
 
-def _assert_same_render(song, path: Path, saved_path: Path, tmp_path: Path) -> None:
-    """Compare every subsong openmpt123 finds (at most ``MAX_SUBSONGS``). One whose render is random does not keep
-    the others from being compared: the test skips (or xfails) after all of them."""
-    count = int(_original_info(path).get("Subsongs", "1"))
-    saved_count = int(_info(saved_path).get("Subsongs", "0"))
-    assert saved_count == count, f"{saved_count} subsongs after saving, the original has {count}"
-    losses, skips = [], []
-    for subsong in range(min(count, MAX_SUBSONGS)):
-        original, saved, random = _renders(song, path, saved_path, tmp_path, subsong)
-        where = f"subsong {subsong}: " if count > 1 else ""
-        if random:
-            skips.append(where + random)
-        elif saved != original:
-            lost = [w for w in song.load_warnings if "not saved" in w]
-            text = f"{where}renders differ: {_pcm_mismatch(original, saved)}"
-            assert lost, text
-            losses.append(f"documented loss ({lost[0]}); {text}")
-    if losses:
-        pytest.xfail("; ".join(losses))
-    if skips:
-        pytest.skip("; ".join(skips))
+def _full_render(path: Path, subsong: int, repeat: int) -> tuple[int, bytes]:
+    """Stream a complete traversal into a frame count and content digest."""
+    command = [*_renderer_command(), '--repeat', str(repeat), '--end-time', str(FULL_SECONDS),
+               '--subsong', str(subsong), '--', str(path)]
+    digest = hashlib.sha256()
+    size = 0
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        assert process.stdout is not None
+        timer = threading.Timer(300, process.kill)
+        timer.start()
+        try:
+            for chunk in iter(lambda: process.stdout.read(262144), b''):
+                size += len(chunk)
+                if size >= FULL_SECONDS * 48000 * 4:
+                    process.kill()
+                    raise RenderLimit(f'render time cap of {FULL_SECONDS} seconds')
+                digest.update(chunk)
+            status = process.wait()
+        finally:
+            timer.cancel()
+    assert status == 0 and size and size % 4 == 0, f'incomplete render of {path.name}, exit {status}'
+    return size // 4, digest.digest()
 
 
-def _renders(song, path: Path, saved_path: Path, tmp_path: Path, subsong: int) -> tuple[bytes, bytes, str]:
-    """A subsong's renders, the original's and the saved file's, and why they do not compare (``''`` if they do)."""
-    original, saved = _render(path, subsong), _render(saved_path, subsong)
-    if saved == original or _render(path, subsong) == original:
-        return original, saved, ""
-    # libopenmpt seeds its random generator anew on each run: IT/MPTM random volume and panning swing
-    # and random vibrato, tremolo and panbrello waveforms change every render of the module. Without
-    # the swing, in both files, the renders compare again if no random waveform is played.
-    if song.file_extension not in ("it", "mptm"):
-        return original, saved, "openmpt123 renders the original differently on each run"
-    steady = tmp_path / f"steady.{song.file_extension}"
+def _renders(song, path: Path, saved: Path, folder: Path, subsong: int, repeat: int):
+    """Retry unstable originals with identical swing settings on both sides."""
+    original = _full_render(path, subsong, repeat)
+    result = _full_render(saved, subsong, repeat)
+    if original == result or original == _full_render(path, subsong, repeat):
+        return original, result
+    if song.file_extension not in ('it', 'mptm'):
+        return None
+    steady = folder / f'steady.{song.file_extension}'
     steady.write_bytes(_without_swing(path.read_bytes()))
-    original = _render(steady, subsong)
-    if _render(steady, subsong) != original:
-        return original, saved, "openmpt123 renders the original differently on each run (random waveforms)"
-    saved_steady = tmp_path / f"saved-steady.{song.file_extension}"
-    saved_steady.write_bytes(_without_swing(saved_path.read_bytes()))
-    return original, _render(saved_steady, subsong), ""
+    original = _full_render(steady, subsong, repeat)
+    if original != _full_render(steady, subsong, repeat):
+        return None
+    saved_steady = folder / f'saved-steady.{song.file_extension}'
+    saved_steady.write_bytes(_without_swing(saved.read_bytes()))
+    result = _full_render(saved_steady, subsong, repeat)
+    # A mismatch remains actionable. Equal normalized renders cannot
+    # demonstrate that the original random variation was preserved.
+    return None if original == result else (original, result)
+
+
+def _assert_same_render(song, path: Path, saved_path: Path, tmp_path: Path, *, compact: bool = False) -> None:
+    """Compare every start on its own and through a repeat. Never pass a truncated comparison."""
+    first = _original_info(path)
+    count = int(first.get('Subsongs', '1'))
+    second = _info(saved_path)
+    saved_count = int(second.get('Subsongs', '1')) if 'Duration' in second else 0
+    assert count > 0 and saved_count == count, f'{saved_count} subsongs after saving, the original has {count}'
+    skips, losses = [], []
+    if count > MAX_SUBSONGS:
+        skips.append(f'subsong cap {MAX_SUBSONGS} of {count}')
+    for subsong in range(min(count, MAX_SUBSONGS)):
+        a = _info(path, subsong) if subsong else first
+        b = _info(saved_path, subsong) if subsong else second
+        assert 'Duration' in a and 'Duration' in b, f'subsong {subsong} unavailable'
+        assert _seconds(a['Duration']) == _seconds(b['Duration']), f'subsong {subsong} duration changed'
+        for repeat in (0, 1):
+            where = f'subsong {subsong}: ' + ('repeat: ' if repeat else '')
+            try:
+                pair = _renders(song, path, saved_path, tmp_path, subsong, repeat)
+            except RenderLimit as error:
+                skips.append(where + str(error))
+                continue
+            if pair is None:
+                skips.append(where + 'variable original')
+                continue
+            original, saved = pair
+            if original != saved:
+                message = f'{where}renders differ: {original[0]} vs {saved[0]} frames'
+                lost = [w for w in song.load_warnings if 'not saved' in w]
+                assert lost and not compact, message
+                losses.append(f'documented loss ({lost[0]}) {message}')
+    if losses:
+        pytest.xfail('; '.join(losses))
+    if skips:
+        pytest.skip('; '.join(skips))
+
+
+def _compacted(song: Song, folder: Path) -> Path:
+    """Verify every modeled start and the second compaction after reload."""
+    before = song.discover_subsongs()
+    song.compact()
+    path = _save(song, folder, 'compact')
+    restored = load_song_from_bytes(path.read_bytes(), filename=path.name)
+    assert restored.discover_subsongs() == before
+    assert not restored.compact().actions
+    assert restored.to_bytes() == path.read_bytes()
+    return path
 
 
 @needs_openmpt
 @pytest.mark.parametrize("path", FILES, ids=IDS)
-def test_untouched_save_renders_identically(path: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("compact", [False, True], ids=['untouched', 'compact'])
+def test_saved_audio(path: Path, tmp_path: Path, compact: bool) -> None:
     song = _load(path)
-    _assert_same_render(song, path, _save(song, tmp_path, "untouched"), tmp_path)
+    baseline = _save(song, tmp_path, "untouched")
+    if compact:
+        _assert_same_render(song, baseline, _compacted(song, tmp_path), tmp_path, compact=True)
+    else:
+        _assert_same_render(song, path, baseline, tmp_path)
 
 
 IT_FILES = [p for p in FILES if p.suffix.lower() in (".it", ".mptm")]
