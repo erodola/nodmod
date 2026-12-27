@@ -14,6 +14,17 @@ from nodmod import _formats, effects, playback
 formats = pytest.mark.parametrize('spec', _formats.FORMATS, ids=lambda spec: spec.name)
 
 
+@pytest.mark.parametrize('cls', [n.DSMSong, n.AMFSong, n.PSMSong, n.GDMSong])
+def test_adding_a_sample_does_not_decode_occupied_slots(cls):
+    song = cls()
+    song.set_sample_pcm(1, bytes(512))
+    restored = n.load_song_from_bytes(song.to_bytes())
+    sample = restored.get_sample(1)
+    pending = sample.__dict__['_pending']
+    assert restored.load_sample_from_raw(bytes(512), 1) == 2
+    assert sample.__dict__['_pending'] is pending
+
+
 def populated(spec):
     song = spec.load_class()()
     fmt = spec.name
@@ -27,7 +38,7 @@ def populated(spec):
     else:
         song.set_sample_pcm(1, data)
     note = 'C-2' if fmt in ('stm', 'stx') else (
-        'C-4' if fmt in ('s3m', 'far', 'ptm', 'ult', 'mdl', 'ams') else 'C-5')
+        'C-4' if fmt in ('s3m', 'far', 'ptm', 'ult', 'mdl', 'ams', 'dsm', 'amf', 'psm', 'gdm') else 'C-5')
     song.set_note(0, 0, 0, 1, note)
     return song
 

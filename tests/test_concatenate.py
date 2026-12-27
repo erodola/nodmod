@@ -8,6 +8,14 @@ from nodmod import (
 from nodmod._formats import FORMATS
 
 
+def test_fixed_restart_layouts_do_not_request_a_stored_restart():
+    from nodmod import AMFSong, PSMSong
+    for song in (AMFSong(), PSMSong(dialect='old')):
+        joined = concatenate_songs([song, song])
+        assert joined.get_restart_position() is None
+        assert joined.get_duration() == pytest.approx(2 * song.get_duration())
+
+
 def _tone(cls, amplitude):
     song = cls()
     data = [amplitude, -amplitude] * 64

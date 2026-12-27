@@ -183,6 +183,11 @@ _EFFECT_COMMANDS = {
     'mptm': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*',  # IT's, then MPTM's own: #, \\, :, + and *
     'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
     'mtm': '0123456789ABCDEF',
+    'dsm': '0123456789ABCDEF',
+    'gdm': '0123456789ABCDEFGHIJKLMNOPQRSTUV',
+    'psm': 'ABCDEFGHJKLOQRST',
+    'amf': 'ABCDEFGHIJKLOQSTX',
+    'asylum': '0123456789ABCDEFR',
     '669': 'ABCDEFGHIJKLMNOP',  # I-P are stored but do nothing; the parameter is one hex digit
     'digi': '0123456789ABCDEF',
     'okt': '0123456789ABCDEFGHIJKLMNOPQRSTUV',  # Oktalyzer's command numbers 0-31 in base 32
@@ -198,6 +203,7 @@ _EFFECT_COMMANDS = {
     'med': '0123456789ABCDEF',  # OctaMED: a command byte and a parameter byte, four hex digits
 }
 _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'mptm': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
+                      'dsm': 'E', 'gdm': 'EU', 'psm': 'S', 'amf': 'S', 'asylum': 'E',
                       'okt': '', 'sfx': '', 'ptm': 'E', 'far': '', 'stp': ('4E',),
                       'ult': 'E', 'imf': 'X', 'dbm': 'E', 'mdl': 'E', 'ams': ('0E', '1E'), 'med': ()}
 
@@ -212,13 +218,17 @@ def _check_format(fmt: str) -> str:
     key = _FORMAT_ALIASES.get(key, key)
     if key not in _EFFECT_COMMANDS:
         raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'stx', 'mtm', "
-                         "'669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm', 'mdl', 'ams' or "
+                         "'669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm', 'mdl', 'ams', "
+                         "'dsm', 'gdm', 'psm', 'amf', 'asylum' or "
                          "'med').")
     return key
 
 
 def decode_effect(effect: str | EffectInfo | EffectView, fmt: str = 'mod') -> EffectInfo:
-    """Decode an effect of the given format (``'mod'``, ``'xm'``, ``'s3m'``, ``'it'``, ``'mptm'``, ``'stm'``, ``'stx'``, ``'mtm'``, ``'669'``, ``'digi'``, ``'okt'``, ``'sfx'``, ``'ptm'``, ``'far'``, ``'stp'``, ``'ult'``, ``'imf'``, ``'dbm'``, ``'mdl'``, ``'ams'`` or ``'med'``).
+    """Decode an effect using a format key from ``EFFECT_CODES``.
+
+    For AMF, use ``'amf'`` for DSMI or ``'asylum'`` for Asylum V1.0.
+    STX uses STM commands and accepts either key.
 
     Effects are a command character and two hex digits, except in Soundtracker
     Pro II (``'stp'``), Velvet Studio / Extreme's Tracker (``'ams'``) and OctaMED
@@ -260,7 +270,7 @@ def _decode_effect(effect: str, fmt: str) -> EffectInfo:
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
     unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm', 'far', 'ult',
-                                                                         'mdl')
+                                                                         'mdl', 'dsm', 'asylum', 'gdm', 'psm', 'amf')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -750,7 +760,24 @@ _MED_CODES: dict[str, str] = {
     'retrigger': '1F0{:X}',
 }
 
+_GDM_CODES = {
+    **_MOD_CODES, 'arpeggio': 'G{:02X}', 'tempo': 'V{:02X}', 'tremor': '8{:02X}',
+    'panning': 'U8{:X}', 'retrigger': 'I0{:X}', 'retrigger_volume_slide': 'I{:02X}',
+    'global_volume': 'J{:02X}', 'fine_vibrato': 'K{:02X}',
+    'extra_fine_portamento_up': 'E8{:X}', 'extra_fine_portamento_down': 'E9{:X}',
+}
+_AMF_CODES = {name: code for name, code in _S3M_CODES.items()
+              if (code[0] in 'ABCDEFGHIJKLOQT' or code[:2] in ('SC', 'SD')) and not name.startswith('extra_fine_')}
+_AMF_CODES['panning'] = 'X{:02X}'
+_PSM_CODES = {name: code for name, code in _S3M_CODES.items()
+              if code[0] in 'ABCDEFGHJKLOQRT' or code[:2] in ('S1', 'S2', 'S3', 'S4', 'S8', 'SB', 'SC', 'SD', 'SE')}
+
 EFFECT_CODES: dict[str, dict[str, str]] = {
+    'dsm': {**_MOD_CODES, 'surround': '8{:02X}'},
+    'asylum': {**_MOD_CODES, 'retrigger_volume_slide': 'R{:02X}'},
+    'gdm': _GDM_CODES,
+    'amf': _AMF_CODES,
+    'psm': _PSM_CODES,
     'mod': _MOD_CODES,
     'xm': _XM_CODES,
     's3m': _S3M_CODES,
@@ -776,6 +803,8 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
 # Commands that have a name for reading, though no helper writes them. ``amiga_filter``
 # (MOD E0x, carried over as XM E0x and S3M/IT S0x) only does something in MOD.
 _EXTRA_NAMES: dict[str, dict[str, str]] = {
+    'dsm': {}, 'asylum': {}, 'amf': {}, 'psm': {},
+    'gdm': {'tempo_slide_down': 'V0{:X}', 'tempo_slide_up': 'V1{:X}'},
     'mod': {'amiga_filter': 'E0{:X}', 'coarse_panning': 'E8{:X}', 'invert_loop': 'EF{:X}'},
     'xm': {'amiga_filter': 'E0{:X}', 'coarse_panning': 'E8{:X}'},
     's3m': {'amiga_filter': 'S0{:X}', 'stereo_control': 'SA{:X}', 'fine_panning': 'X{:02X}',
@@ -901,6 +930,8 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         return _template_meaning(raw, key)
     cmd, arg = raw[0], int(raw[1:], 16)
     x, y = arg >> 4, arg & 0x0F
+    if key == 'dsm' and raw == '8A4':
+        return 'surround', 1
     if key == 'ult' and cmd == 'F':
         return ('speed' if arg < 0x30 else 'tempo'), arg   # UltraTracker: F20-F2F are speeds too
     if key in _SHARED_SPEED_TEMPO and cmd == EFFECT_CODES[key]['speed'][0]:
@@ -945,7 +976,8 @@ def _template_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
 
 
 # Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
-_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi', 'ptm', 'ult', 'dbm', 'mdl', 'ams'})
+_DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi', 'ptm', 'ult', 'dbm', 'mdl', 'ams',
+                                    'dsm', 'asylum', 'psm'})
 
 
 # How errors name effects whose table name is not the helper's name.
@@ -1041,6 +1073,10 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
     if isinstance(value, bool):
         raise TypeError(f"Invalid {name.replace('_', ' ')} value {value!r} (expected an int).")
     value = operator.index(value)
+    if key == 'dsm' and name == 'surround':
+        if value not in (0, 1):
+            raise ValueError("DSM surround takes 0 (center) or 1 (surround).")
+        return '8A4' if value else '840'
     if name == 'pattern_break' and key in _DECIMAL_PATTERN_BREAK:
         if not 0 <= value <= 99:
             raise ValueError(f"Invalid pattern break row {value} (expected 0-99: {label} writes it as two "

@@ -7,9 +7,9 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-21-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
+[![Formats](https://img.shields.io/badge/formats-25-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
 
-NodMOD is a Python library for reading, editing, and writing tracker modules, in 21 formats from ProTracker MOD to OpenMPT's MPTM.
+NodMOD is a Python library for reading, editing, and writing tracker modules in 25 formats, including MOD, XM, IT and MPTM.
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk or to memory. It needs nothing outside the Python standard library.
 
@@ -30,6 +30,10 @@ The project is built around direct programmatic editing. You load or create a so
 | DIGI | `DIGISong` | `.digi` | 1-8 | 31 samples | — | 1 | forward | — | — |
 | OKT | `OKTSong` | `.okt`, `.okta` | 4-8 (4 splittable) | 36 samples | — | 1 | forward | — | — |
 | SFX | `SFXSong` | `.sfx`, `.sfx2`, `.mms` | 4 | 15 or 31 samples | — | 1 | forward | — | — |
+| DSM | `DSMSong` | `.dsm` | 1-16 | 255 samples | volume 0-64 | 1 | forward | — | — |
+| GDM | `GDMSong` | `.gdm` | 1-32 | 256 sample headers, 255 addressable | — | 4 | forward | — | — |
+| AMF | `AMFSong` | `.amf` | 1-32 by version, Asylum 8 | DSMI 255 samples, Asylum 64 | DSMI 0-64 | 1 | forward | — | — |
+| PSM | `PSMSong` | `.psm` | 1-32 | 255 samples | volume 0-64 | 1 | forward | — | chunked PSM |
 | PTM | `PTMSong` | `.ptm` | 1-32 | 255 samples | volume 0-64 | 1 | forward, ping-pong | — | — |
 | FAR | `FARSong` | `.far` | 16 | 64 samples | volume 0-15 | 1 | forward | yes | — |
 | STP | `STPSong` | `.stp` | as stored (4 in a new song) | 255 samples | — | 1 | forward | — | — |
@@ -47,7 +51,7 @@ Each format's details (limits, effects, timing rules, what is kept as stored) ar
 
 ## What It Does
 
-- Load and save all 21 formats, edited or newly created (including IT compressed and stereo samples, and S3M stereo samples and Adlib instruments), from and to files or memory
+- Load and save all 25 formats, edited or newly created (including IT compressed and stereo samples, and S3M stereo samples and Adlib instruments), from and to files or memory
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, and XM, IT, MPTM, IMF, DBM, MDL and AMS instruments and their envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
@@ -112,7 +116,7 @@ and [how to label reopened sample stems](https://erodola.github.io/nodmod/stems.
 ```python
 from nodmod import load_song
 
-song = load_song("music/spice_it_up.mod")   # any of the 21 formats, detected from the file
+song = load_song("music/spice_it_up.mod")   # any of the 25 formats, detected from the file
 print(song.songname, song.get_song_duration())
 
 # Channels and rows are 0-based. Remove the notes of channels 2 and 3, keeping
@@ -555,7 +559,7 @@ Useful contributions include:
 
 - bug reports with a module that loads, saves, times or renders wrong (`tests/test_local_corpus.py` runs the round-trip and length checks on a folder of your own files)
 - bug fixes and behavioral cleanup
-- round-trip and timing coverage for more files in any of the 21 formats
+- round-trip and timing coverage for more files in any of the 25 formats
 - better public examples and documentation
 - support for more tracker operations and formats
 

@@ -42,3 +42,12 @@ def test_iter_effects_and_song_decode_effect() -> None:
     effects = list(song.iter_effects())
     assert_true([(e.name, e.value) for e in effects] == [('vibrato', 0x42)], f"{effects}")
     assert_true(ITSong().decode_effect('H42').name == 'vibrato', "song.decode_effect uses the song's format")
+
+
+def test_gdm_scale_tempo_preserves_slide_direction_and_memory():
+    from nodmod import GDMSong
+    song = GDMSong()
+    for row, effect in enumerate(('V1F', 'V01', 'V00')):
+        song.set_effect(0, 0, row, effect)
+    song.scale_tempo(1.5)
+    assert [song.get_note_raw(0, row, 0).effect for row in range(3)] == ['V1F', 'V02', 'V00']

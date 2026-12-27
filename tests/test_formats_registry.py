@@ -13,7 +13,7 @@ from nodmod import _formats, loader, probe
 
 def test_registry_names_every_format_once() -> None:
     names = [spec.name for spec in _formats.FORMATS]
-    assert len(names) == len(set(names)) == 21
+    assert len(names) == len(set(names)) == 25
     assert set(_formats.BY_NAME) == set(names)
 
 
@@ -39,7 +39,7 @@ def test_every_format_has_one_probe_of_its_kind() -> None:
     for spec in _formats.FORMATS:
         assert [kind for kind, table in tables.items() if spec.name in table] == [spec.probe_kind]
         assert tables[spec.probe_kind][spec.name].__name__ == spec.probe
-    assert sum(len(table) for table in tables.values()) == 21
+    assert sum(len(table) for table in tables.values()) == len(_formats.FORMATS)
 
 
 def test_extension_fallback_and_corpus_extensions() -> None:
@@ -48,7 +48,7 @@ def test_extension_fallback_and_corpus_extensions() -> None:
     assert _formats.EXTENSIONS == {
         '.mod', '.stk', '.m15', '.xm', '.s3m', '.it', '.stm', '.stx', '.mtm', '.669', '.digi', '.okt', '.okta', '.sfx', '.sfx2',
         '.mms', '.ptm', '.far', '.stp', '.ult', '.imf', '.mptm', '.dbm', '.mdl', '.ams', '.med', '.mmd0',
-        '.mmd1', '.mmd2', '.mmd3', '.mmdc'}
+        '.mmd1', '.mmd2', '.mmd3', '.mmdc', '.dsm', '.gdm', '.psm', '.amf'}
     for spec in _formats.FORMATS:
         for ext in spec.extensions:
             assert nodmod.detect_format_from_bytes(b'\x00' * 16, filename=f'x{ext}') == spec.name

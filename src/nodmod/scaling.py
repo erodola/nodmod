@@ -383,6 +383,19 @@ class _S3MVolumes(_Volumes):
         return 'column'
 
 
+class _ColumnAndEffectVolumes(_S3MVolumes):
+    """``scale_volume`` for DSM and PTM: the volume column, and ``Cxx`` in the effect column."""
+
+    def explicit(self, note):
+        return super().explicit(note) + _Volumes.explicit(self, note)
+
+    def write(self, note, where, value):
+        if where == 'effect':
+            _Volumes.write(self, note, where, value)
+        else:
+            super().write(note, where, value)
+
+
 def _volumes_for(song) -> _Volumes:
     return song._VOLUMES(song)
 

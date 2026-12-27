@@ -208,19 +208,6 @@ def _new_sample() -> S3MSample:
     return smp
 
 
-class _PTMVolumes(_scaling._S3MVolumes):
-    """``scale_volume`` for PTM: the volume column, and ``Cxx`` in the effect column."""
-
-    def explicit(self, note):
-        return super().explicit(note) + _scaling._Volumes.explicit(self, note)
-
-    def write(self, note, where, value):
-        if where == 'effect':
-            _scaling._Volumes.write(self, note, where, value)
-        else:
-            super().write(note, where, value)
-
-
 _PTMSongT = TypeVar('_PTMSongT', bound='PTMSong')   # copy() returns the song's own class
 
 
@@ -247,7 +234,7 @@ class PTMSong(_LoopTypeSamples, _ScreamTrackerSong[S3MNote]):
     _EFFECT_EXAMPLE = 'F06'
     _MAX_SPEED = 31
     GLOBAL_EFFECTS = frozenset({'B', 'D', 'F', 'G', 'E6', 'EE'})
-    _VOLUMES = _PTMVolumes
+    _VOLUMES = _scaling._ColumnAndEffectVolumes
     _SAMPLE_CLASS = staticmethod(_new_sample)
 
     def __init__(self) -> None:

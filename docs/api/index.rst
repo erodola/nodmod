@@ -31,6 +31,10 @@ instrument numbers are 1-based, as in trackers (see :doc:`../usage`).
    digi
    okt
    sfx
+   dsm
+   gdm
+   amf
+   psm
    ptm
    far
    stp

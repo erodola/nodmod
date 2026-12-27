@@ -241,7 +241,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, _Place
 
     def _slot_is_free(self, sample: S3MSample) -> bool:
         """An empty slot that is not an Adlib instrument (which has no waveform)."""
-        return len(sample.waveform) == 0 and sample.instrument_type in (0, 1)
+        return sample.length == 0 and sample.instrument_type in (0, 1)
 
     _SAMPLE_CLASS: Callable[[], S3MSample] = S3MSample
     _NOTE_CLASS: type[Note] = S3MNote

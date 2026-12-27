@@ -387,7 +387,7 @@ class _AmbiguousFormat(ValueError):
 
 
 def _title_format(c: _Clues) -> str | None:
-    """A competing header whose title at offset zero could contain the IT or XM signature."""
+    """A competing header whose title at offset zero could contain a signature."""
     data = c.data
     if (c.s3m_signature and len(data) >= 96 and data[29] == 0x10
             and data[42:44] in (b'\x01\x00', b'\x02\x00')):
@@ -416,6 +416,21 @@ def _prefix_header(c: _Clues) -> str | None:
     if data.startswith(b'Extended Module: '):
         from ._xm_validation import xm_header_problem
         return 'XM' if xm_header_problem(data, size) is None else None
+    if data.startswith((b'AMF', b'ASYLUM Music Format V1.0')):
+        from ._amf_probe import read_header
+        try:
+            read_header(data, None)
+        except ValueError:
+            return None
+        return 'AMF'
+    if data.startswith(b'PSM\xfe'):
+        return 'PSM' if size >= 146 and data[63] == 26 and data[65] in (1, 16) and data[66] == 0 else None
+    if data.startswith(b'PSM '):
+        return 'PSM' if data[8:12] == b'FILE' and data[12:16] in (b'TITL', b'SDFT', b'PBOD', b'SONG') else None
+    if data.startswith(b'RIFF'):
+        return 'DSM' if data[8:16] == b'DSMFSONG' and size >= 212 else None
+    if data.startswith(b'GDM\xfe'):
+        return 'GDM' if size >= 157 and data[71:77] == b'GMFS\x01\x00' else None
     if len(data) >= 0xC0:
         # The permissive IT loader can turn a title and all-zero sample names
         # into an empty song. The compatibility version alone overlaps a MOD
@@ -455,6 +470,12 @@ _DETECTION_RULES: tuple[tuple[str, str, Callable[[_Clues], bool]], ...] = (
     ('signature', 'dbm', lambda c: c.signature_passes('dbm')),
     ('signature', 'mdl', lambda c: c.signature_passes('mdl')),
     ('signature', 'ams', lambda c: c.signature_passes('ams')),
+    ('signature', 'dsm', lambda c: c.data.startswith(b'RIFF') and c.data[8:12] == b'DSMF'),
+    ('signature', 'gdm', lambda c: c.data.startswith(b'GDM\xfe') and c.data[71:75] == b'GMFS'),
+    ('signature', 'amf', lambda c: c.data.startswith(b'ASYLUM Music Format V1.0') or
+     c.data.startswith(b'AMF') and len(c.data) >= 41 and c.data[3] in (1, 8, 9, 10, 11, 12, 13, 14)),
+    ('signature', 'psm', lambda c: c.data.startswith(b'PSM\xfe') or
+     c.data.startswith(b'PSM ') and c.data[8:12] == b'FILE'),
     ('weak', 's3m', lambda c: c.s3m_signature),          # a damaged one
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it).
     ('weak', 'ptm', lambda c: c.ptm_signature and _header_problem('ptm', c.data) is None),
@@ -469,6 +490,8 @@ _DETECTION_RULES: tuple[tuple[str, str, Callable[[_Clues], bool]], ...] = (
     ('weak', '669', lambda c: c.c669),                   # Composer 669: a weak signature, so a whole header
     ('weak', 'ptm', lambda c: c.ptm_signature),          # a damaged one
     ('damaged', 'mod', _soundtracker_rule),
+    ('damaged', 'amf', lambda c: c.data.startswith(b'AMF')),
+    ('damaged', 'gdm', lambda c: c.data.startswith(b'GDM\xfe')),
     ('damaged', 'mtm', lambda c: c.mtm_signature),
     ('damaged', 'digi', lambda c: c.digi_signature),
     ('damaged', 'okt', lambda c: c.okt_signature),
@@ -492,7 +515,8 @@ def _detect_from(path: str, src: _module_io.Peek, keep: bool = True) -> str | No
     clues = _Clues(path, src, keep)
     # Resolve title collisions before even looking for the MPTM footer. A MOD
     # sample name can supply a spurious MPTM version as well as an IT title.
-    if clues.data.startswith((b'IMPM', b'Extended Module: ')):
+    if clues.data.startswith((b'IMPM', b'Extended Module: ', b'AMF', b'ASYLUM Music Format V1.0',
+                              b'GDM\xfe', b'PSM\xfe', b'PSM ', b'RIFF')):
         competing = _title_format(clues)
         if competing:
             prefix = _prefix_header(clues)

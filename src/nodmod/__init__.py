@@ -36,6 +36,10 @@ if _typing.TYPE_CHECKING:
     from .oktsong import OKTSong
     from .sfxsong import SFXSong
     from .ptmsong import PTMSong
+    from .amfsong import AMFSong
+    from .dsmsong import DSMSong
+    from .gdmsong import GDMNote, GDMSong
+    from .psmsong import PSMSequence, PSMSong
     from .farsong import FARSong
     from .stpsong import STPNote, STPSample, STPSong
     from .ultsong import ULTNote, ULTSong
@@ -66,6 +70,8 @@ else:
         'loader': 'load_song load_song_from_bytes',
         'stpsong': 'STPNote STPSample',
         'ultsong': 'ULTNote',
+        'gdmsong': 'GDMNote',
+        'psmsong': 'PSMSequence',
         'imfsong': 'IMFEnvelope IMFInstrument IMFNote IMFSample',
         'mptmsong': 'MPTMSequence',
         'dbmsong': 'DBMEnvelope DBMInstrument DBMNote DBMSample DBMSequence',
@@ -111,8 +117,9 @@ __all__ = [
     'format_named_effect', 'IMFEnvelope', 'IMFInstrument', 'IMFNote', 'IMFSample', 'IMFSong', 'Instrument', 'is_speed_effect', 'is_tempo_effect', 'ITEnvelope', 'ITInstrument', 'ITNote',
     'ITSample', 'ITSong', 'load_song', 'load_song_from_bytes', 'LoopInfo', 'MDLEnvelope', 'MDLInstrument', 'MDLNote', 'MDLSample', 'MDLSong', 'MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'MEDSynth', 'merge_xy', 'MODNote', 'MPTMSequence', 'MPTMSong', 'MODSong', 'MTMSong', 'Note', 'NoteEvent', 'OKTSong', 'Pattern',
     'pcm_to_floats', 'pcm_to_numpy', 'PlaybackRowView', 'probe_bytes', 'probe_file', 'ProbeResult', 'PTMSong', 'RowView', 'S3MNote',
+    'AMFSong', 'DSMSong', 'GDMNote', 'GDMSong', 'PSMSequence', 'PSMSong',
     'S3MSample', 'S3MSong', 'Sample', 'SampleView', 'SFXSong', 'Song', 'SongDifference', 'SongView', 'split_xy', 'STMSong',
     'STPNote', 'STPSample', 'STPSong', 'STXSong', 'SubsongInfo', 'ULTNote', 'ULTSong', 'XMNote', 'XMSample', 'XMSong',
 ]
 
-__version__ = '1.3.8'
+__version__ = '1.3.9'

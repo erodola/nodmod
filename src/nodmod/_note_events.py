@@ -31,10 +31,12 @@ _INF = math.inf
 _VOICES = 256                     # IT, MPTM: the most notes sounding at once, the channels' own included
 
 # The note every format plays a sample of 8363 Hz at, as it names it: MIDI note 60.
-_MIDDLE_C = {'s3m': 48, 'stm': 24, 'far': 48, 'ptm': 48, 'ult': 48, 'mdl': 48, 'ams': 48}      # others: C-5 (60)
+_MIDDLE_C = {'s3m': 48, 'stm': 24, 'far': 48, 'ptm': 48, 'ult': 48, 'mdl': 48, 'ams': 48,
+             'dsm': 48, 'gdm': 48, 'psm': 48, 'amf': 48, 'asylum': 48}  # others: C-5 (60)
 
 # How a format's player behaves, where formats agree in groups.
 _FAMILIES = {'mod': 'mod', 'digi': 'mod', 'sfx': 'mod', 'stp': 'mod', 'med': 'mod', 'xm': 'xm',
+             'dsm': 's3m', 'gdm': 's3m', 'psm': 's3m', 'amf': 's3m', 'asylum': 's3m',
              's3m': 's3m', 'stm': 's3m', '669': 's3m', 'far': 's3m', 'mtm': 's3m', 'it': 'it', 'mptm': 'it'}
 #                (OKT, PTM, ULT, IMF, DBM, MDL and AMS: 'it' in most rules, told apart by the format)
 
@@ -248,7 +250,8 @@ class _Reader:
 
     def read(self, cell: Any) -> _Cell | None:
         """The cell, or None when it plays nothing that matters to notes."""
-        effects = tuple([getattr(cell, name) for name in self.columns])
+        effects = (self.song._played_effects(cell) if self.fmt == 'gdm' else
+                   tuple(getattr(cell, name) for name in self.columns))
         column = (cell.vol_cmd, cell.vol_val) if hasattr(cell, 'vol_cmd') else getattr(cell, 'volume', None)
         key = (cell.period, cell.instrument_idx, column, effects, self.wide)
         try:
@@ -383,8 +386,9 @@ class _Reader:
         elif name in ('extra_fine_volume_slide_up', 'extra_fine_volume_slide_down'):
             out.slides.append(('fine', value / 2 if name.endswith('up') else -value / 2, ''))
         elif name in ('fine_volume_slide_up', 'fine_volume_slide_down'):
-            if fmt in ('s3m', 'it', 'mptm', 'ptm', 'mdl', 'okt') or value or fmt == 'xm':
-                memory = {'s3m': 'slide', 'it': 'slide', 'mptm': 'slide', 'ptm': 'slide'}.get(fmt, name)
+            shared = fmt in ('s3m', 'it', 'mptm', 'ptm', 'gdm', 'amf')
+            if shared or value or fmt in ('mdl', 'okt', 'xm'):
+                memory = 'slide' if shared else name
                 step = value if name.endswith('up') else -value
                 out.slides.append(('fine' if value else 'again', step, memory))
         elif name in ('volume_slide_up', 'volume_slide_down'):

@@ -7,6 +7,10 @@ import struct
 from typing import TYPE_CHECKING
 
 from . import _module_io, _ssb
+from ._amf_probe import _probe_amf as _probe_amf
+from ._dsm_probe import _probe_dsm as _probe_dsm
+from ._gdm_probe import _probe_gdm as _probe_gdm
+from ._psm_probe import _probe_psm as _probe_psm
 from ._probe_med import _probe_med as _probe_med
 from ._probe_samples import _s3m_sample_repeats
 

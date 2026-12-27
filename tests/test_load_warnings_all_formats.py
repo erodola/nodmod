@@ -17,7 +17,7 @@ CUT_SAMPLE_WARNS = {"MODSong", "Composer669Song", "DIGISong", "FARSong", "MEDSon
 
 
 def test_every_format_is_covered() -> None:
-    assert len(FORMATS) == 21
+    assert set(FORMATS) == {spec.song_class for spec in nodmod._formats.FORMATS}
 
 
 @pytest.mark.parametrize("cls_name", FORMATS)
