@@ -388,3 +388,25 @@ def test_large_sparse_grids_are_not_expanded_on_channel_pruning(monkeypatch):
     monkeypatch.setattr(type(song.patterns[0]), '_build_grid', lambda self: pytest.fail('expanded sparse grid'))
     report = song.compact(remove_empty_channels=True, merge_patterns=False)
     assert any('grid' in reason for reason in report.skipped)
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong, DBMSong, S3MSong])
+@pytest.mark.parametrize('remove_unused', [True, False])
+def test_merge_keeps_skip_position_after_user_edits(cls, remove_unused):
+    s = cls()
+    s.load_sample_from_raw(bytes([20, 40] * 32), 1)
+    s.set_note(0, 0, 0, 1, 'C-4')
+    s.duplicate_pattern(0)
+    s.add_pattern()
+    s.set_note(2, 0, 0, 1, 'D-4')
+    s.add_pattern()
+    s.set_effect(3, 0, 0, 'B01')
+    s.pattern_seq = [0, 1, 2, 0]
+    s.order_list_raw = [0, s._ORDER_SKIP, 1, 2, 0, s._ORDER_END, 3]
+    edited = load_song_from_bytes(s.to_bytes())
+    edited.pattern_seq.pop(0)
+    baseline = load_song_from_bytes(edited.to_bytes())
+    assert edited.compact(remove_unused_patterns=remove_unused).patterns_merged == 1
+    result = load_song_from_bytes(edited.to_bytes())
+    assert result.order_list_raw.index(s._ORDER_SKIP) == baseline.order_list_raw.index(s._ORDER_SKIP)
+    assert result.get_loop_info(start_order=5) == baseline.get_loop_info(start_order=5)

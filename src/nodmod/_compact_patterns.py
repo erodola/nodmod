@@ -49,12 +49,17 @@ def _fixed_orders(song, mapping: dict[int, int]) -> None:
         song._order_raw = bytes(mapping.get(v, v) if v < song._ORDER_SKIP else v for v in raw[:count]) + raw[count:]
 
 
-def remove_unused_patterns(song) -> list[str]:
-    _check_patterns(song)
+def _sync_orders(song) -> None:
+    """Reconcile edits before duplicate IDs make skip positions ambiguous."""
     if song.file_extension in ('it', 'mptm', 's3m', 'dbm'):
         for seq in _sequences(song):
             seq.order_list_raw = _rebuild_order_list(seq.order_list_raw, seq.pattern_seq,
                                                      song._ORDER_SKIP, song._ORDER_END)
+
+
+def remove_unused_patterns(song) -> list[str]:
+    _check_patterns(song)
+    _sync_orders(song)
     count = song._fixed_order_count()
     if count and any(v < song._ORDER_SKIP and v not in song.pattern_seq for v in song._order_raw[:count]):
         raise ValueError("additional references in stored orders")
@@ -68,6 +73,7 @@ def remove_unused_patterns(song) -> list[str]:
 
 def merge_patterns(song) -> list[str]:
     _check_patterns(song)
+    _sync_orders(song)
     names = getattr(song, 'pattern_names', [])
     groups: dict[tuple, list[int]] = defaultdict(list)
     mapping: dict[int, int] = {}
