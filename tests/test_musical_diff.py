@@ -274,3 +274,13 @@ def test_disabled_channel_cannot_play_global_volume():
     a.set_global_volume(0, 0, 1, 0)
     b.set_global_volume(0, 1, 1, 0)
     assert a.musical_diff(b)[0].visit_idx == 1
+
+
+def test_med_hybrid_loop():
+    a = n.MEDSong()
+    a.samples[0].synth = n.MEDSynth(sample=bytes([0, 40] * 64))
+    a.set_note(0, 0, 2, 1, 'C-5')
+    b = a.copy()
+    b.samples[0].repeat_point, b.samples[0].repeat_len = 4, 32
+    b.samples[0].validate_loop()
+    assert n.load_song_from_bytes(a.to_bytes()).musical_diff(n.load_song_from_bytes(b.to_bytes()))[0].visit_idx == 2

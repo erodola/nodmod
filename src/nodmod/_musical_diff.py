@@ -140,6 +140,8 @@ class _Reader:
                 fields.append(('program', _parameters(synth, ('volume_table', 'waveform_table',
                                                              'volume_speed', 'waveform_speed'))))
                 if synth.sample is not None:
+                    loop = (sample.repeat_point, sample.repeat_len) if sample.repeat_len > 2 else None
+                    fields.append(('hybrid loop', loop))
                     fields.append(('hybrid', self._plane(synth.sample, None, 1)))
                 fields.extend((f'wave {i}', self._plane(wave, None, 1)) for i, wave in enumerate(synth.waveforms))
             if hasattr(sample, 'waveform'):
