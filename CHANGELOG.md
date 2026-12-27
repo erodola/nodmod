@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-27
+
+### Added
+- Read, edit, time and save Digital Tracker modules with `DTMSong`, including
+  legacy periods, 2.04 cells, 2.06 timed tracks and stereo samples (#369).
+- Edit Digital Symphony orders independently with `DSymSong`. Preserve
+  packed sample data, native commands and the command mask (#370).
+- Work with Graoumf Tracker modules using `GTKSong` and `GT2Song`, including
+  GT2 keyboard mappings and instrument envelopes (#372).
+
 ## [1.3.9] - 2026-12-27
 
 ### Added

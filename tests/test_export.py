@@ -10,6 +10,19 @@ import pytest
 import nodmod as n
 
 
+def test_dsym_pcm_width_survives_lazy_export():
+    song = n.DSymSong()
+    values = [31000, -30000] * 4
+    song.set_sample_pcm(1, array('h', values))
+    restored = n.load_song_from_bytes(song.to_bytes())
+    sample = restored.get_sample(1)
+    pending = vars(sample)['_pending']
+    assert restored.to_dict()['samples'][0]['sample_width'] == 2
+    assert vars(sample)['_pending'] is pending
+    exported = restored.to_dict(include_waveforms=True)['samples'][0]
+    assert b64decode(exported['pcm_base64'][0]) == struct.pack('<8h', *values)
+
+
 def _number(stream):
     value = 0
     for _ in range(4):

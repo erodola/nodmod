@@ -180,7 +180,7 @@ class _Reader:
                     fields.append(('hybrid', self.planes.read(synth.sample, None, 1)))
                 fields.extend((f'wave {i}', self.planes.read(wave, None, 1)) for i, wave in enumerate(synth.waveforms))
             if hasattr(sample, 'waveform'):
-                width = 2 if getattr(sample, 'is_16bit', False) else 1
+                width = 2 if self.song._sample_is_16bit(sample) else 1
                 left = self.planes.read(sample.waveform, end, width)
                 right = getattr(sample, 'waveform_right', None) if getattr(sample, 'is_stereo', False) else None
                 fields.extend((('waveform', left),

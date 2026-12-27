@@ -254,7 +254,7 @@ class _ProTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, Song):
         
         if sample_idx is None:
             for i in range(self.SAMPLES):
-                if len(self.samples[i].waveform) == 0:
+                if self.samples[i]._frame_count() == 0:
                     sample_idx = i + 1
                     break
             if sample_idx is None:
@@ -310,7 +310,7 @@ class _ProTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, Song):
         
         if sample_idx is None:
             for i in range(self.SAMPLES):
-                if len(self.samples[i].waveform) == 0:
+                if self.samples[i]._frame_count() == 0:
                     sample_idx = i + 1
                     break
             if sample_idx is None:

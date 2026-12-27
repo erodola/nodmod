@@ -38,7 +38,7 @@ def test_calls_on_an_order_naming_no_pattern_raise(cls_name: str, order: int) ->
             call()
         assert len(song.patterns) == 2 and song.pattern_seq == [0, order], name
     if cls_name not in ("MODSong", "SFXSong", "DIGISong", "MTMSong", "S3MSong", "STMSong", "STXSong",
-                        "Composer669Song", "PTMSong", "ULTSong", "DSMSong", "GDMSong"):
+                        "Composer669Song", "PTMSong", "ULTSong", "DSMSong", "GDMSong", "DSymSong"):
         with pytest.raises(IndexError):
             song.resize_pattern(1, 16)
     assert last.n_rows == rows and all(len(column) == rows for column in last.data)

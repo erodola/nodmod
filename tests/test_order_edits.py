@@ -206,7 +206,9 @@ def test_single_cell_snapshot_keeps_sparse_patterns_and_copy_isolation(spec):
     sparse = pat._stored_cells()
     snap = s.get_cell(1, row=0, channel=0)
     assert snap.instrument_idx == 1
-    assert (snap.sequence_idx, snap.pattern_idx, snap.row, snap.channel) == (1, 0, 0, 0)
+    # DSym reconstructs one pattern per order, even when track indices repeat.
+    second = 1 if spec.name == 'dsym' else 0
+    assert (snap.sequence_idx, snap.pattern_idx, snap.row, snap.channel) == (1, second, 0, 0)
     assert s.get_cell(0, 2, 1).period == ''
     assert pat._stored_cells() is sparse
     with pytest.raises(AttributeError):
@@ -214,10 +216,11 @@ def test_single_cell_snapshot_keeps_sparse_patterns_and_copy_isolation(spec):
     copy = s.copy()
     assert (copy.patterns[0]._stored_cells() is None) == (sparse is None)
     copy.clear_note(1, row=0, channel=0)
-    assert copy.get_cell(0, 0, 0).period == ''
+    other_period = snap.period if second else ''
+    assert copy.get_cell(0, 0, 0).period == other_period
     assert s.get_cell(1, 0, 0) == snap and s.to_bytes() == data
     s.clear_note(0, row=0, channel=0)
-    assert s.get_cell(1, 0, 0).period == '' and snap.period
+    assert s.get_cell(1, 0, 0).period == other_period and snap.period
 
 
 def test_cell_coordinates_and_instrument_memory():

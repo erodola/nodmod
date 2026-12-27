@@ -323,7 +323,12 @@ def test_metadata_matches_openmpt_info(path: Path, tmp_path: Path) -> None:
         name = song.songname.replace("\0", " ").strip()
         if not name and getattr(song, "sequences", None):
             name = song.sequences[0].name.strip()   # a DBM file's title is empty: its first song's name shows
-        assert original["Title"] in (name, name.encode("latin-1", "replace").decode("cp437")), \
+        titles = {name, name.encode("latin-1", "replace").decode("cp437")}
+        if song.file_extension == 'dtm':
+            # The metadata display replaces C1 control bytes. Stored text must
+            # still survive the original vs saved comparison above.
+            titles.add(''.join('\ufffd' if 128 <= ord(ch) < 160 else ch for ch in name))
+        assert original["Title"] in titles, \
             f"song name {song.songname!r}, openmpt123: {original['Title']!r}"
 
 
@@ -359,6 +364,14 @@ def _edit_cell(song, tmp_path: Path) -> str:
 
 
 def _edit_envelope(song, tmp_path: Path) -> str:
+    if song.file_extension == 'gt2':
+        from nodmod import GT2Envelope
+        programs = song.volume_envelopes
+        if programs:
+            programs[min(programs)].name = "Edited"
+        else:
+            programs[1] = GT2Envelope("Edited")
+        return "GT2 volume envelope program"
     if not hasattr(song, "set_volume_envelope"):
         pytest.skip(f"{type(song).__name__} has no envelopes")
     for idx in range(1, 33):
@@ -470,7 +483,8 @@ def test_container_loads_like_raw(path: Path, container: str, tmp_path: Path) ->
 # with a global volume command.
 _PITCH_SLIDES = ("portamento_up", "portamento_down", "note_slide", "channel_volume", "tremor", "tremolo", "backward",
                  "reverse", "cutoff", "resonance", "filter", "midi_macro")
-_VOLUME_DOWN = ("s3m", "stm", "mtm", "669", "far", "dsm", "gdm", "amf", "psm")  # muting also stops commands
+# Muting a channel also stops its commands in these formats.
+_VOLUME_DOWN = ("s3m", "stm", "mtm", "669", "far", "dsm", "gdm", "amf", "psm", "dtm", "dsym", "gtk")
 
 
 def _constant_samples(song: Song) -> None:
@@ -527,11 +541,18 @@ def channel_tools():
 def test_note_events_match_channel_audio(path: Path, monkeypatch) -> None:
     """Allow 10% disagreement for pitch envelopes and envelopes that carry over."""
     np, lib = channel_tools()
+    song = _load(path)
+    # A one- or two-frame loop above 16 kHz can be stepped over entirely at 8 kHz.
+    # One-frame loops can run above 48 kHz. Match the timing walk to the render.
+    rate = RATE
+    if song.file_extension in ('dtm', 'gt2'):
+        shortest = min((s.repeat_len for s in song._all_samples() if s.repeat_len > 0), default=3)
+        if shortest <= 2:
+            rate = 96000 // shortest
     monkeypatch.setattr(Song, "_SLIDE_TEMPO_PER_TICK", False)
     monkeypatch.setattr(Song, "get_tick_duration", staticmethod(
-        lambda bpm: (RATE * 50000 // (round(bpm * 10000) * 2)) / RATE))
-    monkeypatch.setattr(MPTMSong, "_MIX_RATE", RATE)
-    song = _load(path)
+        lambda bpm: (rate * 50000 // (round(bpm * 10000) * 2)) / rate))
+    monkeypatch.setattr(MPTMSong, "_MIX_RATE", rate)
     skip = _not_compared(song)
     if skip is None:
         pytest.skip("the song changes its global volume")
@@ -548,16 +569,17 @@ def test_note_events_match_channel_audio(path: Path, monkeypatch) -> None:
                 getattr(sample, "opl_patch", None) is not None:
             skip.add(event.channel)
         events.setdefault(event.channel, []).append(event)
-    edge, sounding, wrong = int(0.012 * RATE), 0, 0
+    edge, sounding, wrong = int(0.012 * rate), 0, 0
     for channel in sorted(events.keys() - skip):
-        heard = channel_sound(lib, data, channel, song.n_channels, length, song._effect_format in _VOLUME_DOWN)
+        heard = channel_sound(lib, data, channel, song.n_channels, length, song._effect_format in _VOLUME_DOWN,
+                              rate=rate)
         if heard is None:
             pytest.skip("libopenmpt does not load it")
         # A note may be silent for a while, but not from before its end on.
         last = np.maximum.accumulate(np.where(heard, np.arange(len(heard)), -1))     # the last frame heard, by frame
         played, silent = np.zeros(len(heard), bool), np.zeros(len(heard), bool)
         for event in events[channel]:
-            start, end = round(event.start_sec * RATE), min(len(heard), round(event.end_sec * RATE))
+            start, end = round(event.start_sec * rate), min(len(heard), round(event.end_sec * rate))
             if start < end:
                 played[start:end] = True
                 silent[max(start, last[end - 1] + 1 + edge):end] = True
@@ -568,7 +590,7 @@ def test_note_events_match_channel_audio(path: Path, monkeypatch) -> None:
         wrong += int((heard & ~close).sum() + silent.sum())
     if not sounding:
         pytest.skip("no channel to compare")
-    assert wrong <= 0.1 * sounding, f"notes and sound differ {wrong / sounding:.2%} of the {sounding / RATE:.1f} s"
+    assert wrong <= 0.1 * sounding, f"notes and sound differ {wrong / sounding:.2%} of the {sounding / rate:.1f} s"
 
 
 @needs_openmpt

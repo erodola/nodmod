@@ -32,10 +32,12 @@ _VOICES = 256                     # IT, MPTM: the most notes sounding at once, t
 
 # The note every format plays a sample of 8363 Hz at, as it names it: MIDI note 60.
 _MIDDLE_C = {'s3m': 48, 'stm': 24, 'far': 48, 'ptm': 48, 'ult': 48, 'mdl': 48, 'ams': 48,
+             'dtm': 48, 'dtm206': 48, 'gtk': 48, 'gt2': 48,
              'dsm': 48, 'gdm': 48, 'psm': 48, 'amf': 48, 'asylum': 48}  # others: C-5 (60)
 
 # How a format's player behaves, where formats agree in groups.
 _FAMILIES = {'mod': 'mod', 'digi': 'mod', 'sfx': 'mod', 'stp': 'mod', 'med': 'mod', 'xm': 'xm',
+             'dsym': 'mod', 'dtm': 's3m', 'dtm206': 's3m', 'gtk': 's3m', 'gt2': 's3m',
              'dsm': 's3m', 'gdm': 's3m', 'psm': 's3m', 'amf': 's3m', 'asylum': 's3m',
              's3m': 's3m', 'stm': 's3m', '669': 's3m', 'far': 's3m', 'mtm': 's3m', 'it': 'it', 'mptm': 'it'}
 #                (OKT, PTM, ULT, IMF, DBM, MDL and AMS: 'it' in most rules, told apart by the format)
@@ -250,7 +252,7 @@ class _Reader:
 
     def read(self, cell: Any) -> _Cell | None:
         """The cell, or None when it plays nothing that matters to notes."""
-        effects = (self.song._played_effects(cell) if self.fmt == 'gdm' else
+        effects = (self.song._played_effects(cell) if self.fmt in ('gdm', 'dsym') else
                    tuple(getattr(cell, name) for name in self.columns))
         column = (cell.vol_cmd, cell.vol_val) if hasattr(cell, 'vol_cmd') else getattr(cell, 'volume', None)
         key = (cell.period, cell.instrument_idx, column, effects, self.wide)
@@ -331,10 +333,10 @@ class _Reader:
         fmt, up, down = self.fmt, value >> 4, value & 0x0F
         if not value:
             # The last slide again, in the formats that remember it (DIGI does; MOD does not).
-            if fmt not in ('mod', 'stp', 'sfx', 'stm', 'med'):
+            if fmt not in ('mod', 'stp', 'sfx', 'stm', 'med', 'dsym', 'dtm'):
                 out.slides.append(('again', 0, 'slide'))
             return
-        if fmt in ('mod', 'xm', 'med', 'digi', 'stp'):
+        if fmt in ('mod', 'xm', 'med', 'digi', 'stp', 'dsym'):
             out.slides.append(('tick', up or -down, 'slide'))
         elif fmt == 'stm':
             out.slides.append(('all' if (down or up) == 0x0F else 'tick', -down or up, ''))
@@ -488,7 +490,8 @@ class _Sounds:
         self.known: dict[tuple[int, int], _Sound | None] = {}
         self.envelopes: dict[int, _Envelope | None] = {}
         self.instruments = {'xm': self._xm, 'it': self._it, 'mptm': self._it, 'imf': self._nested, 'mdl': self._nested,
-                            'ams': self._nested, 'dbm': self._dbm, 'med': self._med}.get(self.fmt, self._sample)
+                            'ams': self._nested, 'dbm': self._dbm, 'med': self._med,
+                            'gt2': self._gt2}.get(self.fmt, self._sample)
 
     def get(self, instrument: int, note: int) -> _Sound | None:
         """The sound, or None when nothing plays."""
@@ -541,8 +544,22 @@ class _Sounds:
         loops = self._loops(song.get_sample_loop_type(number), sample)
         if self.fmt == 'okt' and loops:
             loops['sustain'] = loops.pop('loop')              # (released by R)
-        return _Sound(number, number, midi, sample, frames, rate, volume, wide=getattr(sample, 'is_16bit', False),
+        return _Sound(number, number, midi, sample, frames, rate, volume, wide=song._sample_is_16bit(sample),
                       **loops)
+
+    def _gt2(self, number: int, note: int) -> _Sound | None:
+        """Resolve the instrument key before applying the sample's rate and loop."""
+        index, played, gain = self.song._resolve_sample(number, note)
+        sound = self._sample(index, played) if index > 0 else None
+        if sound is None:
+            return None
+        # The sample scales the entire voice. Only instrument gain initializes the slide level.
+        volume = 64 * min(1.0, gain)
+        if number not in self.envelopes:
+            nodes = self.song._volume_nodes(number)
+            self.envelopes[number] = _Envelope(nodes, None, None) if nodes else None
+        envelope = self.envelopes[number]
+        return sound._replace(instrument_idx=number, volume=volume, audible=sound.volume != 0, envelope=envelope)
 
     def _med(self, number: int, note: int) -> _Sound | None:
         song = self.song
@@ -1458,7 +1475,7 @@ class _Player:
                 return
             if fmt in ('it', 'mptm'):
                 frames = sound.frames if self.old_effects else 0
-            elif fmt == 'mod' or region is None and fmt in ('dbm', 'ams', 'ptm', 'ult') and sound.frames > 4:
+            elif fmt in ('mod', 'dsym') or region is None and fmt in ('dbm', 'ams', 'ptm', 'ult') and sound.frames > 4:
                 frames = region[0] if region is not None else sound.frames     # (silent: DBM, AMS, PTM and ULT
                 #                                                                 play only the last two frames)
             else:

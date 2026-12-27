@@ -24,12 +24,20 @@ def test_compact_every_format(spec, reload_first):
     before = song.copy()
     report = song.compact()
     assert isinstance(report, CompactReport)
-    assert report.patterns_merged == 1
-    assert song.pattern_seq == [0, 0]
+    if spec.name == 'dsym':
+        # Identical track references are already shared on disk. Reloading
+        # reconstructs independent editable patterns for the two orders.
+        assert report.patterns_merged == 0
+        assert song.pattern_seq == [0, 1]
+        assert not load_song_from_bytes(saved).compact().actions
+    else:
+        assert report.patterns_merged == 1
+        assert song.pattern_seq == [0, 0]
     assert report.bytes_before == len(saved)
     data = song.to_bytes()
     assert report.bytes_after == len(data)
-    assert report.bytes_saved == len(saved) - len(data) > 0
+    assert report.bytes_saved == len(saved) - len(data)
+    assert report.bytes_saved == 0 if spec.name == 'dsym' else report.bytes_saved > 0
     assert report.pcm_bytes_saved == 0
     for other in (song, load_song_from_bytes(data)):
         assert before.musical_diff(other, time_tol=0) == []

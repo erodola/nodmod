@@ -135,7 +135,8 @@ class NoteEvent:
       can inherit this pitch from an earlier row even if its own cell has no note.
     - ``midi_note``: the pitch that sounds, as a MIDI note number, or None outside 0-127. 60 (middle C) is the note
       that plays a sample at 8363 Hz, whatever the format calls it: ``C-5`` in MOD, XM, IT, ...; ``C-4`` in S3M,
-      FAR, PTM, ULT, MDL, AMS, DSM, GDM, AMF and PSM; ``C-2`` in STM and STX. The instrument's note map, its relative note (XM, AMS)
+      FAR, PTM, ULT, MDL, AMS, DSM, GDM, AMF, PSM, DTM, GTK and GT2, and
+      ``C-2`` in STM and STX. The instrument's note map, its relative note (XM, AMS)
       and transposes (OctaMED) are added; sample rates and finetunes, which tune the sample, are not.
     - ``instrument_idx``, ``sample_idx``: what plays it, 1-based, as ``get_sample()`` takes them: in formats whose
       cells name samples both are that sample's number; in IT and MPTM ``sample_idx`` is the song's sample the

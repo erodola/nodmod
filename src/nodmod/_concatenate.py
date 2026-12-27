@@ -41,6 +41,10 @@ def _check_settings(first: Song, song: Song) -> None:
                  '_track_vols', '_track_pans'):
         if getattr(song, name, None) != getattr(first, name, None):
             raise ValueError(f"Cannot combine songs with different {name.lstrip('_')} settings.")
+    if song.file_extension == 'dsym' and getattr(first, '_effects') != getattr(song, '_effects'):
+        raise ValueError("Cannot combine Digital Symphony songs with different effect masks.")
+    if song.file_extension == 'gt2' and getattr(first, 'channel_volumes') != getattr(song, 'channel_volumes'):
+        raise ValueError("Cannot combine GT2 songs with different channel_volumes settings.")
     if song._effect_format == 'stm' and getattr(first, 'global_volume') != getattr(song, 'global_volume'):
         raise ValueError("STM and STX have no command to change global volume.")
 
@@ -56,14 +60,51 @@ def _slots(song: _SampleBankMixin, named: set[int]) -> list[int]:
                                                        'default_pitch', 'transpose', 'is_opaque'))]
 
 
+def _merge_gt2_instruments(dest: Any, part: Any, samples: dict[int, int]) -> dict[int, int]:
+    """Relocate independent keyboard and envelope references in the appended bank."""
+    base = len(dest.instruments)
+    if base + len(part.instruments) > dest.MAX_INSTRUMENTS:
+        raise ValueError("The combined GT2 instrument bank exceeds 255 slots.")
+    # A mapped sample takes its gain from the instrument at the *sample*
+    # slot. Appending instruments can also change an implicit full gain.
+    gains = {slot: dest._gain(slot) for inst in dest.instruments for _, slot in inst.keyboard if slot}
+    gains.update((new, part._gain(old)) for old, new in samples.items())
+    for inst in part.instruments:
+        inst.keyboard = [(transpose, samples[i] if i else 0) for transpose, i in inst.keyboard]
+    for table, field in (('volume_envelopes', 'volume_envelope'), ('pitch_envelopes', 'tone_envelope'),
+                         ('panning_envelopes', 'panning_envelope')):
+        target = getattr(dest, table)
+        source = getattr(part, table)
+        # A reference to an absent program must remain silent after a join.
+        used = set(target) | {getattr(inst, field) for inst in dest.instruments}
+        needed = set(source) | {getattr(inst, field) for inst in part.instruments}
+        needed.discard(0)
+        free = [i for i in range(1, 256) if i not in used]
+        if len(needed) > len(free):
+            raise ValueError(f"Not enough GT2 slots for {table}.")
+        mapping = dict(zip(sorted(needed), free))
+        target.update((mapping[i], program) for i, program in source.items())
+        for inst in part.instruments:
+            setattr(inst, field, mapping.get(getattr(inst, field), 0))
+    dest.instruments.extend(part.instruments)
+    dest._restore_gains(gains)
+    return {i: base + i for i in range(1, len(part.instruments) + 1)}
+
+
 def _merge_bank(dest: Any, part: Any, occupied: set[int]) -> None:
     """Redirect every pattern in a private copy, played or not."""
     named = {_index('sample or instrument index', cell.instrument_idx)
              for pat in part.patterns for cell in pattern_notes(pat) if cell.instrument_idx}
     if isinstance(part, _SampleBankMixin):
-        if any(not 1 <= i <= part._bank_size for i in named):
+        samples = named
+        if part.file_extension == 'gt2':
+            instruments = getattr(part, 'instruments')
+            if any(not 1 <= i <= len(instruments) for i in named):
+                raise ValueError("A GT2 pattern names a missing instrument.")
+            samples = {i for inst in instruments for _, i in inst.keyboard if i}
+        if any(not 1 <= i <= part._bank_size for i in samples):
             raise ValueError("A pattern names a sample outside the sample bank.")
-        used = _slots(part, named)
+        used = _slots(part, samples)
         if part is dest:
             occupied.update(used)
             return
@@ -76,6 +117,8 @@ def _merge_bank(dest: Any, part: Any, occupied: set[int]) -> None:
             dest.samples[new - 1] = part.samples[old - 1]
         occupied.update(mapping.values())
         dest._update_n_actual_samples()
+        if part.file_extension == 'gt2':
+            mapping = _merge_gt2_instruments(dest, part, mapping)
     elif isinstance(part, ITSong):
         # Even sample-mode files can contain instruments. Move each sample exactly once,
         # including those no keyboard names, and preserve sharing across keyboards.
@@ -146,7 +189,7 @@ def _continue_at(song: Song, entry: int, row: int, target: int) -> None:
                 if high > 255:
                     raise ValueError(f"The jump to order {target} does not fit in the effect column.")
                 pat._build_grid_for_edit()
-                setattr(note, column, effect[:-2] + f'{high:02X}')
+                setattr(note, column, song._jump_text(effect)[:-2] + f'{high:02X}')
                 if low is not None:
                     low.effect = low.effect[:-2] + f'{target & 255:02X}'
             elif song.decode_effect(effect).name in ('pattern_break', 'long_pattern_break'):

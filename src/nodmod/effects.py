@@ -183,6 +183,11 @@ _EFFECT_COMMANDS = {
     'mptm': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#\\:+*',  # IT's, then MPTM's own: #, \\, :, + and *
     'stm': 'ABCDEFGHIJKLMNO',  # K-O can be entered in Scream Tracker 2 but do nothing
     'mtm': '0123456789ABCDEF',
+    'dtm': '0123456789ABCDEF',
+    'dtm206': '0123456789ABCDEFGHPRTY',
+    'dsym': '0123456789ABCDEF',
+    'gtk': 'ABCDEFGHJKLORSTVWX',
+    'gt2': 'ABCDEFGHJKLORSTVWX',
     'dsm': '0123456789ABCDEF',
     'gdm': '0123456789ABCDEFGHIJKLMNOPQRSTUV',
     'psm': 'ABCDEFGHJKLOQRST',
@@ -204,6 +209,7 @@ _EFFECT_COMMANDS = {
 }
 _EXTENDED_COMMANDS = {'mod': 'E', 'xm': 'EX', 's3m': 'S', 'it': 'S', 'mptm': 'S', 'stm': '', 'mtm': 'E', '669': '', 'digi': 'E',
                       'dsm': 'E', 'gdm': 'EU', 'psm': 'S', 'amf': 'S', 'asylum': 'E',
+                      'dtm': 'E', 'dtm206': 'E', 'dsym': 'E', 'gtk': 'S', 'gt2': 'S',
                       'okt': '', 'sfx': '', 'ptm': 'E', 'far': '', 'stp': ('4E',),
                       'ult': 'E', 'imf': 'X', 'dbm': 'E', 'mdl': 'E', 'ams': ('0E', '1E'), 'med': ()}
 
@@ -219,7 +225,7 @@ def _check_format(fmt: str) -> str:
     if key not in _EFFECT_COMMANDS:
         raise ValueError(f"Unknown format {fmt!r} (expected 'mod', 'xm', 's3m', 'it', 'mptm', 'stm', 'stx', 'mtm', "
                          "'669', 'digi', 'okt', 'sfx', 'ptm', 'far', 'stp', 'ult', 'imf', 'dbm', 'mdl', 'ams', "
-                         "'dsm', 'gdm', 'psm', 'amf', 'asylum' or "
+                         "'dsm', 'gdm', 'psm', 'amf', 'dtm', 'dtm206', 'dsym', 'gtk', 'gt2', 'asylum' or "
                          "'med').")
     return key
 
@@ -228,6 +234,7 @@ def decode_effect(effect: str | EffectInfo | EffectView, fmt: str = 'mod') -> Ef
     """Decode an effect using a format key from ``EFFECT_CODES``.
 
     For AMF, use ``'amf'`` for DSMI or ``'asylum'`` for Asylum V1.0.
+    DTM 2.06 adds commands under ``'dtm206'``. Their letters also decode under ``'dtm'``.
     STX uses STM commands and accepts either key.
 
     Effects are a command character and two hex digits, except in Soundtracker
@@ -235,6 +242,9 @@ def decode_effect(effect: str | EffectInfo | EffectView, fmt: str = 'mod') -> Ef
     (``'med'``): four hex digits, a command byte and a parameter byte (``'4F06'``;
     ``command`` is ``'4F'``; AMS commands go from ``00`` to ``3F``). In STP ``Fxyz`` sets a
     12-bit CIA tempo (``command`` ``'F'`` followed by its first digit).
+    Digital Symphony also has five-digit native effects. The first two digits
+    are the command, the last three the argument. In this form ``x`` and
+    ``y`` give the two low nibbles of the argument.
 
     ``decode_effect('SB2', 's3m')`` gives command ``'S'``, argument ``0xB2``,
     nibbles ``x=0xB``, ``y=2`` and the extended command ``'SB'`` (pattern loop).
@@ -267,10 +277,33 @@ def _decode_effect(effect: str, fmt: str) -> EffectInfo:
     raw = effect.strip()
     if key in ('stp', 'ams', 'med'):
         return _decode_byte_pair_effect(effect, raw, key)
+    if key == 'dsym' and len(raw) == 5:
+        from ._dsym_codec import effect_text, parse_effect, tempo
+        name: str | None
+        value: int | None
+        text = raw.upper()
+        command, arg = parse_effect(text)
+        x, y = split_xy(arg & 255)
+        if command == 0x09:
+            name, value = 'sample_offset', arg // 2
+        elif command in (0x0B, 0x0F):
+            name, value = _template_meaning(effect_text(command, min(255, arg)), key)
+        elif command in (0x16, 0x1E):
+            name, value = _template_meaning(effect_text(command, min(15, arg)), key)
+        elif command == 0x2F:
+            name, value = ('tempo', tempo(arg)) if arg else (None, None)
+        elif command == 0x30:
+            name, value = 'panning', arg & 7
+        else:
+            name, value = _template_meaning(effect_text(command, arg), key)
+        return EffectInfo(text, f'{command:02X}', arg, x, y, False, None, name, value)
     if len(raw) != 3:
         raise ValueError(f"Invalid {key.upper()} effect {effect!r} (expected 3 characters).")
-    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in ('mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm', 'far', 'ult',
-                                                                         'mdl', 'dsm', 'asylum', 'gdm', 'psm', 'amf')
+    if key == 'dtm' and raw[0].upper() in 'GHPRTY':
+        key = 'dtm206'
+    unnamed = _unnamed_effect_command(raw[0]) is not None and key not in (
+        'mod', 'mtm', 'digi', 'okt', 'sfx', 'ptm', 'far', 'ult', 'mdl', 'dsm', 'asylum', 'gdm', 'psm', 'amf',
+        'dsym')
     cmd = raw[0] if unnamed else raw[0].upper()
     if not unnamed and cmd not in _EFFECT_COMMANDS[key]:
         raise ValueError(f"Invalid {key.upper()} effect command {raw[0]!r} in {effect!r}.")
@@ -341,7 +374,7 @@ def is_tempo_effect(effect: str | EffectInfo | EffectView, fmt: str = 'mod') -> 
         return True
     if info.name == 'cia_tempo':                         # STP Fxyz: a CIA timer value (F000 does nothing)
         return info.value != 0
-    lowest = 1 if _check_format(fmt) in ('mdl', 'med') else 0x20
+    lowest = 1 if _check_format(fmt) in ('mdl', 'med', 'dsym') else 0x20
     return info.name == 'tempo' and info.value is not None and info.value >= lowest  # 669 and Oktalyzer have no tempo command
 
 
@@ -771,8 +804,22 @@ _AMF_CODES = {name: code for name, code in _S3M_CODES.items()
 _AMF_CODES['panning'] = 'X{:02X}'
 _PSM_CODES = {name: code for name, code in _S3M_CODES.items()
               if code[0] in 'ABCDEFGHJKLOQRT' or code[:2] in ('S1', 'S2', 'S3', 'S4', 'S8', 'SB', 'SC', 'SD', 'SE')}
+_GRAOUMF_CODES = {name: code for name, code in _S3M_CODES.items()
+                  if (code[0] in 'ABCDEFGHJKLORTV' or code[:2] in ('SC', 'SD', 'SE'))
+                  and 'fine_portamento' not in name}
+_GRAOUMF_CODES['panning'] = 'X{:02X}'
+_GRAOUMF_CODES['volume'] = 'W{:02X}'
+_DSYM_CODES = {**_MOD_CODES, 'tempo': '2F{:03X}', 'panning': '3000{:X}',
+               'fine_volume_slide_up': '11{:X}00', 'fine_volume_slide_down': '1A{:X}00'}
 
 EFFECT_CODES: dict[str, dict[str, str]] = {
+    'dtm': dict(_MOD_CODES),
+    'dtm206': {**_MOD_CODES, 'global_volume': 'G{:02X}', 'global_volume_slide': 'H{:02X}',
+               'panning_slide': 'P{:02X}', 'retrigger_volume_slide': 'R{:02X}',
+               'tremor': 'T{:02X}', 'panbrello': 'Y{:02X}'},
+    'dsym': _DSYM_CODES,
+    'gtk': dict(_GRAOUMF_CODES),
+    'gt2': dict(_GRAOUMF_CODES),
     'dsm': {**_MOD_CODES, 'surround': '8{:02X}'},
     'asylum': {**_MOD_CODES, 'retrigger_volume_slide': 'R{:02X}'},
     'gdm': _GDM_CODES,
@@ -804,6 +851,7 @@ EFFECT_CODES: dict[str, dict[str, str]] = {
 # (MOD E0x, carried over as XM E0x and S3M/IT S0x) only does something in MOD.
 _EXTRA_NAMES: dict[str, dict[str, str]] = {
     'dsm': {}, 'asylum': {}, 'amf': {}, 'psm': {},
+    'dtm': {}, 'dtm206': {}, 'dsym': {}, 'gtk': {}, 'gt2': {},
     'gdm': {'tempo_slide_down': 'V0{:X}', 'tempo_slide_up': 'V1{:X}'},
     'mod': {'amiga_filter': 'E0{:X}', 'coarse_panning': 'E8{:X}', 'invert_loop': 'EF{:X}'},
     'xm': {'amiga_filter': 'E0{:X}', 'coarse_panning': 'E8{:X}'},
@@ -930,6 +978,8 @@ def _effect_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
         return _template_meaning(raw, key)
     cmd, arg = raw[0], int(raw[1:], 16)
     x, y = arg >> 4, arg & 0x0F
+    if key == 'dsym' and cmd == '9':
+        return 'sample_offset', arg // 2
     if key == 'dsm' and raw == '8A4':
         return 'surround', 1
     if key == 'ult' and cmd == 'F':
@@ -977,7 +1027,7 @@ def _template_meaning(raw: str, key: str) -> tuple[str | None, int | None]:
 
 # Formats whose pattern-break parameter is two decimal digits (row 12 -> D12 / C12).
 _DECIMAL_PATTERN_BREAK = frozenset({'mod', 'xm', 's3m', 'stm', 'mtm', 'digi', 'ptm', 'ult', 'dbm', 'mdl', 'ams',
-                                    'dsm', 'asylum', 'psm'})
+                                    'dsm', 'asylum', 'psm', 'dtm', 'dtm206'})
 
 
 # How errors name effects whose table name is not the helper's name.
@@ -1046,6 +1096,8 @@ def _descriptions(key: str) -> dict[str, str]:
             text = 'Start playback at an offset in units of 1024 sample positions.'
         if name == 'tempo' and key == 'med':
             text = 'Set the nearest available tempo in BPM using the song’s tempo mode.'
+        if name == 'panning' and key == 'dsym':
+            text = 'Set stereo position from 1 (left) to 7 (right). Both 0 and 4 select the center.'
         descriptions[name] = text
     return descriptions
 
@@ -1061,6 +1113,7 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
     :param name: Effect name, a key of ``EFFECT_CODES[fmt]`` or a name ``decode_effect`` gives.
     :param value: Effect parameter: 0-255 for a full parameter byte, 0-15 for a
         4-bit one, 0-99 for a pattern break written in decimal digits.
+        Digital Symphony takes tempo in BPM and a native panning position (0-7).
     :raises NotImplementedError: If the format has no such effect.
     :raises ValueError: The format is unknown, or ``value`` does not fit the effect.
     """
@@ -1073,6 +1126,17 @@ def format_named_effect(fmt: str, name: str, value: int) -> str:
     if isinstance(value, bool):
         raise TypeError(f"Invalid {name.replace('_', ' ')} value {value!r} (expected an int).")
     value = operator.index(value)
+    if key == 'dsym' and name == 'sample_offset':
+        if not 0 <= value <= 2047:
+            raise ValueError(f"Invalid Digital Symphony sample offset {value} (expected 0-2047).")
+        from ._dsym_codec import effect_text
+        return effect_text(9, value * 2)
+    if key == 'dsym' and name == 'tempo':
+        if not 1 <= value <= 255:
+            raise ValueError(f"Invalid Digital Symphony tempo {value} (expected 1-255 BPM).")
+        return template.format(value * 8)
+    if key == 'dsym' and name == 'panning' and not 0 <= value <= 7:
+        raise ValueError(f"Invalid Digital Symphony panning position {value} (expected 0-7).")
     if key == 'dsm' and name == 'surround':
         if value not in (0, 1):
             raise ValueError("DSM surround takes 0 (center) or 1 (surround).")

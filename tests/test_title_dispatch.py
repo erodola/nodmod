@@ -16,6 +16,17 @@ from .test_format_contract import populated
 _TITLES = ['ImpMix', 'IMPMix', 'Extended Module: Hi']
 
 
+@pytest.mark.parametrize("title", [b'D.T.', b'GTK\x04', b'GT2\x08', bytes.fromhex('020113131412010b')])
+@pytest.mark.parametrize("cls", [n.MODSong, n.S3MSong])
+def test_tracker_signatures_in_titles(title, cls):
+    original = cls().to_bytes()
+    data = title + original[len(title):]
+    for payload in (data, gzip.compress(data)):
+        assert n.detect_format_from_bytes(payload, filename='wrong.dtm') == cls().file_extension
+        assert n.probe_bytes(payload).supported
+        assert isinstance(n.load_song_from_bytes(payload), cls)
+
+
 @pytest.mark.parametrize("title", [b'RIFF1234DSMF', b'PSM\xfe', b'PSM 1234FILE', b'AMF\x0e', b'GDM\xfe'])
 def test_dos_signature_in_mod_title(title):
     data = n.MODSong().to_bytes()

@@ -53,6 +53,9 @@ def _generated(cls):
     if cls.__name__ in ("XMSong", "IMFSong", "MDLSong", "AMSSong"):
         sample = song.new_instrument()
         song.load_sample_from_raw(sample, pcm, 1)
+    elif cls.__name__ == "GT2Song":
+        sample = song.load_sample_from_raw(pcm, 1)
+        song.new_instrument('Test', sample_idx=sample)
     elif cls.__name__ in ("ITSong", "MPTMSong", "DBMSong"):
         sample = song.load_sample_from_raw(pcm, 1)
     else:
@@ -67,7 +70,8 @@ def _generated(cls):
 @pytest.mark.parametrize("cls_name", ["MODSong", "XMSong", "S3MSong", "ITSong", "MPTMSong", "STMSong", "STXSong",
                                       "MTMSong", "Composer669Song", "DIGISong", "OKTSong", "SFXSong", "PTMSong",
                                       "FARSong", "STPSong", "ULTSong", "IMFSong", "DBMSong", "MDLSong",
-                                      "AMSSong", "MEDSong", "DSMSong", "GDMSong", "AMFSong", "PSMSong"])
+                                      "AMSSong", "MEDSong", "DSMSong", "GDMSong", "AMFSong", "PSMSong",
+                                      "DTMSong", "DSymSong", "GTKSong", "GT2Song"])
 def test_resaving_a_generated_song_keeps_every_byte(cls_name: str, tmp_path) -> None:
     """Every format: a song written through the API saves, reloads unchanged and saves the same bytes (#176)."""
     import nodmod

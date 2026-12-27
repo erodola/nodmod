@@ -37,7 +37,7 @@ def _samples(song: Song, audio: bool) -> list[dict[str, Any]]:
     result = []
     for view, sample in zip(song.iter_samples(), song._all_samples(), strict=True):
         item = _metadata(asdict(view))
-        wide = getattr(sample, 'is_16bit', False)
+        wide = song._sample_is_16bit(sample)
         stereo = getattr(sample, 'is_stereo', False)
         item.update(sample_width=2 if wide else 1, n_channels=2 if stereo else 1)
         for field in ('loop_type', 'relative_note', 'c5speed', 'c2spd', 'rate', 'panning',

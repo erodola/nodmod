@@ -487,7 +487,11 @@ class _EffectHelpersMixin:
 
     @_effect_helper
     def set_tempo(self, sequence_idx: int, channel: int, row: int, bpm: int, *, if_occupied: str = 'replace') -> int | None:
-        """Set the tempo in BPM (32-255; ULT 48-255): ``Fxx`` in MOD/XM, ``Txx`` in S3M/IT. Alias: ``set_bpm``."""
+        """Set the tempo in BPM (normally 32–255, ULT 48–255, DSym 1–255).
+
+        MOD and XM use ``Fxx``, S3M and IT use ``Txx`` and DSym uses ``2Fxxx``.
+        Also available as ``set_bpm``.
+        """
         bpm = self._check_range("tempo", bpm, self._MIN_TEMPO_COMMAND, 255)
         return self._write_named_effect(sequence_idx, channel, row, 'tempo', bpm, if_occupied=if_occupied)
 
@@ -518,7 +522,9 @@ class _EffectHelpersMixin:
         MTM (which have 16 positions, so the value is rounded down to a multiple of 16).
         """
         panning = self._check_range("panning", panning, 0, 255)
-        if '{:X}' in EFFECT_CODES[self._effect_format].get('panning', ''):    # a 4-bit position (S8x, E8x)
+        if self._effect_format == 'dsym':
+            panning = 1 + (panning * 6 + 127) // 255
+        elif '{:X}' in EFFECT_CODES[self._effect_format].get('panning', ''):    # a 4-bit position (S8x, E8x)
             panning >>= 4
         return self._write_named_effect(sequence_idx, channel, row, 'panning', panning, if_occupied=if_occupied)
 
@@ -526,7 +532,7 @@ class _EffectHelpersMixin:
     def set_sample_offset(self, sequence_idx: int, channel: int, row: int, offset: int,
                           *, if_occupied: str = 'replace') -> int | None:
         """Start the note's sample at ``offset * 256`` samples (``9xx`` / ``Oxx``)."""
-        offset = self._check_range("sample offset", offset, 0, 255)
+        offset = self._check_range("sample offset", offset, 0, 2047 if self._effect_format == 'dsym' else 255)
         return self._write_named_effect(sequence_idx, channel, row, 'sample_offset', offset, if_occupied=if_occupied)
 
     @_effect_helper
@@ -609,7 +615,7 @@ class _EffectHelpersMixin:
     # effects) and 669 cells hold only a volume.
     VOLUME_COLUMN_COMMANDS: dict[str, tuple[str, dict[str, int]]] = {
         'volume': ('v', {'xm': 64, 'it': 64, 's3m': 64, 'stm': 64, '669': 15, 'ptm': 64, 'far': 15,
-                         'dsm': 64, 'amf': 64, 'psm': 64}),
+                         'dsm': 64, 'amf': 64, 'psm': 64, 'dtm': 62, 'dtm206': 64, 'gtk': 64, 'gt2': 64}),
         'panning': ('p', {'xm': 64, 'it': 64}),
         'volume_slide_up': ('c', {'xm': 15, 'it': 9}),
         'volume_slide_down': ('d', {'xm': 15, 'it': 9}),

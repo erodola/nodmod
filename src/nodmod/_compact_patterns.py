@@ -80,6 +80,10 @@ def remove_unused_patterns(song) -> list[str]:
 
 
 def merge_patterns(song) -> list[str]:
+    if song.file_extension == 'dsym':
+        # Each order stores its own list of track numbers. The writer already
+        # shares identical tracks. Whole pattern aliases cannot survive reload.
+        raise ValueError("Digital Symphony stores a track list per order")
     _check_patterns(song)
     _sync_orders(song)
     names = getattr(song, 'pattern_names', [])

@@ -186,6 +186,9 @@ def _sample_number(song: Song, number: int, period: str, first: list[int]) -> in
     if not 1 <= number <= len(instruments) or period in _NON_TRIGGER_PERIODS:
         return 0
     inst = instruments[number - 1]
+    if song.file_extension == 'gt2':
+        slot, _, _ = getattr(song, '_resolve_sample')(number, song._note_number(period))
+        return int(slot)
     if song.file_extension in ('it', 'mptm'):
         it = cast('ITSong', song)
         sample = inst.keyboard[it.note_index(period)][1]
@@ -209,7 +212,7 @@ def _sounds(song: Song, clock: Song, rows: list[PlayedRow], by: str,
     mapped = by == 'sample' and (song.file_extension in ('xm', 'imf', 'mdl', 'ams')
                                  or getattr(song, 'uses_instruments', False))
     first: list[int] = []
-    if mapped and song.file_extension not in ('it', 'mptm'):
+    if mapped and song.file_extension not in ('it', 'mptm', 'gt2'):
         flat = 1
         for inst in getattr(song, 'instruments'):
             first.append(flat)

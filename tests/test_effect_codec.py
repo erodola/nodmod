@@ -115,6 +115,11 @@ def test_every_named_effect_writes_back_its_text() -> None:
                     continue
                 if info.name == 'pattern_break' and any(c not in '0123456789' for c in raw[1:]):
                     continue    # non-decimal digits: the same row, written in decimal (below)
+                if fmt == 'dsym' and command == '9':
+                    # Adjacent native arguments address the same 256-frame block.
+                    assert info.arg == arg and info.value == arg // 2
+                    assert format_named_effect(fmt, info.name, info.value) == f'9{arg & ~1:02X}'
+                    continue
                 assert format_named_effect(fmt, info.name, info.value) == raw, (fmt, raw, info)
 
 

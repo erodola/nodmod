@@ -273,7 +273,7 @@ from nodmod import _wav  # noqa: E402
 
 _ONE_SAMPLE_ARG = {"MODSong", "MTMSong", "DIGISong", "OKTSong", "SFXSong", "STPSong", "S3MSong", "STMSong", "STXSong",
                    "Composer669Song", "FARSong", "PTMSong", "ULTSong", "ITSong", "MPTMSong", "DBMSong", "MEDSong",
-                   "AMFSong", "DSMSong", "GDMSong", "PSMSong"}
+                   "AMFSong", "DSMSong", "GDMSong", "PSMSong", "DTMSong", "DSymSong", "GTKSong", "GT2Song"}
 _ALL_FORMATS = sorted(n for n in nodmod.__all__ if n.endswith("Song") and n != "Song")
 
 

@@ -13,13 +13,15 @@ from . import test_oracle_openmpt as oracle
 from .openmpt_helpers import needs_openmpt, openmpt_subsongs, seconds
 
 
-@pytest.mark.parametrize("fmt", ["dsm", "gdm", "amf", "psm"])
+@pytest.mark.parametrize("fmt", ["dsm", "gdm", "amf", "psm", "dtm", "dsym", "gtk", "gt2"])
 def test_isolated_voice_keeps_speed_from_another_channel(fmt: str) -> None:
     from array import array
     from nodmod import _formats
     np, lib = oracle.channel_tools()
     song = _formats.BY_NAME[fmt].load_class()()
     song.set_sample_pcm(1, array('b', [120]) * 300)
+    if fmt == 'gt2':
+        song.new_instrument('Test', sample_idx=1)
     song.set_speed(0, 1, 0, 3)
     song.set_note(0, 0, 3, 1, 'C-4')
     heard = oracle.channel_sound(lib, song.to_bytes(), 0, song.n_channels, .5, fmt in oracle._VOLUME_DOWN)
@@ -37,11 +39,11 @@ def test_oracle_takes_octamed_files_whatever_their_name(tmp_path) -> None:
     files = oracle._oracle_files(str(tmp_path))
     assert sorted(p.name for p in files) == ['med.song', 'noextension', 'song.bin', 'song.med', 'song.mmd1']
     text = oracle.missing_formats(files)
-    assert '24 of 25 formats' in text and ' med' not in text.split(';')[0] and text.endswith('OctaMED versions: MMDC')
+    assert '28 of 29 formats' in text and ' med' not in text.split(';')[0] and text.endswith('OctaMED versions: MMDC')
     (tmp_path / 'song.mod').write_bytes(MODSong().to_bytes())
     os.remove(tmp_path / 'med.song')
     text = oracle.missing_formats(oracle._oracle_files(str(tmp_path)))
-    assert '23 of 25 formats' in text and text.endswith('OctaMED versions: MMD2, MMDC')
+    assert '27 of 29 formats' in text and text.endswith('OctaMED versions: MMD2, MMDC')
 
 
 def _two_subsongs(second_note: str = 'C-5', second_rows: int = 32) -> bytes:

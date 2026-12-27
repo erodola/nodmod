@@ -18,9 +18,7 @@ from nodmod import (detect_format, detect_format_from_bytes, load_song, load_son
 from .test_mod_soundtracker import _stk_file
 from .test_save_stability import _generated
 
-FORMATS = ["MODSong", "XMSong", "S3MSong", "ITSong", "MPTMSong", "STMSong", "STXSong", "MTMSong", "Composer669Song",
-           "DIGISong", "OKTSong", "SFXSong", "PTMSong", "FARSong", "STPSong", "ULTSong", "IMFSong", "DBMSong",
-           "MDLSong", "AMSSong", "MEDSong", "AMFSong", "DSMSong", "GDMSong", "PSMSong"]
+FORMATS = [spec.song_class for spec in nodmod._formats.FORMATS]
 METADATA_FROM_FILENAME = {"MODSong": True, "MTMSong": True, "DIGISong": True,   # True: artist and title
                           "OKTSong": False, "SFXSong": False, "STPSong": False}  # False: the artist only
 
