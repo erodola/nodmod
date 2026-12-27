@@ -128,7 +128,8 @@ def test_windows_closed_pipe_on_stdout_only(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize('as_json', [False, True])
 @pytest.mark.parametrize('missing', [False, True])
-def test_restricted_output_preserves_probe_batch(tmp_path, monkeypatch, as_json, missing):
+@pytest.mark.parametrize('encoding', ['ascii', 'cp1251'])
+def test_restricted_output_preserves_probe_batch(tmp_path, monkeypatch, as_json, missing, encoding):
     from nodmod import ITSong
 
     first = tmp_path / 'café.it'
@@ -138,7 +139,7 @@ def test_restricted_output_preserves_probe_batch(tmp_path, monkeypatch, as_json,
         song.set_songname('Café')
         song.save(first)
     MODSong().save(second)
-    monkeypatch.setenv('PYTHONIOENCODING', 'ascii')
+    monkeypatch.setenv('PYTHONIOENCODING', encoding)
     options = ['--json'] if as_json else []
     result = run('probe', first, second, *options)
     assert result.returncode == int(missing)

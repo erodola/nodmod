@@ -27,8 +27,10 @@ def _write_line(line: str, stream: TextIO) -> None:
     """Keep printable characters on redirected, limited-encoding streams."""
     try:
         print(line, file=stream)
-    except UnicodeEncodeError as error:
-        print(line.encode(error.encoding, 'backslashreplace').decode(error.encoding), file=stream)
+    except UnicodeEncodeError:
+        # Several distinct code pages report the generic codec name "charmap".
+        encoding = getattr(stream, 'encoding', None) or 'ascii'
+        print(line.encode(encoding, 'backslashreplace').decode(encoding), file=stream)
 
 
 def _output(line: str | None = None) -> None:
