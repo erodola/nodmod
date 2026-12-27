@@ -468,6 +468,22 @@ for difference in before.diff(song):
     print(difference)                    # cell (pattern 0, channel 0, row 4) period: 'C-4' != 'C-5'
 ```
 
+To check a layout edit, compare played rows with `musical_diff()`. It follows
+instrument memory, compares sample data and ignores unused patterns. Try
+[compaction](https://erodola.github.io/nodmod/compaction.html) on a copy to see which passes saved space.
+
+```python
+candidate = song.copy()
+report = candidate.compact()
+print(report.bytes_saved, report.skipped)
+for change in song.musical_diff(candidate, max_differences=1):
+    print(change.visit_idx, change.time_seconds, change.detail)
+```
+
+See [playback comparison](https://erodola.github.io/nodmod/comparison.html) for what the check covers.
+You can also [split synchronized stems](https://erodola.github.io/nodmod/stems.html) or
+[join songs of the same format](https://erodola.github.io/nodmod/concatenation.html).
+
 Removing what a song does not use renumbers everything that refers to it:
 
 ```python

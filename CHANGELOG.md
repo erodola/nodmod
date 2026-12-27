@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.7] - 2026-12-27
+
+### Added
+- Inspect files from the terminal with `python -m nodmod probe`, `info` and `dump`.
+  Probe and info also support JSON output (#188).
+- Compare two songs of the same format in playback order with `musical_diff()`.
+  Each difference identifies a row visit, a time and the changed values (#221).
+- Compact a song in place with `compact()` or `optimize()`. The returned `CompactReport`
+  lists changes, savings and skipped passes. Saving alone never opts in (#217).
+- Split a song into synchronized channel, instrument or sample stems with `split_stems()`.
+  Join compatible songs of one format with `concatenate_songs()` (#219).
+
 ## [1.3.6] - 2026-12-26
 
 ### Added

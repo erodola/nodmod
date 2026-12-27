@@ -18,6 +18,8 @@ song.save("music/edited.mod")
 
 - [Usage guide](usage.md): loading and saving (also in memory), and how patterns, cells, samples and instruments are addressed.
 - [Supported formats](formats.md): what each of the 21 formats supports, and its details.
+- [Compare played rows](comparison.md) and [compact a copy](compaction.md).
+- [Split synchronized stems](stems.md) and [join compatible songs](concatenation.md).
 - [API reference](api/index.rst): every class and function in `nodmod.__all__`.
 
 The source, the README with more examples, and the issue tracker are on [GitHub](https://github.com/erodola/nodmod); releases are on [PyPI](https://pypi.org/project/nodmod/), and the [changelog](https://github.com/erodola/nodmod/blob/main/CHANGELOG.md) lists what changed in each.
@@ -27,6 +29,10 @@ The source, the README with more examples, and the issue tracker are on [GitHub]
 :maxdepth: 2
 
 usage
+comparison
+compaction
+stems
+concatenation
 formats
 api/index
 ```
