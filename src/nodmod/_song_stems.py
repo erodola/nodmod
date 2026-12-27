@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING, TypeVar, cast
 
+from ._edit_playback import GlobalVolumes, VolumeRow, check_grid_budget
 from .effects import _played_effect_letter
 from .instrument_memory import _NON_TRIGGER_PERIODS
 from .playback import PlayedRow, row_cells
@@ -49,6 +50,9 @@ class _SongStemsMixin:
         rows = list(source._simulate())
         if not rows:
             return {}
+        check_grid_budget([source])
+        reader = GlobalVolumes(source)
+        volumes = [reader.read(source.patterns[r.pattern_idx], r.row) for r in rows]
         clock = _clock(source, rows)
         if by == 'channel':
             groups = _channels(source, rows)
@@ -72,7 +76,7 @@ class _SongStemsMixin:
                         it.instruments.clear()
                 stem._remove_unused_sounds()
             _pack_grids(stem)
-            _check_timing(stem, rows, by, key)
+            _check_timing(stem, rows, volumes, by, key)
             stems[key] = cast(_SongT, stem)
         return stems
 
@@ -97,13 +101,17 @@ def _pack_grids(song: Song) -> None:
         song.patterns[i] = Pattern._from_cells(pat.n_rows, pat.n_channels, pat._note_class, cells)
 
 
-def _check_timing(stem: Song, rows: list[PlayedRow], by: str, key: int) -> None:
+def _check_timing(stem: Song, rows: list[PlayedRow], volumes: list[VolumeRow], by: str, key: int) -> None:
     """Only pattern numbers may differ, when a repeated order needed a copy."""
     actual = stem._simulate()
-    for expected in rows:
+    reader = GlobalVolumes(stem)
+    for expected, commands in zip(rows, volumes):
         played = next(actual, None)
         if played is None or played._replace(pattern_idx=expected.pattern_idx) != expected:
             raise ValueError(f"Splitting by {by} would change timing in stem {key} at "
+                             f"order {expected.order_idx}, row {expected.row}.")
+        if reader.read(stem.patterns[played.pattern_idx], played.row) != commands:
+            raise ValueError(f"Splitting by {by} would change global volume in stem {key} at "
                              f"order {expected.order_idx}, row {expected.row}.")
     if next(actual, None) is not None:
         raise ValueError(f"Splitting by {by} would make stem {key} play extra rows.")

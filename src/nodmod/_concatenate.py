@@ -6,6 +6,7 @@ from io import BytesIO
 from math import isclose
 from typing import Any, NamedTuple, TypeVar
 
+from ._edit_playback import GlobalVolumes, VolumeRow, check_grid_budget
 from ._sample_bank import _SampleBankMixin
 from ._song_util import _index
 from .effects import EFFECT_CODES, _played_effect_letter, _winning_effect, format_named_effect
@@ -161,18 +162,21 @@ class _FinalState(NamedTuple):
     volume: int | None
 
 
-def _record(part: Song, base: int, expected: list[PlayedRow], latched: set[int]) -> tuple[PlaybackEnd, _FinalState]:
+def _record(part: Song, base: int, expected: list[PlayedRow], volumes: list[VolumeRow],
+            latched: set[int]) -> tuple[PlaybackEnd, _FinalState]:
     """Record the part before editing, with order numbers and row ends in the joined timeline."""
     elapsed = expected[-1].end if expected else 0.0
     trace = PlaybackTrace()
     local: set[int] = set()
     volume: int | None = _volume(part)
+    reader = GlobalVolumes(part)
     for played in part._simulate(trace=trace):
         if len(expected) >= _MAX_STEPS:
             raise ValueError(f"The combined song exceeds the {_MAX_STEPS} playback step limit.")
         if played.sequence_idx is None:
             raise ValueError("Cannot concatenate playback beyond an end marker.")
         expected.append(played._replace(sequence_idx=base + played.sequence_idx, end=elapsed + played.end))
+        volumes.append(reader.read(part.patterns[played.pattern_idx], played.row))
         tempo: float | None = played.tempo
         for ch, note in row_cells(part.patterns[played.pattern_idx], played.row):
             if note.instrument_idx:
@@ -195,14 +199,22 @@ def _record(part: Song, base: int, expected: list[PlayedRow], latched: set[int])
     return end, _FinalState(expected[-1].speed, tempo, volume)
 
 
-def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> None:
-    """Restore changed defaults without replacing the new song's own first-row commands."""
+def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> bool:
+    """Restore changed defaults and report whether a global-volume reset was needed."""
     fmt = song._effect_format
     codes = EFFECT_CODES[fmt]
     pat = song.patterns[first.pattern_idx]
-    present = set()
+    present: set[str] = set()
     enabled = {ch for ch in range(song.n_channels) if song._channel_plays_effects(ch)}
+    if fmt == 'dbm':
+        # A seemingly empty column can carry a command displaced from another cell.
+        loaded = GlobalVolumes(song).dbm_row(pat, 0)
+        enabled.difference_update(loaded)
+        present.update('global_volume' if name == 'GLOBALVOLUME' else name.lower()
+                       for name, _ in loaded.values())
     for channel, note in row_cells(pat, 0):
+        if fmt == 'dbm':
+            continue
         if (isinstance(song, ITSong) and isinstance(note, ITNote) and note.instrument_idx
                 and song.uses_instruments and song._ignores_unmapped_cells()):
             if not note.period and note.instrument_idx <= len(song.instruments):
@@ -238,10 +250,11 @@ def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> None:
                 raise ValueError("Cannot restore a fractional tempo with a single command.")
             value = getattr(song, 'med_tempo') if fmt == 'med' else int(first.tempo)
             resets.append(format_named_effect(fmt, 'tempo', value))
-    if 'global_volume' in codes and 'global_volume' not in present and previous.volume != _volume(song):
+    reset_volume = 'global_volume' in codes and 'global_volume' not in present and previous.volume != _volume(song)
+    if reset_volume:
         resets.append(format_named_effect(fmt, 'global_volume', _volume(song)))
     if not resets:
-        return
+        return False
     pat = _unique_pattern(song, 0)
     free = [ch for ch in range(pat.n_channels) if ch in enabled
             and not any(getattr(pat.data[ch][0], col) for col in song._EFFECT_COLUMNS)]
@@ -250,12 +263,14 @@ def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> None:
         raise ValueError(f"Not enough free effects on the first row for boundary commands {', '.join(resets)}.")
     for channel, effect in zip(free, resets):
         pat.data[channel][0].effect = effect
+    return reset_volume
 
 
-def _check_rows(song: Song, expected: list[PlayedRow], loop: tuple[int, int] | None) -> None:
+def _check_rows(song: Song, expected: list[PlayedRow], volumes: list[VolumeRow], loop: tuple[int, int] | None) -> None:
     """Check all visits. Tick additions start at a different float in later parts."""
     trace = PlaybackTrace()
     count = 0
+    reader = GlobalVolumes(song)
     for played in song._simulate(trace=trace):
         if count == len(expected):
             raise ValueError("The joined song keeps playing after the last input ends.")
@@ -264,6 +279,8 @@ def _check_rows(song: Song, expected: list[PlayedRow], loop: tuple[int, int] | N
                 (was.sequence_idx, was.row, was.speed, was.tempo)
                 or not isclose(played.end, was.end, rel_tol=1e-9, abs_tol=1e-9)):
             raise ValueError(f"Cannot preserve playback at order {was.sequence_idx}, row {was.row}.")
+        if reader.read(song.patterns[played.pattern_idx], played.row) != volumes[count]:
+            raise ValueError(f"Cannot preserve global volume at order {was.sequence_idx}, row {was.row}.")
         count += 1
     if count != len(expected):
         raise ValueError("Playback would stop before the end of the joined song.")
@@ -295,7 +312,9 @@ def concatenate_songs(songs: Sequence[_SongT], *, on_overflow: str = 'raise') ->
         first._check_same_format(source, 'concatenate_songs')
     first._check_order_count(sum(len(s.pattern_seq) for s in songs))
     channels = max(s.n_channels for s in songs)
+    check_grid_budget(songs, channels)
     expected: list[PlayedRow] = []
+    volumes: list[VolumeRow] = []
     occupied: set[int] = set()
     latched: set[int] = set()
     previous: _FinalState | None = None
@@ -314,7 +333,7 @@ def concatenate_songs(songs: Sequence[_SongT], *, on_overflow: str = 'raise') ->
         if set(playable_orders(setup)).difference(orders):
             raise ValueError("Cannot join orders after an end marker. Extract the subsong first.")
         start = len(expected)
-        end, state = _record(part, base, expected, latched)
+        end, state = _record(part, base, expected, volumes, latched)
         if part.n_channels < channels:
             part.set_n_channels(channels)
         _check_settings(joined, part)
@@ -333,8 +352,8 @@ def concatenate_songs(songs: Sequence[_SongT], *, on_overflow: str = 'raise') ->
                 # The last E60 can otherwise start the next pattern partway down.
                 _unique_pattern(part, entry)
                 part.set_pattern_break(entry, 0, last.row, 0, if_occupied='free_channel')
-        if previous is not None:
-            _boundary(part, expected[start], previous)
+        if previous is not None and _boundary(part, expected[start], previous):
+            volumes[start] = GlobalVolumes(part).read(part.patterns[part.pattern_seq[0]], 0)
         _merge_bank(joined, part, occupied)
         if number:
             offset = len(joined.patterns)
@@ -362,10 +381,10 @@ def concatenate_songs(songs: Sequence[_SongT], *, on_overflow: str = 'raise') ->
     loop = None
     if (set_restart is not None or end.via == 'jump') and end.loop_order is not None and end.loop_row is not None:
         loop = (base + bisect_left(orders, end.loop_order), end.loop_row)
-    _check_rows(joined, expected, loop)
+    _check_rows(joined, expected, volumes, loop)
     loaded = type(joined)()
     loaded.load(BytesIO(joined.to_bytes()))
     if len(loaded.patterns) < len(joined.patterns) or loaded.pattern_seq != joined.pattern_seq:
         raise ValueError("The joined song would lose patterns or orders when saved.")
-    _check_rows(loaded, expected, loop)
+    _check_rows(loaded, expected, volumes, loop)
     return joined

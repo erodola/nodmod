@@ -280,3 +280,53 @@ def test_aliased_loop_memory_in_stem(cls):
         song.get_note_raw(0, row, 1).effect = effect
     saved = load_song_from_bytes(song.to_bytes())
     _same_clock(saved, saved.split_stems()[0])
+
+
+def test_it_lost_volume_command_after_pitch_memory_change_is_refused():
+    song = _song(ITSong)
+    song.new_instrument('a', sample_idx=1)
+    song.new_instrument('b', sample_idx=1)
+    song.instruments[1].keyboard[0] = (0, 0)
+    song.set_note(0, 0, 0, 1, 'C-4')
+    song.set_note(0, 0, 1, 2, '', 'V00')
+    song.set_note(0, 0, 2, 2, 'C-4')
+    saved = load_song_from_bytes(song.to_bytes())
+    with pytest.raises(ValueError, match='global volume'):
+        saved.split_stems(by='instrument')
+
+
+def test_dbm_stem_cannot_activate_a_displaced_volume():
+    from nodmod import DBMSong
+    song = DBMSong()
+    song.set_n_channels(2)
+    song.load_sample_from_raw([0.25, -0.25] * 50, sample_width=1)
+    song.set_note(0, 0, 0, 1, 'C-4', 'F06', 'G00')
+    song.set_effect(0, 1, 0, '011')
+    with pytest.raises(ValueError, match='global volume'):
+        load_song_from_bytes(song.to_bytes()).split_stems()
+
+
+def test_sparse_edit_limit_before_clock_or_join(monkeypatch):
+    from nodmod import concatenate_songs
+    song = MPTMSong()
+    song.set_n_channels(127)
+    song.resize_pattern(0, 1024)
+    song.load_sample_from_raw(bytes([20, 40] * 32), 1)
+    song.set_note(0, 0, 0, 1, 'C-5', 'B00')
+    song = load_song_from_bytes(song.to_bytes())
+    for _ in range(8):
+        song.duplicate_pattern(0)
+    song = load_song_from_bytes(song.to_bytes())
+    monkeypatch.setattr(type(song.patterns[0]), '_build_grid', lambda self: pytest.fail('expanded sparse grid'))
+    with pytest.raises(ValueError, match='grid'):
+        song.split_stems()
+    with pytest.raises(ValueError, match='grid'):
+        concatenate_songs([song, song])
+
+
+def test_s3m_local_command_does_not_count_as_global_volume():
+    song = _song(S3MSong)
+    song.set_note(0, 0, 0, 1, 'C-4')
+    song.set_effect(0, 1, 1, 'W10')
+    saved = load_song_from_bytes(song.to_bytes())
+    _same_clock(saved, saved.split_stems()[0])

@@ -335,3 +335,44 @@ def test_suppressed_volume_needs_a_reset(fmt, speed, volume):
     b.set_effect2(0, 0, 0, volume)
     joined = concatenate_songs([a, b])
     assert joined.decode_effect(joined.get_note_raw(1, 0, 1).effect).name == 'global_volume'
+
+
+def test_dbm_reset_cannot_displace_a_played_volume():
+    from nodmod import DBMSong
+    song = DBMSong()
+    song.set_n_channels(2)
+    song.load_sample_from_raw([0.25, -0.25] * 50, sample_width=1)
+    song.set_note(0, 0, 0, 1, 'C-4', 'F06', 'G00')
+    prior = song.copy()
+    prior.set_effect(0, 1, 0, '011')
+    prior.set_effect(0, 1, 1, 'F99')
+    with pytest.raises(ValueError, match='free effects'):
+        concatenate_songs([prior, song])
+
+
+def test_join_refuses_newly_active_global_volume_after_boundary():
+    a, b = [_tone(ITSong, 0.25) for _ in range(2)]
+    for song in (a, b):
+        song.new_instrument('a', sample_idx=1)
+        song.new_instrument('b', sample_idx=1)
+        song.instruments[1].keyboard[0] = (0, 0)
+    b.set_note(0, 0, 1, 2, '', 'V00')
+    b.set_note(0, 0, 2, 2, 'C-4')
+    with pytest.raises(ValueError, match='global volume'):
+        concatenate_songs([a, b])
+
+
+def test_budget_uses_padded_width(monkeypatch):
+    s = MPTMSong()
+    s.set_n_channels(1)
+    s.resize_pattern(0, 1024)
+    s.set_note(0, 0, 0, 1, 'C-5', 'B00')
+    song = load_song_from_bytes(s.to_bytes())
+    for _ in range(8):
+        song.duplicate_pattern(0)
+    song = load_song_from_bytes(song.to_bytes())
+    other = MPTMSong()
+    other.set_n_channels(127)
+    monkeypatch.setattr(type(song.patterns[0]), '_build_grid', lambda self: pytest.fail('expanded sparse grid'))
+    with pytest.raises(ValueError, match='grid'):
+        concatenate_songs([song, other])

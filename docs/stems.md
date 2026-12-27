@@ -55,7 +55,10 @@ If two orders share a pattern but recall different instruments, the split
 can give one order a separate pattern. It raises `ValueError` if that copy
 cannot fit, if a loop needs the same cell in one order to belong to different
 stems on successive visits, or if removing cells would change the timing.
-Playback has the usual limit of 250,000 rows.
+The split also refuses edits that change which global volume commands
+play through instrument memory or competing effect columns. Playback has
+the usual limit of 250,000 rows. The split refuses to expand sparse patterns
+by more than a million cells.
 
 Stems separate tracker cells. A removed trigger can let the preceding sound
 ring longer, and a slide can lose the note it started from. Mixing rendered

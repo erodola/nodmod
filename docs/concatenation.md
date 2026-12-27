@@ -61,6 +61,9 @@ Use two or more songs of the same class. Mixed formats raise `TypeError`.
 The only overflow policy is `on_overflow="raise"`. The join fails if the
 banks, patterns, orders or commands cannot fit, or if playback would change.
 The usual playback limit of 250,000 rows applies to the combined song.
+The join refuses to expand pattern grids by more than a million cells,
+including channel padding. It also checks for global volume commands
+activated or suppressed by pitch memory or competing effect columns.
 
 Use one sequence per song. Extract a subsong first if there are playable
 orders beyond an end marker. MED needs a single section without play
