@@ -37,6 +37,23 @@ selected by instrument memory and note maps. It can read PCM for sounds
 that play. Titles, sample names and unused slots do not affect the result.
 A changed cell reports its first differing field.
 
+For source coordinates, look up the visit on each side. Pattern and order
+numbers can differ even when the row times agree.
+
+```python
+from itertools import islice
+
+for side in (original, edited):
+    row = next(islice(side.iter_playback_rows(), change.visit_idx, None), None)
+    if row is not None:
+        print(row.sequence_idx, row.pattern_idx, row.row)
+```
+
+Pruning unreachable orders can rewrite a position jump from `B02` to
+`B01` while keeping the same destination music. The comparison reports
+the changed command. Omit `max_differences` when reviewing such edits so
+you can also see any later changes.
+
 An empty list means the modeled rows agree. The comparison does not mix
 audio, simulate every effect interaction or check other subsongs. Different
 commands can sound alike, and a format's playback quirks can change the

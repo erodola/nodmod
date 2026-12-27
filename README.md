@@ -96,6 +96,12 @@ prints tracker rows in order. Select one zero-based order position with
 `--sequence` or one stored pattern with `--pattern`. Input errors go to
 stderr and return exit code 1. Invalid command syntax returns 2.
 
+In probe JSON, check `supported` and `detected_format` for each path.
+In info JSON, `format` names the loaded format. A MOD header's
+`metadata.n_samples` counts slots, while `info` counts populated samples.
+When piping a batch through another command, use `set -o pipefail` in
+shells that support it to keep a failed probe visible.
+
 ## Quick Start
 
 ```python
@@ -481,8 +487,8 @@ for change in song.musical_diff(candidate, max_differences=1):
 ```
 
 See [playback comparison](https://erodola.github.io/nodmod/comparison.html) for what the check covers.
-You can also [split synchronized stems](https://erodola.github.io/nodmod/stems.html) or
-[join songs of the same format](https://erodola.github.io/nodmod/concatenation.html).
+Use [`song.split_stems()`](https://erodola.github.io/nodmod/stems.html) for synchronized stems or
+[`concatenate_songs()`](https://erodola.github.io/nodmod/concatenation.html) to join songs of the same format.
 
 Removing what a song does not use renumbers everything that refers to it:
 

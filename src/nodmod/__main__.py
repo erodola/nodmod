@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import asdict
 from typing import TYPE_CHECKING
@@ -94,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 for name, value in info.items():
                     print(f"{name}: {_text(value)}")
+    except BrokenPipeError:
+        raise  # The output consumer closed its pipe. The input did not fail.
     except (OSError, ValueError, RuntimeError, IndexError) as error:
         print(f"{_text(args.path)}: {_text(error)}", file=sys.stderr)
         return 1
@@ -101,4 +104,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        status = main()
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # A short reader such as head is done. Redirect the interpreter's
+        # final flush too, without changing signal handlers for library users.
+        with open(os.devnull, 'wb') as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        status = 0
+    sys.exit(status)

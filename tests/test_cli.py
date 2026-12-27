@@ -85,3 +85,16 @@ def test_text_and_errors(tmp_path, capsys):
             out, err = capsys.readouterr()
             assert not out and err and 'Traceback' not in err
     assert run('dump', path, '--sequence', '0', '--pattern', '0').returncode == 2
+
+
+def test_dump_stops_quietly_when_reader_closes_pipe(tmp_path):
+    path = tmp_path / 'long.mod'
+    song = MODSong()
+    song.set_sequence([0] * 128)
+    song.save(path)
+    with subprocess.Popen([sys.executable, '-m', 'nodmod', 'dump', path],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        assert process.stdout.readline()
+        process.stdout.close()  # As when piping a large dump to head.
+        assert process.wait(timeout=20) == 0
+        assert process.stderr.read() == b''
