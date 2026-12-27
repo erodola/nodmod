@@ -1,0 +1,146 @@
+"""Played-order comparisons use the same test bank as the format contract."""
+from array import array
+from dataclasses import FrozenInstanceError
+
+import pytest
+
+import nodmod as n
+from .test_format_contract import formats, populated
+
+
+@formats
+def test_pcm_across_formats(spec):
+    song = populated(spec)
+    other = song.copy()
+    other._all_samples()[0].name = 'renamed'
+    assert n.musical_diff(song, other) == []
+    other._all_samples()[0].waveform[1] += 1
+    change, = other.musical_diff(song, max_differences=1)
+    assert isinstance(change, n.MusicalDifference)
+    assert change.visit_idx == change.time_sec == change.time_seconds == 0
+    assert change.kind == 'sample' and change.a != change.b
+    with pytest.raises(FrozenInstanceError):
+        change.a = 1
+
+
+def tune(channel=0, slot=1):
+    song = n.MODSong()
+    song.set_sample_pcm(slot, array('b', [0, 40, -40, 0] * 16))
+    song.set_note(0, channel, 4, slot, 'C-4')
+    song.set_note(0, channel, 7, 0, 'D-4')
+    return song
+
+
+def test_played_order_ignores_layout():
+    a, b = tune(), tune(slot=3)
+    a.pattern_seq.append(0)
+    b.add_pattern()
+    b.patterns[1] = b.copy().patterns[0]
+    b.pattern_seq = [1, 0]
+    b.set_sample_pcm(2, array('b', [0, -4] * 16))
+    for p in (0, 1):
+        a.set_effect(p, channel=0, row=4, effect='F05')
+        b.set_effect(p, channel=2, row=4, effect='F05')
+    assert a.diff(b)
+    assert a.musical_diff(b) == []
+    b.samples[2].volume -= 1
+    assert [d.visit_idx for d in a.musical_diff(b)] == [4, 7, 68, 71]
+
+
+def test_change_locations_and_bound():
+    a, b = tune(), tune()
+    b.set_note(0, 0, 4, 1, 'E-4')
+    b.set_effect(0, channel=1, row=6, effect='C10')
+    b.set_effect(0, channel=2, row=9, effect='F03')
+    changes = a.musical_diff(b)
+    assert [d.visit_idx for d in changes[:3]] == [4, 6, 9]
+    assert changes[0].time_seconds == pytest.approx(0.48)
+    assert changes[0].a == 'C-4' and changes[0].b == 'E-4'
+    assert a.musical_diff(b, max_differences=2) == changes[:2]
+
+
+def test_channel_permutation_must_hold_across_rows_and_match_pan():
+    a, b = tune(), tune(channel=3)
+    assert a.musical_diff(b)
+    assert not a.musical_diff(b, ignore_channel_order=True)
+    assert a.musical_diff(tune(channel=1), ignore_channel_order=True)
+    b.set_note(0, 3, 7, 0, '')
+    b.set_note(0, 0, 7, 1, 'D-4')
+    assert a.musical_diff(b, ignore_channel_order=True)[0].visit_idx == 7
+
+
+def test_same_format_and_valid_options():
+    with pytest.raises(TypeError):
+        n.musical_diff(tune(), n.XMSong())
+    for limit in (0, True, 1.5, -1):
+        with pytest.raises(ValueError):
+            tune().musical_diff(tune(), max_differences=limit)
+    for tol in (float('nan'), float('inf'), -1, True):
+        with pytest.raises(ValueError):
+            tune().musical_diff(tune(), time_tol=tol)
+
+
+def test_effective_global_state():
+    a, b = n.ITSong(), n.ITSong()
+    b.global_volume = 64
+    for ch, effect in enumerate(('T7D', 'A06', 'V40')):
+        a.set_effect(0, ch, 0, effect)
+    assert a.musical_diff(b) == []
+    b.set_effect(0, 3, 5, 'V10')
+    assert a.musical_diff(b)[0].visit_idx == 5
+
+
+def test_restart_is_part_of_playback():
+    a = tune()
+    a.add_pattern()
+    b = a.copy()
+    b.set_restart_position(1)
+    assert a.musical_diff(b)[0].kind == 'loop'
+
+
+def test_instrument_map_and_stereo():
+    a, b = n.ITSong(), n.ITSong()
+    for song, slot in ((a, 1), (b, 2)):
+        for _ in range(slot):
+            song.load_sample_from_raw(array('b', [0, 20, -20, 0] * 16).tobytes(), 1)
+        song.new_instrument('Test', sample_idx=slot)
+        song.set_note(0, 0, 2, 1, 'C-5')
+    assert a.musical_diff(b) == []
+    b.instruments[0].use_panning = True
+    b.instruments[0].panning = 10
+    assert a.musical_diff(b)[0].visit_idx == 2
+    b.instruments[0].use_panning = False
+    sample = b.samples[1]
+    sample.is_stereo = True
+    sample.waveform_right = sample.waveform[:]
+    assert not a.musical_diff(b)
+    sample.waveform_right[2] += 1
+    diff = a.musical_diff(b, ignore_channel_order=True)[0]
+    assert diff.a != diff.b and 'waveform_right' in diff.detail
+
+
+def test_time_tolerance_and_early_exit(monkeypatch):
+    from dataclasses import replace
+    a, b = tune(), tune()
+    rows = b.iter_playback_rows
+
+    def shifted(**kwargs):
+        for row in rows(**kwargs):
+            yield replace(row, end_sec=row.end_sec + 0.00005)
+
+    monkeypatch.setattr(b, 'iter_playback_rows', shifted)
+    assert a.musical_diff(b) == []
+
+    def one_row(**kwargs):
+        yield next(shifted(**kwargs))
+        pytest.fail('visited a second row')
+
+    monkeypatch.setattr(b, 'iter_playback_rows', one_row)
+    diff, = n.musical_diff(a, b, max_differences=1, time_tol=0)
+    assert diff.kind == 'timing' and diff.detail == 'end_seconds'
+
+
+def test_limit_accepts_numpy():
+    np = pytest.importorskip('numpy')
+    diff, = tune().musical_diff(tune(channel=1), max_differences=np.int64(1))
+    assert diff.visit_idx == 4

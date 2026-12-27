@@ -1,12 +1,12 @@
 """Song's queries: metadata, views, diffs, iteration over cells, rows, effects and samples, used resources and
 effect parsing. A mixin of :class:`~nodmod.Song`."""
 
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator, cast
 
 from .effects import EffectInfo, decode_effect
 from . import effects as _effects
 from . import _diff
-from .views import CellView, EffectView, RowView, SampleView, SongDifference, SongView
+from .views import CellView, EffectView, MusicalDifference, RowView, SampleView, SongDifference, SongView
 from ._song_util import _check_cell_index, _index, _is_index, _rebuild_order_list
 from ._song_base import _SongBase
 
@@ -98,6 +98,13 @@ class _SongQueryMixin(_SongBase):
                                             or max_differences < 1):
             raise ValueError(f"Invalid max_differences {max_differences!r} (expected an integer >= 1, or None).")
         return _diff.diff_songs(self, other, waveforms=waveforms, max_differences=max_differences)
+
+    def musical_diff(self, other: 'Song', *, time_tol: float = 1e-4, ignore_channel_order: bool = False,
+                     max_differences: int | None = None) -> list[MusicalDifference]:
+        """Compare played rows with another song of this format. See :func:`nodmod.musical_diff`."""
+        from ._musical_diff import musical_diff
+        return musical_diff(cast('Song', self), other, time_tol=time_tol, ignore_channel_order=ignore_channel_order,
+                            max_differences=max_differences)
 
     def _diff_fields(self) -> dict[str, Any]:
         """The song fields ``diff()`` compares (formats add derived ones)."""

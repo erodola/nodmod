@@ -14,6 +14,7 @@ __all__ = [
     'SampleView',
     'SongView',
     'SongDifference',
+    'MusicalDifference',
     'LoopInfo',
     'SubsongInfo',
 ]
@@ -248,6 +249,28 @@ class SongView:
     n_instruments: int = 0
     n_used_samples: int = 0
     n_used_instruments: int = 0
+
+
+@_view
+@dataclass(frozen=True, slots=True)
+class MusicalDifference:
+    """A playback difference at a zero-based visit and its start time in the first song.
+
+    Extra rows use the time of the song that still has rows. ``detail``
+    identifies the differing field, and ``a`` and ``b`` give its two values.
+    """
+
+    visit_idx: int
+    time_sec: float
+    kind: str
+    detail: str
+    a: Any
+    b: Any
+
+    @property
+    def time_seconds(self) -> float:
+        """Row start in seconds."""
+        return self.time_sec
 
 
 @_view
