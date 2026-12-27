@@ -67,7 +67,7 @@ raw = probe_file("songs/tune.mdz", decompress=False)   # the bytes as they are: 
 
 - Containers are told by their content, not their name, so bytes and file objects (seekable or not) work as paths do. `probe_file` and `detect_format` put a seekable file object back where it was.
 - The module goes by the container's name without its extension, for the formats told by their name (untagged 15-sample Soundtracker MODs): `song.mod.gz`, `song.mod.bz2` and `song.mod.xz` hold `song.mod`; `.mdz`, `.xmz`, `.s3z` and `.itz` files hold `.mod`, `.xm`, `.s3m` and `.it` modules. In a zip archive, the module goes by its member's name.
-- A zip archive must hold one module. Folders, text and readme files (`.txt`, `.nfo`, `.diz`, `file_id.diz`, `README`...), images, icons and programs (`.jpg`, `.png`, `.ico`, `.exe`...) and system files (`__MACOSX/`, `._*`, `.DS_Store`, `Thumbs.db`) are ignored, though never a member with a module's extension (`readme_theme.mod` is a module). With no other member, or several, `load_song` raises `ValueError` naming them. To pick one member, open it with `zipfile` and pass it on.
+- A ZIP archive must hold one module. Folders and system metadata are excluded first, even `__MACOSX/theme.mod` and `._theme.mod`. Ordinary module names such as `readme_theme.mod` remain eligible. The reader also ignores text, readme files, images, icons and programs. With no candidate or several candidates, `load_song` raises `ValueError`. To pick one member, open it with `zipfile` and pass it on.
 - One layer is unwrapped: a container inside a container is not a module.
 - `max_uncompressed_size` (keyword-only, default 64 MiB, a positive int) is the most bytes a container may decompress to. Decompression is incremental and stops one byte past it, with `ValueError`, whatever the container's headers declare, so a small file inflating to gigabytes is refused at a bounded memory cost. `detect_format` and `probe_file` decompress only what they read (the first 64 KiB, and more where a header check needs it), so a container whose module is larger than `max_uncompressed_size`, or whose checksum is wrong past what the probe reads, can probe as supported and still fail to load. Past the limit, all six functions raise `ValueError`. So do they for an xz file or an LZMA-compressed zip member whose LZMA dictionary is larger than `max_uncompressed_size` and 64 MiB (that of xz's highest preset): the decoder allocates the whole dictionary before decompressing anything.
 - A damaged container makes `load_song` raise `ValueError` (bytes after the end of a gzip or bzip2 stream, such as padding, are ignored; after an xz stream, only stream padding is, null bytes in multiples of 4, as `xz -d` takes them). Detection and probes take a container they cannot read (damaged, or cut short where they read), and a zip archive that does not hold one module (a `.docx`, `.xlsx` or `.jar` file), for a file that is not a module: `detect_format` returns None, and `probe_file` an unsupported result whose `errors` say why and whose `container` names the container.
@@ -75,6 +75,48 @@ raw = probe_file("songs/tune.mdz", decompress=False)   # the bytes as they are: 
 - Other archives (`.rar`, `.7z`, `.lha`, PowerPacker and XPK) are not read, and `save()` writes no container: compress `song.to_bytes()` with `gzip.compress()` and the like.
 
 For in-memory input, `load_song_from_bytes`, `probe_bytes` and `detect_format_from_bytes` accept two additional positive byte limits. `max_input_bytes` checks the whole buffer before copying it. `max_decompressed_bytes` caps the bytes read from a compressed container, subject also to `max_uncompressed_size`. The tighter limit applies. A probe can finish before reading the whole module. Apply the limits again when loading it.
+
+## Choose a dump position
+
+Probe metadata varies by format. An IT or S3M header can count markers
+and padding. For `dump --sequence`, use the zero-based positions in
+`info --json`'s sequence. For `dump --pattern`, use the stored pattern
+number. Two positions can name the same pattern.
+
+This example runs the CLI in process, keeping JSON separate from diagnostics.
+Status 0 means success, 1 means at least one input failed, and 2 means
+invalid arguments. A mixed probe still returns records in input order.
+
+```python
+import json
+from contextlib import redirect_stdout, redirect_stderr
+from io import StringIO
+from nodmod import ITSong
+from nodmod.__main__ import main
+
+track = ITSong()
+track.save("single.it")
+out, errors = StringIO(), StringIO()
+with redirect_stdout(out), redirect_stderr(errors):
+    status = main(["probe", "single.it", "missing.it", "--json"])
+records = json.loads(out.getvalue())
+assert status == 1 and "missing.it" in errors.getvalue()
+assert [item["supported"] for item in records] == [True, False]
+assert records[0]["metadata"]["order_count"] == 2
+
+for orders in ([0], [0, 0]):
+    track.set_sequence(orders)
+    track.save("orders.it")
+    out = StringIO()
+    with redirect_stdout(out):
+        assert main(["info", "orders.it", "--json"]) == 0
+    info = json.loads(out.getvalue())
+    assert info["sequence"] == orders
+    for position, pattern in enumerate(info["sequence"]):
+        with redirect_stdout(StringIO()):
+            assert main(["dump", "orders.it", "--sequence", str(position)]) == 0
+        assert pattern == 0
+```
 
 ## Titles and artists
 

@@ -7,22 +7,22 @@ from collections import Counter
 from dataclasses import dataclass
 from itertools import islice, zip_longest
 from numbers import Real
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import Any, Iterator
 
-from ._note_events import _Sounds
+from ._edit_playback import mix_gain
+from ._note_events import _Player, _Sounds
 from ._song_util import _is_index
 from .effects import _played_effect_letter, _winning_effect
+from .instrument_memory import _delay_skipped
 from .pcm import as_pcm
-from .playback import row_cells
+from .playback import PlaybackTrace, row_cells
+from .song import Song
 from .views import CellView, MusicalDifference, PlaybackRowView
 
-if TYPE_CHECKING:
-    from .song import Song
 
-
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class _PCM:
-    """One plane in the narrowest lossless signed representation."""
+    """An interned plane. Once normalized, identity suffices even for long common prefixes."""
 
     width: int
     data: bytes
@@ -40,6 +40,28 @@ class _PCM:
     def frames(self) -> Iterator[int]:
         for value in memoryview(self.data).cast('b' if self.width == 1 else 'h'):
             yield value * (256 if self.width == 1 else 1)
+
+
+class _Planes:
+    """Share normalized planes and scan each differing pair once within this comparison."""
+
+    def __init__(self) -> None:
+        self.known: dict[tuple[int, bytes], _PCM] = {}
+        self.changes: dict[tuple[_PCM, _PCM], tuple[int, int | None, int | None]] = {}
+
+    def read(self, plane: Any, end: int | None, width: int) -> _PCM:
+        if isinstance(plane, (bytes, bytearray, memoryview)):
+            plane = as_pcm(plane, width)
+        value = _PCM.read(plane, end)
+        return self.known.setdefault((value.width, value.data), value)
+
+    def first(self, a: _PCM, b: _PCM) -> tuple[int, int | None, int | None]:
+        if (a, b) not in self.changes:
+            for i, (p, q) in enumerate(zip_longest(a.frames(), b.frames())):
+                if p != q:
+                    self.changes[a, b] = i, p, q
+                    break
+        return self.changes[a, b]
 
 
 def _freeze(value: Any) -> Any:
@@ -75,16 +97,27 @@ _Fields = tuple[tuple[str, Any], ...]
 
 
 class _Reader:
-    def __init__(self, song: Song, planes: dict[_PCM, _PCM]):
+    def __init__(self, song: Song, planes: _Planes, compare_slide_mode: bool):
         self.song = song
-        self.sounds = _Sounds(song)
+        self.compare_slide_mode = compare_slide_mode
+        self.sounds = _Sounds(song, xm_frames=True)
+        track = song.file_extension in ('it', 'mptm') or compare_slide_mode
+        self.player = _Player(song, sounds=self.sounds) if track else None
+        self.trace = PlaybackTrace(ticks=True) if self.player else None
+        self.pitch_memory: dict[tuple[int, str], int] = {}
         self.planes = planes
         self.samples: dict[tuple[int, int | None], _Fields] = {}
         self.instruments: dict[int, tuple[Any, ...]] = {}
         self.channels = [self._channel(i) for i in range(song.n_channels)]
         self.last_note: dict[int, int] = {}
         self.last_sample: dict[int, object] = {}
-        self.volume = getattr(song, 'global_volume', 64)
+        self.volume: int | None = getattr(song, 'global_volume', 64)
+        self.slides: dict[int, str] = {}
+
+    def rows(self, start_order: int | None) -> Iterator[PlaybackRowView]:
+        if start_order is None and self.trace is None:
+            return self.song.iter_playback_rows(include_cells=True)
+        return self.song._iter_playback_rows(include_cells=True, start_order=start_order, trace=self.trace)
 
     def _channel(self, index: int) -> tuple[Any, ...]:
         song: Any = self.song
@@ -93,21 +126,24 @@ class _Reader:
             values = getattr(song, field, None)
             if values is not None and index < len(values):
                 settings.append(values[index])
-        if song.file_extension == 'mod':
-            settings.append(index % 4 in (0, 3))
+        if song.file_extension == '669':
+            settings.append(song.get_default_channel_panning(index))
+        if song.file_extension in ('mod', 'sfx', 'stp', 'ams') or (
+                song.file_extension == 'med' and index >= len(song._track_pans)):
+            settings.append(('side', index % 4 in (0, 3)))
         if song.file_extension == 'okt':
-            settings.append(song.is_split_channel(index))
+            # The two halves of a split hardware channel share its output side.
+            slot = index
+            for hardware, split in enumerate(song.channel_split):
+                slot -= 2 if split else 1
+                if slot < 0:
+                    settings.extend((bool(split), hardware in (0, 3)))
+                    break
         if song.file_extension == 's3m':
             raw = song.compact_to_raw_channel[index]
             pan = song.default_panning[raw] if song.default_pan_flag == 252 and song.default_panning else 0
             settings.append(pan & 15 if pan & 32 else ('side', bool(song.channel_settings[raw] & 8)))
         return tuple(settings)
-
-    def _plane(self, plane: Any, end: int | None, width: int) -> _PCM:
-        if isinstance(plane, (bytes, bytearray, memoryview)):
-            plane = as_pcm(plane, width)
-        value = _PCM.read(plane, end)
-        return self.planes.setdefault(value, value)
 
     def _sound(self, cell: CellView, explicit: bool) -> _Fields:
         try:
@@ -122,9 +158,8 @@ class _Reader:
         if sound is None:
             return ()
         sample: Any = sound.key
-        end = sound.loop[1] if sound.loop and not sound.sustain else None
-        if end is not None and self.song.file_extension == 'xm' and sample.is_stereo:
-            end = (end + 1) // 2  # XM's event clock counts both planes.
+        loop = sound.loop
+        end = loop[1] if loop and not sound.sustain else None
         if self.song.file_extension == 'mod' and sound.loop and not sound.loop[0]:
             end = None  # The first pass may play the whole sample.
         key = (id(sample), end)
@@ -140,16 +175,16 @@ class _Reader:
                 fields.append(('program', _parameters(synth, ('volume_table', 'waveform_table',
                                                              'volume_speed', 'waveform_speed'))))
                 if synth.sample is not None:
-                    loop = (sample.repeat_point, sample.repeat_len) if sample.repeat_len > 2 else None
-                    fields.append(('hybrid loop', loop))
-                    fields.append(('hybrid', self._plane(synth.sample, None, 1)))
-                fields.extend((f'wave {i}', self._plane(wave, None, 1)) for i, wave in enumerate(synth.waveforms))
+                    hybrid = (sample.repeat_point, sample.repeat_len) if sample.repeat_len > 2 else None
+                    fields.append(('hybrid loop', hybrid))
+                    fields.append(('hybrid', self.planes.read(synth.sample, None, 1)))
+                fields.extend((f'wave {i}', self.planes.read(wave, None, 1)) for i, wave in enumerate(synth.waveforms))
             if hasattr(sample, 'waveform'):
                 width = 2 if getattr(sample, 'is_16bit', False) else 1
-                left = self._plane(sample.waveform, end, width)
+                left = self.planes.read(sample.waveform, end, width)
                 right = getattr(sample, 'waveform_right', None) if getattr(sample, 'is_stereo', False) else None
                 fields.extend((('waveform', left),
-                               ('waveform_right', self._plane(right, end, width) if right is not None else left)))
+                               ('waveform_right', self.planes.read(right, end, width) if right is not None else left)))
             self.samples[key] = tuple(fields)
         inst = sound.instrument
         if id(inst) not in self.instruments:
@@ -160,19 +195,114 @@ class _Reader:
         # is inherited. IT reloads its volume, including for identical PCM.
         previous = self.last_sample.get(cell.channel)
         self.last_sample[cell.channel] = sample
+        if self.song.file_extension == 'ams' and sample.panning:
+            # The sample supplies the pan from this attack onwards.
+            self.channels[cell.channel] = (self.song.is_channel_enabled(cell.channel), sample.panning)
         reset = explicit or (self.song.file_extension in ('it', 'mptm') and previous is not None
                              and previous is not sample)
         return (pitch, ('volume', sound.volume), ('volume reset', reset),
-                ('loop', sound.loop), ('sustain', sound.sustain),
+                ('loop', loop), ('sustain', sound.sustain),
                 ('pingpong', sound.pingpong), ('fadeout', sound.fadeout),
                 ('instrument', self.instruments[id(inst)])) + self.samples[key]
 
-    def read(self, row: PlaybackRowView) -> tuple[tuple[Any, ...], dict[int, _Fields]]:
+    def _slide_mode(self, cell: CellView, start_seconds: float, struck: bool) -> bool | None:
+        """Only attach the pitch table to commands whose slides use it."""
+        player, ch = self.player, cell.channel
+        if not self.compare_slide_mode or player is None or ch in player.skipped:
+            return None
+        xm = self.song.file_extension == 'xm'
+        effect = cell.effect.upper()
+        command = effect[:1] if xm or not effect else _played_effect_letter(effect)
+        glide = 'glide' if xm or player.gxx else 'pitch'
+        fine = False
+        value = 0
+        if xm and effect.startswith(('E1', 'E2', 'X1', 'X2')):
+            key, value = effect[:2], int(effect[2:], 16)
+            fine = True
+        elif xm and command in ('1', '2'):
+            key, value = command, int(effect[1:], 16)
+        elif not xm and command in ('E', 'F'):
+            key, value = 'pitch', int(effect[1:], 16)
+        elif not xm and cell.vol_cmd in ('e', 'f'):
+            key, value = 'pitch', cell.vol_val or 0
+        elif command == ('3' if xm else 'G') or cell.vol_cmd == 'g' or ch in player.gliding:
+            # IT can share glide speed with ordinary slides, even when
+            # the command sets only memory without a target pitch.
+            value = int(effect[1:], 16) if command in ('3', 'G') else cell.vol_val or 0
+            key = glide
+            if ch not in player.gliding:
+                if value:
+                    self.pitch_memory[ch, key] = value
+                return None
+        else:
+            return None
+        if value:
+            self.pitch_memory[ch, key] = value
+        else:
+            value = self.pitch_memory.get((ch, key), 0)
+        if not xm and command in ('E', 'F') and value >= 0xE0:
+            fine, value = True, value & 15
+        assert self.trace is not None and self.trace.ticks is not None
+        if not value or (not fine and self.trace.ticks.ticks_per_repeat < 2):
+            return None
+        state = player.channels[ch]
+        if not struck and (state is None or state.voice is None or state.voice.ends <= start_seconds):
+            return None
+        return getattr(self.song, 'uses_linear_frequency' if xm else 'uses_linear_slides')
+
+    def _apply_pan(self, cell: CellView) -> None:
+        """A direct pan replaces the initial left/right assignment, including on later rows."""
+        fmt = self.song.file_extension
+        if fmt not in ('ams', 'med', 'mod'):
+            return
+        settings = self.channels[cell.channel]
+        if not isinstance(settings[-1], tuple) or settings[-1][0] != 'side':
+            return
+        if fmt == 'med':
+            from .medsong import MEDSong, _K_PANNING
+            assert isinstance(self.song, MEDSong)
+            if not any(kind == _K_PANNING for kind, _ in self.song._cell_plays(cell)):
+                return
+        elif fmt == 'ams':
+            # Volume occupies its own column. A later pitch or timing
+            # command can displace an earlier pan from the effect column.
+            effects = self.song._cell_effects(cell)
+            last = next((fx for fx in reversed(effects) if fx and not fx.startswith('0C')), '')
+            if not last.startswith('08'):
+                return
+        elif not cell.effect or self.song.decode_effect(cell.effect).name not in ('panning', 'coarse_panning'):
+            return
+        # The command and its value are already compared in their own fields.
+        self.channels[cell.channel] = settings[:-1]
+
+    def _voices(self, channel: int, attacks: int) -> _Fields:
+        """Compare voice actions by onset visit, irrespective of how either bank is numbered."""
+        assert self.player is not None
+        state = self.player.channels[channel]
+        if state is None:
+            return ()
+        background = []
+        for voice in state.background:
+            assert isinstance(voice.played, PlaybackRowView)
+            background.append((voice.played.visit_idx, voice.released, voice.fading))
+        return (('attacks', attacks), ('sample restart', channel in self.player.restarted),
+                ('background voices', tuple(background)))
+
+    def read(self, row: PlaybackRowView) -> tuple[int | None, tuple[Any, ...], dict[int, _Fields]]:
         commands: list[tuple[str, str]] = []
         channels = {}
+        fmt = self.song.file_extension
+        slid = False
+        attacks: Counter[int] = Counter()
+        if self.player is not None:
+            assert self.trace is not None and self.trace.ticks is not None
+            for voice in self.player.play_row(row, self.trace.ticks):
+                attacks[voice.channel] += 1
+                self.last_note[voice.channel] = voice.note
         pat = self.song.patterns[row.pattern_idx]
         explicit = {ch for ch, note in row_cells(pat, row.row) if note.instrument_idx}
         for cell in row.cells:
+            skipped = self.player is not None and cell.channel in self.player.skipped
             fields: list[tuple[str, Any]] = []
             winner = None
             for name in ('period', 'vol_cmd', 'vol_val', 'volume', 'effect', 'effect2', 'effect3', 'effect4'):
@@ -180,13 +310,12 @@ class _Reader:
                 if value is None or value == '':
                     continue
                 if name.startswith('effect'):
-                    if self.song.file_extension in ('it', 'mptm', 's3m'):
+                    if fmt in ('it', 'mptm', 's3m'):
                         value = _played_effect_letter(value) + value[1:]
                     kind = self.song._global_effect_kind(value)
                     if kind:
-                        if not self.song._channel_plays_effects(cell.channel):
+                        if skipped or not self.song._channel_plays_effects(cell.channel):
                             continue
-                        fmt = self.song.file_extension
                         if winner is None:
                             winner = _winning_effect(fmt, cell)
                             if winner is not None:
@@ -201,33 +330,51 @@ class _Reader:
                             if kind == 'T' and int(value[1:], 16) >= 32:
                                 continue
                             if (fmt == 'xm' and kind == 'G') or kind == 'V':
+                                if slid:
+                                    # Keep a later reset in order with the slides it can override.
+                                    commands.append(('volume slide', value))
                                 self.volume = int(value[1:], 16)
                                 continue
                             if kind in ('W', 'H'):
-                                self.volume = None  # A slide makes the absolute state unknown.
+                                slid = True
+                                kind = 'volume slide'
+                                if value[1:] == '00':
+                                    value = self.slides.get(cell.channel, value)
+                                else:
+                                    self.slides[cell.channel] = value
                         commands.append((kind, value))
                         continue
                 fields.append((name, value))
-            if cell.instrument_idx or cell.period:
-                fields.extend(self._sound(cell, cell.channel in explicit))
+            if not skipped and (cell.instrument_idx or cell.period) and not _delay_skipped(fmt, cell.effect, row.speed):
+                sound = self._sound(cell, cell.channel in explicit)
+                fields.extend(sound)
+                if fmt in ('it', 'mptm') and sound:
+                    fields.extend(self._voices(cell.channel, attacks[cell.channel]))
             if fields:
+                self._apply_pan(cell)
+                mode = self._slide_mode(cell, row.start_seconds, cell.channel in attacks)
+                if mode is not None:
+                    fields.append(('linear slides', mode))
                 fields.append(('channel settings', self.channels[cell.channel]))
                 channels[cell.channel] = tuple(fields)
         # Keep the relative order of commands of the same kind (last one wins in some formats).
         commands.sort(key=lambda pair: pair[0])
-        return tuple(commands), channels
+        # A slide depends on the absolute level going in. Only the resulting level is unknown.
+        volume = self.volume
+        if slid:
+            self.volume = None
+        return volume, tuple(commands), channels
 
 
-def _first_field(a: _Fields, b: _Fields) -> tuple[str, Any, Any]:
+def _first_field(a: _Fields, b: _Fields, planes: _Planes) -> tuple[str, Any, Any]:
     left, right = dict(a), dict(b)
     for name in dict.fromkeys((*left, *right)):
         x, y = left.get(name), right.get(name)
         if x == y:
             continue
         if isinstance(x, _PCM) and isinstance(y, _PCM):
-            for i, (p, q) in enumerate(zip_longest(x.frames(), y.frames())):
-                if p != q:
-                    return f'{name}[{i}]', p, q
+            i, p, q = planes.first(x, y)
+            return f'{name}[{i}]', p, q
         if isinstance(x, _PCM) or isinstance(y, _PCM):
             return name, x is not None, y is not None
         return name, x, y
@@ -256,13 +403,17 @@ class _Permutation:
         return first, second
 
 
-def _compare(a: Song, b: Song, tol: float, unordered: bool) -> Iterator[MusicalDifference]:
-    planes: dict[_PCM, _PCM] = {}
-    left, right = _Reader(a, planes), _Reader(b, planes)
+def _compare(a: Song, b: Song, tol: float, unordered: bool, *,
+             start_order: int | None = None) -> Iterator[MusicalDifference]:
+    planes = _Planes()
+    mode = {'xm': 'uses_linear_frequency', 'it': 'uses_linear_slides', 'mptm': 'uses_linear_slides'}.get(a.file_extension)
+    compare_mode = mode is not None and getattr(a, mode) != getattr(b, mode)
+    left, right = _Reader(a, planes, compare_mode), _Reader(b, planes, compare_mode)
+    gain_a, gain_b = mix_gain(a), mix_gain(b)
+    gain_changed = gain_a != gain_b
     permutation = _Permutation(max(a.n_channels, b.n_channels)) if unordered else None
     visits = 0
-    for x, y in zip_longest(a.iter_playback_rows(include_cells=True, resolved=True),
-                            b.iter_playback_rows(include_cells=True, resolved=True)):
+    for x, y in zip_longest(left.rows(start_order), right.rows(start_order)):
         if x is None or y is None:
             row = x if x is not None else y
             assert row is not None
@@ -279,27 +430,32 @@ def _compare(a: Song, b: Song, tol: float, unordered: bool) -> Iterator[MusicalD
             u, v = getattr(x, field), getattr(y, field)
             if abs(u - v) > (tol if field.endswith('_seconds') else 0):
                 yield MusicalDifference(i, t, 'timing', field, u, v)
-        ga, ca = left.read(x)
-        gb, cb = right.read(y)
-        if left.volume != right.volume:
-            yield MusicalDifference(i, t, 'global', 'global_volume', left.volume, right.volume)
+        va, ga, ca = left.read(x)
+        vb, gb, cb = right.read(y)
+        if gain_changed and (left.samples or right.samples):
+            for field, gain in gain_a.items():
+                if gain != gain_b[field]:
+                    yield MusicalDifference(i, t, 'global', field, gain, gain_b[field])
+            gain_changed = False
+        if va != vb:
+            yield MusicalDifference(i, t, 'global', 'global_volume', va, vb)
         if ga != gb:
             yield MusicalDifference(i, t, 'global', 'commands', ga, gb)
         if permutation:
             mismatch = permutation.compare(ca, cb)
             if mismatch:
-                name, u, v = _first_field(*mismatch)
+                name, u, v = _first_field(*mismatch, planes)
                 yield MusicalDifference(i, t, 'channel', f'no consistent channel permutation for {name}', u, v)
                 permutation = _Permutation(max(a.n_channels, b.n_channels))
         else:
             for ch in sorted(ca.keys() | cb.keys()):
                 first, second = ca.get(ch, ()), cb.get(ch, ())
                 if first != second:
-                    name, u, v = _first_field(first, second)
+                    name, u, v = _first_field(first, second, planes)
                     kind = 'cell' if name in CellView.__annotations__ else 'sample'
                     yield MusicalDifference(i, t, kind, f'channel {ch} {name}', u, v)
     if a._view_restart_position() != b._view_restart_position():
-        loop_a, loop_b = a.get_loop_info(), b.get_loop_info()
+        loop_a, loop_b = a.get_loop_info(start_order=start_order), b.get_loop_info(start_order=start_order)
         if loop_a.loops != loop_b.loops or abs(loop_a.intro_seconds - loop_b.intro_seconds) > tol:
             yield MusicalDifference(visits, loop_a.total_seconds, 'loop', 'restart_seconds',
                                     loop_a.intro_seconds if loop_a.loops else None,
@@ -318,9 +474,11 @@ def musical_diff(a: Song, b: Song, *, time_tol: float = 1e-4, ignore_channel_ord
     ``max_differences`` to stop early. An empty list means no differences
     were found in this model. It does not certify rendered audio equivalence.
     """
-    from .song import Song
-    if not isinstance(a, Song) or type(a) is not type(b):
+    if not isinstance(a, Song) or not isinstance(b, Song):
         raise TypeError('Expected two songs of the same format.')
+    a._check_same_format(b, 'musical_diff')
+    if not isinstance(ignore_channel_order, bool):
+        raise TypeError('ignore_channel_order must be a bool.')
     if isinstance(time_tol, bool) or not isinstance(time_tol, Real) or not math.isfinite(time_tol) or time_tol < 0:
         raise ValueError('time_tol must be a finite nonnegative number of seconds.')
     if max_differences is not None and (not _is_index(max_differences) or max_differences < 1):

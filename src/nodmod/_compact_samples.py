@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from array import array
+from copy import copy
 from typing import Any, Iterator
 
 from .effects import _played_effect_letter
@@ -57,6 +58,10 @@ def remove_unused_instruments(song) -> list[str]:
             continue
         if i == len(song.instruments):
             song.instruments.pop()
+        elif song.file_extension == 'ams' and song._v1 and not any(s.length for s in inst.samples):
+            # AMS 1.x reloads every interior slot with one sample header, even
+            # when it was saved empty. There is no instrument to remove again.
+            continue
         elif song.file_extension == 'xm':
             # In XM a sample-less instrument has a different header. Introducing
             # even one of them can change the playback rules for the entire song.
@@ -90,7 +95,9 @@ def remove_unused_samples(song) -> list[str]:
                 bank.pop()
             elif sample.length and song.file_extension == 's3m':
                 # S3M headers can select replay rules even on unused slots.
-                _empty_pcm(sample)
+                # Another slot may still play this very same sample object.
+                bank[i - 1] = copy(sample)
+                _empty_pcm(bank[i - 1])
             elif sample.length and song.file_extension != 'mdl':
                 # Don't shift a live note or keyboard map, or reset name-only slots.
                 bank[i - 1] = type(sample)()
@@ -143,7 +150,8 @@ def edit_pcm(song, name: str, skipped: list[str]) -> list[str]:
         if name == 'trim_samples':
             if not 0 < end < s.length or s.repeat_len <= 0:
                 continue
-            if (s.repeat_point < 0 or s.repeat_len <= 2 or not getattr(s, 'loop_type', 1)
+            # On short loops interpolation can still read past the loop end.
+            if (s.repeat_point < 0 or s.repeat_len < 4 or not getattr(s, 'loop_type', 1)
                     or getattr(s, 'sustain_loop_type', 0) or getattr(s, 'sustain_loop_len', 0)
                     or fmt == 'mod' and (not s.repeat_point or end % 2)):
                 skipped.append(f"{label} has an ambiguous, inactive or sustain loop")

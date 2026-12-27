@@ -353,6 +353,14 @@ def test_zip_companions_keep_modules_named_like_them() -> None:
         assert '2 candidate modules' in probe_bytes(several).errors[0], name
 
 
+@pytest.mark.parametrize('metadata', ['__MACOSX/track.mod', '._track.mod'])
+def test_zip_metadata_is_excluded_before_checking_module_extensions(metadata):
+    assert not probe_bytes(_zip({metadata: MOD})).supported
+    data = _zip({metadata: MOD, 'readme_theme.xm': XM})
+    assert detect_format_from_bytes(data) == 'xm'
+    assert load_song_from_bytes(data).file_extension == 'xm'
+
+
 # ---- one layer only ------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('outer', list(WRAP))

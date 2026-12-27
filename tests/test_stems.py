@@ -282,17 +282,27 @@ def test_aliased_loop_memory_in_stem(cls):
     _same_clock(saved, saved.split_stems()[0])
 
 
-def test_it_lost_volume_command_after_pitch_memory_change_is_refused():
+@pytest.mark.parametrize('unmapped', ['C-0', 'C-4'])
+def test_it_volume_command_after_pitch_memory_change(unmapped):
     song = _song(ITSong)
     song.new_instrument('a', sample_idx=1)
     song.new_instrument('b', sample_idx=1)
-    song.instruments[1].keyboard[0] = (0, 0)
+    song.set_sample_for_note(2, unmapped, 0)
     song.set_note(0, 0, 0, 1, 'C-4')
     song.set_note(0, 0, 1, 2, '', 'V00')
     song.set_note(0, 0, 2, 2, 'C-4')
     saved = load_song_from_bytes(song.to_bytes())
-    with pytest.raises(ValueError, match='global volume'):
-        saved.split_stems(by='instrument')
+    if unmapped == 'C-4':
+        # The source skips V00. Removing the preceding C-4 would activate it.
+        with pytest.raises(ValueError, match='global volume'):
+            saved.split_stems(by='instrument')
+    else:
+        # Writing the inherited C-4 keeps V00 active even with C-0 unmapped.
+        first, second = saved.split_stems(by='instrument').values()
+        for stem in (first, second):
+            cell = load_song_from_bytes(stem.to_bytes()).get_note_raw(0, 1, 0)
+            assert cell.effect == 'V00'
+            assert cell.period == ('C-4' if stem is second else '')
 
 
 def test_dbm_stem_cannot_activate_a_displaced_volume():
@@ -330,3 +340,206 @@ def test_s3m_local_command_does_not_count_as_global_volume():
     song.set_effect(0, 1, 1, 'W10')
     saved = load_song_from_bytes(song.to_bytes())
     _same_clock(saved, saved.split_stems()[0])
+
+
+@pytest.mark.parametrize('speed, delay', [(6, 5), (6, 6), (6, 7), (7, 6), (9, 9), (10, 9)])
+def test_xm_delay_respects_played_speed_and_sample_map(speed, delay):
+    song = XMSong()
+    song.new_instrument()
+    song.new_instrument()
+    for slot, level in [(1, .25), (1, .5), (2, .75)]:
+        song.load_sample_from_raw(slot, [level, -level] * 64, 1)
+    song.set_sample_map_range(1, 2, 'G-5', 'G-5')
+    song.set_note(0, channel=1, row=0, instrument_idx=1, period='F-4')
+    song.set_note(0, channel=1, row=2, instrument_idx=2, period='A-4', effect=f'ED{delay:X}')
+    song.set_note(0, channel=1, row=5, instrument_idx=0, period='G-5')
+    if speed != 6:
+        song.set_speed(0, channel=3, row=1, ticks=speed)
+    song = load_song_from_bytes(song.to_bytes())
+    switch = delay < speed
+    owner, local, flat = (2, 1, 3) if switch else (1, 2, 2)
+    events = list(song.iter_note_events())
+    assert [event.row for event in events] == ([0, 2, 5] if switch else [0, 5])
+    assert (events[-1].instrument_idx, events[-1].sample_idx) == (owner, local)
+    assert song.get_used_samples(scope='reachable') == [1, flat]
+    assert song.get_used_instruments(scope='reachable') == ([1, 2] if switch else [1])
+    assert list(song.iter_playback_rows(include_cells=True))[5].cells[1].instrument_idx == owner
+    assert list(song.iter_rows(reachable_only=True))[5].cells[1].instrument_idx == owner
+    assert song.get_note_raw(0, 2, 1).instrument_idx == 2
+
+    for by, key in [('instrument', owner), ('sample', flat), ('channel', 1)]:
+        for prune in (False, True):
+            stems = song.split_stems(by=by, prune_unused=prune)
+            attacks = []
+            for source, stem in stems.items():
+                loaded = load_song_from_bytes(stem.to_bytes())
+                for event in loaded.iter_note_events():
+                    if event.row == 5:
+                        samples = loaded.instruments[event.instrument_idx - 1].samples
+                        attacks.append((source, samples[event.sample_idx - 1].waveform))
+            assert attacks == [(key, song.instruments[owner - 1].samples[local - 1].waveform)]
+
+    changed = song.copy()
+    wave = changed.instruments[0].samples[1].waveform
+    for i in range(len(wave)):
+        wave[i] = 0
+    changes = song.musical_diff(load_song_from_bytes(changed.to_bytes()), max_differences=1)
+    assert [(d.visit_idx, d.kind) for d in changes] == ([] if switch else [(5, 'sample')])
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+@pytest.mark.parametrize('by', ['sample', 'instrument'])
+@pytest.mark.parametrize('prune', [False, True])
+def test_it_number_only_attack_inherits_pitch_across_orders(cls, by, prune):
+    song = _song(cls)
+    song.new_instrument('a', sample_idx=1)
+    song.new_instrument('b', sample_idx=3)
+    song.set_sample_for_note(2, 'A-4', 2)
+    song.add_pattern()
+    song.set_note(0, channel=0, row=0, instrument_idx=1, period='A-4')
+    song.set_note(1, channel=0, row=5, instrument_idx=2, period='')
+    song = load_song_from_bytes(song.to_bytes())
+    before = song.to_bytes()
+    assert [e.sample_idx for e in song.iter_note_events()] == [1, 2]
+    assert song.get_used_samples(scope='reachable', order='first_use') == [1, 2]
+    stems = song.split_stems(by=by, prune_unused=prune)
+    assert list(stems) == [1, 2]
+    loaded = load_song_from_bytes(stems[2].to_bytes())
+    event, = loaded.iter_note_events()
+    assert (event.order_idx, event.row, event.period) == (1, 5, 'A-4')
+    assert loaded.get_sample(event.sample_idx).waveform == song.get_sample(2).waveform
+    assert song.to_bytes() == before
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+def test_it_number_only_without_history_or_during_same_voice(cls):
+    song = _song(cls)
+    song.new_instrument('a', sample_idx=1)
+    song.new_instrument('b', sample_idx=2)
+    song.set_sample_loop(1, 0, 100)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_note(0, 1, 1, 2, '')   # no pitch on this channel
+    song.set_note(0, 0, 2, 1, '')   # a volume reset, no new attack
+    song.set_note(0, 0, 5, 1, 'G-5')
+    assert song.get_used_samples(scope='reachable') == [1]
+    stems = song.split_stems(by='sample')
+    assert list(stems) == [1]
+    assert stems[1].get_note_raw(0, 2, 0).instrument_idx == 1
+    for result in (song, load_song_from_bytes(stems[1].to_bytes())):
+        assert [(e.row, e.period) for e in result.iter_note_events()] == [(0, 'A-4'), (5, 'G-5')]
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+@pytest.mark.parametrize('mapped', [True, False])
+def test_it_skipped_note_cannot_supply_a_retrigger_pitch(cls, mapped):
+    song = _song(cls)
+    if mapped:
+        song.new_instrument('a', sample_idx=1)
+        song.new_instrument('b', sample_idx=3)
+        song.set_sample_for_note(2, 'A-4', 2)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_note(0, 0, 2, 2, 'D-4', 'SD6')
+    song.set_note(0, 0, 5, 2, '')
+    song = load_song_from_bytes(song.to_bytes())
+    for by in ('sample', 'instrument'):
+        for prune in (True, False):
+            stem = song.split_stems(by=by, prune_unused=prune)[2]
+            restored = load_song_from_bytes(stem.to_bytes())
+            assert [(e.row, e.period) for e in restored.iter_note_events()] == [(5, 'A-4')]
+    changed = song.copy()
+    changed.get_sample(2).waveform[0] = 0
+    assert [d.visit_idx for d in song.musical_diff(changed)] == [5]
+
+
+@pytest.mark.parametrize('delay', [5, 6])
+def test_xm_delayed_number_only_switch(delay):
+    song = _song(XMSong)
+    song.set_note(0, 1, 0, 1, 'A-4')
+    song.set_note(0, 1, 2, 2, '', f'ED{delay}')
+    song = load_song_from_bytes(song.to_bytes())
+    expected = [1, 2] if delay == 5 else [1]
+    assert song.get_used_samples(scope='reachable') == expected
+    for by in ('instrument', 'sample'):
+        for prune in (True, False):
+            stems = song.split_stems(by=by, prune_unused=prune)
+            assert list(stems) == expected
+            if delay == 5:
+                loaded = load_song_from_bytes(stems[2].to_bytes())
+                event, = loaded.iter_note_events()
+                assert (event.row, event.period, event.start_seconds) == (2, 'A-4', pytest.approx(.34))
+
+
+@pytest.mark.parametrize('delay', [5, 6])
+def test_xm_delay_alone_after_number_change(delay):
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_note(0, 0, 2, 2, '')
+    song.set_effect(0, 0, 5, f'ED{delay}')
+    song = load_song_from_bytes(song.to_bytes())
+    for by in ('instrument', 'sample'):
+        for prune in (True, False):
+            stems = song.split_stems(by=by, prune_unused=prune)
+            attacks = [(key, e.row, e.period) for key, stem in stems.items()
+                       for e in load_song_from_bytes(stem.to_bytes()).iter_note_events()]
+            assert attacks == [(1, 0, 'A-4')] + ([(2, 5, 'A-4')] if delay == 5 else [])
+
+
+@pytest.mark.parametrize('effect', ['E92', 'R03'])
+def test_unrelated_xm_delay_does_not_add_a_retrigger(effect):
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_effect(0, 1, 4, 'ED5')
+    song.set_effect(0, 0, 5, effect)
+    song = load_song_from_bytes(song.to_bytes())
+    expected = [e.start_seconds for e in song.iter_note_events()]
+    assert len(expected) >= 2
+    for by in ('sample', 'instrument'):
+        stem = load_song_from_bytes(song.split_stems(by=by)[1].to_bytes())
+        assert [e.start_seconds for e in stem.iter_note_events()] == expected
+        assert stem.get_note_raw(0, 5, 0).period == ''
+
+
+@pytest.mark.parametrize('switch,volume', [(False, 0), (False, 32), (True, 0), (True, 32)])
+def test_xm_delay_recall_keeps_channel_volume(switch, volume):
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    if switch:
+        song.set_note(0, 0, 2, 2, '')
+        song.get_sample(2, 1).volume = volume
+    else:
+        song.set_effect(0, 0, 2, f'C{volume:02X}')
+    song.set_effect(0, 0, 5, 'ED5')
+    song = load_song_from_bytes(song.to_bytes())
+    expected = [(e.row, e.volume) for e in song.iter_note_events()]
+    for by in ('instrument', 'sample'):
+        for prune in (True, False):
+            stems = song.split_stems(by=by, prune_unused=prune)
+            actual = [(e.row, e.volume) for stem in stems.values()
+                      for e in load_song_from_bytes(stem.to_bytes()).iter_note_events()]
+            assert actual == expected
+
+
+def test_xm_delay_recall_cannot_displace_a_volume_command():
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_note(0, 0, 2, 2, '')
+    song.get_sample(2, 1).volume = 0
+    song.set_note(0, 0, 5, 0, '', 'ED5', vol_cmd='p', vol_val=32)
+    before = song.to_bytes()
+    with pytest.raises(ValueError, match='inherited XM volume.*occupied volume column'):
+        song.split_stems(by='instrument')
+    assert song.to_bytes() == before
+
+
+@pytest.mark.parametrize('volume', [0, 32, 64])
+def test_xm_delay_recall_keeps_explicit_volume(volume):
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_note(0, 0, 2, 2, '')
+    song.set_note(0, 0, 5, 0, '', 'ED5', vol_cmd='v', vol_val=volume)
+    song = load_song_from_bytes(song.to_bytes())
+    stem = load_song_from_bytes(song.split_stems(by='instrument')[2].to_bytes())
+    assert stem.get_note_raw(0, 5, 0).vol_val == volume
+    for result in (song, stem):
+        events = [(e.period, e.volume) for e in result.iter_note_events() if e.row == 5]
+        assert events == ([('A-4', volume)] if volume else [])

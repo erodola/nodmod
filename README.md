@@ -102,6 +102,11 @@ In info JSON, `format` names the loaded format. A MOD header's
 When piping a batch through another command, use `set -o pipefail` in
 shells that support it to keep a failed probe visible.
 
+Raw order counts can include markers and padding. Use the positions in
+`info --json`'s sequence when choosing a dump position. See the
+[mixed-input example](https://erodola.github.io/nodmod/usage.html#choose-a-dump-position)
+and [how to label reopened sample stems](https://erodola.github.io/nodmod/stems.html#label-reopened-stems-by-the-original-sound).
+
 ## Quick Start
 
 ```python
@@ -569,7 +574,17 @@ A change to a loader or writer should also pass the oracle tier, `tests/test_ora
 NODMOD_ORACLE_DIR=~/modules uv run --with pytest python -m pytest -q -m oracle tests/test_oracle_openmpt.py
 ```
 
-For every module there, the original and nodmod's untouched save must render to the same PCM bytes (48 kHz, 16-bit stereo, the first 60 seconds: `NODMOD_ORACLE_END_TIME` changes it), and so must IT and MPTM saves with compressed samples; a cell, envelope, sample, channel-count and mute edit must save a file that `openmpt123` plays for as long as the original (give or take what the edit changes in nodmod's own timing, as a stored mute does), gzip, bzip2, xz and zip copies must load as the module does, and `openmpt123 --info` must report the same counts and title for the saved file. `OPENMPT123` names the program when it is not on the `PATH`; without it, only the container checks run. `NODMOD_CORPUS_DIR` serves when `NODMOD_ORACLE_DIR` is not set; `tests/test_local_corpus.py` checks song lengths against `openmpt123` on the same folder.
+The gate compares each original with an untouched save, then compares the uncompacted save
+with the result of default compaction. It checks every subsong's duration and streams
+48 kHz, 16-bit stereo PCM twice, once through the first traversal and once through a repeat.
+Both frame count and content must match. Reloading and compacting again must leave the bytes unchanged.
+
+Each run covers up to 1,800 seconds (`NODMOD_ORACLE_FULL_SECONDS`) and each file up to
+256 starts (`NODMOD_ORACLE_SUBSONGS`). Capped comparisons, unsupported inputs and unstable
+originals are reported as skips. Use `-rsx` to see reasons and documented losses.
+The 60-second `NODMOD_ORACLE_END_TIME` setting applies only to edit previews.
+The suite also checks compressed samples, containers, edits and metadata.
+`NODMOD_CORPUS_DIR` supplies a fallback folder shared with `tests/test_local_corpus.py`.
 
 ## Reference Material
 

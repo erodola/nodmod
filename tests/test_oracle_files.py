@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from nodmod import MEDSong, MODSong
+from nodmod import IMFSong, ITSong, MEDSong, MODSong, S3MSong, XMSong
 
 from . import test_oracle_openmpt as oracle
 from .openmpt_helpers import needs_openmpt, openmpt_subsongs, seconds
@@ -56,14 +58,142 @@ def test_openmpt_subsongs_lists_every_subsong(tmp_path) -> None:
 
 
 @needs_openmpt
-def test_oracle_compares_the_subsongs_past_the_first(tmp_path, monkeypatch) -> None:
-    path, same, other = (tmp_path / name for name in ('a.mod', 'same.mod', 'other.mod'))
-    path.write_bytes(_two_subsongs())
-    same.write_bytes(path.read_bytes())
-    other.write_bytes(_two_subsongs('E-5'))              # only the second subsong sounds different
-    song = oracle._load(path)
-    oracle._assert_same_render(song, path, same, tmp_path)
-    with pytest.raises(AssertionError, match='subsong 1: renders differ'):
-        oracle._assert_same_render(song, path, other, tmp_path)
-    monkeypatch.setattr(oracle, 'MAX_SUBSONGS', 1)       # (the cap)
-    oracle._assert_same_render(song, path, other, tmp_path)
+class TestSubsongAudio:
+    @pytest.mark.parametrize('cls', [ITSong, XMSong, S3MSong])
+    @pytest.mark.parametrize('length', [3, 4, 24])
+    def test_interpolation_at_loop_end(self, tmp_path, monkeypatch, cls, length):
+        settings = oracle.PCM_ARGS.copy()
+        settings[settings.index('--filter') + 1] = '8'
+        monkeypatch.setattr(oracle, 'PCM_ARGS', settings)
+        song = cls()
+        bank = (song.new_instrument(),) if cls is XMSong else ()
+        song.load_sample_from_raw(*bank, bytes(8 + length) + bytes([127] * 128), 1)
+        song.set_sample_loop(*bank, 1, 8, length)
+        song.set_note(0, 0, 0, 1, 'C-5')
+        before = oracle._save(song, tmp_path, 'before')
+        after = oracle._compacted(song, tmp_path)
+        oracle._assert_same_render(song, before, after, tmp_path, compact=True)
+
+    def test_oracle_compares_the_subsongs_past_the_first(self, tmp_path, monkeypatch) -> None:
+        path, same, other = (tmp_path / name for name in ('a.mod', 'same.mod', 'other.mod'))
+        path.write_bytes(_two_subsongs())
+        same.write_bytes(path.read_bytes())
+        other.write_bytes(_two_subsongs('E-5'))              # only the second subsong sounds different
+        song = oracle._load(path)
+        oracle._assert_same_render(song, path, same, tmp_path)
+        with pytest.raises(AssertionError, match='subsong 1: renders differ'):
+            oracle._assert_same_render(song, path, other, tmp_path)
+        monkeypatch.setattr(oracle, 'MAX_SUBSONGS', 1)       # (the cap)
+        with pytest.raises(pytest.skip.Exception, match='subsong cap'):
+            oracle._assert_same_render(song, path, other, tmp_path)
+
+    def test_only_the_second_traversal_changes(self, tmp_path) -> None:
+        song = IMFSong()
+        song.load_sample_from_raw(song.new_instrument(), bytes([20, 40] * 32), 1)
+        song.set_effect(0, 0, 0, 'T00')
+        song.add_pattern()
+        song.set_note(1, 0, 0, 1, 'C-5')
+        song.add_pattern()
+        song.set_note(2, 0, 0, 1, 'D-5', 'T02')
+        song.order_list_raw = [0, 255, 1, 2]
+        before = oracle._save(song, tmp_path, 'before')
+        song.order_list_raw = [0, 1, 255, 2]
+        after = oracle._save(song, tmp_path, 'after')
+        with pytest.raises(AssertionError, match='subsong 1: repeat: renders differ'):
+            oracle._assert_same_render(song, before, after, tmp_path)
+
+
+def _compare_synthetic(tmp_path, monkeypatch, render, *, input_count=2, saved_count=2):
+    original, saved = tmp_path / "in.mod", tmp_path / "out.mod"
+
+    def info(path, subsong=0):
+        return {"Subsongs": str(input_count if path == original else saved_count), "Duration": "00:01.000"}
+
+    monkeypatch.setattr(oracle, "_info", info)
+    monkeypatch.setattr(oracle, "_full_render", render)
+    song = SimpleNamespace(file_extension="mod", load_warnings=[])
+    oracle._assert_same_render(song, original, saved, tmp_path)
+
+
+def test_late_repeat_mismatch(tmp_path, monkeypatch):
+    visits = set()
+
+    def render(path, subsong, repeat):
+        visits.add((path.name, subsong, repeat))
+        return 12, b"changed" if (path.name, subsong, repeat) == ("out.mod", 1, 1) else b"same"
+
+    with pytest.raises(AssertionError, match="subsong 1.*repeat"):
+        _compare_synthetic(tmp_path, monkeypatch, render)
+    assert len(visits) == 8
+
+
+def test_missing_alternate_start(tmp_path, monkeypatch):
+    with pytest.raises(AssertionError, match="subsongs"):
+        _compare_synthetic(tmp_path, monkeypatch, None, saved_count=1)
+
+
+def test_random_start_cannot_hide_a_later_failure(tmp_path, monkeypatch):
+    observations = iter(range(50))
+
+    def render(path, subsong, repeat):
+        return 16, next(observations) if not subsong else path.name
+
+    with pytest.raises(AssertionError, match="subsong 1"):
+        _compare_synthetic(tmp_path, monkeypatch, render)
+
+
+def test_variable_source_skips_after_checking_every_start(tmp_path, monkeypatch):
+    visits = []
+
+    def render(path, subsong, repeat):
+        visits.append((subsong, repeat))
+        return 16, len(visits) if not subsong else 0
+
+    with pytest.raises(pytest.skip.Exception, match="variable"):
+        _compare_synthetic(tmp_path, monkeypatch, render)
+    assert (1, 1) in visits
+
+
+def test_time_limit_is_inconclusive(tmp_path, monkeypatch):
+    def render(path: Path, subsong: int, repeat: int):
+        if repeat:
+            raise oracle.RenderLimit("render time cap")
+        return 16, b"a"
+
+    with pytest.raises(pytest.skip.Exception, match="time cap"):
+        _compare_synthetic(tmp_path, monkeypatch, render)
+
+
+def test_cap_is_inconclusive(tmp_path, monkeypatch):
+    monkeypatch.setattr(oracle, "MAX_SUBSONGS", 1)
+    with pytest.raises(pytest.skip.Exception, match="subsong cap"):
+        _compare_synthetic(tmp_path, monkeypatch, lambda *args: (16, b"a"))
+
+
+def test_swing_normalization_does_not_certify_an_unstable_original(tmp_path, monkeypatch):
+    visits = iter(range(50))
+
+    def render(path, subsong, repeat):
+        return 16, b'stable' if 'steady' in path.name else next(visits)
+
+    monkeypatch.setattr(oracle, '_info', lambda path: {'Duration': '00:01.000'})
+    monkeypatch.setattr(oracle, '_full_render', render)
+    monkeypatch.setattr(oracle, '_without_swing', lambda data: data)
+    original, saved = tmp_path / 'original.it', tmp_path / 'saved.it'
+    original.write_bytes(b'original')
+    saved.write_bytes(b'saved')
+    with pytest.raises(pytest.skip.Exception, match='variable'):
+        oracle._assert_same_render(SimpleNamespace(file_extension='it'), original, saved, tmp_path, compact=True)
+
+
+def test_declared_swing_cannot_pass_on_matching_random_draws(tmp_path, monkeypatch):
+    song = ITSong()
+    song.load_sample_from_raw(bytes([20, 40] * 128), 1)
+    song.new_instrument('pulse', sample_idx=1)
+    song.set_instrument_random_variation(1, volume=3)
+    song.set_note(0, 0, 0, 1, 'C-5', 'B00')
+    a, b = (oracle._save(song, tmp_path, stem) for stem in ('a', 'b'))
+    monkeypatch.setattr(oracle, '_info', lambda path: {'Duration': '00:01.000'})
+    monkeypatch.setattr(oracle, '_full_render', lambda *args: (16, b'same'))
+    with pytest.raises(pytest.skip.Exception, match='variable'):
+        oracle._assert_same_render(song, a, b, tmp_path, compact=True)

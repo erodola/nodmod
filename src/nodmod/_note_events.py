@@ -15,12 +15,12 @@ import math
 from typing import TYPE_CHECKING, Any, Iterator, NamedTuple, cast
 
 from .effects import decode_effect
-from .playback import PlaybackTrace, RowTicks, row_cells
+from .playback import PlaybackTrace, PlayedRow, RowTicks, row_cells
 from .views import NoteEvent
 
 if TYPE_CHECKING:
-    from .playback import PlayedRow
     from .song import Song
+    from .views import PlaybackRowView
 
 __all__: list[str] = []
 
@@ -134,7 +134,7 @@ class _Voice:
                  'heard', 'end', 'reason', 'note', 'looping', 'parked', 'frozen', 'faded')
 
     def __init__(self, channel: int, start: float, serial: int, cell: _Cell, note: int, sound: _Sound,
-                 played: PlayedRow) -> None:
+                 played: PlayedRow | PlaybackRowView) -> None:
         self.channel = channel
         self.start = start
         self.serial = serial
@@ -476,8 +476,9 @@ class _Reader:
 class _Sounds:
     """What each instrument number and note of a song play (each pair looked up once)."""
 
-    def __init__(self, song: Song) -> None:
+    def __init__(self, song: Song, *, xm_frames: bool = False) -> None:
         self.song: Any = song
+        self.xm_frames = xm_frames
         self.fmt = song._effect_format
         self.middle = _MIDDLE_C.get(self.fmt, 60)
         self.known: dict[tuple[int, int], _Sound | None] = {}
@@ -606,7 +607,8 @@ class _Sounds:
         # XM note events have always counted individual PCM values, including both
         # stereo planes. Keep that clock for offsets, loops and ends while the
         # waveform API and sample durations count simultaneous frames.
-        frames = sample._frame_count() * sample.n_channels
+        planes = 1 if self.xm_frames else sample.n_channels
+        frames = sample._frame_count() * planes
         shifted = note + sample.relative_note
         if not frames or not 11 <= shifted <= 130:
             return None                         # (FastTracker's range)
@@ -618,8 +620,9 @@ class _Sounds:
                                       (inst.volume_loop_start, inst.volume_loop_end) if kind & 4 else None)
         width = 2 if sample.is_16bit else 1
         start_bytes, length_bytes = sample._loop_byte_fields()
-        start = start_bytes // width
-        end = min(frames, start + length_bytes // width)
+        stride = width * (sample.n_channels if self.xm_frames else 1)
+        start = start_bytes // stride
+        end = min(frames, start + length_bytes // stride)
         loop = (start, end) if sample.loop_type and 0 <= start < end else None
         rate = 8363 * 2 ** ((shifted - 60 + sample.finetune / 128) / 12)
         return _Sound(number, local + 1, self._midi(shifted), sample, frames, rate, float(min(64, sample.volume)),
@@ -743,10 +746,10 @@ class _Sounds:
 class _Player:
     """Plays the rows of a song, and hands out its notes once they have ended."""
 
-    def __init__(self, song: Song) -> None:
+    def __init__(self, song: Song, *, sounds: _Sounds | None = None) -> None:
         self.song: Any = song
         self.reader = _Reader(song)
-        self.sounds = _Sounds(song)
+        self.sounds = sounds if sounds is not None else _Sounds(song)
         self.fmt = self.reader.fmt
         self.family = self.reader.family
         self.instrument_mode = self.fmt in ('xm', 'imf', 'mdl', 'ams', 'dbm') or bool(
@@ -777,6 +780,9 @@ class _Player:
         self.quiet: list[tuple[float, int, _Voice]] = []    # background voices not played every tick, quietest first
         self.pending: list[_Voice] = []           # every voice not handed out yet, by onset
         self.struck: list[_Voice] = []            # this row's
+        self.restarted: set[int] = set()         # channels whose sample restarted during a glide
+        self.gliding: set[int] = set()           # channels given a different pitch target this row
+        self.skipped: set[int] = set()           # delayed past this row or suppressed by the keyboard
         self.played: Any = None
         self.serial = 0
 
@@ -793,15 +799,28 @@ class _Player:
         # (at the end of the order list, playback goes on at the restart position as a jump does: the channels
         # keep sounding and remember what they did)
         for played in self.song._simulate(max_steps, sequence=sequence, start_order=start_order, trace=trace):
-            self.played = played
             end = played.end
             assert trace.ticks is not None
-            self._row(trace.ticks)
-            self.tick_base += len(trace.ticks.times) - 1
+            struck = self.play_row(played, trace.ticks)
+            if struck:
+                struck.sort(key=lambda voice: (voice.start, voice.channel, voice.serial))
+                self.pending.extend(struck)
             yield from self._ready()
         if end:
             self._stop_all(end)
         yield from self._ready()
+
+    def play_row(self, played: PlayedRow | PlaybackRowView, ticks: RowTicks) -> list[_Voice]:
+        """Advance the voices of a caller's playback walk, returning just this row's attacks."""
+        self.played = played
+        if self.struck:
+            self.struck = []
+        self.restarted.clear()
+        self.gliding.clear()
+        self.skipped.clear()
+        self._row(ticks)
+        self.tick_base += len(ticks.times) - 1
+        return self.struck
 
     def _stop_all(self, time: float) -> None:
         for channel in self.channels:
@@ -813,10 +832,6 @@ class _Player:
 
     def _ready(self) -> Iterator[NoteEvent]:
         """The notes at the head of the queue that have ended (a note still sounding holds back those after it)."""
-        if self.struck:
-            self.struck.sort(key=lambda voice: (voice.start, voice.channel, voice.serial))
-            self.pending += self.struck
-            self.struck = []
         done = 0
         for voice in self.pending:
             if voice.end is None:
@@ -824,6 +839,7 @@ class _Player:
             done += 1
             if voice.reason:
                 played, sound = voice.played, voice.sound
+                assert isinstance(played, PlayedRow)  # events() walks the stored orders
                 yield NoteEvent(voice.channel, voice.start, voice.end, voice.cell, sound.midi_note,
                                 sound.instrument_idx, sound.sample_idx, round(voice.volume), voice.reason,
                                 played.order_idx, played.pattern_idx, played.row, played.sequence_idx)
@@ -1006,7 +1022,8 @@ class _Player:
             if self.fmt == 's3m' and not start:
                 cell = None
             elif start and start >= per_repeat and self.family in ('it', 'xm'):
-                if cell.instrument and self.family == 'it':
+                self.skipped.add(index)
+                if cell.instrument and self.family == 'it' and self.fmt != 'mptm':
                     channel.instrument = cell.instrument
                 cell = None
             elif start and self.pt and cell.instrument and channel.voice is not None:
@@ -1014,6 +1031,7 @@ class _Player:
                 if sound is not None and sound.volume is not None:
                     self._set_volume(channel, sound.volume, times[0])
         if cell is not None and self._ignored(channel, cell):
+            self.skipped.add(index)
             cell = None
         if channel.auto is not None and cell is not None and (
                 cell.volume is not None or cell.slides or cell.auto is not None):
@@ -1196,6 +1214,7 @@ class _Player:
         """Play the cell's note, instrument and volume."""
         family, fmt = self.family, self.fmt
         voice, note, number = channel.voice, cell.note, cell.instrument
+        pitch_cell = cell
         portamento = cell.portamento and note is not None and not (family == 'xm' and delayed)
         struck = None
         if cell.action is not None:
@@ -1208,7 +1227,8 @@ class _Player:
             if cell.key_off == 0:
                 note, number, portamento = None, 0, False
             elif delayed and note is None and not cell.off:
-                note, cell = channel.note, channel.cell or cell        # a delay alone strikes the last note again
+                # Recall the pitch, but apply this row's volume and commands.
+                note, pitch_cell = channel.note, channel.cell or cell
             elif delayed and cell.off and (number or cell.volume is not None or (
                     voice is not None and voice.sound.envelope is not None)):
                 if voice is not None:
@@ -1247,12 +1267,13 @@ class _Player:
                 elif fmt in ('it', 'mptm') and sound is not None and sound.key is not voice.sound.key and number:
                     if self.gxx:
                         voice.position, voice.at = 0.0, time
+                        self.restarted.add(index)
                     else:
                         portamento = False
                 if portamento and voice is not None and note is not None:
                     self._glide(channel, voice, sound, note, time, bool(number))
             if note is not None and not portamento:
-                channel.note, channel.cell = note, cell
+                channel.note, channel.cell = note, pitch_cell
                 if sound is None:
                     if fmt in ('it', 'mptm') and self.instrument_mode and not number:
                         pass                          # an unmapped note is not played
@@ -1265,7 +1286,7 @@ class _Player:
                         self._new_note_action(channel, voice, sound, note, time)
                     if (number or channel.sound is None or self._reloads(channel, sound)) and sound.volume is not None:
                         channel.volume = sound.volume
-                    struck = self._strike(index, channel, cell, note, sound, time)
+                    struck = self._strike(index, channel, pitch_cell, note, sound, time)
                     channel.action = None
                     if channel.note_offset and not number and cell.offset is None:
                         self._seek(channel, struck, channel.note_offset)
@@ -1306,6 +1327,8 @@ class _Player:
         voice.advance(time)
         same = sound.key is voice.sound.key
         rate = sound.rate if same else voice.sound.rate * 2 ** ((note - voice.note) / 12)
+        if rate != voice.sound.rate:
+            self.gliding.add(voice.channel)
         voice.sound = voice.sound._replace(rate=rate)
         voice.note = note
         voice.schedule()
@@ -1491,6 +1514,11 @@ class _Player:
         self._refresh(channel)
 
     def _park(self, voice: _Voice) -> None:
+        # Duplicate cuts can keep making room without ever asking _make_room
+        # to pop old voices. Bound the dead entries and the rows they retain.
+        if len(self.quiet) > 2 * _VOICES:
+            self.quiet = [item for item in self.quiet if item[2].end is None and not item[2].ticking]
+            heapq.heapify(self.quiet)
         heapq.heappush(self.quiet, (voice.weight() / (2 if voice.region() else 1), voice.serial, voice))
 
     def _make_room(self, voice: _Voice, time: float) -> bool:

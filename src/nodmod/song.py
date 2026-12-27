@@ -42,10 +42,10 @@ from ._song_samples import _SongSamplesMixin
 from ._song_export import _SongExportMixin
 from ._song_compact import _SongCompactMixin
 from ._song_stems import _SongStemsMixin
-from .views import CellView, EffectView, PlaybackRowView, RowView, SampleView, SongDifference, SongView  # noqa: F401
+from .views import CellView, EffectView, MusicalDifference, PlaybackRowView, RowView, SampleView, SongDifference, SongView  # noqa: F401
 # The module helpers, in _song_util: the format modules (and tests) import them from here.
 from ._song_util import (
-    PERIOD_SEQ, _PITCH_NAMES, _index as _index, _check_index as _check_index, _check_cell_index as _check_cell_index,
+    PERIOD_SEQ, _PITCH_NAMES, _is_index, _index as _index, _check_index as _check_index, _check_cell_index as _check_cell_index,
     _int_in_range as _int_in_range, ORDER_END_MARKER as ORDER_END_MARKER, ORDER_SKIP_MARKER as ORDER_SKIP_MARKER, _HEX_DIGITS as _HEX_DIGITS,
     _MAX_TRUNCATED_SAMPLE_FRAMES as _MAX_TRUNCATED_SAMPLE_FRAMES, _PADDING_SLACK as _PADDING_SLACK,
     _PATTERN_REPEAT_SLACK as _PATTERN_REPEAT_SLACK, _check_pattern_repeats as _check_pattern_repeats,
@@ -788,11 +788,69 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin
                              f"({self._patterns_text()}), so the order plays no rows.")
         return self.patterns[pattern_idx]
 
+    def diff(self, other: 'Song', *, waveforms: bool = True,
+             max_differences: int | None = None) -> list[SongDifference]:
+        """List what differs between this song and ``other``, which must be of the same format.
+
+        Compares the song fields (title, speeds, order list, channel settings
+        and so on), every pattern cell, and every instrument and sample field.
+        File-layout details (pointers, counts, padding, end-of-song markers at
+        the end of the order list) and ``load_warnings`` are not compared. An empty list means the songs hold the same music::
+
+            before = song.copy()
+            song.transpose(12, channels=[0])
+            for difference in before.diff(song):
+                print(difference)   # cell (pattern 0, channel 0, row 4) period: 'C-4' != 'C-5'
+
+        :param waveforms: Also compare sample data (the slowest part on large songs).
+        :param max_differences: Stop after this many differences (``1``: just "do they differ?").
+        :return: :class:`SongDifference` items: song fields first, then patterns and cells,
+            instruments, samples.
+        :raises TypeError: ``other`` is not a song of the same format.
+        """
+        self._check_same_format(other, 'diff')
+        if max_differences is not None and (not _is_index(max_differences)
+                                            or max_differences < 1):
+            raise ValueError(f"Invalid max_differences {max_differences!r} (expected an integer >= 1, or None).")
+        return _diff.diff_songs(self, other, waveforms=waveforms, max_differences=max_differences)
+
+    def musical_diff(self, other: 'Song', *, time_tol: float = 1e-4, ignore_channel_order: bool = False,
+                     max_differences: int | None = None) -> list[MusicalDifference]:
+        """Compare played rows with another song of this format. See :func:`nodmod.musical_diff`."""
+        from ._musical_diff import musical_diff
+        return musical_diff(self, other, time_tol=time_tol, ignore_channel_order=ignore_channel_order,
+                            max_differences=max_differences)
+
     def _check_same_format(self, src: 'Song', method: str) -> None:
         """Raise TypeError unless ``src`` is a song of this song's format."""
-        if type(src) is not type(self):
-            raise TypeError(f"{method} needs a {type(self).__name__} source, got {type(src).__name__}: "
-                            "samples, instruments and patterns differ between formats.")
+        if type(src) is type(self):
+            return
+        if isinstance(src, Song) and self._codec_class() is src._codec_class():
+            return
+        if method == 'diff':
+            raise TypeError(f"Cannot diff {type(self).__name__} with {type(src).__name__}.")
+        raise TypeError(f"{method} needs a {type(self).__name__} source, got {type(src).__name__}: "
+                        "different formats or custom codec overrides are incompatible.")
+
+    def _codec_class(self) -> type['Song']:
+        """Recognize empty subclasses without confusing a derived format with its parent."""
+        from ._formats import BY_NAME
+
+        cls = type(self)
+        spec = BY_NAME.get(self.file_extension)
+        if spec is None:
+            return cls
+        codec = spec.load_class()
+        # A plain subclass adds only class metadata. Any additional behavior
+        # or state may affect the representation, so require an exact type.
+        while cls is not codec:
+            if len(cls.__bases__) != 1 or not issubclass(cls, codec):
+                return cls
+            if any(name != '_abc_impl' and (not name.startswith('__') or callable(value))
+                   for name, value in vars(cls).items()):
+                return cls
+            cls = cls.__bases__[0]
+        return codec
 
     # Channels muted in memory, for formats with no mute flag (IT, S3M and FAR store one).
     _muted_channels: frozenset[int] = frozenset()

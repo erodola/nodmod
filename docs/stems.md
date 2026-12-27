@@ -52,6 +52,57 @@ For `by="instrument"`, look up labels on the original song. Use
 longer exist in the stem.
 Editing one stem leaves the source and the other stems unchanged.
 
+## Label reopened stems by the original sound
+
+XM events number samples within each instrument. Sample stems use the
+song-wide numbers from `iter_samples()`. Build the lookup before pruning.
+Here the first instrument has two samples and the second has one. The
+second instrument's first sample has stem key 3.
+
+```python
+from nodmod import XMSong, load_song_from_bytes
+
+source = XMSong()
+for label, count in (("Pair", 2), ("Solo", 1)):
+    instrument = source.new_instrument(label)
+    for i in range(count):
+        source.load_sample_from_raw(instrument, bytes([20 + i, 40] * 32), 1)
+
+source.set_note_rc(0, 1, 0, 1, "C-5")
+source.set_note_rc(0, 8, 1, 2, "D-5")
+source.set_sequence([0, 0])
+source.detach_pattern(1)
+source.set_note_rc(1, 8, 1, 2, "E-5")
+assert source.get_cell(sequence_idx=0, row=8, channel=1).period == "D-5"
+assert source.get_cell(sequence_idx=1, row=8, channel=1).period == "E-5"
+
+keys = {(s.instrument_idx, s.instrument_sample_idx): s.sample_idx
+        for s in source.iter_samples()}
+labels = {s.sample_idx: source.get_instrument(s.instrument_idx).name
+          for s in source.iter_samples()}
+attacks = {}
+for event in source.iter_note_events():
+    key = keys[event.instrument_idx, event.sample_idx]
+    attacks.setdefault(key, []).append((event.start_sec, event.channel, event.period))
+
+for prune in (True, False):
+    stems = source.split_stems(by="sample", prune_unused=prune)
+    assert stems.keys() == attacks.keys()
+    for key, stem in stems.items():
+        reopened = load_song_from_bytes(stem.to_bytes())
+        assert reopened.get_duration() == source.get_duration()
+        assert [(e.start_sec, e.channel, e.period) for e in reopened.iter_note_events()] == attacks[key]
+        print(key, labels[key], len(reopened.instruments))
+    assert labels[3] == "Solo"
+    assert len(stems[3].instruments) == (1 if prune else 2)
+```
+
+`set_note_rc` takes the order position, row and channel in that order.
+Detaching the second occurrence lets its pitch change independently.
+The attack check catches a missing trigger even if the song still ends
+on time. It checks the event model. For critical edits also listen to
+or independently render each saved stem, including any loop transition.
+
 ## Timing and limits
 
 Each stem must play the same rows at exactly the same times as the source.

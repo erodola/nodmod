@@ -13,6 +13,17 @@ if TYPE_CHECKING:
     from .types import Pattern
 
 
+def mix_gain(song: Song) -> dict[str, int]:
+    """Header settings that scale every attack, including on an otherwise empty grid."""
+    fmt = song.file_extension
+    if fmt == 'imf':
+        return {'amplification': getattr(song, 'amplification')}
+    if fmt in ('mod', 'digi'):
+        # The mixer scales by channel count up to eight, with a two-channel floor for MOD.
+        return {'mix channels': min(8, max(2 if fmt == 'mod' else 1, song.n_channels))}
+    return {}
+
+
 def check_grid_budget(songs: Iterable[Song], width: int = 0) -> None:
     """Bound additional cells allocated by editing sparse patterns as mutable grids."""
     extra = 0
@@ -39,6 +50,7 @@ class GlobalVolumes:
         self.song: Any = song
         self.fmt = song.file_extension
         self.last: list[int | None] = [0] * song.n_channels
+        self.slides: dict[int, int] = {}
         it = cast('ITSong', song) if self.fmt in ('it', 'mptm') else None
         self.ignore = it is not None and it.uses_instruments and it._ignores_unmapped_cells()
         self.loaded: dict[int, list[dict[int, tuple[str, int]]]] = {}
@@ -67,5 +79,12 @@ class GlobalVolumes:
                     result.append(winner)
             elif (note.effect and (letter := _played_effect_letter(note.effect)) in ('V', 'W')
                   and letter in self.song.GLOBAL_EFFECTS):
-                result.append((letter, int(note.effect[1:], 16)))
+                value = int(note.effect[1:], 16)
+                if letter == 'W' and self.fmt in ('it', 'mptm'):
+                    # A zero parameter can recall a previous part's slide.
+                    if value:
+                        self.slides[ch] = value
+                    else:
+                        value = self.slides.get(ch, 0)
+                result.append((letter, value))
         return tuple(result)

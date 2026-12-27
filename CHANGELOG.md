@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.8] - 2026-12-27
+
+### Fixed
+- Check competing headers when a title resembles an IT or XM signature. Refuse ambiguous
+  inputs before editing, including in compressed files (#386).
+- Keep shared S3M sample data, reconcile edited order lists and protect alternate starts
+  and loops during compaction. Preserve short loop tails and avoid repeatedly removing
+  empty AMS slots after reload (#387, #388, #405).
+- Resolve delayed XM switches and IT and MPTM number-only attacks when finding reachable
+  samples and splitting stems (#389, #390).
+- Check global volume slide order, inherited MPTM pitches and mix levels when joining
+  songs. Refuse joins that would change playback (#391–#393).
+- Compare gain, voice actions, channel panning, global volume, pitch slide mode and XM
+  stereo loop points in playback order. Validate the channel permutation switch and
+  reuse waveform comparisons across repeated notes (#393–#399).
+- Continue CLI batches on limited-encoding streams. Support unchanged subclasses across
+  reloads and resolve diff annotations at runtime (#400–#402).
+
+### Documentation and testing
+- Show how to edit stems using source labels and inspect order counts, dump positions,
+  archives and CLI exit status (#403, #404).
+- Check every subsong through an initial traversal and a repeat for both untouched saves
+  and default compaction. Report incomplete comparisons separately (#405).
+
 ## [1.3.7] - 2026-12-27
 
 ### Added

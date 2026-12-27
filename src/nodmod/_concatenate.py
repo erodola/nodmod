@@ -6,10 +6,12 @@ from io import BytesIO
 from math import isclose
 from typing import Any, NamedTuple, TypeVar
 
-from ._edit_playback import GlobalVolumes, VolumeRow, check_grid_budget
+from ._edit_playback import GlobalVolumes, VolumeRow, check_grid_budget, mix_gain
+from ._note_events import _Player
 from ._sample_bank import _SampleBankMixin
 from ._song_util import _index
 from .effects import EFFECT_CODES, _played_effect_letter, _winning_effect, format_named_effect
+from .instrument_memory import _NON_TRIGGER_PERIODS, _has_number_only_cells, _delay_skipped
 from .itsong import ITSong
 from .modsong import MODSong
 from .playback import PlaybackEnd, PlaybackTrace, PlayedRow, order_positions, pattern_notes, playable_orders, row_cells
@@ -163,10 +165,17 @@ class _FinalState(NamedTuple):
 
 
 def _record(part: Song, base: int, expected: list[PlayedRow], volumes: list[VolumeRow],
-            latched: set[int]) -> tuple[PlaybackEnd, _FinalState]:
+            latched: set[int], pitches: dict[int, int] | None, number: int) -> tuple[PlaybackEnd, _FinalState]:
     """Record the part before editing, with order numbers and row ends in the joined timeline."""
     elapsed = expected[-1].end if expected else 0.0
-    trace = PlaybackTrace()
+    # For MPTM pickups carry only the outgoing pitch into the new part. A
+    # strike before a local pitched cell is a new attack, not a ringing tail.
+    player = _Player(part) if pitches is not None else None
+    if player is not None and pitches:
+        for index, state in enumerate(player.channels):
+            if state is not None:
+                state.note = pitches.get(index)
+    trace = PlaybackTrace(ticks=player is not None)
     local: set[int] = set()
     volume: int | None = _volume(part)
     reader = GlobalVolumes(part)
@@ -177,12 +186,22 @@ def _record(part: Song, base: int, expected: list[PlayedRow], volumes: list[Volu
             raise ValueError("Cannot concatenate playback beyond an end marker.")
         expected.append(played._replace(sequence_idx=base + played.sequence_idx, end=elapsed + played.end))
         volumes.append(reader.read(part.patterns[played.pattern_idx], played.row))
+        if player is not None:
+            assert trace.ticks is not None
+            for attack in player.play_row(played, trace.ticks):
+                if player._channel(attack.channel).cell is None:
+                    raise ValueError(f"Part {number}, order {played.order_idx}, row {played.row}, "
+                                     f"channel {attack.channel} would recall the previous song's pitch.")
         tempo: float | None = played.tempo
         for ch, note in row_cells(part.patterns[played.pattern_idx], played.row):
+            if _delay_skipped(part.file_extension, note.effect, played.speed):
+                continue
+            trigger = note.period not in _NON_TRIGGER_PERIODS
             if note.instrument_idx:
                 local.add(ch)
-            elif ch in latched and ch not in local and note.period not in ('', 'cut', 'off', 'fade', 'stp', 'brk'):
-                raise ValueError(f"A note on channel {ch} would recall the previous song's instrument.")
+            elif trigger and ch in latched and ch not in local:
+                raise ValueError(f"Part {number}, order {played.order_idx}, row {played.row}, channel {ch} "
+                                 "would recall the previous song's instrument.")
             for col in part._EFFECT_COLUMNS:
                 fx = getattr(note, col)
                 if fx:
@@ -193,6 +212,10 @@ def _record(part: Song, base: int, expected: list[PlayedRow], volumes: list[Volu
                         # The row reports its first tick. Its last tick can have a different tempo.
                         tempo = None
     latched.update(local)
+    if pitches is not None and player is not None:
+        for index, state in enumerate(player.channels):
+            if state is not None and state.note is not None:
+                pitches[index] = state.note
     end = trace.end
     if end is None or end.last_order is None:
         raise ValueError("Cannot concatenate a song that plays no rows.")
@@ -205,6 +228,7 @@ def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> bool:
     codes = EFFECT_CODES[fmt]
     pat = song.patterns[first.pattern_idx]
     present: set[str] = set()
+    fine_slide: int | None = None
     enabled = {ch for ch in range(song.n_channels) if song._channel_plays_effects(ch)}
     if fmt == 'dbm':
         # A seemingly empty column can carry a command displaced from another cell.
@@ -235,7 +259,11 @@ def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> bool:
         for column in song._EFFECT_COLUMNS:
             effect = getattr(note, column)
             if effect:
-                command = song.decode_effect(effect).name
+                info = song.decode_effect(effect)
+                command = info.name
+                if (fmt in ('it', 'mptm') and command == 'global_volume_slide' and info.x and info.y
+                        and 15 in (info.x, info.y) and fine_slide is None):
+                    fine_slide = channel
                 if command and (command != 'speed' or int(effect[-2:], 16)):
                     present.add(command)
     resets = []
@@ -261,6 +289,14 @@ def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> bool:
     free.sort(key=lambda ch: bool(pat.data[ch][0].instrument_idx))
     if len(free) < len(resets):
         raise ValueError(f"Not enough free effects on the first row for boundary commands {', '.join(resets)}.")
+    if reset_volume and fine_slide is not None:
+        # Fine Wxy acts on tick zero, in channel order. Reserve an earlier slot for
+        # the volume reset before assigning speed and tempo the remaining columns.
+        slot = next((ch for ch in free if ch < fine_slide), None)
+        if slot is None:
+            raise ValueError(f"Cannot reset global volume before the fine slide on channel {fine_slide}.")
+        pat.data[slot][0].effect = resets.pop()
+        free.remove(slot)
     for channel, effect in zip(free, resets):
         pat.data[channel][0].effect = effect
     return reset_volume
@@ -317,6 +353,9 @@ def concatenate_songs(songs: Sequence[_SongT], *, on_overflow: str = 'raise') ->
     volumes: list[VolumeRow] = []
     occupied: set[int] = set()
     latched: set[int] = set()
+    pitches: dict[int, int] | None = None
+    if first.file_extension == 'mptm' and any(_has_number_only_cells(s) for s in songs[1:]):
+        pitches = {}
     previous: _FinalState | None = None
     joined = first.copy()
     for number, source in enumerate(songs):
@@ -333,9 +372,13 @@ def concatenate_songs(songs: Sequence[_SongT], *, on_overflow: str = 'raise') ->
         if set(playable_orders(setup)).difference(orders):
             raise ValueError("Cannot join orders after an end marker. Extract the subsong first.")
         start = len(expected)
-        end, state = _record(part, base, expected, volumes, latched)
+        end, state = _record(part, base, expected, volumes, latched, pitches, number + 1)
+        gain = mix_gain(part)
         if part.n_channels < channels:
             part.set_n_channels(channels)
+        if gain != mix_gain(joined) and next(source.iter_note_events(), None) is not None:
+            reason = 'IMF amplification' if 'amplification' in gain else 'channel count'
+            raise ValueError(f"Part {number + 1} would change mix level due to different {reason}.")
         _check_settings(joined, part)
         # Normalize skip markers. Jump parameters count raw entries, not just pattern_seq.
         restart = bisect_left(orders, setup.restart)

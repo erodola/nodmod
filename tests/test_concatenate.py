@@ -2,7 +2,9 @@
 
 import pytest
 
-from nodmod import EFFECT_CODES, ITSong, MODSong, MPTMSong, S3MSong, XMSong, concatenate_songs, load_song_from_bytes
+from nodmod import (
+    DIGISong, EFFECT_CODES, IMFSong, ITSong, MODSong, MPTMSong, S3MSong, XMSong, concatenate_songs, load_song_from_bytes,
+)
 from nodmod._formats import FORMATS
 
 
@@ -376,3 +378,166 @@ def test_budget_uses_padded_width(monkeypatch):
     monkeypatch.setattr(type(song.patterns[0]), '_build_grid', lambda self: pytest.fail('expanded sparse grid'))
     with pytest.raises(ValueError, match='grid'):
         concatenate_songs([song, other])
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+@pytest.mark.parametrize('effect,volume', [('WFE', 14), ('WFA', 10), ('W2F', 10)])
+def test_volume_reset_must_precede_fine_slide(cls, effect, volume):
+    a, b = cls(), _tone(cls, .25)
+    b.global_volume = volume
+    b.set_effect(0, 0, 0, effect)
+    before = a.to_bytes(), b.to_bytes()
+    with pytest.raises(ValueError, match='global volume.*fine slide'):
+        concatenate_songs([a, b])
+    assert (a.to_bytes(), b.to_bytes()) == before
+
+    # An earlier slot is available, but would normally be taken by the speed reset.
+    a.set_speed(0, 0, 1, 3)
+    b.set_effect(0, 0, 0, '')
+    b.set_effect(0, 1, 0, effect)
+    before = a.to_bytes(), b.to_bytes()
+    joined = concatenate_songs([a, b])
+    for result in (joined, load_song_from_bytes(joined.to_bytes())):
+        assert [result.get_note_raw(1, 0, ch).effect for ch in range(3)] == [f'V{volume:02X}', effect, 'A06']
+    assert (a.to_bytes(), b.to_bytes()) == before
+
+    b.set_effect(0, 0, 0, 'D10')
+    with pytest.raises(ValueError, match='fine slide'):
+        concatenate_songs([a, b])
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+@pytest.mark.parametrize('slide,override', [('W02', ''), ('WFE', 'V40')])
+def test_ordinary_slide_or_absolute_override_needs_no_earlier_slot(cls, slide, override):
+    a, b = cls(), _tone(cls, .25)
+    b.global_volume = 14
+    b.set_effect(0, 0, 0, slide)
+    b.set_effect(0, 1, 0, override)
+    joined = load_song_from_bytes(concatenate_songs([a, b]).to_bytes())
+    assert [joined.get_note_raw(1, 0, ch).effect for ch in range(3)] == [slide, override or 'V0E', '']
+
+
+@pytest.mark.parametrize('mode', [False, True])
+@pytest.mark.parametrize('pickup', [0, 3])
+def test_mptm_number_only_pickup_cannot_inherit_pitch(mode, pickup):
+    a, middle, b = MPTMSong(), MPTMSong(), MPTMSong()
+    for part in (a, middle, b):
+        part.load_sample_from_raw([.25, -.25] * 64, 1)
+        if mode:
+            part.new_instrument('pulse', sample_idx=1)
+    a.set_note(0, 0, 0, 1, 'D-4')
+    b.set_note(0, 0, pickup, 1, '')
+    b.set_note(0, 0, 4, 1, 'G-5')
+    assert [e.period for e in b.iter_note_events()] == ['G-5']
+    parts = [a, middle, b]
+    before = [s.to_bytes() for s in parts]
+    with pytest.raises(ValueError, match=f'Part 3, order 0, row {pickup}, channel 0.*pitch'):
+        concatenate_songs(parts)
+    assert [s.to_bytes() for s in parts] == before
+
+    # The outgoing pitch on a different channel is harmless.
+    a.clear_pattern(0)
+    a.set_note(0, 1, 0, 1, 'D-4')
+    joined = load_song_from_bytes(concatenate_songs(parts).to_bytes())
+    assert [(e.order_idx, e.period) for e in joined.iter_note_events()] == [(0, 'D-4'), (2, 'G-5')]
+
+
+def test_mptm_own_pitch_allows_number_only_after_join_and_outgoing_tail():
+    a, b = _tone(MPTMSong, .25), _tone(MPTMSong, .5)
+    a.set_sample_loop(1, 0, 128)
+    b.set_note(0, 0, 1, 1, 'G-5')
+    b.set_note(0, 0, 4, 1, '')
+    joined = load_song_from_bytes(concatenate_songs([a, b]).to_bytes())
+    events = list(joined.iter_note_events())
+    assert events[0].end_sec > a.get_song_duration()
+    assert [e.period for e in events[1:]] == ['G-5', 'G-5']
+
+
+@pytest.mark.parametrize('cls', [IMFSong, MODSong, DIGISong])
+def test_join_refuses_incompatible_mix_levels_in_both_orders(cls):
+    a, b = _tone(cls, .25), _tone(cls, .25)
+    if cls is IMFSong:
+        b.set_amplification(4)
+    else:
+        a.set_n_channels(4)
+        b.set_n_channels(8)
+    a, b = [load_song_from_bytes(song.to_bytes()) for song in (a, b)]
+    before = a.to_bytes(), b.to_bytes()
+    for parts in ([a, b], [b, a]):
+        with pytest.raises(ValueError, match='mix level'):
+            concatenate_songs(parts)
+    assert (a.to_bytes(), b.to_bytes()) == before
+
+
+@pytest.mark.parametrize('cls, width', [(XMSong, 4), (MODSong, 8)])
+def test_join_preserves_compatible_padding(cls, width):
+    a, b = _tone(cls, .25), _tone(cls, .25)
+    a.set_n_channels(width)
+    b.set_n_channels(width + 2)
+    joined = load_song_from_bytes(concatenate_songs([a, b]).to_bytes())
+    assert joined.n_channels == width + 2
+    assert [e.period for e in joined.iter_note_events()] == ['C-4', 'C-4']
+
+
+def test_mptm_skipped_pitch_does_not_replace_memory():
+    a, b = _tone(MPTMSong, .25), _tone(MPTMSong, .5)
+    b.set_note(0, 0, 1, 1, 'G-5', 'SD6')
+    b.set_note(0, 0, 4, 1, '')
+    with pytest.raises(ValueError, match='Part 2.*channel 0.*pitch'):
+        concatenate_songs([a, b])
+    a.set_effect(0, 0, 1, 'SD6')
+    joined = load_song_from_bytes(concatenate_songs([a, b]).to_bytes())
+    assert not list(joined.iter_note_events())
+
+
+@pytest.mark.parametrize('cls', [IMFSong, MODSong, DIGISong])
+def test_inactive_mix_setting_does_not_prevent_join(cls):
+    a, b = _tone(cls, .25), cls()
+    if cls is IMFSong:
+        b.set_amplification(4)
+    else:
+        a.set_n_channels(8)
+        b.set_n_channels(4)
+    joined = load_song_from_bytes(concatenate_songs([a, b]).to_bytes())
+    assert [e.period for e in joined.iter_note_events()] == ['C-4']
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+def test_aliased_fine_slide_cannot_be_overwritten(cls):
+    incoming = _tone(cls, .25)
+    incoming.global_volume = 14
+    incoming.get_note_raw(0, 0, 0).effect = chr(0xe057) + 'FE'
+    incoming = load_song_from_bytes(incoming.to_bytes())
+    with pytest.raises(ValueError, match='fine slide'):
+        concatenate_songs([cls(), incoming])
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+def test_volume_slide_recall_at_part_boundary(cls):
+    a, b = cls(), _tone(cls, .25)
+    b.global_volume = 14
+    b.set_effect(0, 1, 0, 'W00')
+    a.set_effect(0, 2, 10, 'WFE')
+    concatenate_songs([a, b])  # Separate channel memory.
+    a.set_effect(0, 1, 10, 'WFE')
+    before = a.to_bytes(), b.to_bytes()
+    with pytest.raises(ValueError, match='preserve global volume'):
+        concatenate_songs([a, b])
+    assert (a.to_bytes(), b.to_bytes()) == before
+
+
+@pytest.mark.parametrize('period', ['', 'G-5'])
+@pytest.mark.parametrize('mapped', [False, True])
+def test_skipped_mptm_pickup_cannot_supply_an_instrument(period, mapped):
+    a, b = MPTMSong(), MPTMSong()
+    for part in (a, b):
+        part.load_sample_from_raw([.25, -.25] * 64, 1)
+        if mapped:
+            part.new_instrument('a', sample_idx=1)
+    a.set_note(0, 0, 1, 1, 'C-4')
+    b.set_note(0, 0, 2, 1, period, 'SD6')
+    b.set_note(0, 0, 5, 0, 'D-4')
+    with pytest.raises(ValueError, match='previous song.*instrument'):
+        concatenate_songs([a, b])
+    assert not list(b.iter_note_events())
+    assert list(b.iter_playback_rows(include_cells=True))[5].cells[0].instrument_idx == 0
