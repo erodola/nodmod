@@ -98,3 +98,14 @@ def test_dump_stops_quietly_when_reader_closes_pipe(tmp_path):
         process.stdout.close()  # As when piping a large dump to head.
         assert process.wait(timeout=20) == 0
         assert process.stderr.read() == b''
+
+
+@pytest.mark.parametrize('buffering', [[], ['-u']])
+@pytest.mark.parametrize('options', [[], ['--json']])
+def test_probe_failure_survives_closed_output(tmp_path, buffering, options):
+    with subprocess.Popen([sys.executable, *buffering, '-m', 'nodmod', 'probe', tmp_path / 'missing', *options],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        process.stdout.close()
+        assert process.wait(timeout=20) == 1
+        errors = process.stderr.read()
+        assert b'missing' in errors and b'BrokenPipe' not in errors

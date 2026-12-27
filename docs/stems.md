@@ -46,8 +46,10 @@ copy can make the recalled number explicit.
 By default, each copy removes unused instruments and samples and renumbers
 the references to them. An instrument's sample map still counts as a
 reference. Pass `prune_unused=False` to keep every slot and its number.
-To label an instrument stem, look up its key on the original song with
-`song.get_instrument(key).name`. The same key may no longer exist in the stem.
+For `by="instrument"`, look up labels on the original song. Use
+`song.get_sample(key).name` for MOD and other songs in sample mode, or
+`song.get_instrument(key).name` in instrument mode. The same key may no
+longer exist in the stem.
 Editing one stem leaves the source and the other stems unchanged.
 
 ## Timing and limits

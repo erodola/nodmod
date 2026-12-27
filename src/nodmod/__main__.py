@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+from contextlib import suppress
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
@@ -50,15 +51,22 @@ def _probe(paths: list[str], as_json: bool) -> int:
         if as_json:
             records.append(asdict(result))
         else:
-            status = 'supported' if result.supported else 'unsupported'
-            print(f"{_text(path)}: {result.detected_format or 'unknown'} ({status})")
-            for name, value in result.metadata.items():
-                print(f"  {name}: {_text(value)}")
-            for warning in result.warnings:
-                print(f"  warning: {_text(warning)}")
+            # Keep checking inputs even after the consumer has stopped reading.
+            with suppress(BrokenPipeError):
+                _print_probe(path, result)
     if as_json:
-        print(json.dumps(records))
+        with suppress(BrokenPipeError):
+            print(json.dumps(records))
     return int(failed)
+
+
+def _print_probe(path: str, result: ProbeResult) -> None:
+    status = 'supported' if result.supported else 'unsupported'
+    print(f"{_text(path)}: {result.detected_format or 'unknown'} ({status})")
+    for name, value in result.metadata.items():
+        print(f"  {name}: {_text(value)}")
+    for warning in result.warnings:
+        print(f"  warning: {_text(warning)}")
 
 
 def _dump(song: Song, sequence: int | None, pattern: int | None) -> None:
@@ -104,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == '__main__':
+    status = 0
     try:
         status = main()
         sys.stdout.flush()
@@ -112,5 +121,4 @@ if __name__ == '__main__':
         # final flush too, without changing signal handlers for library users.
         with open(os.devnull, 'wb') as sink:
             os.dup2(sink.fileno(), sys.stdout.fileno())
-        status = 0
     sys.exit(status)
