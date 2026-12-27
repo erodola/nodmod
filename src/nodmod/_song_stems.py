@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, TypeVar, cast
 from .effects import _played_effect_letter
 from .instrument_memory import _NON_TRIGGER_PERIODS
 from .playback import PlayedRow, row_cells
-from .types import Note
+from .types import Note, Pattern
 
 if TYPE_CHECKING:
     from .itsong import ITSong
@@ -54,6 +54,7 @@ class _SongStemsMixin:
             groups = _channels(source, rows)
         else:
             groups = _sounds(source, clock, rows, by)
+        _pack_grids(clock)
         stems: dict[int, _SongT] = {}
         for key in sorted(groups):
             stem = clock.copy()
@@ -64,10 +65,36 @@ class _SongStemsMixin:
                 stem.patterns[pattern].data[channel][row] = cell
             stem._on_mutation()
             if prune_unused:
+                if stem.file_extension in ('it', 'mptm'):
+                    it = cast('ITSong', stem)
+                    if not it.uses_instruments:
+                        # Every keyboard is dormant and would retain stale sample indices.
+                        it.instruments.clear()
                 stem._remove_unused_sounds()
+            _pack_grids(stem)
             _check_timing(stem, rows, by, key)
             stems[key] = cast(_SongT, stem)
         return stems
+
+
+def _pack_grids(song: Song) -> None:
+    """Avoid retaining a full empty grid for each channel in every stem.
+
+    Only plain grids can be rebuilt from their cells alone. Leave patterns
+    with format-specific metadata or cached source records intact.
+    """
+    if song.file_extension not in ('mod', 'xm', 'it', 'mptm', 's3m'):
+        return
+    for i, pat in enumerate(song.patterns):
+        if type(pat) is not Pattern or vars(pat).keys() != {'n_rows', 'n_channels', '_note_class', '_data'}:
+            continue
+        cells: dict[int, dict[int, Note]] = {}
+        empty = pat._note_class().__getstate__()
+        for ch, column in enumerate(pat.data):
+            for row, note in enumerate(column):
+                if note.__getstate__() != empty:
+                    cells.setdefault(ch, {})[row] = note
+        song.patterns[i] = Pattern._from_cells(pat.n_rows, pat.n_channels, pat._note_class, cells)
 
 
 def _check_timing(stem: Song, rows: list[PlayedRow], by: str, key: int) -> None:

@@ -244,3 +244,29 @@ def test_subclass_and_mute_settings_survive():
     assert not stem.is_channel_enabled(0)
     stem.set_channel_enabled(0, True)
     assert not song.is_channel_enabled(0)
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong])
+def test_sample_mode_prunes_dormant_keyboards(cls):
+    song = _song(cls)
+    for i in (1, 2):
+        song.new_instrument(str(i), sample_idx=i)
+    song.set_instrument_mode(False)
+    song.set_note(0, 0, 0, 2, 'C-4')
+    stem = song.split_stems()[0]
+    assert not stem.instruments and len(stem.samples) == 1
+    assert stem.samples[0].waveform == song.samples[1].waveform
+    assert len(song.split_stems(prune_unused=False)[0].instruments) == len(song.instruments) == 2
+
+
+@pytest.mark.parametrize('cls', [MODSong, XMSong, S3MSong, ITSong, MPTMSong])
+def test_sparse_stems_retain_only_stored_cells(cls):
+    song = _song(cls)
+    for channel in range(3):
+        song.set_note(0, channel, 0, channel + 1, 'C-4')
+    song.add_pattern()
+    src = load_song_from_bytes(song.to_bytes())
+    for stem in src.split_stems().values():
+        assert all(p._stored_cells() is not None for p in stem.patterns)
+        assert len(stem.patterns[0]._cells_by_channel()) == 1
+        assert not stem.musical_diff(load_song_from_bytes(stem.to_bytes()))

@@ -275,3 +275,41 @@ def test_numpy_indices_are_accepted_by_bank_and_order_mapping():
     joined = concatenate_songs([a, b])
     assert joined.pattern_seq == [0, 1]
     assert joined.get_note_raw(1, 1, 0).instrument_idx == 2
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong, S3MSong])
+def test_command_aliases_at_boundary(cls):
+    a, b = cls(), cls()
+    a.get_note_raw(0, 1, 0).effect = chr(0xe056) + '00'
+    b.get_note_raw(0, 5, 0).effect = chr(0xe042) + '00'
+    a, b = [load_song_from_bytes(song.to_bytes()) for song in (a, b)]
+    result = concatenate_songs([a, b])
+    assert result.get_note_raw(1, 5, 0).effect == 'B01'
+    assert any(result.get_note_raw(1, 0, c).effect == f'V{b.global_volume:02X}' for c in range(b.n_channels))
+
+
+def test_mapped_instrument_only_volume_wins_at_join():
+    a, b = [_tone(ITSong, 0.25) for _ in range(2)]
+    for song in (a, b):
+        song.new_instrument('mapped', sample_idx=1)
+    a.set_global_volume(0, 0, 3, 0)
+    b.set_note(0, 0, 0, 1, '', 'V20')
+    joined = concatenate_songs([a, b])
+    assert [cell.effect for cell in joined.iter_cells() if cell.sequence_idx == 1 and cell.effect] == ['V20']
+
+
+@pytest.mark.parametrize('fmt', ['stm', 'ptm', 'ult'])
+def test_reserve_unused_sample_with_stored_rate(fmt):
+    cls = next(spec for spec in FORMATS if spec.name == fmt).load_class()
+    a, b = cls(), cls()
+    b.set_sample_rate(1, 11111)
+    b = load_song_from_bytes(b.to_bytes())
+    joined = concatenate_songs([a, b])
+    assert joined.samples[0].c2spd == 11111
+
+
+def test_join_stops_at_combined_step_budget(monkeypatch):
+    from nodmod import _concatenate
+    monkeypatch.setattr(_concatenate, '_MAX_STEPS', 70, raising=False)
+    with pytest.raises(ValueError, match='70'):
+        concatenate_songs([ITSong(), ITSong()])

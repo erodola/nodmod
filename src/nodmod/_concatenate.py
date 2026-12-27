@@ -8,7 +8,7 @@ from typing import Any, NamedTuple, TypeVar
 
 from ._sample_bank import _SampleBankMixin
 from ._song_util import _index
-from .effects import EFFECT_CODES, format_named_effect
+from .effects import EFFECT_CODES, _played_effect_letter, format_named_effect
 from .itsong import ITSong
 from .modsong import MODSong
 from .playback import PlaybackEnd, PlaybackTrace, PlayedRow, order_positions, pattern_notes, playable_orders, row_cells
@@ -16,6 +16,7 @@ from .song import Song
 from .types import ITNote, Pattern
 
 _SongT = TypeVar('_SongT', bound=Song)
+_MAX_STEPS = 250_000
 
 
 def _check_settings(first: Song, song: Song) -> None:
@@ -47,6 +48,7 @@ def _slots(song: _SampleBankMixin, named: set[int]) -> list[int]:
             if i in named or sample.length or sample.name or getattr(sample, 'filename', '')
             or getattr(sample, 'instrument_type', 0) or sample.finetune or sample.repeat_point
             or sample.repeat_len > 2 or sample.volume not in (0, 64) or sample.tune
+            or getattr(sample, 'c2spd', 8363) not in (0, 8363)
             or any(getattr(sample, key, 0) for key in ('midi_channel', 'midi_preset', 'hold', 'decay',
                                                        'default_pitch', 'transpose', 'is_opaque'))]
 
@@ -98,6 +100,18 @@ def _merge_bank(dest: Any, part: Any, occupied: set[int]) -> None:
     if any(mapping[i] > dest._CELL_INSTRUMENT_MAX for i in named):
         raise ValueError("A remapped instrument number exceeds the format's cell limit.")
     part._renumber_notes(mapping)
+
+
+def _normalize_commands(part: Song) -> None:
+    """Make aliased control commands visible to jump relocation and boundary resets."""
+    if part.file_extension in ('it', 'mptm', 's3m'):
+        for pat in part.patterns:
+            for _, _, note in pat._cells_by_channel():
+                if note.effect:
+                    letter = _played_effect_letter(note.effect)
+                    if letter != note.effect[0] and letter in part.GLOBAL_EFFECTS:
+                        pat._build_grid_for_edit()
+                        note.effect = letter + note.effect[1:]
 
 
 def _unique_pattern(song: Song, entry: int) -> Pattern:
@@ -154,6 +168,8 @@ def _record(part: Song, base: int, expected: list[PlayedRow], latched: set[int])
     local: set[int] = set()
     volume: int | None = _volume(part)
     for played in part._simulate(trace=trace):
+        if len(expected) >= _MAX_STEPS:
+            raise ValueError(f"The combined song exceeds the {_MAX_STEPS} playback step limit.")
         if played.sequence_idx is None:
             raise ValueError("Cannot concatenate playback beyond an end marker.")
         expected.append(played._replace(sequence_idx=base + played.sequence_idx, end=elapsed + played.end))
@@ -189,8 +205,14 @@ def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> None:
     for channel, note in row_cells(pat, 0):
         if (isinstance(song, ITSong) and isinstance(note, ITNote) and note.instrument_idx
                 and song.uses_instruments and song._ignores_unmapped_cells()):
-            # An instrument-only cell can depend on the previous song's last pitch.
-            if not note.period or song._cell_is_ignored(note, channel, [0] * song.n_channels):
+            if not note.period and note.instrument_idx <= len(song.instruments):
+                inst = song.instruments[note.instrument_idx - 1]
+                if not 1 <= inst.midi_channel <= 17 and any(not sample for _, sample in inst.keyboard):
+                    # An instrument-only cell may depend on the preceding part's last pitch.
+                    if note.effect and song._global_effect_kind(note.effect):
+                        raise ValueError("A boundary command depends on the previous song's note memory.")
+                    enabled.discard(channel)
+            if song._cell_is_ignored(note, channel, [0] * song.n_channels):
                 enabled.discard(channel)
         for column in song._EFFECT_COLUMNS:
             effect = getattr(note, column)
@@ -277,6 +299,7 @@ def concatenate_songs(songs: Sequence[_SongT], *, on_overflow: str = 'raise') ->
         if not part.pattern_seq:
             raise ValueError("Cannot concatenate a song with an empty order list.")
         part._check_saved_orders(len(part.patterns) - 1)
+        _normalize_commands(part)
         setup = part._timing_setup()
         orders = list(order_positions(setup))
         if len(orders) != len(part.pattern_seq) or any(setup.patterns[i] is None for i in part.pattern_seq):
