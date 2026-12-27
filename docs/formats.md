@@ -1,6 +1,6 @@
 # Supported formats
 
-nodmod loads, edits, saves and times 21 tracker formats. `load_song` recognizes each by its content (and, for untagged 15-sample Soundtracker MODs, by its name), so the extensions below are only the usual ones.
+nodmod loads, edits, saves and times 25 tracker formats. `load_song` recognizes each by its content (and, for untagged 15-sample Soundtracker MODs, by its name), so the extensions below are only the usual ones.
 
 | Format | Class | Extensions | Channels | Samples / instruments | Volume column | Effect columns | Sample loops | Mutes stored in file | Multiple sequences |
 |---|---|---|---|---|---|---|---|---|---|

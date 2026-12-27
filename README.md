@@ -549,7 +549,7 @@ python3 benchmarks/micro.py --profile fx.s3m.iter_effects            # cProfile 
 
 ## Project Status
 
-nodmod reads, edits, writes and times 21 tracker formats with one API: editing cells, writing effects by name, moving sample data, scanning what a song uses and computing its timing go through the same calls in every format, and each format's own features have their own calls. Song lengths are checked against an external reference player, and every file of the test corpus that nodmod loads saves and reloads unchanged (see "Timing & verification"). Formats not in the table above, and IT ADPCM-compressed samples, are not supported. Each release's changes, deprecations included, are listed in the [changelog](https://github.com/erodola/nodmod/blob/main/CHANGELOG.md).
+nodmod reads, edits, writes and times 25 tracker formats. The same API covers cells, named effects, samples and playback timing. Each format also exposes its native features. We check song lengths and saved audio against independent playback (see “Timing & verification”). Formats not in the table above, and IT ADPCM-compressed samples, are not supported. Each release's changes, deprecations included, are listed in the [changelog](https://github.com/erodola/nodmod/blob/main/CHANGELOG.md).
 
 ## Contributing
 
