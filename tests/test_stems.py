@@ -270,3 +270,13 @@ def test_sparse_stems_retain_only_stored_cells(cls):
         assert all(p._stored_cells() is not None for p in stem.patterns)
         assert len(stem.patterns[0]._cells_by_channel()) == 1
         assert not stem.musical_diff(load_song_from_bytes(stem.to_bytes()))
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong, S3MSong])
+def test_aliased_loop_memory_in_stem(cls):
+    song = _song(cls)
+    song.set_note(0, 0, 0, 1, 'C-4')
+    for row, effect in enumerate(('SB0', 'SB1', chr(0xe053) + '00')):
+        song.get_note_raw(0, row, 1).effect = effect
+    saved = load_song_from_bytes(song.to_bytes())
+    _same_clock(saved, saved.split_stems()[0])

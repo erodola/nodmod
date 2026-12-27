@@ -8,7 +8,7 @@ from typing import Any, NamedTuple, TypeVar
 
 from ._sample_bank import _SampleBankMixin
 from ._song_util import _index
-from .effects import EFFECT_CODES, _played_effect_letter, format_named_effect
+from .effects import EFFECT_CODES, _played_effect_letter, _winning_effect, format_named_effect
 from .itsong import ITSong
 from .modsong import MODSong
 from .playback import PlaybackEnd, PlaybackTrace, PlayedRow, order_positions, pattern_notes, playable_orders, row_cells
@@ -201,7 +201,7 @@ def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> None:
     codes = EFFECT_CODES[fmt]
     pat = song.patterns[first.pattern_idx]
     present = set()
-    enabled = {ch for ch in range(song.n_channels) if song.is_channel_enabled(ch)}
+    enabled = {ch for ch in range(song.n_channels) if song._channel_plays_effects(ch)}
     for channel, note in row_cells(pat, 0):
         if (isinstance(song, ITSong) and isinstance(note, ITNote) and note.instrument_idx
                 and song.uses_instruments and song._ignores_unmapped_cells()):
@@ -214,11 +214,17 @@ def _boundary(song: Song, first: PlayedRow, previous: _FinalState) -> None:
                     enabled.discard(channel)
             if song._cell_is_ignored(note, channel, [0] * song.n_channels):
                 enabled.discard(channel)
+        if channel not in enabled:
+            continue
+        winner = _winning_effect(fmt, note)
+        if winner is not None:
+            present.add(winner[0])
+            continue
         for column in song._EFFECT_COLUMNS:
             effect = getattr(note, column)
-            if effect and channel in enabled:
+            if effect:
                 command = song.decode_effect(effect).name
-                if command != 'speed' or int(effect[-2:], 16):
+                if command and (command != 'speed' or int(effect[-2:], 16)):
                     present.add(command)
     resets = []
     if fmt == 'stm':

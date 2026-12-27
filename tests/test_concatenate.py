@@ -313,3 +313,25 @@ def test_join_stops_at_combined_step_budget(monkeypatch):
     monkeypatch.setattr(_concatenate, '_MAX_STEPS', 70, raising=False)
     with pytest.raises(ValueError, match='70'):
         concatenate_songs([ITSong(), ITSong()])
+
+
+@pytest.mark.parametrize('cls', [ITSong, MPTMSong, XMSong])
+def test_volume_on_muted_channel_is_still_global(cls):
+    a, b = cls(), cls()
+    for song in (a, b):
+        song.set_channel_enabled(0, False)
+    a.set_global_volume(0, 1, 1, 0)
+    b.set_global_volume(0, 0, 0, 32)
+    result = concatenate_songs([a, b])
+    assert not result.get_note_raw(1, 0, 1).effect
+
+
+@pytest.mark.parametrize('fmt, speed, volume', [('imf', '106', 'V30'), ('mdl', 'F06', 'C30'), ('ams', '0F06', '2C30')])
+def test_suppressed_volume_needs_a_reset(fmt, speed, volume):
+    cls = next(spec for spec in FORMATS if spec.name == fmt).load_class()
+    a, b = cls(), cls()
+    a.set_global_volume(0, 0, 1, 0)
+    b.set_effect(0, 0, 0, speed)
+    b.set_effect2(0, 0, 0, volume)
+    joined = concatenate_songs([a, b])
+    assert joined.decode_effect(joined.get_note_raw(1, 0, 1).effect).name == 'global_volume'

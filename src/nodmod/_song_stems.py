@@ -128,7 +128,8 @@ def _clock(song: Song, rows: list[PlayedRow]) -> Song:
     elif song.file_extension in ('it', 'mptm', 's3m'):
         # S00 may recall a pattern loop. Keep the S command memory on channels that use
         # it, even a local Sxx that stops a later S00 recalling an earlier SBx.
-        recall = {c for pat in song.patterns for c, _, note in pat._cells_by_channel() if note.effect == 'S00'}
+        recall = {c for pat in song.patterns for c, _, note in pat._cells_by_channel()
+                  if note.effect[1:] == '00' and _played_effect_letter(note.effect) == 'S'}
         it = cast('ITSong', song) if song.file_extension in ('it', 'mptm') else None
         ignored = (it._cell_is_ignored if it is not None and it.uses_instruments and it._ignores_unmapped_cells()
                    else None)
