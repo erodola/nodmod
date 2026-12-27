@@ -18,6 +18,7 @@ Resolution rules (shared by every format):
 
 The latch carries across rows and pattern boundaries in traversal order:
 order-list order for ``sequence`` scope, played order for ``reachable`` scope.
+In played order an XM note delayed past the last tick does not latch a number.
 Results are cached and invalidated through ``Song._on_mutation()``, which every
 nodmod mutator calls. Code that edits ``pattern.data`` directly should call
 ``song.invalidate_caches()`` afterwards.
@@ -26,14 +27,15 @@ from __future__ import annotations
 
 import operator
 import copy
-from typing import TYPE_CHECKING, Generic, Iterator, Sequence, TypeVar
+from typing import TYPE_CHECKING, Generic, Iterator, TypeVar
 
+from ._song_util import _parse_effect
+from .playback import PlaybackTrace, PlayedRow, pattern_notes, row_cells, row_notes
 from .types import Note
 from .views import CellView, PlaybackRowView, RowView
 
 if TYPE_CHECKING:
     from .song import Song
-    from .types import Pattern
     _Host = Song   # type checkers see the mixin as the song it is mixed into
 else:
     _Host = object
@@ -41,6 +43,45 @@ else:
 __all__: list[str] = []
 
 _NON_TRIGGER_PERIODS = frozenset({'', 'off', 'cut', 'fade', 'stp', 'brk'})   # SoundFX stp / brk play no sample
+
+
+def _xm_delay_skipped(effect: str, speed: int) -> bool:
+    """EDx must trigger inside one repeat of the row to latch an XM instrument."""
+    if len(effect) != 3 or effect[:2].upper() != 'ED':
+        return False
+    command = _parse_effect(effect, True)
+    return command is not None and (command[1] & 15) >= speed
+
+
+def _has_number_only_cells(song: Song) -> bool:
+    return any(n.instrument_idx and not n.period for pat in song.patterns for n in pattern_notes(pat))
+
+
+def _rows_with_retriggers(song: Song, *, resolve: bool) -> Iterator[tuple[PlayedRow, dict[int, str]]]:
+    """Resolve number-only attacks with the player's actual note and voice history.
+
+    A number may just reset a sounding voice's volume. Only request ticks for
+    songs where a number alone could strike a note.
+    """
+    from ._note_events import _Player
+    if not resolve or song.file_extension not in ('it', 'mptm', 'xm') or not _has_number_only_cells(song):
+        for played in song._simulate():
+            yield played, {}
+        return
+    player = _Player(song)
+    trace = PlaybackTrace(ticks=True)
+    for played in song._simulate(trace=trace):
+        assert trace.ticks is not None
+        pitches: dict[int, str] = {}
+        attacks = player.play_row(played, trace.ticks)
+        if attacks:
+            notes = row_notes(song.patterns[played.pattern_idx], played.row)
+            for voice in attacks:
+                cell = notes[voice.channel]
+                if not cell.period and cell.instrument_idx == voice.sound.instrument_idx:
+                    octave, pitch = divmod(voice.note, 12)
+                    pitches[voice.channel] = f'{song.PERIOD_SEQ[pitch]}{octave}'
+        yield played, pitches
 
 
 _NoteT = TypeVar('_NoteT', bound=Note)
@@ -83,13 +124,15 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
             return latched, latched
         return raw_instrument, latched
 
-    def _resolve_cell_instrument(self, raw_instrument: int, period: str, latched: int) -> tuple[int, int]:
-        return self._resolve_effective_instrument(raw_instrument, period, latched)
+    def _resolve_cell_instrument(self, note: Note, latched: int, speed: int | None) -> tuple[int, int]:
+        if speed is not None and note.effect and self.file_extension == 'xm' and _xm_delay_skipped(note.effect, speed):
+            return 0, latched
+        return self._resolve_effective_instrument(int(note.instrument_idx), note.period, latched)
 
     # -- cache builders -------------------------------------------------
 
     def _memory_resolve_cells(self, rows) -> tuple[dict, list[int]]:
-        """Resolve cells for ``rows`` = iterable of ``(key, pattern, row)``.
+        """Resolve cells for ``rows`` = iterable of ``(key, pattern, row, speed)``.
 
         Returns a sparse ``{(key, channel): effective}`` dict holding only cells
         whose effective instrument differs from the raw one, plus first-use order.
@@ -98,17 +141,11 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
         overrides: dict[tuple, int] = {}
         seen: set[int] = set()
         first_use: list[int] = []
-        resolve = self._resolve_effective_instrument
-        for key, pat, row in rows:
-            stored = pat._rows_of_cells()
-            if stored is not None:
-                cells = stored[row]   # the grid is not built: the other cells are empty, and change nothing
-            else:
-                data = pat.data
-                cells = [(channel, data[channel][row]) for channel in range(pat.n_channels)]
-            for channel, note in cells:
-                raw = int(getattr(note, 'instrument_idx', 0) or 0)
-                effective, latched[channel] = resolve(raw, getattr(note, 'period', ''), latched.get(channel, 0))
+        resolve = self._resolve_cell_instrument
+        for key, pat, row, speed in rows:
+            for channel, note in row_cells(pat, row):
+                raw = int(note.instrument_idx)
+                effective, latched[channel] = resolve(note, latched.get(channel, 0), speed)
                 if effective != raw:
                     overrides[(key, channel)] = effective
                 if effective > 0 and effective not in seen:
@@ -126,7 +163,7 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
             for sequence_idx, pattern_idx in self._iter_pattern_entries(sequence_only=True):
                 pat = self.patterns[pattern_idx]
                 for row in range(pat.n_rows):
-                    yield (sequence_idx, row), pat, row
+                    yield (sequence_idx, row), pat, row, None
 
         overrides, first_use = self._memory_resolve_cells(rows())
         flat = {(k[0][0], k[0][1], k[1]): v for k, v in overrides.items()}
@@ -143,7 +180,7 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
 
         def rows():
             for played in played_rows:
-                yield played.visit_idx, self.patterns[played.pattern_idx], played.row
+                yield played.visit_idx, self.patterns[played.pattern_idx], played.row, played.speed
 
         overrides, first_use = self._memory_resolve_cells(rows())
         self._memory_reachable_cache = (self._memory_version, played_rows, overrides, first_use)
@@ -175,13 +212,10 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
         This is what used-instrument and used-sample queries need, found in one
         pass over the pattern columns. Not cached: it reads the cells as they are now.
         """
-        if scope == "sequence":
-            # Runs of consecutive rows: every row of each pattern in the order list.
-            runs: list[tuple[Pattern, Sequence[int]]] = [
-                (self.patterns[pattern_idx], range(self.patterns[pattern_idx].n_rows))
-                    for _, pattern_idx in self._iter_pattern_entries(sequence_only=True)]
-        else:
-            runs = [(self.patterns[played.pattern_idx], (played.row,)) for played in self._memory_valid_played_rows()]
+        if scope == 'reachable':
+            return self._played_instrument_notes(resolved)
+        runs = [(self.patterns[p], range(self.patterns[p].n_rows))
+                for _, p in self._iter_pattern_entries(sequence_only=True)]
         n_channels = max((pat.n_channels for pat, _ in runs), default=0)
         first: dict[tuple[int, str], tuple[int, int]] = {}  # pair -> (row position, channel) of its first use
         non_trigger = _NON_TRIGGER_PERIODS
@@ -200,11 +234,9 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
                         position += len(rows)
                         continue
                     base = position
-                    if isinstance(rows, range):     # a whole pattern: rows 0..n-1
-                        present = [(row, note) for row, note in column.items() if row < len(rows)]
-                    else:
-                        present = [(i, column[row]) for i, row in enumerate(rows) if row in column]
-                    for offset, note in present:
+                    for offset, note in column.items():
+                        if offset >= len(rows):
+                            continue
                         instrument = note.instrument_idx
                         if instrument:
                             latched = instrument
@@ -237,6 +269,24 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
                         first[pair] = where
                     position += 1
         return sorted(first, key=first.__getitem__)
+
+    def _played_instrument_notes(self, resolved: bool) -> list[tuple[int, str]]:
+        """Walk visits in order so speed changes and per-channel pitch memory survive jumps."""
+        first: dict[tuple[int, str], None] = {}
+        latched: dict[int, int] = {}
+        for played, pitches in _rows_with_retriggers(self, resolve=resolved):
+            for channel, note in row_cells(self.patterns[played.pattern_idx], played.row):
+                if not note.instrument_idx and not note.period:
+                    continue
+                number = note.instrument_idx
+                period = note.period
+                if resolved:
+                    number, latched[channel] = self._resolve_cell_instrument(note, latched.get(channel, 0), played.speed)
+                    if not period:
+                        period = pitches.get(channel, '')
+                if number:
+                    first[number, period] = None
+        return list(first)
 
     # -- public read APIs -----------------------------------------------
 

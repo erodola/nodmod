@@ -790,9 +790,34 @@ class Song(_SongQueryMixin, _SongTimingMixin, _SongSubsongsMixin, _SongEditMixin
 
     def _check_same_format(self, src: 'Song', method: str) -> None:
         """Raise TypeError unless ``src`` is a song of this song's format."""
-        if type(src) is not type(self):
-            raise TypeError(f"{method} needs a {type(self).__name__} source, got {type(src).__name__}: "
-                            "samples, instruments and patterns differ between formats.")
+        if type(src) is type(self):
+            return
+        if isinstance(src, Song) and self._codec_class() is src._codec_class():
+            return
+        if method == 'diff':
+            raise TypeError(f"Cannot diff {type(self).__name__} with {type(src).__name__}.")
+        raise TypeError(f"{method} needs a {type(self).__name__} source, got {type(src).__name__}: "
+                        "different formats or custom codec overrides are incompatible.")
+
+    def _codec_class(self) -> type['Song']:
+        """Recognize empty subclasses without confusing a derived format with its parent."""
+        from ._formats import BY_NAME
+
+        cls = type(self)
+        spec = BY_NAME.get(self.file_extension)
+        if spec is None:
+            return cls
+        codec = spec.load_class()
+        # A plain subclass adds only class metadata. Any additional behavior
+        # or state may affect the representation, so require an exact type.
+        while cls is not codec:
+            if len(cls.__bases__) != 1 or not issubclass(cls, codec):
+                return cls
+            if any(name != '_abc_impl' and (not name.startswith('__') or callable(value))
+                   for name, value in vars(cls).items()):
+                return cls
+            cls = cls.__bases__[0]
+        return codec
 
     # Channels muted in memory, for formats with no mute flag (IT, S3M and FAR store one).
     _muted_channels: frozenset[int] = frozenset()

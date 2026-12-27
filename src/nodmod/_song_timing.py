@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, cast
 from . import _note_events
 from . import playback as _playback
 from .playback import PlaybackTrace, PlayedRow, TimingRules, TimingSetup, row_notes, simulate
+from .types import Note
 from .views import NoteEvent, PlaybackRowView
 from ._song_util import _parse_effect
 from ._song_util import _index
@@ -114,9 +115,15 @@ class _SongTimingMixin(_SongBase):
 
         :raises RuntimeError: More than ``max_steps`` rows were played.
         """
+        yield from self._iter_playback_rows(max_steps=max_steps, include_cells=include_cells, resolved=resolved)
+
+    def _iter_playback_rows(self, *, max_steps: int = 250_000, include_cells: bool = False,
+                            resolved: bool = True, start_order: int | None = None,
+                            trace: PlaybackTrace | None = None) -> Iterator[PlaybackRowView]:
+        """Row views for a playback comparison, including starts past the main song."""
         resolve = self._resolve_cell_instrument if resolved else None
         latched: dict[int, int] = {}  # channel -> last sample/instrument, in played order
-        for visit_idx, played in enumerate(self._simulate(max_steps)):
+        for visit_idx, played in enumerate(self._simulate(max_steps, start_order=start_order, trace=trace)):
             cells: tuple = ()
             if include_cells:
                 row_cells = []
@@ -124,7 +131,7 @@ class _SongTimingMixin(_SongBase):
                     cell = self._make_cell_view(sequence_idx=played.sequence_idx, pattern_idx=played.pattern_idx,
                                                 row=played.row, channel=channel, note=note)
                     if resolve is not None:
-                        effective, latched[channel] = resolve(cell.instrument_idx, cell.period, latched.get(channel, 0))
+                        effective, latched[channel] = resolve(note, latched.get(channel, 0), played.speed)
                         if effective != cell.instrument_idx:
                             cell = dataclasses.replace(cell, instrument_idx=effective)
                     row_cells.append(cell)
@@ -198,9 +205,9 @@ class _SongTimingMixin(_SongBase):
         return _note_events._Player(cast('Song', self)).events(max_steps, sequence, start_order)
 
     # Channel memory for cells without a sample/instrument number: a function
-    # (raw number, note, latched number) -> (number the cell plays, new latched
+    # (note, latched number, speed) -> (number the cell plays, new latched
     # number), or None for formats without memory.
-    _resolve_cell_instrument: Callable[[int, str, int], tuple[int, int]] | None = None
+    _resolve_cell_instrument: Callable[[Note, int, int | None], tuple[int, int]] | None = None
 
     def get_song_duration(self) -> float:
         """

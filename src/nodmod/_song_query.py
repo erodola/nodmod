@@ -1,17 +1,15 @@
 """Song's queries: metadata, views, diffs, iteration over cells, rows, effects and samples, used resources and
 effect parsing. A mixin of :class:`~nodmod.Song`."""
 
-from typing import TYPE_CHECKING, Any, Iterator, cast
+from typing import Any, Iterator, cast
 
+import nodmod
 from .effects import EffectInfo, decode_effect
 from . import effects as _effects
 from . import _diff
 from .views import CellView, EffectView, MusicalDifference, RowView, SampleView, SongDifference, SongView
 from ._song_util import _check_cell_index, _index, _is_index, _rebuild_order_list
 from ._song_base import _SongBase
-
-if TYPE_CHECKING:
-    from .song import Song
 
 
 class _SongQueryMixin(_SongBase):
@@ -72,7 +70,7 @@ class _SongQueryMixin(_SongBase):
     # Sample / instrument attributes that describe the file's layout, not the music.
     _DIFF_SKIP_ITEM: frozenset[str] = frozenset({'sample_offset', 'dsk', 'was_compressed'})
 
-    def diff(self, other: 'Song', *, waveforms: bool = True,
+    def diff(self, other: 'nodmod.Song', *, waveforms: bool = True,
              max_differences: int | None = None) -> list[SongDifference]:
         """List what differs between this song and ``other``, which must be of the same format.
 
@@ -92,18 +90,17 @@ class _SongQueryMixin(_SongBase):
             instruments, samples.
         :raises TypeError: ``other`` is not a song of the same format.
         """
-        if type(other) is not type(self):
-            raise TypeError(f"Cannot diff {type(self).__name__} with {type(other).__name__}.")
+        self._check_same_format(other, 'diff')
         if max_differences is not None and (not _is_index(max_differences)
                                             or max_differences < 1):
             raise ValueError(f"Invalid max_differences {max_differences!r} (expected an integer >= 1, or None).")
         return _diff.diff_songs(self, other, waveforms=waveforms, max_differences=max_differences)
 
-    def musical_diff(self, other: 'Song', *, time_tol: float = 1e-4, ignore_channel_order: bool = False,
+    def musical_diff(self, other: 'nodmod.Song', *, time_tol: float = 1e-4, ignore_channel_order: bool = False,
                      max_differences: int | None = None) -> list[MusicalDifference]:
         """Compare played rows with another song of this format. See :func:`nodmod.musical_diff`."""
         from ._musical_diff import musical_diff
-        return musical_diff(cast('Song', self), other, time_tol=time_tol, ignore_channel_order=ignore_channel_order,
+        return musical_diff(cast('nodmod.Song', self), other, time_tol=time_tol, ignore_channel_order=ignore_channel_order,
                             max_differences=max_differences)
 
     def _diff_fields(self) -> dict[str, Any]:

@@ -30,12 +30,21 @@ in the first song. `time_sec` and `time_seconds` give the same value.
 Use `time_tol` for the absolute tolerance on timestamps in seconds
 (default 0.0001). Set `ignore_channel_order=True` to allow a consistent
 permutation of channels with matching settings, including panning.
+Use a Boolean for this switch. The comparison includes each format's
+implicit stereo positions when channels have no explicit pan.
 
 The comparison follows the selected sequence until playback repeats. It
 checks timing, global commands, note and effect columns, and the samples
 selected by instrument memory and note maps. It can read PCM for sounds
 that play. Titles, sample names and unused slots do not affect the result.
 A changed cell reports its first differing field.
+
+An empty subclass that inherits its format unchanged can be compared to
+the ordinary song returned by a reload. Subclasses with custom codec
+behavior require a matching implementation. A consistent renumbering
+of a sound bank is allowed, but two identical waveforms can still have
+different effects on a running voice. For example, a duplicate check
+can cut one voice while letting the other continue.
 
 For source coordinates, look up the visit on each side. Pattern and order
 numbers can differ even when the row times agree.
