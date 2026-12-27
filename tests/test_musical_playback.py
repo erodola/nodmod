@@ -394,3 +394,37 @@ def test_skipped_pitch_command_does_not_use_mode():
     b = a.copy()
     b.set_linear_slides(not a.uses_linear_slides)
     _check_visits(_reload(a), _reload(b), [])
+
+
+@pytest.mark.parametrize('cls', [*_IT, n.XMSong])
+def test_one_tick_row_allows_fine_but_not_ordinary_pitch_slides(cls):
+    a = _pulse(cls)
+    a.set_default_speed(1)
+    if cls is n.XMSong:
+        sample = a.get_sample(1, 1)
+        sample.loop_type, sample.repeat_len = 1, len(_PCM)
+        a.set_effect(0, 0, 4, '110')
+        a.set_effect(0, 0, 6, 'E12')
+        b = a.copy()
+        b.set_linear_frequency(not a.uses_linear_frequency)
+    else:
+        a.set_sample_loop(1, 0, len(_PCM))
+        a.set_effect(0, 0, 4, 'F10')
+        a.set_effect(0, 0, 6, 'FF2')
+        b = a.copy()
+        b.set_linear_slides(not a.uses_linear_slides)
+    _check_visits(_reload(a), _reload(b), [6])
+
+
+@pytest.mark.parametrize('cls', _IT)
+@pytest.mark.parametrize('compatible', [False, True])
+@pytest.mark.parametrize('command', ['G10', 'FE0', 'FF0'])
+def test_pitch_parameter_memory(cls, compatible, command):
+    a = _pulse(cls)
+    a.flags = a.flags | 0x20 if compatible else a.flags & ~0x20
+    a.set_sample_loop(1, 0, len(_PCM))
+    a.set_effect(0, 0, 2, command)
+    a.set_effect(0, 0, 4, 'F00')
+    b = a.copy()
+    b.set_linear_slides(not a.uses_linear_slides)
+    _check_visits(_reload(a), _reload(b), [4] if command == 'G10' and not compatible else [])

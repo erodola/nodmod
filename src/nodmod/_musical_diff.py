@@ -104,7 +104,7 @@ class _Reader:
         track = song.file_extension in ('it', 'mptm') or compare_slide_mode
         self.player = _Player(song, sounds=self.sounds) if track else None
         self.trace = PlaybackTrace(ticks=True) if self.player else None
-        self.pitch_memory: set[tuple[int, str]] = set()
+        self.pitch_memory: dict[tuple[int, str], int] = {}
         self.planes = planes
         self.samples: dict[tuple[int, int | None], _Fields] = {}
         self.instruments: dict[int, tuple[Any, ...]] = {}
@@ -213,26 +213,37 @@ class _Reader:
         xm = self.song.file_extension == 'xm'
         effect = cell.effect.upper()
         command = effect[:1] if xm or not effect else _played_effect_letter(effect)
-        key = ''
+        glide = 'glide' if xm or player.gxx else 'pitch'
+        fine = False
         value = 0
         if xm and effect.startswith(('E1', 'E2', 'X1', 'X2')):
             key, value = effect[:2], int(effect[2:], 16)
+            fine = True
         elif xm and command in ('1', '2'):
             key, value = command, int(effect[1:], 16)
         elif not xm and command in ('E', 'F'):
             key, value = 'pitch', int(effect[1:], 16)
         elif not xm and cell.vol_cmd in ('e', 'f'):
             key, value = 'pitch', cell.vol_val or 0
-        elif ch in player.gliding:
-            key = 'glide'
-        # Recall only a parameter actually supplied on this channel. A
-        # glide also needs a target different from the current pitch.
-        glide = '3' if xm else 'G'
-        if (command == glide and effect[1:] != '00') or (cell.vol_cmd == 'g' and cell.vol_val):
-            self.pitch_memory.add((ch, 'glide'))
+        elif command == ('3' if xm else 'G') or cell.vol_cmd == 'g' or ch in player.gliding:
+            # IT can share glide speed with ordinary slides, even when
+            # the command sets only memory without a target pitch.
+            value = int(effect[1:], 16) if command in ('3', 'G') else cell.vol_val or 0
+            key = glide
+            if ch not in player.gliding:
+                if value:
+                    self.pitch_memory[ch, key] = value
+                return None
+        else:
+            return None
         if value:
-            self.pitch_memory.add((ch, key))
-        if (ch, key) not in self.pitch_memory:
+            self.pitch_memory[ch, key] = value
+        else:
+            value = self.pitch_memory.get((ch, key), 0)
+        if not xm and command in ('E', 'F') and value >= 0xE0:
+            fine, value = True, value & 15
+        assert self.trace is not None and self.trace.ticks is not None
+        if not value or (not fine and self.trace.ticks.ticks_per_repeat < 2):
             return None
         state = player.channels[ch]
         if not struck and (state is None or state.voice is None or state.voice.ends <= start_seconds):
