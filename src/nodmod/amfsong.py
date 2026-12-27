@@ -316,6 +316,10 @@ class AMFSong(_ScreamTrackerSong[S3MNote]):
 
     def _stored_sample(self, smp: S3MSample, what: str) -> S3MSample:
         self._check_sample_name(smp.name)
+        if self.family == 'dsmi' and not 0 <= smp.c2spd <= self._MAX_SAMPLE_RATE:
+            raise ValueError(f"{what} has a sample rate outside the DSMI range of 0–65535 Hz.")
+        if self.family == 'asylum' and smp.repeat_len in (1, 2):
+            raise ValueError(f"{what} needs at least three frames for an Asylum loop.")
         if smp.length > self._sample_frame_limit(False):
             raise ValueError(f"{what} exceeds the frame limit for DSMI version {self.version}.")
         sample = copy.copy(smp)

@@ -355,6 +355,22 @@ def test_sample_copy_checks_layout_limits_before_assignment():
         assert dest.to_bytes() == before
 
 
+def test_sample_copy_rejects_unrepresentable_loops_and_rates_before_assignment():
+    asylum = AMFSong(family='asylum')
+    asylum.set_sample_pcm(1, bytes(4))
+    data = bytearray(asylum.to_bytes())
+    data[294 + 24] = 36  # Three octaves above the base rate.
+    high = load_song_from_bytes(data)
+    dsmi = AMFSong()
+    dsmi.set_sample_pcm(1, bytes(4))
+    dsmi.set_sample_loop(1, 0, 1)
+    for source, dest, field in ((high, dsmi, 'rate'), (dsmi, asylum, 'loop')):
+        before = dest.to_bytes()
+        with pytest.raises(ValueError, match=field):
+            dest.copy_sample_from(source, 1, 1)
+        assert dest.to_bytes() == before
+
+
 def test_shortened_asylum_sequence_resets_a_removed_restart():
     song = AMFSong(family='asylum')
     song.add_pattern()
