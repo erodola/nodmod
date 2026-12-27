@@ -1,14 +1,13 @@
 """Song's queries: metadata, views, diffs, iteration over cells, rows, effects and samples, used resources and
 effect parsing. A mixin of :class:`~nodmod.Song`."""
 
-from typing import Any, Iterator, cast
+from typing import Any, Iterator
 
-import nodmod
 from .effects import EffectInfo, decode_effect
 from . import effects as _effects
 from . import _diff
-from .views import CellView, EffectView, MusicalDifference, RowView, SampleView, SongDifference, SongView
-from ._song_util import _check_cell_index, _index, _is_index, _rebuild_order_list
+from .views import CellView, EffectView, RowView, SampleView, SongView
+from ._song_util import _check_cell_index, _index, _rebuild_order_list
 from ._song_base import _SongBase
 
 
@@ -69,39 +68,6 @@ class _SongQueryMixin(_SongBase):
     _DIFF_PRIVATE: dict[str, str] = {'_n_channels': 'n_channels', '_muted_channels': 'muted_channels'}
     # Sample / instrument attributes that describe the file's layout, not the music.
     _DIFF_SKIP_ITEM: frozenset[str] = frozenset({'sample_offset', 'dsk', 'was_compressed'})
-
-    def diff(self, other: 'nodmod.Song', *, waveforms: bool = True,
-             max_differences: int | None = None) -> list[SongDifference]:
-        """List what differs between this song and ``other``, which must be of the same format.
-
-        Compares the song fields (title, speeds, order list, channel settings
-        and so on), every pattern cell, and every instrument and sample field.
-        File-layout details (pointers, counts, padding, end-of-song markers at
-        the end of the order list) and ``load_warnings`` are not compared. An empty list means the songs hold the same music::
-
-            before = song.copy()
-            song.transpose(12, channels=[0])
-            for difference in before.diff(song):
-                print(difference)   # cell (pattern 0, channel 0, row 4) period: 'C-4' != 'C-5'
-
-        :param waveforms: Also compare sample data (the slowest part on large songs).
-        :param max_differences: Stop after this many differences (``1``: just "do they differ?").
-        :return: :class:`SongDifference` items: song fields first, then patterns and cells,
-            instruments, samples.
-        :raises TypeError: ``other`` is not a song of the same format.
-        """
-        self._check_same_format(other, 'diff')
-        if max_differences is not None and (not _is_index(max_differences)
-                                            or max_differences < 1):
-            raise ValueError(f"Invalid max_differences {max_differences!r} (expected an integer >= 1, or None).")
-        return _diff.diff_songs(self, other, waveforms=waveforms, max_differences=max_differences)
-
-    def musical_diff(self, other: 'nodmod.Song', *, time_tol: float = 1e-4, ignore_channel_order: bool = False,
-                     max_differences: int | None = None) -> list[MusicalDifference]:
-        """Compare played rows with another song of this format. See :func:`nodmod.musical_diff`."""
-        from ._musical_diff import musical_diff
-        return musical_diff(cast('nodmod.Song', self), other, time_tol=time_tol, ignore_channel_order=ignore_channel_order,
-                            max_differences=max_differences)
 
     def _diff_fields(self) -> dict[str, Any]:
         """The song fields ``diff()`` compares (formats add derived ones)."""
