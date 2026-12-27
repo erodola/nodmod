@@ -155,3 +155,16 @@ def test_legacy_mod_order_limit_applies_despite_title(length):
     data = b'IMPMix' + _long_song(length)[6:]
     assert n.detect_format_from_bytes(data) == 'mod'
     assert len(n.load_song_from_bytes(data, filename='song.it').pattern_seq) == 128
+
+
+def test_mod_title_with_imperfect_sample_headers():
+    song = n.MODSong()
+    song.set_songname('IMPMix')
+    song.set_sample_pcm(1, array('b', [0, 40, -40, 0] * 64))
+    song.set_note(0, 0, 1, 1, 'C-4')
+    song.set_sample_loop(2, 8, 4)
+    data = bytearray(song.to_bytes())
+    for fine in (0, 0xF0):
+        data[44] = fine
+        assert n.probe_bytes(data).detected_format == 'mod'
+        assert len(list(n.load_song_from_bytes(data).iter_note_events())) == 1

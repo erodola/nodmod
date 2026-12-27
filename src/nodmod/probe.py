@@ -402,7 +402,7 @@ def _title_format(c: _Clues) -> str | None:
         return 'stm'
     # A tag alone can be part of an IT/XM sample. Check the orders and sample
     # headers, too. Untagged Soundtracker has its own stricter plausibility test.
-    if (_mod_tag_rule(c) and data[950] and not _mod_probe_refuses(data, strict=True)
+    if (_mod_tag_rule(c) and data[950] and not _mod_probe_refuses(data, strict=_prefix_header(c) is not None)
             or _stk.looks_like_soundtracker(data)):
         return 'mod'
     return None
