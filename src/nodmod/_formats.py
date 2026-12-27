@@ -71,6 +71,10 @@ FORMATS: tuple[FormatSpec, ...] = (
     FormatSpec('gdm', 'gdmsong', 'GDMSong', ('.gdm',), '_probe_gdm', 'seeking'),
     FormatSpec('amf', 'amfsong', 'AMFSong', ('.amf',), '_probe_amf', 'seeking'),
     FormatSpec('psm', 'psmsong', 'PSMSong', ('.psm',), '_probe_psm', 'seeking'),
+    FormatSpec('dtm', 'dtmsong', 'DTMSong', ('.dtm',), '_probe_dtm', 'seeking'),
+    FormatSpec('dsym', 'dsymsong', 'DSymSong', ('.dsym', '.dsyn', '.dysn'), '_probe_dsym', 'seeking'),
+    FormatSpec('gtk', 'graoumfsong', 'GTKSong', ('.gtk',), '_probe_gtk', 'seeking'),
+    FormatSpec('gt2', 'graoumfsong', 'GT2Song', ('.gt2',), '_probe_gt2', 'seeking'),
     FormatSpec('med', 'medsong', 'MEDSong', ('.med', '.mmd0', '.mmd1', '.mmd2', '.mmd3', '.mmdc'), '_probe_med',
                'seeking'),
 )

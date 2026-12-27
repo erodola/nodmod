@@ -13,7 +13,7 @@ from nodmod import _formats, loader, probe
 
 def test_registry_names_every_format_once() -> None:
     names = [spec.name for spec in _formats.FORMATS]
-    assert len(names) == len(set(names)) == 25
+    assert len(names) == len(set(names)) == 29
     assert set(_formats.BY_NAME) == set(names)
 
 
@@ -48,7 +48,8 @@ def test_extension_fallback_and_corpus_extensions() -> None:
     assert _formats.EXTENSIONS == {
         '.mod', '.stk', '.m15', '.xm', '.s3m', '.it', '.stm', '.stx', '.mtm', '.669', '.digi', '.okt', '.okta', '.sfx', '.sfx2',
         '.mms', '.ptm', '.far', '.stp', '.ult', '.imf', '.mptm', '.dbm', '.mdl', '.ams', '.med', '.mmd0',
-        '.mmd1', '.mmd2', '.mmd3', '.mmdc', '.dsm', '.gdm', '.psm', '.amf'}
+        '.mmd1', '.mmd2', '.mmd3', '.mmdc', '.dsm', '.gdm', '.psm', '.amf',
+        '.dtm', '.dsym', '.dsyn', '.dysn', '.gtk', '.gt2'}
     for spec in _formats.FORMATS:
         for ext in spec.extensions:
             assert nodmod.detect_format_from_bytes(b'\x00' * 16, filename=f'x{ext}') == spec.name

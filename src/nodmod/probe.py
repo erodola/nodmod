@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import _containers, _formats, _module_io, _probe_head, _probe_seeking, _probe_whole
 from . import soundtracker as _stk
+from ._dsym_probe import MAGIC as _DSYM_SIGNATURE
 from ._probe_med import _med_header_problem
 from ._probe_samples import _ptm_sample_repeats, _stk_pattern_problem, _stm_sample_repeats, _stx_sample_repeats
 from .types import FileSource
@@ -402,8 +403,15 @@ def _title_format(c: _Clues) -> str | None:
         return 'stm'
     # A tag alone can be part of an IT/XM sample. Check the orders and sample
     # headers, too. Untagged Soundtracker has its own stricter plausibility test.
-    if (_mod_tag_rule(c) and data[950] and not _mod_probe_refuses(data, strict=_prefix_header(c) is not None)
-            or _stk.looks_like_soundtracker(data)):
+    if _mod_tag_rule(c) and data[950] and not _mod_probe_refuses(data, strict=_prefix_header(c) is not None):
+        return 'mod'
+    # Sparse pattern data may pass the untagged 15-sample heuristic. It is
+    # weaker evidence than two consecutive, correctly positioned DTM chunks.
+    if data.startswith(b'D.T.') and _prefix_header(c) == 'DTM':
+        end = 8 + int.from_bytes(data[4:8], 'big')
+        if data[end:end + 4] in (b'S.Q.', b'VERS', b'PATT', b'SV19', b'INST', b'PATN', b'TRKN', b'TEXT'):
+            return None
+    if _stk.looks_like_soundtracker(data):
         return 'mod'
     return None
 
@@ -423,6 +431,15 @@ def _prefix_header(c: _Clues) -> str | None:
         except ValueError:
             return None
         return 'AMF'
+    if data.startswith(b'D.T.'):
+        length = int.from_bytes(data[4:8], 'big')
+        return 'DTM' if 10 <= length <= size - 8 and data[8:10] == b'\0\0' else None
+    if data.startswith(_DSYM_SIGNATURE):
+        return 'DSym' if size >= 80 and data[8] <= 1 and 1 <= data[9] <= 8 else None
+    if data.startswith(b'GTK'):
+        return 'GTK' if size >= 206 and 1 <= data[3] <= 4 and 1 <= int.from_bytes(data[200:202], 'big') <= 32 else None
+    if data.startswith(b'GT2'):
+        return 'GT2' if size >= 228 and 1 <= data[3] <= 9 and 228 <= int.from_bytes(data[4:8], 'big') <= size else None
     if data.startswith(b'PSM\xfe'):
         return 'PSM' if size >= 146 and data[63] == 26 and data[65] in (1, 16) and data[66] == 0 else None
     if data.startswith(b'PSM '):
@@ -476,6 +493,10 @@ _DETECTION_RULES: tuple[tuple[str, str, Callable[[_Clues], bool]], ...] = (
      c.data.startswith(b'AMF') and len(c.data) >= 41 and c.data[3] in (1, 8, 9, 10, 11, 12, 13, 14)),
     ('signature', 'psm', lambda c: c.data.startswith(b'PSM\xfe') or
      c.data.startswith(b'PSM ') and c.data[8:12] == b'FILE'),
+    ('signature', 'dtm', lambda c: c.data.startswith(b'D.T.')),
+    ('signature', 'dsym', lambda c: c.data.startswith(_DSYM_SIGNATURE)),
+    ('signature', 'gtk', lambda c: c.data.startswith(b'GTK') and len(c.data) >= 4 and 1 <= c.data[3] <= 4),
+    ('signature', 'gt2', lambda c: c.data.startswith(b'GT2') and len(c.data) >= 4 and 1 <= c.data[3] <= 9),
     ('weak', 's3m', lambda c: c.s3m_signature),          # a damaged one
     # PTMF at byte 44 is weaker (an STP order list, a 669 message or a MOD / STM name can hold it).
     ('weak', 'ptm', lambda c: c.ptm_signature and _header_problem('ptm', c.data) is None),
@@ -516,7 +537,7 @@ def _detect_from(path: str, src: _module_io.Peek, keep: bool = True) -> str | No
     # Resolve title collisions before even looking for the MPTM footer. A MOD
     # sample name can supply a spurious MPTM version as well as an IT title.
     if clues.data.startswith((b'IMPM', b'Extended Module: ', b'AMF', b'ASYLUM Music Format V1.0',
-                              b'GDM\xfe', b'PSM\xfe', b'PSM ', b'RIFF')):
+                              b'GDM\xfe', b'PSM\xfe', b'PSM ', b'RIFF', b'D.T.', _DSYM_SIGNATURE, b'GTK', b'GT2')):
         competing = _title_format(clues)
         if competing:
             prefix = _prefix_header(clues)
@@ -662,7 +683,7 @@ def probe_file(path: FileSource, *, filename: str | None = "", decompress: bool 
     try:
         with _module_io.Peek(source, _HEAD_SIZE) as src, \
                 _containers.unwrap(src, os.fsdecode(resolved), limit, decompress) as inner:
-            return inner.tag(_probe(resolved, inner.src, inner.name))
+            return inner.tag(_probe(resolved, inner.src, inner.name, limit=limit))
     except _containers.ContainerError as exc:
         return _container_problem(resolved, exc)
 
@@ -678,7 +699,7 @@ def probe_bytes(data: bytes | bytearray | memoryview, *, filename: str | None = 
     src = _module_io.Peek.of(_module_io.as_payload(data))
     try:
         with _containers.unwrap(src, name, limit, decompress) as inner:
-            return inner.tag(_probe(name, inner.src, inner.name))
+            return inner.tag(_probe(name, inner.src, inner.name, limit=limit))
     except _containers.ContainerError as exc:
         return _container_problem(name, exc)
 
@@ -689,18 +710,18 @@ def _container_problem(resolved: str | bytes, exc: _containers.ContainerError) -
 
 
 def _probe_data(resolved: str | bytes, data: bytes, name: str | None = None, *,
-                song: Song | None = None) -> ProbeResult:
+                song: Song | None = None, limit: int = 64 * 1024 * 1024) -> ProbeResult:
     """probe_file for the bytes of a whole module (load_song reads the file once).
 
     ``resolved`` is the result's ``path``; ``name`` the file name detection goes by (default: ``resolved``).
     The Digitrakker and AMS probes load the module: into ``song`` when it is given (an empty
     MDLSong or AMSSong), so that :func:`~nodmod.load_song` does not parse the file twice (#199).
     """
-    return _probe(resolved, _module_io.Peek.of(data), name, song)
+    return _probe(resolved, _module_io.Peek.of(data), name, song, limit=limit)
 
 
 def _probe(resolved: str | bytes, src: _module_io.Peek, name: str | None = None,
-           song: Song | None = None) -> ProbeResult:
+           song: Song | None = None, *, limit: int = 64 * 1024 * 1024) -> ProbeResult:
     try:
         detected = _detect(os.fsdecode(resolved) if name is None else name, src)
     except _AmbiguousFormat as exc:
@@ -716,6 +737,7 @@ def _probe(resolved: str | bytes, src: _module_io.Peek, name: str | None = None,
             result = dataclasses.replace(result, supported=False, loader=None, errors=(problem,))
         return result
     if detected in _SEEKING_PROBES:
+        src.max_decompressed_bytes = limit
         return _SEEKING_PROBES[detected](resolved, src)
     if detected in _WHOLE_PROBES:
         return _WHOLE_PROBES[detected](resolved, src.whole(), song)

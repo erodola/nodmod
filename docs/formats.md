@@ -1,6 +1,6 @@
 # Supported formats
 
-nodmod loads, edits, saves and times 25 tracker formats. `load_song` recognizes each by its content (and, for untagged 15-sample Soundtracker MODs, by its name), so the extensions below are only the usual ones.
+nodmod loads, edits, saves and times 29 tracker formats. `load_song` recognizes each by its content (and, for untagged 15-sample Soundtracker MODs, by its name), so the extensions below are only the usual ones.
 
 | Format | Class | Extensions | Channels | Samples / instruments | Volume column | Effect columns | Sample loops | Mutes stored in file | Multiple sequences |
 |---|---|---|---|---|---|---|---|---|---|
@@ -28,6 +28,10 @@ nodmod loads, edits, saves and times 25 tracker formats. `load_song` recognizes 
 | [DBM](#dbm) | `DBMSong` | `.dbm` | 1-128 | instruments of one sample | — | 2 | forward, ping-pong | — | yes (up to 50) |
 | [MDL](#mdl) | `MDLSong` | `.mdl` | 1-32 | instruments of up to 16 samples | volume 1-255 | 2 | forward, ping-pong | yes | — |
 | [AMS](#ams) | `AMSSong` | `.ams` | 1-32 | instruments of up to 16 samples | volume 0-63 | 4 | forward, ping-pong | — | — |
+| [DTM](dtm.rst) | `DTMSong` | `.dtm` | 1-32 | 63 samples | 2.04 0-62, 2.06 1-64 | 1 | forward | — | — |
+| [DSym](dsym.rst) | `DSymSong` | `.dsym`, `.dsyn`, `.dysn` | 1-8 | 63 samples | — | 1 | forward | — | — |
+| [GTK](graoumf.rst) | `GTKSong` | `.gtk` | 1-32 | 255 samples | v4 0-64 | 1 | forward | — | — |
+| [GT2](graoumf.rst) | `GT2Song` | `.gt2` | 1-32 | 255 samples and 255 instruments | volume 0-64 | 1 | forward, ping-pong | — | — |
 | [MED](#med) | `MEDSong` | `.med`, `.mmd0`-`.mmd3`, `.mmdc` | 1-16 (MMD0), 1-64 (MMD1-MMD3) | 63 samples, 8/16-bit, mono/stereo; synthetic and hybrid instruments (`MEDSynth`; packed samples kept as stored) | — | 1 (MMD1-MMD3: 4, with 3 command pages) | forward | — | yes (MMD2, MMD3: play sequences) |
 
 - **Channels**: how many channels a song can have; a single number is fixed by the format (OKT's 4 hardware channels can each be split in two; STP keeps the channels the file stores). XM files can hold up to 127 channels, of which FastTracker 2 plays 32.

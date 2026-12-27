@@ -21,7 +21,9 @@ def _tone(cls, amplitude):
     data = [amplitude, -amplitude] * 64
     if song.file_extension in ('xm', 'imf', 'mdl', 'ams'):
         song.load_sample_from_raw(song.new_instrument('tone'), data, 1)
-    elif song.file_extension in ('mod', 'sfx', 'stp', 'digi', 'med', 'okt', 'mtm'):
+    elif song.file_extension == 'gt2':
+        song.new_instrument('tone', sample_idx=song.load_sample_from_raw(data, sample_width=1))
+    elif song.file_extension in ('mod', 'sfx', 'stp', 'digi', 'med', 'okt', 'mtm', 'dsym'):
         song.load_sample_from_raw(data, 1)
     else:
         song.load_sample_from_raw(data, sample_width=1)
@@ -549,3 +551,58 @@ def test_skipped_mptm_pickup_cannot_supply_an_instrument(period, mapped):
         concatenate_songs([a, b])
     assert not list(b.iter_note_events())
     assert list(b.iter_playback_rows(include_cells=True))[5].cells[0].instrument_idx == 0
+
+
+def test_dsym_join_requires_compatible_command_masks():
+    from nodmod import DSymSong
+    left, right = DSymSong(), DSymSong()
+    right.set_effect_enabled(0x32, False)
+    with pytest.raises(ValueError, match='effect'):
+        concatenate_songs([left, right])
+
+
+def test_gt2_join_preserves_keyboard_gains_and_shared_programs():
+    from nodmod import GT2Song, GT2Envelope
+    left, right = _tone(GT2Song, 20), _tone(GT2Song, 30)
+    left.volume_envelopes[1] = GT2Envelope('Left')
+    left.get_instrument(1).volume_envelope = 1
+    right.set_sample_pcm(3, bytes([10] * 64))
+    right.get_instrument(1).keyboard[48] = (2, 3)
+    right.new_instrument('shared', sample_idx=1)
+    right.new_instrument('gain', sample_idx=3)
+    right.get_instrument(3).volume = 128
+    right.volume_envelopes[1] = GT2Envelope('Right')
+    for i in [1, 2]:
+        right.get_instrument(i).volume_envelope = 1
+    before = [s.to_bytes() for s in (left, right)]
+    song = load_song_from_bytes(concatenate_songs([left, right]).to_bytes())
+    inst = song.get_instrument(2)
+    shift, slot = inst.keyboard[48]
+    assert shift == 2 and song.get_instrument(slot).volume == 128
+    assert inst.volume_envelope == song.get_instrument(3).volume_envelope
+    assert song.volume_envelopes[inst.volume_envelope].name == 'Right'
+    assert song.get_instrument(4).volume_envelope == 0
+    assert song.volume_envelopes[1].name == 'Left'
+    assert [s.to_bytes() for s in (left, right)] == before
+
+
+def test_gt2_join_cannot_change_existing_sample_gain_or_channel_volume():
+    from nodmod import GT2Song
+    left, right = _tone(GT2Song, 20), _tone(GT2Song, 30)
+    left.set_sample_pcm(2, bytes([10] * 64))
+    left.get_instrument(1).keyboard[48] = (0, 2)
+    right.get_instrument(1).volume = 128
+    joined = load_song_from_bytes(concatenate_songs([left, right]).to_bytes())
+    assert [joined.get_instrument(i).volume for i in [2, 3]] == [256, 128]
+    right.channel_volumes[1] = 128
+    with pytest.raises(ValueError, match='channel_volumes'):
+        concatenate_songs([left, right])
+
+
+def test_dsym_join_renumbers_full_native_jump():
+    from nodmod import DSymSong
+    song = DSymSong()
+    song.set_effect(0, 0, 1, '0BFFF')
+    joined = concatenate_songs([song, DSymSong()])
+    assert joined.get_note_raw(0, 1, 0).effect == 'B01'
+    assert song.get_note_raw(0, 1, 0).effect == '0BFFF'

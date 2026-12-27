@@ -99,7 +99,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, _Place
         self.initial_speed = value
 
     @property
-    def default_tempo(self) -> int:
+    def default_tempo(self) -> float:
         """Tempo (BPM) at the start of the song (stored as ``initial_tempo``; XM's name)."""
         return self.initial_tempo
 
@@ -313,7 +313,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, _Place
         ``fname`` is a path, an ``os.PathLike`` or a binary file object holding
         8/16/24/32-bit PCM or 32/64-bit floating-point audio. The WAV's sample rate
         becomes the sample's ``c2spd``, so the note ``C-4`` plays it at its original
-        pitch. In S3M stereo audio stays stereo (``waveform`` and ``waveform_right``)
+        pitch. In S3M, DTM and GT2 stereo audio stays stereo (``waveform`` and ``waveform_right``)
         and more channels are mixed down to mono; the other formats' samples are mono,
         so they mix down any audio with more than one channel. 24-bit, 32-bit and
         floating-point audio is reduced to 16 bits
@@ -402,7 +402,7 @@ class _ScreamTrackerSong(InstrumentMemoryMixin[_NoteT], _SampleBankMixin, _Place
     def save_sample(self, sample_idx: int, fname: FileTarget, *, file_format: str | None = None) -> None:
         """Write a sample to a WAV file at its ``c2spd`` (the rate of the note C-4; 0 writes 8363 Hz).
 
-        A stereo S3M sample gives a stereo WAV, the others a mono one.
+        Stereo samples in S3M, DTM and GT2 give stereo WAV files.
         ``fname`` is a path, an ``os.PathLike`` or a binary file object.
         ``file_format`` (keyword): ``'wav'`` or ``'8svx'`` (8-bit mono samples); ``None`` picks it from
         ``fname``'s extension (``.8svx``, ``.iff`` and ``.svx`` give 8SVX; any other, a type the sample cannot take, or a file object

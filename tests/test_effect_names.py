@@ -51,3 +51,29 @@ def test_gdm_scale_tempo_preserves_slide_direction_and_memory():
         song.set_effect(0, 0, row, effect)
     song.scale_tempo(1.5)
     assert [song.get_note_raw(0, row, 0).effect for row in range(3)] == ['V1F', 'V02', 'V00']
+
+
+@pytest.mark.parametrize('fmt,raw,name,value', [
+    ('dsym', '0F100', 'speed', 255),
+    ('dsym', 'FFF', 'speed', 255),
+    ('dsym', '0BFFF', 'position_jump', 255),
+    ('dsym', '16010', 'pattern_loop', 15),
+    ('dsym', '1E100', 'pattern_delay', 15),
+    ('dsym', '2F008', 'tempo', 1),
+    ('dsym', '2F7F8', 'tempo', 255),
+    ('dsym', '30007', 'panning', 7),
+    ('dsym', '09FFF', 'sample_offset', 2047),
+    ('dtm206', 'G30', 'global_volume', 48),
+    ('gtk', 'K10', 'vibrato_volume_slide', 16),
+    ('gt2', 'L01', 'tone_portamento_volume_slide', 1),
+])
+def test_native_effect_values(fmt, raw, name, value):
+    from nodmod.effects import is_speed_effect, is_tempo_effect
+    info = decode_effect(raw, fmt)
+    assert (info.name, info.value) == (name, value)
+    assert decode_effect(info, fmt) == info
+    for source in (raw, info):
+        assert is_speed_effect(source, fmt) == (name == 'speed')
+        assert is_tempo_effect(source, fmt) == (name == 'tempo')
+    canonical = decode_effect(format_named_effect(fmt, name, value), fmt)
+    assert (canonical.name, canonical.value) == (name, value)

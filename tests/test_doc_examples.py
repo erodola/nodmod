@@ -1,8 +1,9 @@
-"""Run Markdown Python examples in document order with disposable input and output files."""
+"""Run Markdown and reStructuredText Python examples in document order with disposable input and output files."""
 import gzip
 import importlib.util
 import re
 import subprocess
+import textwrap
 import zipfile
 from pathlib import Path
 
@@ -11,14 +12,19 @@ import pytest
 from nodmod import ITSong, MODSong, XMSong, load_song
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = [ROOT / 'README.md', *(path for path in sorted((ROOT / 'docs').rglob('*.md'))
-                              if '_build' not in path.parts)]
+PAGES = [ROOT / 'README.md', *(path for path in sorted((ROOT / 'docs').rglob('*'))
+                              if path.suffix in ('.md', '.rst') and '_build' not in path.parts)]
 CODE = re.compile(r'^\s*```(?:python|py)\s*\n(.*?)^\s*```\s*$', re.M | re.S)
+
+
+RST_CODE = re.compile(r'^\.\. code-block:: (?:py|python)[ \t]*\n\n((?:(?:[ \t]+[^\n]*)?\n)+)', re.M)
 
 
 @pytest.mark.parametrize('page', PAGES, ids=lambda path: str(path.relative_to(ROOT)))
 def test_python_examples(page, tmp_path, monkeypatch):
-    blocks = CODE.findall(page.read_text(encoding='utf-8'))
+    text = page.read_text(encoding='utf-8')
+    blocks = ([textwrap.dedent(body) for body in RST_CODE.findall(text + '\n')]
+              if page.suffix == '.rst' else CODE.findall(text))
     if not blocks:
         return
     monkeypatch.chdir(tmp_path)

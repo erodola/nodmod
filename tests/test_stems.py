@@ -11,7 +11,9 @@ def _song(cls):
         data = [slot / 8, -slot / 8] * 50
         if song.file_extension in ('xm', 'imf', 'mdl', 'ams'):
             song.load_sample_from_raw(song.new_instrument(str(slot)), data, sample_width=1)
-        elif song.file_extension in ('mod', 'sfx', 'stp', 'digi', 'med', 'okt', 'mtm'):
+        elif song.file_extension == 'gt2':
+            song.new_instrument(str(slot), sample_idx=song.load_sample_from_raw(data, sample_width=1))
+        elif song.file_extension in ('mod', 'sfx', 'stp', 'digi', 'med', 'okt', 'mtm', 'dsym'):
             song.load_sample_from_raw(data, slot)
         else:
             song.load_sample_from_raw(data, sample_width=1)

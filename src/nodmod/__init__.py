@@ -38,6 +38,9 @@ if _typing.TYPE_CHECKING:
     from .ptmsong import PTMSong
     from .amfsong import AMFSong
     from .dsmsong import DSMSong
+    from .dsymsong import DSymSong
+    from .dtmsong import DTMSample, DTMSong
+    from .graoumfsong import GT2Envelope, GT2Instrument, GT2Song, GTKSong
     from .gdmsong import GDMNote, GDMSong
     from .psmsong import PSMSequence, PSMSong
     from .farsong import FARSong
@@ -71,6 +74,8 @@ else:
         'stpsong': 'STPNote STPSample',
         'ultsong': 'ULTNote',
         'gdmsong': 'GDMNote',
+        'dtmsong': 'DTMSample',
+        'graoumfsong': 'GT2Envelope GT2Instrument',
         'psmsong': 'PSMSequence',
         'imfsong': 'IMFEnvelope IMFInstrument IMFNote IMFSample',
         'mptmsong': 'MPTMSequence',
@@ -118,8 +123,9 @@ __all__ = [
     'ITSample', 'ITSong', 'load_song', 'load_song_from_bytes', 'LoopInfo', 'MDLEnvelope', 'MDLInstrument', 'MDLNote', 'MDLSample', 'MDLSong', 'MEDNote', 'MEDSample', 'MEDSequence', 'MEDSong', 'MEDSynth', 'merge_xy', 'MODNote', 'MPTMSequence', 'MPTMSong', 'MODSong', 'MTMSong', 'Note', 'NoteEvent', 'OKTSong', 'Pattern',
     'pcm_to_floats', 'pcm_to_numpy', 'PlaybackRowView', 'probe_bytes', 'probe_file', 'ProbeResult', 'PTMSong', 'RowView', 'S3MNote',
     'AMFSong', 'DSMSong', 'GDMNote', 'GDMSong', 'PSMSequence', 'PSMSong',
+    'DSymSong', 'DTMSample', 'DTMSong', 'GT2Envelope', 'GT2Instrument', 'GT2Song', 'GTKSong',
     'S3MSample', 'S3MSong', 'Sample', 'SampleView', 'SFXSong', 'Song', 'SongDifference', 'SongView', 'split_xy', 'STMSong',
     'STPNote', 'STPSample', 'STPSong', 'STXSong', 'SubsongInfo', 'ULTNote', 'ULTSong', 'XMNote', 'XMSample', 'XMSong',
 ]
 
-__version__ = '1.3.9'
+__version__ = '1.4.0'

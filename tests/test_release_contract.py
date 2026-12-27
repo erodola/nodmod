@@ -48,3 +48,26 @@ def test_seeded_edits(spec):
         data = song.to_bytes()
         assert n.probe_bytes(data).supported
         assert n.load_song_from_bytes(data).to_bytes() == data
+
+
+@pytest.mark.skipif(not os.getenv('NODMOD_RELEASE_CHECKS'), reason='set NODMOD_RELEASE_CHECKS for the release sweep')
+@pytest.mark.parametrize('spec', [s for s in n._formats.FORMATS if s.name in ('gt2', 'gtk', 'dtm', 'dsym')],
+                         ids=lambda s: s.name)
+def test_mutated_module_inputs(spec):
+    """Truncation and damaged fields must produce controlled parser errors."""
+    rng = random.Random('input/' + spec.name)
+    base = populated(spec).to_bytes()
+    for attempt in range(300):
+        data = bytearray(base)
+        start = rng.randrange(len(data))
+        if attempt % 3 == 0:
+            del data[start:]
+        elif attempt % 3 == 1:
+            data[start] ^= 1 << rng.randrange(8)
+        else:
+            data[start:start + 4] = b'\xff' * min(4, len(data) - start)
+        for read in (n.probe_bytes, n.load_song_from_bytes):
+            try:
+                read(data, max_input_bytes=len(base), max_decompressed_bytes=2**20)
+            except (ValueError, NotImplementedError):
+                pass

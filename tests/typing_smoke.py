@@ -384,6 +384,10 @@ def concrete_notes() -> None:
     assert_type(nodmod.AMFSong().get_note(0, 0, 0), nodmod.S3MNote)
     assert_type(nodmod.PSMSong().get_note(0, 0, 0), nodmod.S3MNote)
     assert_type(nodmod.GDMSong().get_note(0, 0, 0), nodmod.GDMNote)
+    assert_type(nodmod.DTMSong().get_note(0, 0, 0), nodmod.S3MNote)
+    assert_type(nodmod.DSymSong().get_note(0, 0, 0), nodmod.Note)
+    assert_type(nodmod.GTKSong().get_note(0, 0, 0), nodmod.S3MNote)
+    assert_type(nodmod.GT2Song().get_note(0, 0, 0), nodmod.S3MNote)
     assert_type(nodmod.FARSong().get_note(0, 0, 0), nodmod.S3MNote)
 
 

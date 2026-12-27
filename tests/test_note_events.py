@@ -695,3 +695,16 @@ def test_med_zero_slide_has_no_memory(command: str) -> None:
     for row in range(2, 8):
         song.set_effect(0, 0, row, command + '04')
     assert _events(song)[0].end_reason == 'volume_zero'
+
+
+def test_gt2_one_volume_curve_per_instrument():
+    from nodmod import GT2Song
+    from nodmod._note_events import _Sounds
+    song = GT2Song()
+    song.set_sample_pcm(1, bytes([20] * 64))
+    song.new_instrument('tone', sample_idx=1)
+    song.get_instrument(1).volume_envelope = 1
+    song.get_instrument(1).volume_points = [(0, 4096), (4096, 0)]
+    sounds = _Sounds(song)
+    first = sounds.get(1, 48).envelope
+    assert first is not None and sounds.get(1, 49).envelope is first

@@ -37,7 +37,7 @@ def _banks(song) -> Iterator[tuple[str, list[Any], set[int], bool]]:
     elif fmt == 'dbm':
         raise ValueError("one sample per instrument")
     else:
-        if fmt in _IT and song.uses_instruments:
+        if fmt == 'gt2' or fmt in _IT and song.uses_instruments:
             used = {v for inst in song.instruments for _, v in inst.keyboard}
         else:
             used = set(song._note_numbers_used(len(song.samples)))

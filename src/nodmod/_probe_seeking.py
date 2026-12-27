@@ -9,7 +9,10 @@ from typing import TYPE_CHECKING
 from . import _module_io, _ssb
 from ._amf_probe import _probe_amf as _probe_amf
 from ._dsm_probe import _probe_dsm as _probe_dsm
+from ._dsym_probe import _probe_dsym as _probe_dsym
+from ._dtm_probe import _probe_dtm as _probe_dtm
 from ._gdm_probe import _probe_gdm as _probe_gdm
+from ._graoumf_probe import _probe_gt2 as _probe_gt2, _probe_gtk as _probe_gtk
 from ._psm_probe import _probe_psm as _probe_psm
 from ._probe_med import _probe_med as _probe_med
 from ._probe_samples import _s3m_sample_repeats

@@ -87,8 +87,9 @@ def libopenmpt() -> Any:
     return lib
 
 
-def channel_sound(lib: Any, data: bytes, channel: int, n_channels: int, length: float, by_volume: bool) -> Any:
-    """Whether a channel sounds at each 1/``RATE`` s of a module's first ``length`` seconds, as a numpy bool array
+def channel_sound(lib: Any, data: bytes, channel: int, n_channels: int, length: float, by_volume: bool,
+                  *, rate: int = RATE) -> Any:
+    """Whether a channel sounds at each 1/``rate`` s of a module's first ``length`` seconds, as a numpy bool array
     (None: libopenmpt does not load it). The module's samples must be constant levels: any other sample value is
     silence in places. The other channels are muted, or with ``by_volume`` (formats whose muted channels lose their
     commands too) turned down."""
@@ -110,10 +111,10 @@ def channel_sound(lib: Any, data: bytes, channel: int, n_channels: int, length: 
                 turn_down(ext, other, 0.0)
             elif not by_volume:
                 mute(ext, other, int(other != channel))
-        total, got = int(length * RATE), 0
+        total, got = int(length * rate), 0
         sound = np.zeros((total, 2), np.float32)
         while got < total:
-            n = lib.openmpt_module_read_interleaved_float_stereo(module, RATE, min(4096, total - got),
+            n = lib.openmpt_module_read_interleaved_float_stereo(module, rate, min(4096, total - got),
                                                                  sound[got:].ctypes.data)
             if not n:
                 break

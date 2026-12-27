@@ -151,7 +151,8 @@ class TimingSetup:
         tracker ignores. ``letter`` is the effect letter (uppercase) and
         ``param`` its two hex digits as an int. With ``rules.e_commands`` the row-delay
         and loop effects are written ``'E'`` with the full ``Exy`` parameter, else
-        ``'S'`` with ``xy``.
+        ``'S'`` with ``xy``. The internal ``'jump_current'`` command jumps to
+        the order currently playing, even when several orders share a pattern.
     :param speed: Ticks per row at the start of the song.
     :param tempo: Tempo (BPM) at the start of the song.
     :param restart: Order-list position playback continues at after the last order.
@@ -651,11 +652,11 @@ def _simulate(setup: TimingSetup, max_steps: int = 250_000, *, start_order: int 
         loop_target = None
         tempo_cmds: list[tuple[str, float]] = []   # ('set', bpm) and ('slide', param)
         for channel, letter, param in resolved:
-            if letter == 'B':
+            if letter in ('B', 'jump_current'):
                 next_pattern_start_row = 0
                 if bxx_after_dxx_row0 and break_row is not None:
                     break_row = 0                    # Bxx after Dxx: FT2/ProTracker go to row 0
-                jump_order = param
+                jump_order = order_idx if letter == 'jump_current' else param
             elif letter == ('D' if mod_like else 'C'):
                 row_target = _decimal_row(param) if decimal_break else param
                 if break_limit_64 and row_target >= 64:

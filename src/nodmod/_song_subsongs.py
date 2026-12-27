@@ -354,8 +354,12 @@ class _SongSubsongsMixin(_SongBase):
         self.pattern_seq = first
         self._sequence_changed()
 
+    def _jump_text(self, effect: str) -> str:
+        """Position jump in the form used for relocation, ending in the order byte."""
+        return effect
+
     def _is_jump(self, effect: str) -> bool:
-        """Whether an effect is the format's position jump, its last two digits the order."""
+        """Whether an effect is the format's position jump."""
         return self.decode_effect(effect).name == 'position_jump'   # type: ignore[attr-defined]   # (Song's)
 
     def _jump_extension(self, pat: 'Pattern', channel: int, row: int) -> 'Note | None':
@@ -378,6 +382,7 @@ class _SongSubsongsMixin(_SongBase):
                     if not jumps:
                         continue
                     low = self._jump_extension(pat, channel, row)
+                    effect = self._jump_text(effect)
                     order = int(effect[-2:], 16)
                     entry = entry_of(order if low is None else order << 8 | int(low.effect[-2:], 16))
                     if entry is None:

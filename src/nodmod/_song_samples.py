@@ -16,6 +16,10 @@ class _SongSamplesMixin(_SongBase):
     # Fields that tune a sample (what keep_tuning=True keeps in replace_sample).
     _SAMPLE_TUNING_FIELDS: tuple[str, ...] = ()
 
+    def _compatible_sample(self, target: Sample, source: object) -> bool:
+        """Whether the source and destination use interchangeable sample representations."""
+        return type(source) is type(target)
+
     def _replace_sample_data(self, target: Sample, source, keep_loop: bool, keep_tuning: bool, load_wav) -> None:
         """Put new audio into ``target`` in place, keeping its other settings.
 
@@ -26,7 +30,7 @@ class _SongSamplesMixin(_SongBase):
         whatever refers to it (notes, instruments, keyboard maps) is unchanged.
         """
         if isinstance(source, Sample):
-            if type(source) is not type(target):
+            if not self._compatible_sample(target, source):
                 raise TypeError(f"Expected a {type(target).__name__} or a WAV path, got {type(source).__name__}.")
             self._check_replacement_sample(source, keep_tuning)
             new = source
@@ -62,7 +66,8 @@ class _SongSamplesMixin(_SongBase):
                 setattr(target, len_field, length)
             else:
                 for field in (start_field, len_field, type_field):
-                    if hasattr(target, field):
+                    # Some slots acquire their loop type only when a loop is first set.
+                    if hasattr(target, field) or (field == type_field and hasattr(new, field)):
                         setattr(target, field, getattr(new, field, 0))
         self._sample_changed(target)
         self._on_mutation()

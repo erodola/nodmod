@@ -7,9 +7,9 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/nodmod)](https://pypi.org/project/nodmod/)
 [![License](https://img.shields.io/pypi/l/nodmod)](https://pypi.org/project/nodmod/)
 [![Last Commit](https://img.shields.io/github/last-commit/erodola/nodmod)](https://github.com/erodola/nodmod/commits/main)
-[![Formats](https://img.shields.io/badge/formats-25-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
+[![Formats](https://img.shields.io/badge/formats-29-4c8bf5)](https://github.com/erodola/nodmod/blob/main/docs/formats.md)
 
-NodMOD is a Python library for reading, editing, and writing tracker modules in 25 formats, including MOD, XM, IT and MPTM.
+NodMOD is a Python library for reading, editing, and writing tracker modules in 29 formats, including MOD, XM, IT and MPTM.
 
 The project is built around direct programmatic editing. You load or create a song, manipulate patterns, notes, samples, instruments, and effects in Python, then save the result back to disk or to memory. It needs nothing outside the Python standard library.
 
@@ -43,7 +43,13 @@ The project is built around direct programmatic editing. You load or create a so
 | DBM | `DBMSong` | `.dbm` | 1-128 | instruments of one sample | — | 2 | forward, ping-pong | — | yes (up to 50) |
 | MDL | `MDLSong` | `.mdl` | 1-32 | instruments of up to 16 samples | volume 1-255 | 2 | forward, ping-pong | yes | — |
 | AMS | `AMSSong` | `.ams` | 1-32 | instruments of up to 16 samples | volume 0-63 | 4 | forward, ping-pong | — | — |
+| DTM | `DTMSong` | `.dtm` | 1-32 | 63 samples | 2.04 0-62, 2.06 1-64 | 1 | forward | — | — |
+| DSym | `DSymSong` | `.dsym`, `.dsyn`, `.dysn` | 1-8 | 63 samples | — | 1 | forward | — | — |
+| GTK | `GTKSong` | `.gtk` | 1-32 | 255 samples | v4 0-64 | 1 | forward | — | — |
+| GT2 | `GT2Song` | `.gt2` | 1-32 | 255 samples and 255 instruments | volume 0-64 | 1 | forward, ping-pong | — | — |
 | MED | `MEDSong` | `.med`, `.mmd0`-`.mmd3`, `.mmdc` | 1-16 (MMD0), 1-64 (MMD1-MMD3) | 63 samples, 8/16-bit, mono/stereo; synthetic and hybrid instruments (`MEDSynth`; packed samples kept as stored) | — | 1 (MMD1-MMD3: 4, with 3 command pages) | forward | — | yes (MMD2, MMD3: play sequences) |
+
+Digital Tracker (DTM) and Graoumf Tracker (GTK and GT2) use `C-4` for middle C. Digital Symphony (DSym) uses `C-5`. GT2 notes select instruments whose keyboards map pitches to samples.
 
 MOD covers ProTracker, the 15-sample Soundtrackers and multi-channel variants; 669 covers Composer 669 and UNIS 669, SFX SoundFX 1.x and 2.0 and MultiMedia Sound, AMS Velvet Studio and Extreme's Tracker, MED OctaMED's MMD0, MMD1, MMD2 and MMD3 modules, and MMDC ones (MMD0 modules with packed blocks, saved unpacked as MMD0). The format is detected from the file's content, so the extensions are only the usual ones. A "full" volume column holds a volume or a command; the other formats with one hold only a volume. A mute kept in the file is saved by `set_channel_enabled`; elsewhere it lives in memory and only `render()` honours it.
 
@@ -51,7 +57,7 @@ Each format's details (limits, effects, timing rules, what is kept as stored) ar
 
 ## What It Does
 
-- Load and save all 25 formats, edited or newly created (including IT compressed and stereo samples, and S3M stereo samples and Adlib instruments), from and to files or memory
+- Load and save all 29 formats, edited or newly created (including IT compressed and stereo samples, and S3M stereo samples and Adlib instruments), from and to files or memory
 - Create, duplicate, resize, clear, and reorder patterns; transpose a song, pattern, channel or instrument (`transpose`)
 - Edit notes, effects, rows, channels, samples, and XM, IT, MPTM, IMF, DBM, MDL and AMS instruments and their envelopes; notes, effects and sample numbers are checked as they are written
 - Write effects by name (`set_vibrato`, `set_volume_slide`, `set_reverb`, ...) in each format's own syntax, and decode them (`decode_effect`)
@@ -116,7 +122,7 @@ and [how to label reopened sample stems](https://erodola.github.io/nodmod/stems.
 ```python
 from nodmod import load_song
 
-song = load_song("music/spice_it_up.mod")   # any of the 25 formats, detected from the file
+song = load_song("music/spice_it_up.mod")   # any of the 29 formats, detected from the file
 print(song.songname, song.get_song_duration())
 
 # Channels and rows are 0-based. Remove the notes of channels 2 and 3, keeping
@@ -310,7 +316,8 @@ from nodmod import load_song
 song = load_song("music/spice_it_up.mod")
 floats = song.get_sample_pcm(1, normalized=True)    # XM, IMF, MDL, AMS: get_sample_pcm(instrument, sample, ...)
 song.set_sample_pcm(1, [v * 0.5 for v in floats])   # 6 dB quieter
-# XM, S3M, IT, MPTM, MTM, PTM, FAR, ULT, IMF, DBM, MDL, AMS, GDM and MED can store floats as 16-bit: set_sample_pcm(..., floats, sample_width=2)
+# XM, S3M, IT, MPTM, MTM, PTM, FAR, ULT, IMF, DBM, MDL, AMS, GDM, MED, DTM, DSym, GTK v2–4 and GT2 support 16-bit PCM.
+# Use set_sample_pcm(..., floats, sample_width=2) to store floats at that width.
 ```
 
 NumPy is optional (`pip install "nodmod[numpy]"`). `sample.to_numpy()` gives the data as a `float32` array in `[-1.0, 1.0)` (`normalized=False`: the integers as `int8` / `int16`; `right=True`: the right channel of a stereo XM, IT, MPTM, S3M or MED sample), and `set_sample_pcm` takes NumPy arrays: `int8` / `int16` arrays are integer samples, float arrays normalized ones, quantized with the rule above (`float32` and `float64` give the same integers as plain Python floats). Arrays convert without a Python loop:
@@ -549,7 +556,7 @@ python3 benchmarks/micro.py --profile fx.s3m.iter_effects            # cProfile 
 
 ## Project Status
 
-nodmod reads, edits, writes and times 25 tracker formats. The same API covers cells, named effects, samples and playback timing. Each format also exposes its native features. We check song lengths and saved audio against independent playback (see “Timing & verification”). Formats not in the table above, and IT ADPCM-compressed samples, are not supported. Each release's changes, deprecations included, are listed in the [changelog](https://github.com/erodola/nodmod/blob/main/CHANGELOG.md).
+nodmod reads, edits, writes and times 29 tracker formats. The same API covers cells, named effects, samples and playback timing. Each format also exposes its native features. We check song lengths and saved audio against independent playback (see “Timing & verification”). Formats not in the table above, and IT ADPCM-compressed samples, are not supported. Each release's changes, deprecations included, are listed in the [changelog](https://github.com/erodola/nodmod/blob/main/CHANGELOG.md).
 
 ## Contributing
 
@@ -559,7 +566,7 @@ Useful contributions include:
 
 - bug reports with a module that loads, saves, times or renders wrong (`tests/test_local_corpus.py` runs the round-trip and length checks on a folder of your own files)
 - bug fixes and behavioral cleanup
-- round-trip and timing coverage for more files in any of the 25 formats
+- round-trip and timing coverage for more files in any of the 29 formats
 - better public examples and documentation
 - support for more tracker operations and formats
 

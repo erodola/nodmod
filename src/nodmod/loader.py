@@ -44,7 +44,9 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
         False to load the bytes as they are.
     :param max_uncompressed_size: The most bytes a container may decompress to
         (default 64 MiB): decompression stops past it, with ``ValueError``,
-        whatever the container's headers declare. A positive int.
+        whatever the container's headers declare. The same limit applies
+        separately to the packed blocks inside a Digital Symphony module.
+        A positive int.
     """
     limit = _containers.check_limit(max_uncompressed_size)
     if _module_io.is_reader(path):
@@ -62,14 +64,14 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
     if detected is None:
         raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")
 
-    song, probe = _probed_song(detected, label, data, name)
+    song, probe = _probed_song(detected, label, data, name, limit)
     if probe.detected_format != detected:
         # The probe detects on the whole module. Detection on its head decides the same (#341); should they
         # still differ, the probe's format is loaded (an empty song of the other format is never returned).
         detected = probe.detected_format
         if detected is None:
             raise ValueError(f"Unsupported or unrecognized tracker module format: {label!r}.")
-        song, probe = _probed_song(detected, label, data, name)
+        song, probe = _probed_song(detected, label, data, name, limit)
         if probe.detected_format != detected:
             raise RuntimeError(f"Format detection of {label!r} is not stable: {detected!r}, then "
                                f"{probe.detected_format!r}.")
@@ -84,18 +86,23 @@ def load_song(path: FileSource, *, verbose: bool = False, filename: str | None =
 
     song._preloaded = (path, data)
     try:
-        song.load(path, verbose=verbose, filename=filename)
+        if detected == 'dsym':
+            from .dsymsong import DSymSong
+            assert isinstance(song, DSymSong)
+            song.load(path, verbose=verbose, filename=filename, max_decompressed_bytes=limit)
+        else:
+            song.load(path, verbose=verbose, filename=filename)
     finally:
         song.__dict__.pop('_preloaded', None)
     return song
 
 
-def _probed_song(detected: str, label: str, data: bytes, name: str) -> tuple[Song, ProbeResult]:
+def _probed_song(detected: str, label: str, data: bytes, name: str, limit: int) -> tuple[Song, ProbeResult]:
     """An empty song of format ``detected`` and the probe of ``data``. The Digitrakker and AMS probes load the
     module: into that song, which is not loaded again (#199), when the probe detects that format."""
     song = _SONG_TYPES[detected]()
     loaded_by_probe = _formats.BY_NAME[detected].probe_kind == 'whole'
-    return song, _probe_data(label, data, name, song=song if loaded_by_probe else None)
+    return song, _probe_data(label, data, name, song=song if loaded_by_probe else None, limit=limit)
 
 
 class _SongTypes(Mapping[str, type[Song]]):
@@ -136,7 +143,8 @@ def load_song_from_bytes(data: bytes | bytearray | memoryview, *, filename: str 
     :param decompress: As for :func:`load_song`.
     :param max_uncompressed_size: As for :func:`load_song`.
     :param max_input_bytes: Refuse a larger input buffer before copying it.
-    :param max_decompressed_bytes: Additional ceiling on bytes decompressed from a container.
+    :param max_decompressed_bytes: Additional ceiling on container output and
+        separately on the total output of packed Digital Symphony blocks.
     """
     limit = _containers.byte_limits(data, max_input_bytes, max_decompressed_bytes, max_uncompressed_size)
     return load_song(io.BytesIO(_module_io.as_payload(data)), verbose=verbose, filename=filename,

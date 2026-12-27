@@ -229,6 +229,8 @@ class Peek:
     """
 
     head: bytes
+    # A seeking probe may also unpack tables inside the module itself.
+    max_decompressed_bytes: int = 64 * 1024 * 1024
     _file: io.BufferedReader | None       # a path's file, opened here
     _source: BinaryReader | None          # the file object to put back at ``_origin`` (if not None)
     _origin: int | None

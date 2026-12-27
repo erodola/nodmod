@@ -26,10 +26,11 @@ def test_plain_subclass_and_registered_codec(spec):
         assert a.musical_diff(b) == []
         assert n.musical_diff(a, b) == []
     result = song.compact()
-    assert result.patterns_merged == 1
+    expected = 0 if spec.name == 'dsym' else 1  # DSym shares tracks, with a pattern per order.
+    assert result.patterns_merged == expected
     assert result == control.compact()
     assert song.to_bytes() == control.to_bytes()
-    assert loaded.compact().patterns_merged == 1
+    assert loaded.compact().patterns_merged == expected
     assert song.musical_diff(loaded) == []
 
 

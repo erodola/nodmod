@@ -44,4 +44,7 @@ instrument numbers are 1-based, as in trackers (see :doc:`../usage`).
    dbm
    mdl
    ams
+   dtm
+   dsym
+   graoumf
    med

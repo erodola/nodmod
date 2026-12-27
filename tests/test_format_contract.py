@@ -31,14 +31,15 @@ def populated(spec):
     data = array('b', [0, 40, -40, 0] * 16)
     if fmt in ('xm', 'imf', 'mdl', 'ams'):
         song.load_sample_from_raw(song.new_instrument('Test'), data.tobytes(), 1)
-    elif fmt in ('it', 'mptm'):
+    elif fmt in ('it', 'mptm', 'gt2'):
         song.new_instrument('Test', sample_idx=song.load_sample_from_raw(data.tobytes(), 1))
     elif fmt == 'dbm':
         song.load_sample_from_raw(data.tobytes(), 1)
     else:
         song.set_sample_pcm(1, data)
     note = 'C-2' if fmt in ('stm', 'stx') else (
-        'C-4' if fmt in ('s3m', 'far', 'ptm', 'ult', 'mdl', 'ams', 'dsm', 'amf', 'psm', 'gdm') else 'C-5')
+        'C-4' if fmt in ('s3m', 'far', 'ptm', 'ult', 'mdl', 'ams', 'dsm', 'amf', 'psm', 'gdm',
+                         'dtm', 'gtk', 'gt2') else 'C-5')
     song.set_note(0, 0, 0, 1, note)
     return song
 
