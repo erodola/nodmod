@@ -4,18 +4,13 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
+from ._edit_playback import check_grid_budget
 from ._song_util import _rebuild_order_list
 from .types import Pattern
 
 
 def _sequences(song):
     return getattr(song, 'sequences', (song,))
-
-
-def _check_grid_budget(song) -> None:
-    """Bound additional cells allocated by edits that require a mutable grid."""
-    if sum(p.n_rows * p.n_channels for p in song.patterns if p._stored_cells() is not None) > 1_000_000:
-        raise ValueError("the edit could expand sparse grids by over one million cells")
 
 
 def _pattern_key(pat: Pattern) -> tuple:
@@ -51,6 +46,15 @@ def _fixed_orders(song, mapping: dict[int, int]) -> None:
 
 def _sync_orders(song) -> None:
     """Reconcile edits before duplicate IDs make skip positions ambiguous."""
+    count = song._fixed_order_count()
+    if count:
+        raw = song._order_raw[:count]
+        normalized = song._normalized(raw) if song.file_extension == 'okt' else song._normalized_order_list(list(raw))
+        if normalized != list(song.pattern_seq):
+            raise ValueError("the editable sequence no longer matches the stored order table")
+    if song.file_extension == 'med':
+        for seq in song.sequences:
+            seq.order_list_raw = song._sequence_orders(seq)
     if song.file_extension in ('it', 'mptm', 's3m', 'dbm'):
         for seq in _sequences(song):
             seq.order_list_raw = _rebuild_order_list(seq.order_list_raw, seq.pattern_seq,
@@ -151,7 +155,7 @@ def prune_unreachable_orders(song) -> list[str]:
         else:
             seq.pattern_seq = kept
         if min(drop) < last:
-            _check_grid_budget(song)
+            check_grid_budget([song])
             song._renumber_jumps(positions.get)
             if restart and restart in positions:
                 song.set_restart_position(positions[restart])
@@ -159,7 +163,7 @@ def prune_unreachable_orders(song) -> list[str]:
 
 
 def remove_empty_channels(song) -> list[str]:
-    _check_grid_budget(song)
+    check_grid_budget([song])
     if any(getattr(p, '_mptm_pc', None) for p in song.patterns) or getattr(song, '_plugin_data', None):
         raise ValueError("plugin channels")
     if song.file_extension in ('mod', 'digi') and any(
@@ -179,7 +183,7 @@ def remove_empty_channels(song) -> list[str]:
 
 
 def strip_noop_effects(song: Any) -> list[str]:
-    _check_grid_budget(song)
+    check_grid_budget([song])
     # Only local volume settings on channels that can never start a voice,
     # or local commands on channels whose effects the format itself ignores.
     fmt = song.file_extension

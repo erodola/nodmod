@@ -410,3 +410,21 @@ def test_merge_keeps_skip_position_after_user_edits(cls, remove_unused):
     result = load_song_from_bytes(edited.to_bytes())
     assert result.order_list_raw.index(s._ORDER_SKIP) == baseline.order_list_raw.index(s._ORDER_SKIP)
     assert result.get_loop_info(start_order=5) == baseline.get_loop_info(start_order=5)
+
+
+def test_ptm_edit_does_not_restore_stale_hidden_orders():
+    from nodmod import PTMSong
+    song = PTMSong()
+    song.set_sample_pcm(1, array('b', [1, 30, -40, 1] * 32))
+    song.set_note(0, 0, 0, 1, 'C-4')
+    song.duplicate_pattern(0)
+    song.add_pattern()
+    song.set_note(2, 0, 0, 1, 'D-4')
+    song.pattern_seq = [0, 1, 2, 2, 2]
+    data = bytearray(song.to_bytes())
+    data[96:101] = bytes([0, 254, 1, 255, 2])
+    edited = load_song_from_bytes(data)
+    edited.pattern_seq.reverse()
+    before = load_song_from_bytes(edited.to_bytes()).discover_subsongs()
+    edited.compact()
+    assert load_song_from_bytes(edited.to_bytes()).discover_subsongs() == before
