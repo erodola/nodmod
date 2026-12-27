@@ -8,7 +8,7 @@ import os
 import sys
 from contextlib import suppress
 from dataclasses import asdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TextIO
 
 from .probe import ProbeResult, probe_file
 
@@ -23,17 +23,21 @@ def _text(value: object) -> str:
     return ''.join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in str(value))
 
 
+def _write_line(line: str, stream: TextIO) -> None:
+    """Keep printable characters on redirected, limited-encoding streams."""
+    try:
+        print(line, file=stream)
+    except UnicodeEncodeError as error:
+        print(line.encode(error.encoding, 'backslashreplace').decode(error.encoding), file=stream)
+
+
 def _output(line: str | None = None) -> None:
     """Write a line or flush buffered output, normalizing Windows pipe errors."""
     try:
         if line is None:
             sys.stdout.flush()
         else:
-            try:
-                print(line)
-            except UnicodeEncodeError as error:
-                # Preserve readable characters on redirected, limited-encoding streams.
-                print(line.encode(error.encoding, 'backslashreplace').decode(error.encoding))
+            _write_line(line, sys.stdout)
     except OSError as error:
         # Windows can report EINVAL when a pipe reader exits. Only translate
         # errors from stdout, since EINVAL on an input file is a real failure.
@@ -69,7 +73,7 @@ def _probe(paths: list[str], as_json: bool) -> int:
             result = ProbeResult(path, None, False, None, (), (str(error),), {})
         if not result.supported:
             failed = True
-            print(f"{_text(path)}: {_text(', '.join(result.errors) or 'unsupported file')}", file=sys.stderr)
+            _write_line(f"{_text(path)}: {_text(', '.join(result.errors) or 'unsupported file')}", sys.stderr)
         if as_json:
             records.append(asdict(result))
         else:
@@ -128,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     except BrokenPipeError:
         raise  # The output consumer closed its pipe. The input did not fail.
     except (OSError, ValueError, RuntimeError, IndexError) as error:
-        print(f"{_text(args.path)}: {_text(error)}", file=sys.stderr)
+        _write_line(f"{_text(args.path)}: {_text(error)}", sys.stderr)
         return 1
     return 0
 

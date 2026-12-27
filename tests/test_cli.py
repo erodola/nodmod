@@ -163,3 +163,20 @@ def test_help_explains_status_codes():
         result = run(*args, '--help')
         assert result.returncode == 0
         assert '0 on success' in result.stdout and '2 for invalid arguments' in result.stdout
+
+
+@pytest.mark.parametrize('command', ['probe', 'info', 'dump'])
+def test_ascii_diagnostics_for_missing_input(command, tmp_path, capsys, monkeypatch):
+    import io
+
+    errors = io.BytesIO()
+    monkeypatch.setattr(sys, 'stderr', io.TextIOWrapper(errors, encoding='ascii', write_through=True))
+    paths = ['café.missing']
+    if command == 'probe':
+        valid = tmp_path / 'good.mod'
+        valid.write_bytes(MODSong().to_bytes())
+        paths.append(str(valid))
+    assert main([command, *paths]) == 1
+    assert r'caf\xe9.missing' in errors.getvalue().decode('ascii')
+    if command == 'probe':
+        assert 'good.mod' in capsys.readouterr().out
