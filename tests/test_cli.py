@@ -124,3 +124,42 @@ def test_windows_closed_pipe_on_stdout_only(monkeypatch, tmp_path):
         patch.setattr(sys, 'platform', 'win32')
         patch.setattr(sys, 'stdout', ClosedOutput())
         assert main(['probe', str(tmp_path / 'absent'), '--json']) == 1
+
+
+@pytest.mark.parametrize('as_json', [False, True])
+@pytest.mark.parametrize('missing', [False, True])
+def test_restricted_output_preserves_probe_batch(tmp_path, monkeypatch, as_json, missing):
+    from nodmod import ITSong
+
+    first = tmp_path / 'café.it'
+    second = tmp_path / 'next.mod'
+    if not missing:
+        song = ITSong()
+        song.set_songname('Café')
+        song.save(first)
+    MODSong().save(second)
+    monkeypatch.setenv('PYTHONIOENCODING', 'ascii')
+    options = ['--json'] if as_json else []
+    result = run('probe', first, second, *options)
+    assert result.returncode == int(missing)
+    assert 'Traceback' not in result.stderr
+    if as_json:
+        records = json.loads(result.stdout)
+        assert [r['path'] for r in records] == [str(first), str(second)]
+        assert [r['supported'] for r in records] == [not missing, True]
+    else:
+        assert r'caf\xe9.it' in result.stdout and 'next.mod' in result.stdout
+    if not missing:
+        result = run('info', first, *options)
+        assert result.returncode == 0
+        if as_json:
+            assert json.loads(result.stdout)['songname'] == 'Café'
+        else:
+            assert r'Caf\xe9' in result.stdout
+
+
+def test_help_explains_status_codes():
+    for args in ([], ['probe'], ['dump'], ['info']):
+        result = run(*args, '--help')
+        assert result.returncode == 0
+        assert '0 on success' in result.stdout and '2 for invalid arguments' in result.stdout

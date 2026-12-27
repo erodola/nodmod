@@ -15,6 +15,8 @@ from .probe import ProbeResult, probe_file
 if TYPE_CHECKING:
     from .song import Song
 
+_STATUS = 'Exit status is 0 on success, 1 for input errors and 2 for invalid arguments.'
+
 
 def _text(value: object) -> str:
     """Escape terminal controls in untrusted paths and song fields."""
@@ -27,7 +29,11 @@ def _output(line: str | None = None) -> None:
         if line is None:
             sys.stdout.flush()
         else:
-            print(line)
+            try:
+                print(line)
+            except UnicodeEncodeError as error:
+                # Preserve readable characters on redirected, limited-encoding streams.
+                print(line.encode(error.encoding, 'backslashreplace').decode(error.encoding))
     except OSError as error:
         # Windows can report EINVAL when a pipe reader exits. Only translate
         # errors from stdout, since EINVAL on an input file is a real failure.
@@ -37,15 +43,15 @@ def _output(line: str | None = None) -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog='python -m nodmod', description=__doc__)
+    parser = argparse.ArgumentParser(prog='python -m nodmod', description=__doc__, epilog=_STATUS)
     commands = parser.add_subparsers(dest='command', required=True)
-    probe = commands.add_parser('probe', help='check files without loading their patterns')
+    probe = commands.add_parser('probe', help='check files without loading their patterns', epilog=_STATUS)
     probe.add_argument('paths', metavar='path', nargs='+')
-    info = commands.add_parser('info', help='show song details and playback duration')
+    info = commands.add_parser('info', help='show song details and playback duration', epilog=_STATUS)
     info.add_argument('path')
     for cmd in (probe, info):
         cmd.add_argument('--json', action='store_true', help='write machine-readable JSON')
-    dump = commands.add_parser('dump', help='print tracker rows in order')
+    dump = commands.add_parser('dump', help='print tracker rows in order', epilog=_STATUS)
     dump.add_argument('path')
     selector = dump.add_mutually_exclusive_group()
     selector.add_argument('--sequence', type=int, metavar='IDX', help='one order-list position (0-based)')

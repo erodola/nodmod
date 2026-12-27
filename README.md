@@ -102,6 +102,11 @@ In info JSON, `format` names the loaded format. A MOD header's
 When piping a batch through another command, use `set -o pipefail` in
 shells that support it to keep a failed probe visible.
 
+Raw order counts can include markers and padding. Use the positions in
+`info --json`'s sequence when choosing a dump position. See the
+[mixed-input example](https://erodola.github.io/nodmod/usage.html#choose-a-dump-position)
+and [how to label reopened sample stems](https://erodola.github.io/nodmod/stems.html#label-reopened-stems-by-the-original-sound).
+
 ## Quick Start
 
 ```python
