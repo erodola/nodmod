@@ -52,6 +52,10 @@ def _sync_orders(song) -> None:
         normalized = song._normalized(raw) if song.file_extension == 'okt' else song._normalized_order_list(list(raw))
         if normalized != list(song.pattern_seq):
             raise ValueError("the editable sequence no longer matches the stored order table")
+    if song.file_extension in ('imf', 'stm', 'stx', '669'):
+        # IMF attaches skips to surviving entries. The other writers discard
+        # the tail after an end marker when the editable sequence has changed.
+        song.order_list_raw = song._orders_for_save()
     if song.file_extension == 'med':
         for seq in song.sequences:
             seq.order_list_raw = song._sequence_orders(seq)

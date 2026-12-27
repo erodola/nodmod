@@ -10,6 +10,7 @@ from .playback import PlaybackTrace, row_notes
 
 if TYPE_CHECKING:
     from .song import Song
+    from .views import SubsongInfo
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,49 +75,72 @@ class _SongCompactMixin:
     optimize = compact
 
 
-def _playback(song: Song) -> Iterator[tuple]:
-    """Compare every sequence, including loop entry, ticks and resolved note lives.
+def _playback(song: Song, sequence: int | None, start: int | None, pruning: bool) -> Iterator[tuple]:
+    """Compare row timing, loop entry and resolved note lives for one start."""
+    trace = PlaybackTrace(ticks=True)
+    positions: dict[int, int] = {}
+    for row in song._simulate(sequence=sequence, start_order=start, trace=trace):
+        # Pruning can renumber orders. Identify each by its first visit instead.
+        order = positions.setdefault(row.order_idx, len(positions)) if pruning else row.order_idx
+        notes = row_notes(song.patterns[row.pattern_idx], row.row)
+        yield (order, row.row, row.start, row.end, row.speed, row.tempo, trace.ticks,
+               tuple((ch, n.instrument_idx, n.period) for ch, n in enumerate(notes)
+                     if n.instrument_idx or n.period))
+    end = trace.end
+    assert end is not None
+    target = end.loop_order
+    if pruning and target is not None:
+        target = positions[target]
+    yield end.reason, end.intro_seconds, end.loop_seconds, target, end.loop_row, end.restarts
+    for e in song.iter_note_events(sequence=sequence, start_order=start):
+        yield (e.channel, e.start_sec, e.end_sec, e.period, e.midi_note, e.instrument_idx,
+               e.sample_idx, e.volume, e.end_reason, e.row)
 
-    Pattern and order indices may change. The stored instrument and pitch stream
-    determines instrument memory, including rows that strike no audible note.
-    """
-    for sequence in sorted(song._subsong_sequences(), key=lambda i: i or 0):
-        trace = PlaybackTrace(ticks=True)
-        for row in song._simulate(sequence=sequence, trace=trace):
-            notes = row_notes(song.patterns[row.pattern_idx], row.row)
-            yield (row.row, row.start, row.end, row.speed, row.tempo, trace.ticks,
-                   tuple((ch, n.instrument_idx, n.period) for ch, n in enumerate(notes)
-                         if n.instrument_idx or n.period))
-        end = trace.end
-        assert end is not None
-        yield end.reason, end.intro_seconds, end.loop_seconds, end.loop_row, end.restarts
-        for e in song.iter_note_events(sequence=sequence):
-            yield (e.channel, e.start_sec, e.end_sec, e.period, e.midi_note, e.instrument_idx,
-                   e.sample_idx, e.volume, e.end_reason, e.row)
+
+def _subsongs(song: Song) -> dict[int | None, list[SubsongInfo]]:
+    # Discovery puts the selected sequence first. DBM doesn't store that selection.
+    found: dict[int | None, list[SubsongInfo]] = {seq: [] for seq in song._subsong_sequences()}
+    for sub in song.discover_subsongs():
+        found[sub.sequence_idx].append(sub)
+    return found
 
 
 def _verify(before: Song, after: Song, size: int, name: str) -> int:
+    from ._musical_diff import _compare
     from .loader import load_song_from_bytes
 
     data = after.copy().to_bytes()
     if len(data) > size:
         raise ValueError("the file would grow")
     restored = load_song_from_bytes(data, filename='song.' + after.file_extension)
-    if type(restored) is not type(after) or restored.load_warnings:
+    try:
+        after._check_same_format(restored, 'compact')
+    except TypeError as exc:
+        raise ValueError(str(exc)) from exc
+    if restored.load_warnings:
         raise ValueError("the format did not reload cleanly")
-    for a, b, c in zip_longest(_playback(before), _playback(after), _playback(restored)):
-        if a != b or a != c:
-            raise ValueError("playback changed in memory or after reload")
-    # Check the resolved sounds (including tuning, envelopes, panning and PCM)
-    # as well. Two passes deliberately edit commands, so check the saved
-    # commands against their new spelling. Inspect copies to keep lazy samples.
-    expected = (after if name in ('prune_unreachable_orders', 'strip_noop_effects') else before).copy()
-    for sequence in expected._subsong_sequences():
+
+    # All starts, including those past a jump or end marker, must survive.
+    # Only explicit order pruning can discard a subsong or renumber a jump.
+    pruning = name == 'prune_unreachable_orders'
+    starts = _subsongs(after)
+    if _subsongs(restored) != starts or not pruning and _subsongs(before) != starts:
+        raise ValueError("subsongs or loop points changed in memory or after reload")
+    # Two passes intentionally rewrite commands. Compare those with their new
+    # spelling. Read a copy so resolving sounds keeps the candidate lazy.
+    expected = (after if pruning or name == 'strip_noop_effects' else before).copy()
+    for sequence, subsongs in starts.items():
         if sequence is not None:
             getattr(expected, 'select_sequence')(sequence)
             getattr(restored, 'select_sequence')(sequence)
-        if expected.musical_diff(restored, time_tol=0, max_differences=1):
-            raise ValueError("resolved sounds or commands changed on reload")
+        for start in [None, *(sub.start_order for sub in subsongs[1:])]:
+            songs = (after, restored) if pruning and start is not None else (before, after, restored)
+            walks = (_playback(song, sequence, start, pruning) for song in songs)
+            for rows in zip_longest(*walks):
+                if any(row != rows[0] for row in rows[1:]):
+                    raise ValueError("playback changed in memory or after reload")
+            if next(_compare(expected, restored, 0, False, start_order=start), None) is not None:
+                raise ValueError("resolved sounds or commands changed on reload")
     return len(data)
 
 

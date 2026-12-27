@@ -80,7 +80,9 @@ an instrument contribute to PCM savings.
 
 The song must already be saveable. Each pass works on a copy. nodmod rejects
 a larger file, a failed reload, or a mismatch in simulated playback, including
-row and tick timing, loop entry and resolved note events. It checks sounds
+row and tick timing, loop entry and resolved note events. Default passes
+also check alternate starts, including music behind an end marker or a jump.
+The explicit order-pruning pass can still discard those starts. It checks sounds
 and commands after reloading the same format. The simulation limit is
 250,000 rows per sequence. These checks cover nodmod's playback model.
 Individual trackers can interpret the same module differently.
@@ -89,6 +91,7 @@ Referenced instrument and sample numbers stay fixed. Interior XM instruments
 and unused S3M samples retain headers that can affect playback compatibility.
 Offset and reverse commands can make sample
 edits unsafe across pattern boundaries. Other reasons to leave data alone
-include sustain loops, MOD loops starting at frame zero, placeholder
+include sustain loops, very short loops with interpolation-sensitive tails,
+MOD loops starting at frame zero, placeholder
 patterns and unsupported encodings. Fixed channel layouts stay intact, as
 do MOD and DIGI channel counts when pitched notes could change mix levels.
