@@ -467,3 +467,18 @@ def test_xm_delayed_number_only_switch(delay):
                 loaded = load_song_from_bytes(stems[2].to_bytes())
                 event, = loaded.iter_note_events()
                 assert (event.row, event.period, event.start_seconds) == (2, 'A-4', pytest.approx(.34))
+
+
+@pytest.mark.parametrize('delay', [5, 6])
+def test_xm_delay_alone_after_number_change(delay):
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_note(0, 0, 2, 2, '')
+    song.set_effect(0, 0, 5, f'ED{delay}')
+    song = load_song_from_bytes(song.to_bytes())
+    for by in ('instrument', 'sample'):
+        for prune in (True, False):
+            stems = song.split_stems(by=by, prune_unused=prune)
+            attacks = [(key, e.row, e.period) for key, stem in stems.items()
+                       for e in load_song_from_bytes(stem.to_bytes()).iter_note_events()]
+            assert attacks == [(1, 0, 'A-4')] + ([(2, 5, 'A-4')] if delay == 5 else [])

@@ -348,3 +348,49 @@ def test_xm_duplicate_planes_at_slide_after_sample_end():
     stereo.is_stereo = True
     stereo.waveform_right = stereo.waveform[:]
     _check_visits(_reload(a), _reload(b), [])
+    b.set_linear_frequency(not a.uses_linear_frequency)
+    _check_visits(_reload(a), _reload(b), [])
+
+
+@pytest.mark.parametrize('cls,first,second,match', [
+    (n.AMSSong, '0808', '0103', False), (n.AMSSong, '0103', '0808', True),
+    (n.AMSSong, '0808', '0C30', True), (n.MEDSong, '', '2E00', True),
+    (n.MEDSong, '2E00', '0103', True), (n.MEDSong, '', '2E40', False),
+])
+def test_played_pan_across_columns(cls, first, second, match):
+    a, b = _pulse(cls), _pulse(cls, 1)
+    for channel, song in enumerate((a, b)):
+        song.set_note(0, channel, 0, 1, 'C-4', first, effect2=second)
+    assert bool(_reload(a).musical_diff(_reload(b), ignore_channel_order=True)) != match
+
+
+@pytest.mark.parametrize('cls', [*_IT, n.XMSong])
+def test_empty_slide_memory_does_not_use_mode(cls):
+    a = _pulse(cls)
+    if cls is n.XMSong:
+        sample = a.get_sample(1, 1)
+        sample.loop_type, sample.repeat_len = 1, len(_PCM)
+        a.set_effect(0, 0, 4, '100')
+        a.set_effect(0, 0, 5, '310')
+        b = a.copy()
+        b.set_linear_frequency(not a.uses_linear_frequency)
+    else:
+        a.set_sample_loop(1, 0, len(_PCM))
+        a.set_effect(0, 0, 4, 'F00')
+        a.set_effect(0, 0, 5, 'G10')
+        b = a.copy()
+        b.set_linear_slides(not a.uses_linear_slides)
+    _check_visits(_reload(a), _reload(b), [])
+
+
+def test_skipped_pitch_command_does_not_use_mode():
+    a = n.ITSong()
+    a.load_sample_from_raw(_PCM, 1)
+    a.set_sample_loop(1, 0, len(_PCM))
+    a.new_instrument('a', sample_idx=1)
+    a.new_instrument('unmapped')
+    a.set_note(0, 0, 0, 1, 'C-4')
+    a.set_note(0, 0, 4, 2, 'D-4', 'F10')
+    b = a.copy()
+    b.set_linear_slides(not a.uses_linear_slides)
+    _check_visits(_reload(a), _reload(b), [])

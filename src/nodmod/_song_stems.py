@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, TypeVar, cast
 
 from ._edit_playback import GlobalVolumes, VolumeRow, check_grid_budget
 from .effects import _played_effect_letter
-from .instrument_memory import _NON_TRIGGER_PERIODS, _rows_with_retriggers, _xm_delay_skipped
+from .instrument_memory import _NON_TRIGGER_PERIODS, _rows_with_retriggers, _delay_skipped
 from .playback import PlayedRow, row_cells
 from .types import Note, Pattern
 
@@ -227,7 +227,7 @@ def _sounds(song: Song, clock: Song, rows: list[PlayedRow], by: str,
         for channel, note in row_cells(song.patterns[p], row):
             if note.is_empty() or note._fields() == clock.patterns[p].data[channel][row]._fields():
                 continue
-            if song.file_extension == 'xm' and _xm_delay_skipped(note.effect, played.speed):
+            if _delay_skipped(song.file_extension, note.effect, played.speed):
                 continue
             previous_number = latched[channel]
             number, latched[channel] = resolve(note, previous_number, played.speed)
@@ -251,6 +251,8 @@ def _sounds(song: Song, clock: Song, rows: list[PlayedRow], by: str,
             # Only actual attacks have a resolved pitch. A skipped delayed note
             # can belong to this stem without supplying the pitch it needs.
             pitch = retriggers.get((visit, channel), '')
+            if pitch and not note.instrument_idx:
+                explicit = number
             assignment = owner[channel], explicit, pitch, note
             if assignments.setdefault((channel, row), assignment) != assignment:
                 raise ValueError(f"Cannot split by {by}: order {played.order_idx}, row {row}, channel {channel} "

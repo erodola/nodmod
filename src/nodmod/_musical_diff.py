@@ -13,7 +13,7 @@ from ._edit_playback import mix_gain
 from ._note_events import _Player, _Sounds
 from ._song_util import _is_index
 from .effects import _played_effect_letter, _winning_effect
-from .instrument_memory import _xm_delay_skipped
+from .instrument_memory import _delay_skipped
 from .pcm import as_pcm
 from .playback import PlaybackTrace, row_cells
 from .song import Song
@@ -100,9 +100,11 @@ class _Reader:
     def __init__(self, song: Song, planes: _Planes, compare_slide_mode: bool):
         self.song = song
         self.compare_slide_mode = compare_slide_mode
-        self.player = _Player(song) if song.file_extension in ('it', 'mptm') or compare_slide_mode else None
+        self.sounds = _Sounds(song, xm_frames=True)
+        track = song.file_extension in ('it', 'mptm') or compare_slide_mode
+        self.player = _Player(song, sounds=self.sounds) if track else None
         self.trace = PlaybackTrace(ticks=True) if self.player else None
-        self.sounds = self.player.sounds if self.player else _Sounds(song)
+        self.pitch_memory: set[tuple[int, str]] = set()
         self.planes = planes
         self.samples: dict[tuple[int, int | None], _Fields] = {}
         self.instruments: dict[int, tuple[Any, ...]] = {}
@@ -157,9 +159,6 @@ class _Reader:
             return ()
         sample: Any = sound.key
         loop = sound.loop
-        if loop and self.song.file_extension == 'xm' and sample.is_stereo:
-            # The event clock counts both planes. Compare simultaneous frames.
-            loop = loop[0] // 2, (loop[1] + 1) // 2
         end = loop[1] if loop and not sound.sustain else None
         if self.song.file_extension == 'mod' and sound.loop and not sound.loop[0]:
             end = None  # The first pass may play the whole sample.
@@ -208,35 +207,62 @@ class _Reader:
 
     def _slide_mode(self, cell: CellView, start_seconds: float, struck: bool) -> bool | None:
         """Only attach the pitch table to commands whose slides use it."""
-        if not self.compare_slide_mode or self.player is None:
+        player, ch = self.player, cell.channel
+        if not self.compare_slide_mode or player is None or ch in player.skipped:
             return None
-        channel = self.player.channels[cell.channel]
-        if not struck and (channel is None or channel.voice is None or channel.voice.ends <= start_seconds):
+        xm = self.song.file_extension == 'xm'
+        effect = cell.effect.upper()
+        command = effect[:1] if xm or not effect else _played_effect_letter(effect)
+        key = ''
+        value = 0
+        if xm and effect.startswith(('E1', 'E2', 'X1', 'X2')):
+            key, value = effect[:2], int(effect[2:], 16)
+        elif xm and command in ('1', '2'):
+            key, value = command, int(effect[1:], 16)
+        elif not xm and command in ('E', 'F'):
+            key, value = 'pitch', int(effect[1:], 16)
+        elif not xm and cell.vol_cmd in ('e', 'f'):
+            key, value = 'pitch', cell.vol_val or 0
+        elif ch in player.gliding:
+            key = 'glide'
+        # Recall only a parameter actually supplied on this channel. A
+        # glide also needs a target different from the current pitch.
+        glide = '3' if xm else 'G'
+        if (command == glide and effect[1:] != '00') or (cell.vol_cmd == 'g' and cell.vol_val):
+            self.pitch_memory.add((ch, 'glide'))
+        if value:
+            self.pitch_memory.add((ch, key))
+        if (ch, key) not in self.pitch_memory:
             return None
-        effect = cell.effect
-        if self.song.file_extension == 'xm':
-            if cell.vol_cmd == 'g' or effect.startswith(('1', '2', '3', '5', 'E1', 'E2', 'X1', 'X2')):
-                return getattr(self.song, 'uses_linear_frequency')
-        else:
-            if cell.vol_cmd in ('e', 'f', 'g') or (effect and _played_effect_letter(effect) in 'EFGL'):
-                return getattr(self.song, 'uses_linear_slides')
-        return None
+        state = player.channels[ch]
+        if not struck and (state is None or state.voice is None or state.voice.ends <= start_seconds):
+            return None
+        return getattr(self.song, 'uses_linear_frequency' if xm else 'uses_linear_slides')
 
     def _apply_pan(self, cell: CellView) -> None:
         """A direct pan replaces the initial left/right assignment, including on later rows."""
         fmt = self.song.file_extension
-        effect = cell.effect.upper()
-        if not effect:
-            return
-        if fmt == 'med' and effect.startswith('2E'):
-            value = int(effect[2:], 16)
-            if 16 < value < 240:  # signed values outside -16 through 16 are ignored
-                return
-        elif fmt not in ('ams', 'mod') or self.song.decode_effect(effect).name not in ('panning', 'coarse_panning'):
+        if fmt not in ('ams', 'med', 'mod'):
             return
         settings = self.channels[cell.channel]
-        if isinstance(settings[-1], tuple) and settings[-1][0] == 'side':
-            self.channels[cell.channel] = settings[:-1] + (('pan', effect),)
+        if not isinstance(settings[-1], tuple) or settings[-1][0] != 'side':
+            return
+        if fmt == 'med':
+            from .medsong import MEDSong, _K_PANNING
+            assert isinstance(self.song, MEDSong)
+            if not any(kind == _K_PANNING for kind, _ in self.song._cell_plays(cell)):
+                return
+        elif fmt == 'ams':
+            # Volume occupies its own column. A later pitch or timing
+            # command can displace an earlier pan from the effect column.
+            effects = self.song._cell_effects(cell)
+            last = next((fx for fx in reversed(effects) if fx and not fx.startswith('0C')), '')
+            if not last.startswith('08'):
+                return
+        elif not cell.effect or self.song.decode_effect(cell.effect).name not in ('panning', 'coarse_panning'):
+            return
+        # The command and its value are already compared in their own fields.
+        self.channels[cell.channel] = settings[:-1]
 
     def _voices(self, channel: int, attacks: int) -> _Fields:
         """Compare voice actions by onset visit, irrespective of how either bank is numbered."""
@@ -308,8 +334,7 @@ class _Reader:
                         commands.append((kind, value))
                         continue
                 fields.append((name, value))
-            if not skipped and (cell.instrument_idx or cell.period) and not (
-                    fmt == 'xm' and _xm_delay_skipped(cell.effect, row.speed)):
+            if not skipped and (cell.instrument_idx or cell.period) and not _delay_skipped(fmt, cell.effect, row.speed):
                 sound = self._sound(cell, cell.channel in explicit)
                 fields.extend(sound)
                 if fmt in ('it', 'mptm') and sound:

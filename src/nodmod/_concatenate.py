@@ -11,7 +11,7 @@ from ._note_events import _Player
 from ._sample_bank import _SampleBankMixin
 from ._song_util import _index
 from .effects import EFFECT_CODES, _played_effect_letter, _winning_effect, format_named_effect
-from .instrument_memory import _NON_TRIGGER_PERIODS, _has_number_only_cells, _xm_delay_skipped
+from .instrument_memory import _NON_TRIGGER_PERIODS, _has_number_only_cells, _delay_skipped
 from .itsong import ITSong
 from .modsong import MODSong
 from .playback import PlaybackEnd, PlaybackTrace, PlayedRow, order_positions, pattern_notes, playable_orders, row_cells
@@ -194,7 +194,7 @@ def _record(part: Song, base: int, expected: list[PlayedRow], volumes: list[Volu
                                      f"channel {attack.channel} would recall the previous song's pitch.")
         tempo: float | None = played.tempo
         for ch, note in row_cells(part.patterns[played.pattern_idx], played.row):
-            if part.file_extension == 'xm' and _xm_delay_skipped(note.effect, played.speed):
+            if _delay_skipped(part.file_extension, note.effect, played.speed):
                 continue
             trigger = note.period not in _NON_TRIGGER_PERIODS
             if note.instrument_idx:

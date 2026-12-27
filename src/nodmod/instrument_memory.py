@@ -18,7 +18,7 @@ Resolution rules (shared by every format):
 
 The latch carries across rows and pattern boundaries in traversal order:
 order-list order for ``sequence`` scope, played order for ``reachable`` scope.
-In played order an XM note delayed past the last tick does not latch a number.
+In played order an XM or MPTM note delayed past the last tick does not latch a number.
 Results are cached and invalidated through ``Song._on_mutation()``, which every
 nodmod mutator calls. Code that edits ``pattern.data`` directly should call
 ``song.invalidate_caches()`` afterwards.
@@ -45,26 +45,33 @@ __all__: list[str] = []
 _NON_TRIGGER_PERIODS = frozenset({'', 'off', 'cut', 'fade', 'stp', 'brk'})   # SoundFX stp / brk play no sample
 
 
-def _xm_delay_skipped(effect: str, speed: int) -> bool:
-    """EDx must trigger inside one repeat of the row to latch an XM instrument."""
-    if len(effect) != 3 or effect[:2].upper() != 'ED':
+def _delay_skipped(fmt: str, effect: str, speed: int) -> bool:
+    """XM EDx and MPTM SDx must trigger inside one repeat to latch an instrument."""
+    if len(effect) != 3 or fmt not in ('xm', 'mptm') or effect[:2].upper() != ('ED' if fmt == 'xm' else 'SD'):
         return False
     command = _parse_effect(effect, True)
-    return command is not None and (command[1] & 15) >= speed
+    return command is not None and max(command[1] & 15, 1 if fmt == 'mptm' else 0) >= speed
 
 
 def _has_number_only_cells(song: Song) -> bool:
     return any(n.instrument_idx and not n.period for pat in song.patterns for n in pattern_notes(pat))
 
 
+def _needs_pitch_history(song: Song) -> bool:
+    if song.file_extension == 'xm':
+        return any(not n.period and n.effect[:2].upper() == 'ED'
+                   for pat in song.patterns for n in pattern_notes(pat))
+    return song.file_extension in ('it', 'mptm') and _has_number_only_cells(song)
+
+
 def _rows_with_retriggers(song: Song, *, resolve: bool) -> Iterator[tuple[PlayedRow, dict[int, str]]]:
     """Resolve number-only attacks with the player's actual note and voice history.
 
     A number may just reset a sounding voice's volume. Only request ticks for
-    songs where a number alone could strike a note.
+    songs where a number or an XM delay alone could strike a note.
     """
     from ._note_events import _Player
-    if not resolve or song.file_extension not in ('it', 'mptm', 'xm') or not _has_number_only_cells(song):
+    if not resolve or not _needs_pitch_history(song):
         for played in song._simulate():
             yield played, {}
         return
@@ -78,9 +85,8 @@ def _rows_with_retriggers(song: Song, *, resolve: bool) -> Iterator[tuple[Played
             notes = row_notes(song.patterns[played.pattern_idx], played.row)
             for voice in attacks:
                 cell = notes[voice.channel]
-                if not cell.period and cell.instrument_idx == voice.sound.instrument_idx:
-                    octave, pitch = divmod(voice.note, 12)
-                    pitches[voice.channel] = f'{song.PERIOD_SEQ[pitch]}{octave}'
+                if not cell.period and (song.file_extension == 'xm' or cell.instrument_idx == voice.sound.instrument_idx):
+                    pitches[voice.channel] = player.sounds._name(voice.note)
         yield played, pitches
 
 
@@ -125,8 +131,11 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
         return raw_instrument, latched
 
     def _resolve_cell_instrument(self, note: Note, latched: int, speed: int | None) -> tuple[int, int]:
-        if speed is not None and note.effect and self.file_extension == 'xm' and _xm_delay_skipped(note.effect, speed):
+        if speed is not None and note.effect and _delay_skipped(self.file_extension, note.effect, speed):
             return 0, latched
+        if (speed is not None and self.file_extension == 'xm' and not note.period and not note.instrument_idx
+                and note.effect[:2].upper() == 'ED' and note.effect[2:] != '0'):
+            return latched, latched
         return self._resolve_effective_instrument(int(note.instrument_idx), note.period, latched)
 
     # -- cache builders -------------------------------------------------
@@ -276,7 +285,7 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
         latched: dict[int, int] = {}
         for played, pitches in _rows_with_retriggers(self, resolve=resolved):
             for channel, note in row_cells(self.patterns[played.pattern_idx], played.row):
-                if not note.instrument_idx and not note.period:
+                if not note.instrument_idx and not note.period and channel not in pitches:
                     continue
                 number = note.instrument_idx
                 period = note.period

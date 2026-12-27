@@ -476,8 +476,9 @@ class _Reader:
 class _Sounds:
     """What each instrument number and note of a song play (each pair looked up once)."""
 
-    def __init__(self, song: Song) -> None:
+    def __init__(self, song: Song, *, xm_frames: bool = False) -> None:
         self.song: Any = song
+        self.xm_frames = xm_frames
         self.fmt = song._effect_format
         self.middle = _MIDDLE_C.get(self.fmt, 60)
         self.known: dict[tuple[int, int], _Sound | None] = {}
@@ -606,7 +607,8 @@ class _Sounds:
         # XM note events have always counted individual PCM values, including both
         # stereo planes. Keep that clock for offsets, loops and ends while the
         # waveform API and sample durations count simultaneous frames.
-        frames = sample._frame_count() * sample.n_channels
+        planes = 1 if self.xm_frames else sample.n_channels
+        frames = sample._frame_count() * planes
         shifted = note + sample.relative_note
         if not frames or not 11 <= shifted <= 130:
             return None                         # (FastTracker's range)
@@ -618,8 +620,9 @@ class _Sounds:
                                       (inst.volume_loop_start, inst.volume_loop_end) if kind & 4 else None)
         width = 2 if sample.is_16bit else 1
         start_bytes, length_bytes = sample._loop_byte_fields()
-        start = start_bytes // width
-        end = min(frames, start + length_bytes // width)
+        stride = width * (sample.n_channels if self.xm_frames else 1)
+        start = start_bytes // stride
+        end = min(frames, start + length_bytes // stride)
         loop = (start, end) if sample.loop_type and 0 <= start < end else None
         rate = 8363 * 2 ** ((shifted - 60 + sample.finetune / 128) / 12)
         return _Sound(number, local + 1, self._midi(shifted), sample, frames, rate, float(min(64, sample.volume)),
@@ -743,10 +746,10 @@ class _Sounds:
 class _Player:
     """Plays the rows of a song, and hands out its notes once they have ended."""
 
-    def __init__(self, song: Song) -> None:
+    def __init__(self, song: Song, *, sounds: _Sounds | None = None) -> None:
         self.song: Any = song
         self.reader = _Reader(song)
-        self.sounds = _Sounds(song)
+        self.sounds = sounds if sounds is not None else _Sounds(song)
         self.fmt = self.reader.fmt
         self.family = self.reader.family
         self.instrument_mode = self.fmt in ('xm', 'imf', 'mdl', 'ams', 'dbm') or bool(
@@ -778,6 +781,7 @@ class _Player:
         self.pending: list[_Voice] = []           # every voice not handed out yet, by onset
         self.struck: list[_Voice] = []            # this row's
         self.restarted: set[int] = set()         # channels whose sample restarted during a glide
+        self.gliding: set[int] = set()           # channels given a different pitch target this row
         self.skipped: set[int] = set()           # delayed past this row or suppressed by the keyboard
         self.played: Any = None
         self.serial = 0
@@ -812,6 +816,7 @@ class _Player:
         if self.struck:
             self.struck = []
         self.restarted.clear()
+        self.gliding.clear()
         self.skipped.clear()
         self._row(ticks)
         self.tick_base += len(ticks.times) - 1
@@ -1018,7 +1023,7 @@ class _Player:
                 cell = None
             elif start and start >= per_repeat and self.family in ('it', 'xm'):
                 self.skipped.add(index)
-                if cell.instrument and self.family == 'it':
+                if cell.instrument and self.family == 'it' and self.fmt != 'mptm':
                     channel.instrument = cell.instrument
                 cell = None
             elif start and self.pt and cell.instrument and channel.voice is not None:
@@ -1320,6 +1325,8 @@ class _Player:
         voice.advance(time)
         same = sound.key is voice.sound.key
         rate = sound.rate if same else voice.sound.rate * 2 ** ((note - voice.note) / 12)
+        if rate != voice.sound.rate:
+            self.gliding.add(voice.channel)
         voice.sound = voice.sound._replace(rate=rate)
         voice.note = note
         voice.schedule()

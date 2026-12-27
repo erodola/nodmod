@@ -524,3 +524,20 @@ def test_volume_slide_recall_at_part_boundary(cls):
     with pytest.raises(ValueError, match='preserve global volume'):
         concatenate_songs([a, b])
     assert (a.to_bytes(), b.to_bytes()) == before
+
+
+@pytest.mark.parametrize('period', ['', 'G-5'])
+@pytest.mark.parametrize('mapped', [False, True])
+def test_skipped_mptm_pickup_cannot_supply_an_instrument(period, mapped):
+    a, b = MPTMSong(), MPTMSong()
+    for part in (a, b):
+        part.load_sample_from_raw([.25, -.25] * 64, 1)
+        if mapped:
+            part.new_instrument('a', sample_idx=1)
+    a.set_note(0, 0, 1, 1, 'C-4')
+    b.set_note(0, 0, 2, 1, period, 'SD6')
+    b.set_note(0, 0, 5, 0, 'D-4')
+    with pytest.raises(ValueError, match='previous song.*instrument'):
+        concatenate_songs([a, b])
+    assert not list(b.iter_note_events())
+    assert list(b.iter_playback_rows(include_cells=True))[5].cells[0].instrument_idx == 0
