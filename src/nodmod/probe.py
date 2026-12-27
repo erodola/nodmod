@@ -382,6 +382,49 @@ def _soundtracker_rule(c: _Clues) -> bool:
 _MOD_EXTENSIONS = _formats.BY_NAME['mod'].extensions
 
 
+class _AmbiguousFormat(ValueError):
+    """Two independent module headers fit. A filename cannot settle which to edit."""
+
+
+def _title_format(c: _Clues) -> str | None:
+    """A competing header whose title at offset zero could contain the IT or XM signature."""
+    data = c.data
+    if (c.s3m_signature and len(data) >= 96 and data[29] == 0x10
+            and data[42:44] in (b'\x01\x00', b'\x02\x00')):
+        return 's3m'
+    if c.imf_signature and _sized_header_passes('imf', c.src):
+        return 'imf'
+    if c.ptm_signature and _header_problem('ptm', data) is None:
+        return 'ptm'
+    if c.stx_signature and _sized_header_passes('stx', c.src):
+        return 'stx'
+    if data[29:30] == b'\x02' and _header_problem('stm', data) is None:
+        return 'stm'
+    # A tag alone can be part of an IT/XM sample. Check the orders and sample
+    # headers, too. Untagged Soundtracker has its own stricter plausibility test.
+    if (_mod_tag_rule(c) and 1 <= data[950] <= 128 and not _mod_probe_refuses(data, strict=True)
+            or _soundtracker_rule(c)):
+        return 'mod'
+    return None
+
+
+def _prefix_header(c: _Clues) -> str | None:
+    """Evidence beyond the prefix, needed only when a second header fits."""
+    data, size = c.data, _detection_size(c.src)
+    if data.startswith(b'Extended Module: '):
+        from ._xm_validation import xm_header_problem
+        return 'XM' if xm_header_problem(data, size) is None else None
+    if len(data) >= 0xC0:
+        # The permissive IT loader can turn a title and all-zero sample names
+        # into an empty song. The compatibility version alone overlaps a MOD
+        # sample length. Check for version fields and a plausible table layout.
+        orders, instruments, samples, patterns, created, compatible = struct.unpack_from('<6H', data, 32)
+        if (created >= 0x100 and 0x100 <= compatible < 0x1000
+                and 0xC0 + orders + 4 * (instruments + samples + patterns) <= size):
+            return 'IT'
+    return None
+
+
 # Detection: the first rule whose test passes names the format; failing them all, the extension fallback
 # (``_EXTENSION_FORMATS``). The checks read ``data``: the head of the module, or all of it. Those whose
 # header can run past the head check its lengths against the module's size (_sized_header_passes); the
@@ -445,6 +488,15 @@ _EXTENSION_FORMATS: tuple[tuple[tuple[str, ...], str], ...] = tuple(
 
 def _detect_from(path: str, src: _module_io.Peek, keep: bool = True) -> str | None:
     clues = _Clues(path, src, keep)
+    # Resolve title collisions before even looking for the MPTM footer. A MOD
+    # sample name can supply a spurious MPTM version as well as an IT title.
+    if clues.data.startswith((b'IMPM', b'Extended Module: ')):
+        competing = _title_format(clues)
+        if competing:
+            prefix = _prefix_header(clues)
+            if prefix:
+                raise _AmbiguousFormat(f"Ambiguous module format: both {prefix} and {competing.upper()} headers.")
+            return competing
     for _, name, test in _DETECTION_RULES:
         if test(clues):
             return name
@@ -455,7 +507,7 @@ def _detect_from(path: str, src: _module_io.Peek, keep: bool = True) -> str | No
     return None
 
 
-def _mod_probe_refuses(data: bytes) -> bool:
+def _mod_probe_refuses(data: bytes, *, strict: bool = False) -> bool:
     """True if the file is not a plausible MOD despite its tag: too many implausible bytes in the 31 sample
     headers (volume above 64, finetune above 15, loop start past the sample), more than 40 (1 for Inconexia's
     ``M\\0\\0\\0`` / ``8\\0\\0\\0`` tags)."""
@@ -463,6 +515,8 @@ def _mod_probe_refuses(data: bytes) -> bool:
     for i in range(31):
         length, finetune, volume, loop_start = struct.unpack_from('>HBBH', data, 20 + 30 * i + 22)
         score += (volume > 64) + (finetune > 15) + (loop_start > length * 2)
+    if strict:  # Every sample header must be credible to outweigh an IT or XM signature.
+        return score > 0
     return score > (1 if data[1080:1084] in (b'M\x00\x00\x00', b'8\x00\x00\x00') else 40)
 
 
@@ -510,7 +564,7 @@ def detect_format(path: FileSource, *, filename: str | None = "", decompress: bo
                 _containers.unwrap(src, _detection_name(path, filename), limit, decompress,
                                    keep=False) as inner:
             return _detect(inner.name, inner.src, keep=False)
-    except _containers.ContainerError:
+    except (_containers.ContainerError, _AmbiguousFormat):
         return None
 
 
@@ -526,7 +580,7 @@ def detect_format_from_bytes(data: bytes | bytearray | memoryview, *, filename: 
         with _module_io.Peek(_module_io.payload_reader(data), _HEAD_SIZE) as src, \
                 _containers.unwrap(src, _module_io.name_hint(filename), limit, decompress, keep=False) as inner:
             return _detect(inner.name, inner.src, keep=False)
-    except _containers.ContainerError:
+    except (_containers.ContainerError, _AmbiguousFormat):
         return None
 
 
@@ -619,7 +673,10 @@ def _probe_data(resolved: str | bytes, data: bytes, name: str | None = None, *,
 
 def _probe(resolved: str | bytes, src: _module_io.Peek, name: str | None = None,
            song: Song | None = None) -> ProbeResult:
-    detected = _detect(os.fsdecode(resolved) if name is None else name, src)
+    try:
+        detected = _detect(os.fsdecode(resolved) if name is None else name, src)
+    except _AmbiguousFormat as exc:
+        return ProbeResult(resolved, None, False, None, (), (str(exc),), {})
     head_probe = _HEAD_PROBES.get(detected)
     if head_probe is not None:
         result = head_probe(resolved, src.head)
