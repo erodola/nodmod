@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import sys
@@ -18,6 +19,21 @@ if TYPE_CHECKING:
 def _text(value: object) -> str:
     """Escape terminal controls in untrusted paths and song fields."""
     return ''.join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in str(value))
+
+
+def _output(line: str | None = None) -> None:
+    """Write a line or flush buffered output, normalizing Windows pipe errors."""
+    try:
+        if line is None:
+            sys.stdout.flush()
+        else:
+            print(line)
+    except OSError as error:
+        # Windows can report EINVAL when a pipe reader exits. Only translate
+        # errors from stdout, since EINVAL on an input file is a real failure.
+        if sys.platform == 'win32' and error.errno == errno.EINVAL:
+            raise BrokenPipeError(errno.EPIPE, 'Broken pipe') from error
+        raise
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -56,17 +72,17 @@ def _probe(paths: list[str], as_json: bool) -> int:
                 _print_probe(path, result)
     if as_json:
         with suppress(BrokenPipeError):
-            print(json.dumps(records))
+            _output(json.dumps(records))
     return int(failed)
 
 
 def _print_probe(path: str, result: ProbeResult) -> None:
     status = 'supported' if result.supported else 'unsupported'
-    print(f"{_text(path)}: {result.detected_format or 'unknown'} ({status})")
+    _output(f"{_text(path)}: {result.detected_format or 'unknown'} ({status})")
     for name, value in result.metadata.items():
-        print(f"  {name}: {_text(value)}")
+        _output(f"  {name}: {_text(value)}")
     for warning in result.warnings:
-        print(f"  warning: {_text(warning)}")
+        _output(f"  warning: {_text(warning)}")
 
 
 def _dump(song: Song, sequence: int | None, pattern: int | None) -> None:
@@ -80,7 +96,7 @@ def _dump(song: Song, sequence: int | None, pattern: int | None) -> None:
             raise ValueError(f'No stored pattern {pattern}')
         entries = [(None, pattern)]
     for line in song._ascii_lines(entries, True):
-        print(_text(line))
+        _output(_text(line))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,10 +115,10 @@ def main(argv: list[str] | None = None) -> int:
             info.update(n_orders=len(song.pattern_seq), duration_seconds=song.get_duration(),
                         warnings=song.load_warnings)
             if args.json:
-                print(json.dumps(info))
+                _output(json.dumps(info))
             else:
                 for name, value in info.items():
-                    print(f"{name}: {_text(value)}")
+                    _output(f"{name}: {_text(value)}")
     except BrokenPipeError:
         raise  # The output consumer closed its pipe. The input did not fail.
     except (OSError, ValueError, RuntimeError, IndexError) as error:
@@ -115,7 +131,7 @@ if __name__ == '__main__':
     status = 0
     try:
         status = main()
-        sys.stdout.flush()
+        _output()
     except BrokenPipeError:
         # A short reader such as head is done. Redirect the interpreter's
         # final flush too, without changing signal handlers for library users.

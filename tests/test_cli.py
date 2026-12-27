@@ -96,8 +96,9 @@ def test_dump_stops_quietly_when_reader_closes_pipe(tmp_path):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         assert process.stdout.readline()
         process.stdout.close()  # As when piping a large dump to head.
-        assert process.wait(timeout=20) == 0
-        assert process.stderr.read() == b''
+        status = process.wait(timeout=20)
+        errors = process.stderr.read()
+        assert (status, errors) == (0, b'')
 
 
 @pytest.mark.parametrize('buffering', [[], ['-u']])
@@ -106,6 +107,20 @@ def test_probe_failure_survives_closed_output(tmp_path, buffering, options):
     with subprocess.Popen([sys.executable, *buffering, '-m', 'nodmod', 'probe', tmp_path / 'missing', *options],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         process.stdout.close()
-        assert process.wait(timeout=20) == 1
+        status = process.wait(timeout=20)
         errors = process.stderr.read()
-        assert b'missing' in errors and b'BrokenPipe' not in errors
+        assert status == 1, errors.decode(errors='replace')
+        assert b'missing' in errors and b'BrokenPipe' not in errors and b'Traceback' not in errors
+
+
+def test_windows_closed_pipe_on_stdout_only(monkeypatch, tmp_path):
+    import errno
+
+    class ClosedOutput:
+        def write(self, text):
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, 'platform', 'win32')
+        patch.setattr(sys, 'stdout', ClosedOutput())
+        assert main(['probe', str(tmp_path / 'absent'), '--json']) == 1
