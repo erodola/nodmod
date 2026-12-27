@@ -36,6 +36,13 @@ fixed-size bank it fills free slots, reserving even silent ones that a
 pattern names. IT keyboards keep sharing their samples. A note that recalls
 a previous instrument keeps its zero in the stored pattern.
 
+Padding a sounding MOD or DIGI part can change its mix level. The join
+refuses incompatible levels, including conflicting IMF amplification.
+An incoming MPTM instrument without a pitch can trigger an extra attack
+using the preceding part's pitch. Supply an explicit pitch when that
+attack is intentional. A global volume reset must take effect before
+an incoming fine slide or the join is refused.
+
 Playback runs through each song up to the point where it would repeat.
 Position jumps move with their target orders, counting any skip markers
 before those markers are removed. A terminal jump in an earlier song
