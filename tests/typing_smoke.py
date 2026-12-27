@@ -385,6 +385,14 @@ def concrete_notes() -> None:
 
 def main() -> None:
     concrete_notes()
+    intro = MODSong()
+    intro.set_note(0, 0, 0, 1, 'C-4')
+    joined = assert_type(nodmod.concatenate_songs([intro, intro]), MODSong)
+    assert_type(joined.split_stems(), dict[int, MODSong])
+    assert_type(joined.musical_diff(intro, max_differences=1), list[nodmod.MusicalDifference])
+    assert_type(nodmod.musical_diff(intro, joined), list[nodmod.MusicalDifference])
+    assert_type(joined.compact(), nodmod.CompactReport)
+    assert_type(joined.optimize(), nodmod.CompactReport)
     effects = XMSong()
     assert_type(effects.set_vibrato(0, 0, 0, 1, 2, if_occupied='raise'), int | None)
     assert_type(effects.set_tempo(0, 1, 0, 125), int | None)

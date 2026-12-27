@@ -80,6 +80,28 @@ uv venv
 uv pip install -e .
 ```
 
+## Inspect files from the terminal
+
+```sh
+python -m nodmod probe first.mod second.xm --json
+python -m nodmod info first.mod
+python -m nodmod dump first.mod --sequence 2
+python -m nodmod dump first.mod --pattern 0
+```
+
+These commands only read files. `probe` checks headers and keeps going after
+an error. `info` loads one song and includes its playback duration. Add
+`--json` for an array of probe results or a single info object. `dump`
+prints tracker rows in order. Select one zero-based order position with
+`--sequence` or one stored pattern with `--pattern`. Input errors go to
+stderr and return exit code 1. Invalid command syntax returns 2.
+
+In probe JSON, check `supported` and `detected_format` for each path.
+In info JSON, `format` names the loaded format. A MOD header's
+`metadata.n_samples` counts slots, while `info` counts populated samples.
+When piping a batch through another command, use `set -o pipefail` in
+shells that support it to keep a failed probe visible.
+
 ## Quick Start
 
 ```python
@@ -451,6 +473,22 @@ song.transpose(12, channels=[0])
 for difference in before.diff(song):
     print(difference)                    # cell (pattern 0, channel 0, row 4) period: 'C-4' != 'C-5'
 ```
+
+To check a layout edit, compare played rows with `musical_diff()`. It follows
+instrument memory, compares sample data and ignores unused patterns. Try
+[compaction](https://erodola.github.io/nodmod/compaction.html) on a copy to see which passes saved space.
+
+```python
+candidate = song.copy()
+report = candidate.compact()
+print(report.bytes_saved, report.skipped)
+for change in song.musical_diff(candidate, max_differences=1):
+    print(change.visit_idx, change.time_seconds, change.detail)
+```
+
+See [playback comparison](https://erodola.github.io/nodmod/comparison.html) for what the check covers.
+Use [`song.split_stems()`](https://erodola.github.io/nodmod/stems.html) for synchronized stems or
+[`concatenate_songs()`](https://erodola.github.io/nodmod/concatenation.html) to join songs of the same format.
 
 Removing what a song does not use renumbers everything that refers to it:
 

@@ -889,6 +889,14 @@ class S3MSample(Sample):
         self._signature = "SCRS"
         self.opl_registers = b''   # Adlib instruments: the 12 OPL2 register bytes
 
+    def __getstate__(self) -> dict[str, Any]:
+        """Detach borrowed PCM buffers when copying or pickling the sample."""
+        state = vars(self).copy()
+        for name in ('_waveform', 'waveform_right'):
+            if isinstance(state.get(name), memoryview):
+                state[name] = bytearray(state[name])
+        return state
+
     @property
     def is_adlib(self) -> bool:
         """True for an Adlib (OPL2 FM) instrument, which has no waveform."""

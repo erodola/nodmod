@@ -9,3 +9,7 @@ pages list each class's own calls and the ones it overrides.
 .. autoclass:: nodmod.Song
    :members:
    :inherited-members:
+
+.. autofunction:: nodmod.musical_diff
+
+.. autofunction:: nodmod.concatenate_songs

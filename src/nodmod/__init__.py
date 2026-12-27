@@ -11,6 +11,10 @@ if _typing.TYPE_CHECKING:
         S3MSample, Sample, XMNote, XMSample,
     )
     from .song import Song
+    from ._song_compact import CompactReport
+    from ._musical_diff import musical_diff
+    from ._concatenate import concatenate_songs
+    from .views import MusicalDifference
     from .effects import (
         EffectInfo, EFFECT_CODES, decode_effect, decode_mod_effect, encode_mod_effect, format_named_effect,
         is_speed_effect, is_tempo_effect, merge_xy, split_xy,
@@ -50,10 +54,13 @@ else:
         'types': 'EnvelopePoint ITEnvelope ITInstrument ITNote ITSample Instrument MODNote Note Pattern '
                  'S3MNote S3MSample Sample XMNote XMSample',
         'song': 'Song',
+        '_song_compact': 'CompactReport',
+        '_musical_diff': 'musical_diff',
+        '_concatenate': 'concatenate_songs',
         'effects': 'EffectInfo EFFECT_CODES decode_effect decode_mod_effect encode_mod_effect format_named_effect '
                    'is_speed_effect is_tempo_effect merge_xy split_xy',
         'views': 'CellView EffectView LoopInfo NoteEvent PlaybackRowView RowView SampleView SongDifference '
-                 'SongView SubsongInfo',
+                 'SongView SubsongInfo MusicalDifference',
         'pcm': 'as_pcm floats_to_pcm pcm_to_floats pcm_to_numpy',
         'probe': 'ProbeResult detect_format detect_format_from_bytes probe_bytes probe_file',
         'loader': 'load_song load_song_from_bytes',
@@ -95,6 +102,9 @@ else:
         return sorted((globals().keys() | set(__all__) | modules) - hidden)
 
 __all__ = [
+    'CompactReport',
+    'MusicalDifference', 'musical_diff',
+    'concatenate_songs',
     'AMSEnvelope', 'AMSInstrument', 'AMSNote', 'AMSSample', 'AMSSong', 'as_pcm', 'CellView', 'Composer669Song', 'DBMEnvelope', 'DBMInstrument', 'DBMNote', 'DBMSample',
     'DBMSequence', 'DBMSong', 'decode_effect', 'decode_mod_effect', 'detect_format', 'detect_format_from_bytes', 'DIGISong',
     'EFFECT_CODES', 'EffectInfo', 'EffectView', 'encode_mod_effect', 'EnvelopePoint', 'FARSong', 'floats_to_pcm',
@@ -105,4 +115,4 @@ __all__ = [
     'STPNote', 'STPSample', 'STPSong', 'STXSong', 'SubsongInfo', 'ULTNote', 'ULTSong', 'XMNote', 'XMSample', 'XMSong',
 ]
 
-__version__ = '1.3.6'
+__version__ = '1.3.7'

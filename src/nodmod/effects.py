@@ -35,6 +35,21 @@ def _unnamed_effect_command(char: str) -> int | None:
     return command if 0 < command <= 0xFF else None
 
 
+def _winning_effect(fmt: str, cell: Any) -> tuple[str, int] | None:
+    """Resolve formats where the columns of one cell compete for a single effect."""
+    if fmt == 'imf':
+        from .imfsong import _loaded_effect
+        kind, param = _loaded_effect(cell.effect, cell.effect2)
+        return ('global_volume' if kind == 'GLOBALVOL' else kind.lower()), param
+    if fmt == 'mdl':
+        from .mdlsong import _played
+        return _played(bool(cell.volume), cell.effect, cell.effect2)
+    if fmt == 'ams':
+        from .amssong import AMSSong
+        return AMSSong._played_text_effect(cell)
+    return None
+
+
 def _played_effect_letter(effect: str) -> str:
     """Return the command letter S3M/IT players act on for ``effect`` (upper case).
 

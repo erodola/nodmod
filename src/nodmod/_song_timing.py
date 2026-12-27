@@ -262,24 +262,21 @@ class _SongTimingMixin(_SongBase):
         :param include_headers: True to include per-pattern metadata headers.
         :return: The ASCII dump as a Python string.
         """
-        lines: list[str] = []
-        entries = self._ascii_pattern_entries(sequence_only)
+        return "\n".join(self._ascii_lines(self._ascii_pattern_entries(sequence_only), include_headers))
 
+    def _ascii_lines(self, entries: list[tuple[int | None, int]], include_headers: bool) -> Iterator[str]:
+        """Yield one line at a time, including a separator after each pattern."""
         for sequence_idx, pattern_idx in entries:
             pat = self.patterns[pattern_idx]
             if include_headers:
                 if sequence_idx is None:
-                    lines.append(
-                        f"# Pattern pool {pattern_idx}: {pat.n_rows} rows, {pat.n_channels} channels"
-                    )
+                    yield f"# Pattern pool {pattern_idx}: {pat.n_rows} rows, {pat.n_channels} channels"
                 else:
-                    lines.append(
-                        f"# Pattern {sequence_idx} (unique pattern {pattern_idx}): "
-                        f"{pat.n_rows} rows, {pat.n_channels} channels"
-                    )
-            lines += [''.join(f"| {text} " for text in texts) + '|' for texts in pat._cell_texts()]
-            lines.append("")
-        return "\n".join(lines)
+                    yield (f"# Pattern {sequence_idx} (unique pattern {pattern_idx}): "
+                           f"{pat.n_rows} rows, {pat.n_channels} channels")
+            for texts in pat._cell_texts():
+                yield ''.join(f"| {text} " for text in texts) + '|'
+            yield ""
 
     def save_ascii(self, fname: str, verbose: bool = False):
         """Write ``to_ascii()`` output to a file using ASCII encoding."""
