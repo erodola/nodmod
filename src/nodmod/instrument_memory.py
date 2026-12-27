@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import operator
 import copy
-from typing import TYPE_CHECKING, Generic, Iterator, TypeVar
+from typing import TYPE_CHECKING, Generic, Iterator, NamedTuple, TypeVar
 
 from ._song_util import _parse_effect
 from .playback import PlaybackTrace, PlayedRow, pattern_notes, row_cells, row_notes
@@ -57,14 +57,23 @@ def _has_number_only_cells(song: Song) -> bool:
     return any(n.instrument_idx and not n.period for pat in song.patterns for n in pattern_notes(pat))
 
 
+def _xm_delayed_recall(note: Note) -> bool:
+    """A nonzero EDx without a pitch strikes the recalled note at tick x."""
+    return not note.period and len(note.effect) == 3 and note.effect[:2].upper() == 'ED' and note.effect[2] != '0'
+
+
 def _needs_pitch_history(song: Song) -> bool:
     if song.file_extension == 'xm':
-        return any(not n.period and n.effect[:2].upper() == 'ED'
-                   for pat in song.patterns for n in pattern_notes(pat))
+        return any(_xm_delayed_recall(n) for pat in song.patterns for n in pattern_notes(pat))
     return song.file_extension in ('it', 'mptm') and _has_number_only_cells(song)
 
 
-def _rows_with_retriggers(song: Song, *, resolve: bool) -> Iterator[tuple[PlayedRow, dict[int, str]]]:
+class _Retrigger(NamedTuple):
+    pitch: str
+    volume: int | None
+
+
+def _rows_with_retriggers(song: Song, *, resolve: bool) -> Iterator[tuple[PlayedRow, dict[int, _Retrigger]]]:
     """Resolve number-only attacks with the player's actual note and voice history.
 
     A number may just reset a sounding voice's volume. Only request ticks for
@@ -79,15 +88,22 @@ def _rows_with_retriggers(song: Song, *, resolve: bool) -> Iterator[tuple[Played
     trace = PlaybackTrace(ticks=True)
     for played in song._simulate(trace=trace):
         assert trace.ticks is not None
-        pitches: dict[int, str] = {}
+        triggers: dict[int, _Retrigger] = {}
         attacks = player.play_row(played, trace.ticks)
         if attacks:
             notes = row_notes(song.patterns[played.pattern_idx], played.row)
             for voice in attacks:
                 cell = notes[voice.channel]
-                if not cell.period and (song.file_extension == 'xm' or cell.instrument_idx == voice.sound.instrument_idx):
-                    pitches[voice.channel] = player.sounds._name(voice.note)
-        yield played, pitches
+                if song.file_extension == 'xm':
+                    recall = _xm_delayed_recall(cell)
+                else:
+                    recall = not cell.period and cell.instrument_idx == voice.sound.instrument_idx
+                if recall:
+                    # Supplying an instrument for an implicit XM attack resets
+                    # the channel volume. Remember the level that it inherited.
+                    volume = round(voice.volume) if song.file_extension == 'xm' and not cell.instrument_idx else None
+                    triggers[voice.channel] = _Retrigger(player.sounds._name(voice.note), volume)
+        yield played, triggers
 
 
 _NoteT = TypeVar('_NoteT', bound=Note)
@@ -133,8 +149,7 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
     def _resolve_cell_instrument(self, note: Note, latched: int, speed: int | None) -> tuple[int, int]:
         if speed is not None and note.effect and _delay_skipped(self.file_extension, note.effect, speed):
             return 0, latched
-        if (speed is not None and self.file_extension == 'xm' and not note.period and not note.instrument_idx
-                and note.effect[:2].upper() == 'ED' and note.effect[2:] != '0'):
+        if speed is not None and self.file_extension == 'xm' and not note.instrument_idx and _xm_delayed_recall(note):
             return latched, latched
         return self._resolve_effective_instrument(int(note.instrument_idx), note.period, latched)
 
@@ -283,16 +298,16 @@ class InstrumentMemoryMixin(Generic[_NoteT], _Host):
         """Walk visits in order so speed changes and per-channel pitch memory survive jumps."""
         first: dict[tuple[int, str], None] = {}
         latched: dict[int, int] = {}
-        for played, pitches in _rows_with_retriggers(self, resolve=resolved):
+        for played, triggers in _rows_with_retriggers(self, resolve=resolved):
             for channel, note in row_cells(self.patterns[played.pattern_idx], played.row):
-                if not note.instrument_idx and not note.period and channel not in pitches:
+                if not note.instrument_idx and not note.period and channel not in triggers:
                     continue
                 number = note.instrument_idx
                 period = note.period
                 if resolved:
                     number, latched[channel] = self._resolve_cell_instrument(note, latched.get(channel, 0), played.speed)
-                    if not period:
-                        period = pitches.get(channel, '')
+                    if not period and channel in triggers:
+                        period = triggers[channel].pitch
                 if number:
                     first[number, period] = None
         return list(first)

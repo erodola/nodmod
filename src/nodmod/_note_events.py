@@ -1214,6 +1214,7 @@ class _Player:
         """Play the cell's note, instrument and volume."""
         family, fmt = self.family, self.fmt
         voice, note, number = channel.voice, cell.note, cell.instrument
+        pitch_cell = cell
         portamento = cell.portamento and note is not None and not (family == 'xm' and delayed)
         struck = None
         if cell.action is not None:
@@ -1226,7 +1227,8 @@ class _Player:
             if cell.key_off == 0:
                 note, number, portamento = None, 0, False
             elif delayed and note is None and not cell.off:
-                note, cell = channel.note, channel.cell or cell        # a delay alone strikes the last note again
+                # Recall the pitch, but apply this row's volume and commands.
+                note, pitch_cell = channel.note, channel.cell or cell
             elif delayed and cell.off and (number or cell.volume is not None or (
                     voice is not None and voice.sound.envelope is not None)):
                 if voice is not None:
@@ -1271,7 +1273,7 @@ class _Player:
                 if portamento and voice is not None and note is not None:
                     self._glide(channel, voice, sound, note, time, bool(number))
             if note is not None and not portamento:
-                channel.note, channel.cell = note, cell
+                channel.note, channel.cell = note, pitch_cell
                 if sound is None:
                     if fmt in ('it', 'mptm') and self.instrument_mode and not number:
                         pass                          # an unmapped note is not played
@@ -1284,7 +1286,7 @@ class _Player:
                         self._new_note_action(channel, voice, sound, note, time)
                     if (number or channel.sound is None or self._reloads(channel, sound)) and sound.volume is not None:
                         channel.volume = sound.volume
-                    struck = self._strike(index, channel, cell, note, sound, time)
+                    struck = self._strike(index, channel, pitch_cell, note, sound, time)
                     channel.action = None
                     if channel.note_offset and not number and cell.offset is None:
                         self._seek(channel, struck, channel.note_offset)

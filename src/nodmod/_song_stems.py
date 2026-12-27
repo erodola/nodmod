@@ -6,14 +6,14 @@ from typing import TYPE_CHECKING, TypeVar, cast
 
 from ._edit_playback import GlobalVolumes, VolumeRow, check_grid_budget
 from .effects import _played_effect_letter
-from .instrument_memory import _NON_TRIGGER_PERIODS, _rows_with_retriggers, _delay_skipped
+from .instrument_memory import _NON_TRIGGER_PERIODS, _Retrigger, _delay_skipped, _rows_with_retriggers
 from .playback import PlayedRow, row_cells
 from .types import Note, Pattern
 
 if TYPE_CHECKING:
     from .itsong import ITSong
     from .song import Song
-    from .types import ITNote
+    from .types import ITNote, XMNote
 
 _SongT = TypeVar('_SongT', bound='_SongStemsMixin')
 
@@ -47,12 +47,12 @@ class _SongStemsMixin:
             raise TypeError(f"Invalid prune_unused {prune_unused!r} (expected True or False).")
 
         source = cast('Song', self)
-        retriggers: dict[tuple[int, int], str] = {}
+        retriggers: dict[tuple[int, int], _Retrigger] = {}
         rows = []
-        for visit, (played, pitches) in enumerate(_rows_with_retriggers(source, resolve=by != 'channel')):
+        for visit, (played, triggers) in enumerate(_rows_with_retriggers(source, resolve=by != 'channel')):
             rows.append(played)
-            for ch, pitch in pitches.items():
-                retriggers[visit, ch] = pitch
+            for ch, trigger in triggers.items():
+                retriggers[visit, ch] = trigger
         if not rows:
             return {}
         check_grid_budget([source])
@@ -199,12 +199,12 @@ def _sample_number(song: Song, number: int, period: str, first: list[int]) -> in
     return first[number - 1] + int(local)
 
 
-# (channel, row) -> (stem, explicit replacement number and pitch, original cell).
-_Assignments = dict[tuple[int, int], tuple[int, int, str, Note]]
+# (channel, row) -> (stem, explicit replacement number, inherited attack, original cell).
+_Assignments = dict[tuple[int, int], tuple[int, int, _Retrigger | None, Note]]
 
 
 def _sounds(song: Song, clock: Song, rows: list[PlayedRow], by: str,
-            retriggers: dict[tuple[int, int], str]) -> _Groups:
+            retriggers: dict[tuple[int, int], _Retrigger]) -> _Groups:
     """Resolve the original cells before removing anything that could supply a later note's number."""
     mapped = by == 'sample' and (song.file_extension in ('xm', 'imf', 'mdl', 'ams')
                                  or getattr(song, 'uses_instruments', False))
@@ -219,6 +219,7 @@ def _sounds(song: Song, clock: Song, rows: list[PlayedRow], by: str,
     assert resolve is not None
     latched = [0] * song.n_channels
     owner = [0] * song.n_channels
+    pitch_owner = [0] * song.n_channels
     supplied_by = [0] * song.n_channels
     orders: dict[tuple[int, int, int | None], _Assignments] = {}
     for visit, played in enumerate(rows):
@@ -231,7 +232,8 @@ def _sounds(song: Song, clock: Song, rows: list[PlayedRow], by: str,
                 continue
             previous_number = latched[channel]
             number, latched[channel] = resolve(note, previous_number, played.speed)
-            period = note.period or retriggers.get((visit, channel), '')
+            attack = retriggers.get((visit, channel))
+            period = attack.pitch if attack else note.period
             previous = owner[channel]
             explicit = 0
             if number or note.period not in _NON_TRIGGER_PERIODS:
@@ -250,10 +252,13 @@ def _sounds(song: Song, clock: Song, rows: list[PlayedRow], by: str,
             # Releases, volume changes and local effects follow the preceding sound.
             # Only actual attacks have a resolved pitch. A skipped delayed note
             # can belong to this stem without supplying the pitch it needs.
-            pitch = retriggers.get((visit, channel), '')
-            if pitch and not note.instrument_idx:
+            if attack and song.file_extension == 'xm' and pitch_owner[channel] == owner[channel]:
+                attack = None  # The stem still has the note that EDx recalls.
+            if attack and not note.instrument_idx:
                 explicit = number
-            assignment = owner[channel], explicit, pitch, note
+            if period not in _NON_TRIGGER_PERIODS:
+                pitch_owner[channel] = owner[channel]
+            assignment = owner[channel], explicit, attack, note
             if assignments.setdefault((channel, row), assignment) != assignment:
                 raise ValueError(f"Cannot split by {by}: order {played.order_idx}, row {row}, channel {channel} "
                                  "needs different cells on successive loop visits.")
@@ -271,10 +276,17 @@ def _sounds(song: Song, clock: Song, rows: list[PlayedRow], by: str,
 
     groups: _Groups = {}
     for pattern, cells in patterns.items():
-        for (channel, row), (key, explicit, pitch, note) in cells.items():
+        for (channel, row), (key, explicit, attack, note) in cells.items():
             if key:
-                if pitch:
+                if attack:
                     note = copy.copy(note)
-                    note.period = pitch
+                    note.period = attack.pitch
+                    if attack.volume is not None:
+                        xm = cast('XMNote', note)
+                        if not xm.vol_cmd:
+                            xm.vol_cmd, xm.vol_val = 'v', attack.volume
+                        elif xm.vol_cmd != 'v':
+                            raise ValueError(f"Cannot preserve inherited XM volume at pattern {pattern}, "
+                                             f"row {row}, channel {channel} with an occupied volume column.")
                 groups.setdefault(key, []).append((pattern, channel, row, note, explicit))
     return groups

@@ -482,3 +482,64 @@ def test_xm_delay_alone_after_number_change(delay):
             attacks = [(key, e.row, e.period) for key, stem in stems.items()
                        for e in load_song_from_bytes(stem.to_bytes()).iter_note_events()]
             assert attacks == [(1, 0, 'A-4')] + ([(2, 5, 'A-4')] if delay == 5 else [])
+
+
+@pytest.mark.parametrize('effect', ['E92', 'R03'])
+def test_unrelated_xm_delay_does_not_add_a_retrigger(effect):
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_effect(0, 1, 4, 'ED5')
+    song.set_effect(0, 0, 5, effect)
+    song = load_song_from_bytes(song.to_bytes())
+    expected = [e.start_seconds for e in song.iter_note_events()]
+    assert len(expected) >= 2
+    for by in ('sample', 'instrument'):
+        stem = load_song_from_bytes(song.split_stems(by=by)[1].to_bytes())
+        assert [e.start_seconds for e in stem.iter_note_events()] == expected
+        assert stem.get_note_raw(0, 5, 0).period == ''
+
+
+@pytest.mark.parametrize('switch,volume', [(False, 0), (False, 32), (True, 0), (True, 32)])
+def test_xm_delay_recall_keeps_channel_volume(switch, volume):
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    if switch:
+        song.set_note(0, 0, 2, 2, '')
+        song.get_sample(2, 1).volume = volume
+    else:
+        song.set_effect(0, 0, 2, f'C{volume:02X}')
+    song.set_effect(0, 0, 5, 'ED5')
+    song = load_song_from_bytes(song.to_bytes())
+    expected = [(e.row, e.volume) for e in song.iter_note_events()]
+    for by in ('instrument', 'sample'):
+        for prune in (True, False):
+            stems = song.split_stems(by=by, prune_unused=prune)
+            actual = [(e.row, e.volume) for stem in stems.values()
+                      for e in load_song_from_bytes(stem.to_bytes()).iter_note_events()]
+            assert actual == expected
+
+
+def test_xm_delay_recall_cannot_displace_a_volume_command():
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_note(0, 0, 2, 2, '')
+    song.get_sample(2, 1).volume = 0
+    song.set_note(0, 0, 5, 0, '', 'ED5', vol_cmd='p', vol_val=32)
+    before = song.to_bytes()
+    with pytest.raises(ValueError, match='inherited XM volume.*occupied volume column'):
+        song.split_stems(by='instrument')
+    assert song.to_bytes() == before
+
+
+@pytest.mark.parametrize('volume', [0, 32, 64])
+def test_xm_delay_recall_keeps_explicit_volume(volume):
+    song = _song(XMSong)
+    song.set_note(0, 0, 0, 1, 'A-4')
+    song.set_note(0, 0, 2, 2, '')
+    song.set_note(0, 0, 5, 0, '', 'ED5', vol_cmd='v', vol_val=volume)
+    song = load_song_from_bytes(song.to_bytes())
+    stem = load_song_from_bytes(song.split_stems(by='instrument')[2].to_bytes())
+    assert stem.get_note_raw(0, 5, 0).vol_val == volume
+    for result in (song, stem):
+        events = [(e.period, e.volume) for e in result.iter_note_events() if e.row == 5]
+        assert events == ([('A-4', volume)] if volume else [])
