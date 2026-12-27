@@ -54,8 +54,8 @@ _EFFECT_HELPER_ARGS = """
           global effects that work from another channel. Loop markers and
           repeats that depend on channel memory must stay together.
         - ``'second_column'``: write it into the cell's next free effect column
-          (``effect2``, in ULT, IMF, DBM, MDL, AMS and MED; then ``effect3`` and
-          ``effect4`` in AMS and MED), else ``ValueError``.
+          (``effect2`` in ULT, IMF, DBM, MDL, AMS, GDM and MED, then ``effect3``
+          and ``effect4`` in AMS, GDM and MED), else ``ValueError``.
 
         In cells with several effect columns, a cell does not always play every
         column (an AMS cell plays one command; ULT, IMF and MDL cells play a

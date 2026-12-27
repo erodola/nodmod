@@ -184,7 +184,8 @@ SoundFX 1.x and 2.0, MultiMedia Sound.
 Older files starting with `DSM` and a version byte, and Dynamic Studio files,
 share the suffix but have different layouts. Use `probe_file()` to check support.
 
-Each pattern has 64 rows. A cell can set a sample, a note, a volume and an
+Each pattern has 64 rows. Notes run from `C-0` to `B-9`. DSM has no `off`
+note. A cell can set a sample, a note, a volume and an
 effect independently. Samples are mono 8-bit PCM. The API exposes signed
 values for both signed and unsigned files. Loop start and length count frames.
 `set_panning()` maps 0–255 to the 129 positions of `800`–`880`.
@@ -209,10 +210,11 @@ Use the named helpers to guard existing timing commands.
 from nodmod import GDMSong, load_song_from_bytes
 
 module = GDMSong()
-module.set_speed(0, channel=0, row=2, ticks=4)
-module.set_effect(0, channel=0, row=2, column="effect3", effect="C30")
+module.set_note(0, channel=0, row=2, instrument_idx=1, period="C-4", volume=32)
+module.set_panning(0, 0, 2, 128, if_occupied="second_column")
+module.set_tempo(0, 0, 2, 140, if_occupied="second_column")
 cell = load_song_from_bytes(module.to_bytes()).get_note_raw(0, row=2, channel=0)
-assert (cell.effect, cell.effect3) == ("F04", "C30")
+assert (cell.effect, cell.effect2, cell.effect3) == ("C20", "U88", "V8C")
 ```
 
 `Fxx` sets speed, `V20`–`VFF` set BPM and `Dxx` gives a hexadecimal break row.
@@ -223,8 +225,10 @@ For example, `D10` goes to row 16.
 
 `AMFSong()` creates a DSMI v14 module. The `family` and `version` properties
 identify the stored layout. DSMI v1 and v8–14 are supported. Versions 2–7
-are rejected. A DSMI order refers to one track per channel. Editing a cell
-leaves other references to its stored track unchanged. Rows per pattern
+are rejected. A DSMI order refers to one track per channel. Distinct
+patterns can share a track without sharing later edits. If two orders
+use the same pattern, call `detach_pattern(order)` first to change just
+one occurrence. Rows per pattern
 are fixed at 64 through v13. Version 14 allows 1–256 rows. Before v13 the
 initial speed and tempo are fixed at 6 and 125 BPM. Use a first-row command
 to change them. DSMI uses `Axx` for speed, `Txx` for tempo and a hexadecimal
@@ -264,6 +268,20 @@ Patterns and samples are shared. The first argument to `set_note()`
 is an order position within the selected sequence. Detach a shared pattern
 before editing only one occurrence. `discover_subsongs()` also accounts
 for starts found through playback, which can differ from the stored songs.
+
+```python
+from nodmod import PSMSong, load_song_from_bytes
+
+module = PSMSong()
+second = module.add_sequence("B", copy_of=0)
+module.select_sequence(second)
+module.detach_pattern(0)  # Order 0 in song B
+module.set_note(0, 0, 0, 1, "E-4")
+saved = load_song_from_bytes(module.to_bytes())  # Reopens on song 0
+assert saved.get_note_raw(0, 0, 0).is_empty()
+saved.select_sequence(second)
+assert saved.get_note_raw(0, 0, 0).period == "E-4"
+```
 
 ## PTM
 
