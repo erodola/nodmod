@@ -120,3 +120,38 @@ def test_mod_sample_length_can_look_like_an_it_version(frames):
     song.set_sample_pcm(1, array('b', [0, 40, -40, 0] * (frames // 4)))
     song.set_note(0, 0, 1, 1, 'C-4')
     assert n.detect_format_from_bytes(song.to_bytes()) == 'mod'
+
+
+def test_long_mod_name_cannot_supply_it_tables_in_a_stream():
+    song = n.MODSong()
+    song.set_songname('IMPMix')
+    song.set_sample_pcm(1, array('b', [0, 40, -40, 0] * 16385))
+    song.get_sample(1).name = 'long drum sample names'
+    data = song.to_bytes()
+    assert n.detect_format_from_bytes(data) == n.detect_format_from_bytes(gzip.compress(data)) == 'mod'
+
+
+def test_inactive_loop_offsets_do_not_hide_mod(tmp_path, capsys):
+    song = n.MODSong()
+    song.set_sample_pcm(1, array('b', [0, 40, -40, 0] * 64))
+    song.set_note(0, 0, 1, 1, 'C-4')
+    song.set_sample_loop(2, 8, 0)
+    song.set_songname('IMPMix')
+    _check_dispatch(song, tmp_path, capsys)
+
+
+def test_untagged_mod_collision_with_wrong_suffix(tmp_path, capsys):
+    from .test_mod_soundtracker import _stk_file
+
+    song = n.load_song_from_bytes(_stk_file(str(tmp_path / 'old.mod'), {}))
+    song.set_songname('IMPMix')
+    _check_dispatch(song, tmp_path, capsys)
+
+
+@pytest.mark.parametrize('length', [129, 255])
+def test_legacy_mod_order_limit_applies_despite_title(length):
+    from .test_mod_flt8_limit_and_song_length import _long_song
+
+    data = b'IMPMix' + _long_song(length)[6:]
+    assert n.detect_format_from_bytes(data) == 'mod'
+    assert len(n.load_song_from_bytes(data, filename='song.it').pattern_seq) == 128

@@ -402,15 +402,17 @@ def _title_format(c: _Clues) -> str | None:
         return 'stm'
     # A tag alone can be part of an IT/XM sample. Check the orders and sample
     # headers, too. Untagged Soundtracker has its own stricter plausibility test.
-    if (_mod_tag_rule(c) and 1 <= data[950] <= 128 and not _mod_probe_refuses(data, strict=True)
-            or _soundtracker_rule(c)):
+    if (_mod_tag_rule(c) and data[950] and not _mod_probe_refuses(data, strict=True)
+            or _stk.looks_like_soundtracker(data)):
         return 'mod'
     return None
 
 
 def _prefix_header(c: _Clues) -> str | None:
     """Evidence beyond the prefix, needed only when a second header fits."""
-    data, size = c.data, _detection_size(c.src)
+    # Use only the shared detection window. Larger lengths can appear to
+    # fit an unknown-size stream even when they exceed the actual file.
+    data, size = c.data, min(len(c.data), _HEAD_SIZE)
     if data.startswith(b'Extended Module: '):
         from ._xm_validation import xm_header_problem
         return 'XM' if xm_header_problem(data, size) is None else None
@@ -514,7 +516,9 @@ def _mod_probe_refuses(data: bytes, *, strict: bool = False) -> bool:
     score = 0
     for i in range(31):
         length, finetune, volume, loop_start = struct.unpack_from('>HBBH', data, 20 + 30 * i + 22)
-        score += (volume > 64) + (finetune > 15) + (loop_start > length * 2)
+        # A disabled loop can retain its old offset after sample replacement.
+        bad_loop = loop_start > length * 2 and (not strict or struct.unpack_from('>H', data, 48 + 30 * i)[0] > 1)
+        score += (volume > 64) + (finetune > 15) + bad_loop
     if strict:  # Every sample header must be credible to outweigh an IT or XM signature.
         return score > 0
     return score > (1 if data[1080:1084] in (b'M\x00\x00\x00', b'8\x00\x00\x00') else 40)
