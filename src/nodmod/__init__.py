@@ -11,6 +11,7 @@ if _typing.TYPE_CHECKING:
         S3MSample, Sample, XMNote, XMSample,
     )
     from .song import Song
+    from ._song_compact import CompactReport
     from ._musical_diff import musical_diff
     from ._concatenate import concatenate_songs
     from .views import MusicalDifference
@@ -53,6 +54,7 @@ else:
         'types': 'EnvelopePoint ITEnvelope ITInstrument ITNote ITSample Instrument MODNote Note Pattern '
                  'S3MNote S3MSample Sample XMNote XMSample',
         'song': 'Song',
+        '_song_compact': 'CompactReport',
         '_musical_diff': 'musical_diff',
         '_concatenate': 'concatenate_songs',
         'effects': 'EffectInfo EFFECT_CODES decode_effect decode_mod_effect encode_mod_effect format_named_effect '
@@ -100,6 +102,7 @@ else:
         return sorted((globals().keys() | set(__all__) | modules) - hidden)
 
 __all__ = [
+    'CompactReport',
     'MusicalDifference', 'musical_diff',
     'concatenate_songs',
     'AMSEnvelope', 'AMSInstrument', 'AMSNote', 'AMSSample', 'AMSSong', 'as_pcm', 'CellView', 'Composer669Song', 'DBMEnvelope', 'DBMInstrument', 'DBMNote', 'DBMSample',
